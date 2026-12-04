@@ -26,14 +26,14 @@ every implementation.
 |---|---|---|
 | `open(url)` → handle | Connect; create `meta` if absent (with new `store_id`). | `Unavailable`, `VersionTooNew` |
 | `meta()` | Read `meta`. | |
-| `list_resources(scope, subtree?, include_gone?)` | Consistent snapshot of rows under a prefix. For S3: as of the shard versions read. | |
-| `get_resource(scope, address)` → row + version | | `NotFound` |
+| `list_resources(stack, subtree?, include_gone?)` | Consistent snapshot of rows under a prefix. For S3: as of the shard versions read. | |
+| `get_resource(stack, address)` → row + version | | `NotFound` |
 | `put_resource(row, expected_version, fence)` | CAS write. | `Conflict`, `LeaseLost` |
-| `find_by_pid(pid)` → row? | Across all scopes. | |
+| `find_by_pid(pid)` → row? | Across all stacks. | |
 | `append_journal(entry, fence)` | Create-only on `(run_id, seq)`. | `Conflict` (seq reused), `LeaseLost` |
 | `update_journal(run_id, seq, patch, expected_version, fence)` | Status transitions only forward (`intent → pending → done/failed/abandoned`). | `Conflict`, `IllegalTransition` |
-| `open_journal(scope, subtree)` | Entries not in a terminal status, oldest run first. | |
-| `acquire(scope, subtree, mode, ttl, holder)` → lease | Fails fast with the conflicting holder, or waits up to a deadline. | `Locked(holder)` |
+| `open_journal(stack, subtree)` | Entries not in a terminal status, oldest run first. | |
+| `acquire(stack, subtree, mode, ttl, holder)` → lease | Fails fast with the conflicting holder, or waits up to a deadline. | `Locked(holder)` |
 | `renew(lease)` / `release(lease)` | | `LeaseLost` |
 | `begin_run(run)` / `end_run(run_id, status, summary)` | | |
 | `inventory_put/query` | Cache, best effort, no CAS needed. | |
@@ -46,7 +46,7 @@ Errors are a closed set: `NotFound`, `Conflict`, `LeaseLost`, `Locked`,
 - TTL default 60 s, renewed every TTL/3 by a background task. A holder that
   cannot renew before expiry MUST stop issuing cloud calls (it cannot know
   whether someone else took over).
-- `fence` = monotonic counter per `(scope, subtree)` stored with the lease,
+- `fence` = monotonic counter per `(stack, subtree)` stored with the lease,
   incremented on each acquisition. The store rejects writes whose fence is
   lower than the current fence of any overlapping exclusive lease. This is
   what makes a paused-then-resumed process (GC pause, laptop sleep) harmless.
@@ -73,7 +73,7 @@ update). No DynamoDB.
 ```
 s3://<bucket>/<prefix>/
   meta.json
-  scopes/<scope>/
+  stacks/<stack>/
     rows/<shard>.json            resources rows, sharded
     journal/<run_id>/<seq>.json  one object per entry (seq zero-padded to 10)
     locks/<subtree-b32>.json     one object per lease
@@ -81,10 +81,10 @@ s3://<bucket>/<prefix>/
     inventory/<type-b32>.json
 ```
 
-- **Sharding.** `shard = sha256(address)[0] mod S`, `S` fixed at scope
+- **Sharding.** `shard = sha256(address)[0] mod S`, `S` fixed at stack
   creation (`meta.settings.shards`, default 16). Rationale: one object per row
   makes `list_resources` cost one GET per resource (exactly the Terraform
-  slowness we are avoiding); one object per scope makes every concurrent
+  slowness we are avoiding); one object per stack makes every concurrent
   write contend. With shards, a full read is `S` parallel GETs and writers
   rarely collide.
 - **Group commit.** Within one process, writes to the same shard are batched

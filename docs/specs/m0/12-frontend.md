@@ -133,11 +133,11 @@ check     = 8HEXDIG (lowercase)           ; first 4 bytes of HMAC-SHA256(run_key
 | API | Returns | Mechanism |
 |---|---|---|
 | `config("stage", default=None)` | literal | `hello.config` (buldoz.toml `[config]`, `-c k=v`) |
-| `scope()` | literal | `hello.scope` |
+| `stack()` | literal | `hello.stack` |
 | `buldoz.aws.lookup.*` (`ami(...)`, `azs(...)`, `caller_account(...)`) | literals | `lookup` RPC, lock-file backed |
 | `ec2.Vpc.existing(backend=…, tags={…})` / `.existing(id=…)` | read-only object, attributes are literals | `inventory` RPC (unowned snapshot) |
 | `@data_source` function call | literal (JSON) | `data` RPC, runs in the engine's worker |
-| `remote("net").export("vpc_id")` / `remote("net").resource("net/vpc")` | literals (sensitive ones: a `Secret` handle) from another scope of the same store | `scope_read` RPC, live, recorded in `scope_reads`, **not** lock-file backed ([16](16-remote-values.md)) |
+| `remote("net").export("vpc_id")` / `remote("net").resource("net/vpc")` | literals (sensitive ones: a `Secret` handle) from another stack of the same store | `stack_read` RPC, live, recorded in `stack_reads`, **not** lock-file backed ([16](16-remote-values.md)) |
 | `aws.lookup.ssm_parameter(name)` / `aws.lookup.cfn_export(name)` | literal | `lookup` RPC, lock-file backed — values published across stores or tools ([16 § C](16-remote-values.md#c-across-stores-and-tools)) |
 | `secret("ssm:/prod/db/password")` | `Secret` (token-like, never a value) | IR `secret` value |
 
@@ -168,17 +168,17 @@ Lifecycle(protect=True, retain_on_delete=False,
           replace_on=[image.digest], create_before_destroy=True,
           timeouts={"create": "PT30M"})
 adopt=Adopt(bucket_name="legacy-logs", if_missing="fail")
-aliases=["old/queue:orders", Alias("queue:orders", scope="legacy")]
+aliases=["old/queue:orders", Alias("queue:orders", stack="legacy")]
 depends_on=[role]                                  # resources, not strings
 ```
 
-Moves between scopes ([14](14-scope-moves.md)):
+Moves between stacks ([14](14-stack-moves.md)):
 
 ```python
-with group("net", moved_from=Scope("legacy", "network")):   # alias per node, prefix rewritten
+with group("net", moved_from=Stack("legacy", "network")):   # alias per node, prefix rewritten
     vpc = ec2.Vpc("vpc", …)                                 # net/vpc ← legacy / network/vpc
 
-moved_out("network/vpc", to_scope="net")                    # in the source program
+moved_out("network/vpc", to_stack="net")                    # in the source program
 ```
 
 ## Tags
@@ -209,7 +209,7 @@ moved_out("network/vpc", to_scope="net")                    # in the source prog
 
 ## Testing programs
 
-`buldoz.testing.synth(entry, config={…}, lock=path, scope="test")` runs
+`buldoz.testing.synth(entry, config={…}, lock=path, stack="test")` runs
 synth in-process (no sandbox, no engine; lookups served only from the given
 lock file, misses fail) and returns the IR as a dict, for the user's unit
 tests (`assert ir["resources"][0]["properties"]["QueueName"] == …`).

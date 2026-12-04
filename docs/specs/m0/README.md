@@ -21,9 +21,9 @@ reopen these documents.
 | [11-registry-format.md](11-registry-format.md) | Layers and overlays, content-hashed bundles loaded per type, pinning, normalizer catalog (open question 2) | registry build, engine |
 | [12-frontend.md](12-frontend.md) | Python authoring API: resource classes, addresses, refs, tokens, lookups, tags | users, front-end |
 | [13-cli-config.md](13-cli-config.md) | `buldoz.toml`, environments, precedence, `bdz` commands, `--target`, exit codes | users, CI |
-| [14-scope-moves.md](14-scope-moves.md) | Moves between scopes: destination-driven aliases, `moved_out`, ordered leases, journaled move protocol and recover (open question 5) | planner, executor, recover |
-| [15-secrets.md](15-secrets.md) | Sensitivity marks, HMAC / encrypted fields / sinks, per-scope keys, `full` mode, redaction | engine, stores |
-| [16-remote-values.md](16-remote-values.md) | Values from other scopes: exports as pointers read live (same store), cloud publishing (across stores/tools), readers | users, engine |
+| [14-stack-moves.md](14-stack-moves.md) | Moves between stacks: destination-driven aliases, `moved_out`, ordered leases, journaled move protocol and recover (open question 5) | planner, executor, recover |
+| [15-secrets.md](15-secrets.md) | Sensitivity marks, HMAC / encrypted fields / sinks, per-stack keys, `full` mode, redaction | engine, stores |
+| [16-remote-values.md](16-remote-values.md) | Values from other stacks: exports as pointers read live (same store), cloud publishing (across stores/tools), readers | users, engine |
 
 ## Conventions used in all M0 docs
 
@@ -42,8 +42,8 @@ reopen these documents.
 
 | Term | Meaning |
 |---|---|
-| scope | Unit of ownership and locking (≈ a stack). Every owned resource is tagged with it. |
-| address | Stable logical name of a resource within a scope. |
+| stack | Unit of ownership and locking, same meaning as a Pulumi/CloudFormation/CDK stack. Every owned resource is tagged with it. (Called "scope" before 2026-12-04.) |
+| address | Stable logical name of a resource within a stack. |
 | pid | Physical identity: (partition, account, region, type, primary identifier). |
 | applied | The inputs Buldoz last successfully sent for a resource. |
 | observed | What the cloud last reported, with a freshness timestamp. |
@@ -65,29 +65,29 @@ These fill gaps the design conversation left open. Each is marked
 2. Values use a single reserved key `"$t"` for tagged values; literal maps that
    contain `$t` are escaped ([01](01-ir.md#values)).
 3. The managed-by marker carries the **store ID**, so two installations using the
-   same scope name in one account cannot claim each other's resources ([03](03-state.md#ownership-markers)).
+   same stack name in one account cannot claim each other's resources ([03](03-state.md#ownership-markers)).
 4. S3 store shards resource rows into a fixed number of objects with group
-   commit, instead of one object per row (read cost) or one object per scope
+   commit, instead of one object per row (read cost) or one object per stack
    (contention) ([04](04-state-store.md#s3-layout)).
 5. A composite's sub-step is one `apply` call; the engine journals sub-steps,
    the backend never loops over them itself ([05](05-backend.md#composites)).
 6. Leases carry a **fencing token**; every state write presents it ([04](04-state-store.md#leases)).
 7. The PEP 578 sandbox is a determinism guard, not a security boundary
    ([06](06-synth-rpc.md#sandbox)).
-8. Every move (within or between scopes) uses one journaled protocol that
+8. Every move (within or between stacks) uses one journaled protocol that
    touches two rows with single-row CAS only; recover decides roll back or
    forward from the object's markers, without calling `apply`
-   ([14](14-scope-moves.md#move-protocol)).
+   ([14](14-stack-moves.md#move-protocol)).
 9. One wire protocol for every backend: tfplugin6 (OpenTofu 6.10) plus a
    `buldoz.v1` extension service in Buldoz's own providers. One engine
    client with per-operation fallbacks replaces the separate Terraform
    adapter; Buldoz providers also work from OpenTofu/Terraform
    ([05](05-backend.md#wire-protocol)).
 10. Nothing sensitive is persisted in clear: given secrets as HMAC (+ ref),
-    generated ones as per-field AES-GCM under per-scope KMS-wrapped keys or
+    generated ones as per-field AES-GCM under per-stack KMS-wrapped keys or
     routed to a sink; optional whole-state encryption ([15](15-secrets.md)).
 11. **Decided:** no output values stored. Exports are pointers evaluated at
-    read time; same-store consumers read live (`scope_reads` in the IR,
+    read time; same-store consumers read live (`stack_reads` in the IR,
     `foreign_rows` in the plan, `readers` for warnings); across stores or
     tools, publish in the cloud ([16](16-remote-values.md)).
 
@@ -101,6 +101,6 @@ All five now have a doc:
 | 2 | Registry format, overlays, normalizer catalog | proposal, [11](11-registry-format.md) |
 | 3 | Drift policy, freshness | **decided**, [09](09-drift.md): drift reverted by default, `--strict` fails on it |
 | 4 | Credentials per phase | proposal, [10](10-credentials.md) |
-| 5 | Refactoring: aliases and moves between scopes | proposal, [14](14-scope-moves.md): the destination drives, same store only, no create/delete, no `bdz state move` |
+| 5 | Refactoring: aliases and moves between stacks | proposal, [14](14-stack-moves.md): the destination drives, same store only, no create/delete, no `bdz state move` |
 
 Nothing is left reserved-but-unspecified in M0.

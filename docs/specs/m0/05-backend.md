@@ -40,7 +40,7 @@ config_schema: {…}                # validates IR backends[*].config
 types: { "aws:AWS::S3::Bucket": { registry: "sha256:…" }, … }
 capabilities: { plan_resource: false, events: false, lro: true }
 ownership_codec:                  # see 03 § Ownership codec
-  keys: { managed_by: "buldoz:managed-by", scope: "buldoz:scope", address: "buldoz:address" }
+  keys: { managed_by: "buldoz:managed-by", stack: "buldoz:stack", address: "buldoz:address" }
   value_charset: "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]"
   value_max: 256
   case_sensitive: true
@@ -76,7 +76,7 @@ Requests are grouped by the engine; the backend chooses the calls.
 | Selector | Meaning |
 |---|---|
 | `by_ids: [identifier…]` | Read these. |
-| `by_owner: {store_id, scope}` | Every object of the type carrying our ownership tags (bulk `Describe*` with tag filter). |
+| `by_owner: {store_id, stack}` | Every object of the type carrying our ownership tags (bulk `Describe*` with tag filter). |
 | `children_of: {parent pid, collection}` | Every child, owned or not. |
 | `by_natural_key: [{…}]` | Find by unique name. |
 | `inventory: {filter}` | Unowned resources for lookups. |

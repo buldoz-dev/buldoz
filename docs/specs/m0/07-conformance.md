@@ -50,10 +50,10 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | IR-06 | Address grammar: 256 chars accepted, 257 rejected; `[`, space, uppercase name, empty key rejected. No backend codec limit is applied at this layer. |
 | IR-07 | Literal map containing `$t` must be wrapped in `lit`; unwrapped → shape error. |
 | IR-08 | Semantic hash ignores `program`, `diagnostics`, `origin`, key order; changes with any property. |
-| IR-09 | Alias equal to a live address, or the same (scope, address) claimed by two nodes → error. AliasRef with `scope` accepted; `scope` equal to the IR's scope ≡ omitted. |
+| IR-09 | Alias equal to a live address, or the same (stack, address) claimed by two nodes → error. AliasRef with `stack` accepted; `stack` equal to the IR's stack ≡ omitted. |
 | IR-10 | Backend kind ≠ type namespace → error. |
 | IR-11 | Unversioned type ref is pinned at resolve; plan output shows the pinned form. |
-| IR-12 | `moved_out` entry also declared as a node, or with `to_scope` = own scope → error. |
+| IR-12 | `moved_out` entry also declared as a node, or with `to_stack` = own stack → error. |
 
 ## B. Synth (`SY-`)
 
@@ -95,7 +95,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | ST-02 | `put_resource` with stale `expected_version` → `Conflict`; row unchanged. |
 | ST-03 | Create-only semantics: two concurrent creates of the same row → exactly one succeeds. |
 | ST-04 | 100 concurrent writers on distinct rows in the same S3 shard → all succeed (group commit + retry), no lost update. |
-| ST-05 | `find_by_pid` across scopes; inserting a second row with an existing pid → `Corrupt` surfaced. |
+| ST-05 | `find_by_pid` across stacks; inserting a second row with an existing pid → `Corrupt` surfaced. |
 | ST-06 | Journal: `(run_id, seq)` reuse → `Conflict`; backward status transition → `IllegalTransition`. |
 | ST-07 | `open_journal` returns only non-terminal entries, oldest run first. |
 | ST-08 | Lease overlap: `net` vs `net/vpc` conflict; `net` vs `network` don't; two shared leases coexist; shared vs exclusive conflict. |
@@ -127,9 +127,9 @@ fallback from M1, long before a real Terraform provider is plugged in.
 |---|---|
 | EN-10 | Exclusive collection: an extra `fake:Rule` added out of band under an owned `fake:Parent` → planned `delete` (reason drift) by default; `--strict` fails. |
 | EN-11 | Additive collection: extra `fake:Member` → never touched. |
-| EN-12 | Object with our scope but another `store_id` → treated as foreign; create of same natural key → `AlreadyExists` → fail with adopt hint. |
-| EN-13 | `adopt` with `if_missing: fail` / `create`; adopt of an object owned by another scope without `takeover` → error; with → journaled takeover. |
-| EN-14 | Alias move within a scope: row moved through the move protocol of [14](14-scope-moves.md), address marker updated, no delete/create calls. |
+| EN-12 | Object with our stack but another `store_id` → treated as foreign; create of same natural key → `AlreadyExists` → fail with adopt hint. |
+| EN-13 | `adopt` with `if_missing: fail` / `create`; adopt of an object owned by another stack without `takeover` → error; with → journaled takeover. |
+| EN-14 | Alias move within a stack: row moved through the move protocol of [14](14-stack-moves.md), address marker updated, no delete/create calls. |
 | EN-15 | Codec: with the fake on profile `aws`/`azure`/`gcp`, the same IR (nested addresses with `:` keys, one address > 63 chars) applies, plans empty on re-run, and markers are verbatim on `aws`/`azure`, digests on `gcp`. |
 | EN-16 | Codec: an address that fits verbatim on one profile and not on another never produces two encodings on the same backend (`encode` is deterministic per backend). |
 
@@ -218,31 +218,31 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | RG-07 | Post-apply check: fake returning a value equivalent but differently spelled, with no normalizer bound → perpetual-diff suspect reported; with the normalizer → nothing reported, next plan empty. |
 | RG-08 | Registry pin change since last apply → plan banner. Strict mode with an unresolved registry version → refused. |
 
-## D″. Moves between scopes (`MV-`) — [14](14-scope-moves.md)
+## D″. Moves between stacks (`MV-`) — [14](14-stack-moves.md)
 
 | ID | Test |
 |---|---|
-| MV-01 | Destination declares `{scope: A, address: x}` for a `fake:Tagged` live in A → plan shows `move`, apply makes exactly one backend call (marker rewrite), no create/delete; dest row `live` with `A//x` in `aliases`; source tombstone `moved` with `to`. |
-| MV-02 | Crash after each of X1–X5 × {`fake:Tagged`, `fake:Opaque` (no markers)} → `recover` → exactly one non-`gone` row for the pid across both scopes, markers consistent with it, no create/delete in the call log, `recover` made no `apply` call. |
+| MV-01 | Destination declares `{stack: A, address: x}` for a `fake:Tagged` live in A → plan shows `move`, apply makes exactly one backend call (marker rewrite), no create/delete; dest row `live` with `A//x` in `aliases`; source tombstone `moved` with `to`. |
+| MV-02 | Crash after each of X1–X5 × {`fake:Tagged`, `fake:Opaque` (no markers)} → `recover` → exactly one non-`gone` row for the pid across both stacks, markers consistent with it, no create/delete in the call log, `recover` made no `apply` call. |
 | MV-03 | Crash after X2 with markers already rewritten out of band to `markers_after` → roll forward; left at `markers_before` → roll back; a half-written marker set → roll back, then the source's next plan reverts the markers as drift. |
-| MV-04 | A `moving` row recovered from the source scope (`bdz recover -s A`) and, in another run, from the destination scope: same outcome. |
-| MV-05 | Two concurrent applies, A→B moving x and B→A moving y, plus a source-scope apply holding a lease on A → no deadlock: every run finishes or exits 5 after `--lock-timeout`, none holds a lease while waiting. |
+| MV-04 | A `moving` row recovered from the source stack (`bdz recover -s A`) and, in another run, from the destination stack: same outcome. |
+| MV-05 | Two concurrent applies, A→B moving x and B→A moving y, plus a source-stack apply holding a lease on A → no deadlock: every run finishes or exits 5 after `--lock-timeout`, none holds a lease while waiting. |
 | MV-06 | Fencing: the destination run's source lease expires mid-move (renew failure) and a `recover -s A` takes it over → the paused run's later X5 write is rejected (`LeaseLost`); the recover completes the move. |
 | MV-07 | Source program still declares x after the move → source plan fails naming the destination; never plans a create. Removing the node clears it. |
 | MV-08 | `moved_out` in the source, source applied **first** → `await_move`, no delete; then destination apply moves; then source plan reports the move complete. |
 | MV-09 | No `moved_out`, source applied first → plan shows `delete` (and `protect` blocks it): documents the hazard. |
-| MV-10 | Refusals, each with its reason: source scope in another store; different account/region (config hash); different type name; source row `creating`/`partial`/`tainted`/with `deposed`; marker on a create-only field; row at the destination address **and** a live alias source. |
+| MV-10 | Refusals, each with its reason: source stack in another store; different account/region (config hash); different type name; source row `creating`/`partial`/`tainted`/with `deposed`; marker on a create-only field; row at the destination address **and** a live alias source. |
 | MV-11 | Backend id differs but config hash equal (`aws.paris` → `aws.main`) → move allowed, row's backend id rewritten. |
 | MV-12 | Exclusive parent moved without all its child rows claimed → plan error listing them; with the group sugar → parent and children moved in one plan. |
 | MV-13 | Source row changed between destination plan and apply → `foreign_rows` mismatch → stale, no call. |
 | MV-14 | Profile `gcp` (digest markers): MV-01 and MV-02 pass; journal stores encoded markers; recover compares encoded values. |
 | MV-15 | Desired state differs from the source row → plan has `move` then `update` (after it); only the update's paths change. |
-| MV-16 | After a move, the source program reads the moved resource with `remote("B").resource("x")` → literal attributes from B's row, recorded in `scope_reads`, A registered as reader of B. |
+| MV-16 | After a move, the source program reads the moved resource with `remote("B").resource("x")` → literal attributes from B's row, recorded in `stack_reads`, A registered as reader of B. |
 | MV-17 | `moved` tombstone older than retention is kept while the destination row exists, purged after the destination row is `gone`. |
-| MV-18 | `previous_scopes` scope rename: every resource moved, zero create/delete. |
-| MV-19 | `fake:Rule` moved to another scope without its `fake:Parent` → plan error; with it → both moved. |
+| MV-18 | `previous_stacks` stack rename: every resource moved, zero create/delete. |
+| MV-19 | `fake:Rule` moved to another stack without its `fake:Parent` → plan error; with it → both moved. |
 | MV-20 | Between X4 and X5, `find_by_pid` returns the destination row and no corruption error is raised; any other duplicate pid still is (ST-05). |
-| MV-21 | `state rebuild` of the source scope recreates its `moved` tombstones from the destination rows' `aliases`; the source program still declaring the node then fails as in MV-07. |
+| MV-21 | `state rebuild` of the source stack recreates its `moved` tombstones from the destination rows' `aliases`; the source program still declaring the node then fails as in MV-07. |
 
 ## SC. Secrets and encryption
 
@@ -257,14 +257,14 @@ Spec: [15](15-secrets.md).
 | SC-05 | Grep for every sensitive plaintext of a full run (including an error injected with the value echoed in its message) in: store files, journal, plan artifact, lock file, logs, `--json` events → no match. |
 | SC-06 | Lookup or data source returning a sensitive value → refused unless it returns a `secret` ref. |
 | SC-07 | `nonsensitive()` removes the mark; the plan lists the use with its origin. |
-| SC-08 | `mode: full`: store objects contain no plaintext except scope, address, pid, status, row_version; `state list` without decrypt shows addresses only. |
+| SC-08 | `mode: full`: store objects contain no plaintext except stack, address, pid, status, row_version; `state list` without decrypt shows addresses only. |
 | SC-09 | Data key rotation: old fields readable, re-encrypted on next write; `rekey` re-encrypts all; deleting a key still referenced → refused. |
-| SC-10 | Per-scope keys: credentials with decrypt on scope A only → `state show --reveal` works for A, refused for B. |
-| SC-11 | Moving a row with `enc` fields between scopes re-encrypts under the destination key; without `secrets` phase → refused. |
+| SC-10 | Per-stack keys: credentials with decrypt on stack A only → `state show --reveal` works for A, refused for B. |
+| SC-11 | Moving a row with `enc` fields between stacks re-encrypts under the destination key; without `secrets` phase → refused. |
 | SC-12 | Plain-provider mode: sensitive prior state stored `enc`, handed back verbatim to `PlanResourceChange`; with `--no-secrets` planned by envelope and re-planned at apply. |
 | SC-13 | S3 store on a bucket without default encryption → refused at `state init`. |
 
-## RV. Values from other scopes
+## RV. Values from other stacks
 
 Spec: [16](16-remote-values.md).
 
@@ -273,11 +273,11 @@ Spec: [16](16-remote-values.md).
 | RV-01 | Producer `output("vpc_id", vpc.vpc_id)` → `exports` row holds the definition (a ref), never the value; consumer `remote().export()` gets the current value. |
 | RV-02 | Producer re-applies with a new VPC ID → consumer's next synth reads the new value; IR hash changes; no lock-file change. |
 | RV-03 | Producer applies between consumer plan and apply → consumer apply stale (exit 4), no call. |
-| RV-04 | Missing scope / export / row / unobserved attribute → synth error naming the producer. |
+| RV-04 | Missing stack / export / row / unobserved attribute → synth error naming the producer. |
 | RV-05 | Producer resource moved (alias) → consumer read follows the tombstone with a warning. |
 | RV-06 | Sensitive export → consumer gets a handle; resolved at consumer apply; given secret resolves via its original `ref`; generated secret needs decrypt on the producer key (refused without). |
 | RV-07 | Readers: consumer apply registers its reads; producer plan deleting / replacing / moving a read row, or removing a read export → warning; `--strict` → exit 3. |
-| RV-08 | Consumer stops reading → its readers entries are gone after its next apply; `readers --prune` drops entries of deleted scopes. |
+| RV-08 | Consumer stops reading → its readers entries are gone after its next apply; `readers --prune` drops entries of deleted stacks. |
 | RV-09 | `export` evaluation uses `observed` for read-only attributes and `applied` otherwise; `cel`/`interp` exports evaluated by the engine. |
 | RV-10 | C: producer publishes an `ssm.Parameter`; consumer in another store reads it with `ssm_parameter()` (lock-pinned) and a SecureString with `secret("ssm:…")`. |
 
@@ -285,11 +285,11 @@ Spec: [16](16-remote-values.md).
 
 | ID | Test |
 |---|---|
-| RB-01 | Apply a scope using every fake type; delete the state store; `rebuild` → rows for every type except `fake:Opaque`; `--dry-run` coverage report matches. |
+| RB-01 | Apply a stack using every fake type; delete the state store; `rebuild` → rows for every type except `fake:Opaque`; `--dry-run` coverage report matches. |
 | RB-02 | After rebuild, plan shows no changes for unchanged config except write-only fields marked "unverified". |
 | RB-03 | Two cloud objects claiming the same address → conflict reported, neither row created. |
 | RB-04 | State row whose object vanished → reported `vanished`, kept unless `--prune`. |
-| RB-05 | Rebuild ignores objects tagged with another `store_id` or scope. |
+| RB-05 | Rebuild ignores objects tagged with another `store_id` or stack. |
 | RB-06 | Exclusive-collection children are found through their owned parent without tags. |
 | RB-07 | Profile `gcp` (digest addresses): rebuild with the IR restores every address; rebuild without the IR (or for an object removed from the IR) creates `owned, address unknown` rows that `plan` lists and can delete. |
 | RB-08 | `address_field` declared: rebuild without the IR restores the full address from it. |

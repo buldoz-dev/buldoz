@@ -4,10 +4,10 @@
   "title": "Buldoz IR 0.1",
   "description": "Shape only. Graph rules (unique addresses, ref targets, cycles, mangled tokens) are in 01-ir.md.",
   "type": "object",
-  "required": ["ir_version", "scope", "program", "lock_hash", "registries", "backends", "resources"],
+  "required": ["ir_version", "stack", "program", "lock_hash", "registries", "backends", "resources"],
   "properties": {
     "ir_version": { "const": "0.1" },
-    "scope": { "$ref": "#/$defs/address" },
+    "stack": { "$ref": "#/$defs/address" },
     "program": {
       "type": "object",
       "required": ["entry", "sources_hash", "buldoz", "python"],
@@ -35,13 +35,13 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,63}$" },
       "additionalProperties": { "$ref": "#/$defs/value" }
     },
-    "scope_reads": {
+    "stack_reads": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["scope", "value_hash"],
+        "required": ["stack", "value_hash"],
         "properties": {
-          "scope": { "$ref": "#/$defs/address" },
+          "stack": { "$ref": "#/$defs/address" },
           "export": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
           "address": { "$ref": "#/$defs/address" },
           "path": { "$ref": "#/$defs/path" },
@@ -58,10 +58,10 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["address", "to_scope"],
+        "required": ["address", "to_stack"],
         "properties": {
           "address": { "$ref": "#/$defs/address" },
-          "to_scope": { "$ref": "#/$defs/address" }
+          "to_stack": { "$ref": "#/$defs/address" }
         },
         "additionalProperties": false
       }
@@ -152,7 +152,7 @@
             "required": ["address"],
             "properties": {
               "address": { "$ref": "#/$defs/address" },
-              "scope": { "$ref": "#/$defs/address", "description": "Source scope of a move between scopes (14-scope-moves.md). Omitted = this IR's scope." }
+              "stack": { "$ref": "#/$defs/address", "description": "Source stack of a move between stacks (14-stack-moves.md). Omitted = this IR's stack." }
             },
             "additionalProperties": false
           }

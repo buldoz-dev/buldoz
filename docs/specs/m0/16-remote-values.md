@@ -1,6 +1,6 @@
-# 16 — Values from other scopes
+# 16 — Values from other stacks
 
-How a program uses values owned by another scope (the VPC ID from `net` in
+How a program uses values owned by another stack (the VPC ID from `net` in
 `app`). **Decided:** B + C.
 
 - **B — same store**: producers publish **exports as pointers** (never
@@ -33,19 +33,19 @@ output("db_url", cel("'postgres://' + h + ':5432/app'", h=db.endpoint_address))
   is flagged `sensitive` in `exports`; its definition still holds only refs.
 - Removing an `output` from the program removes the export at the next apply.
   The plan shows export additions/removals/definition changes in their own
-  section, and warns when a removed export is read by another scope
+  section, and warns when a removed export is read by another stack
   ([§ Readers](#readers)).
 
 ## B. Reading (consumer side)
 
 ```python
-net = remote("net")                          # another scope, same store
+net = remote("net")                          # another stack, same store
 vpc_id = net.export("vpc_id")                # preferred: stable interface
 sub_a = net.resource("net/subnet:a")         # direct: couples to an address
 ec2.SecurityGroup("app", vpc_id=vpc_id, …)
 ```
 
-- Served at synth through the RPC method `scope_read`
+- Served at synth through the RPC method `stack_read`
   ([06](06-synth-rpc.md#methods-synth--engine)) from the **same store**, with
   the `state_read` phase ([10](10-credentials.md)). No cloud call.
 - Results are **literals** in the program (usable in `if`, loops), except
@@ -55,13 +55,13 @@ ec2.SecurityGroup("app", vpc_id=vpc_id, …)
 - **Not in the lock file.** The lock file pins external, non-deterministic
   sources; upstream values change with every upstream apply, and pinning
   them would mean constant lock churn and silently stale values.
-- Instead the IR records what was read, in the envelope field `scope_reads`
+- Instead the IR records what was read, in the envelope field `stack_reads`
   ([01](01-ir.md#document-envelope)):
 
   ```json
-  "scope_reads": [
-    { "scope": "net", "export": "vpc_id", "value_hash": "sha256:…" },
-    { "scope": "net", "address": "net/subnet:a", "path": [], "value_hash": "sha256:…" }
+  "stack_reads": [
+    { "stack": "net", "export": "vpc_id", "value_hash": "sha256:…" },
+    { "stack": "net", "address": "net/subnet:a", "path": [], "value_hash": "sha256:…" }
   ]
   ```
 
@@ -72,23 +72,23 @@ ec2.SecurityGroup("app", vpc_id=vpc_id, …)
 
 | Situation at synth | Result |
 |---|---|
-| Scope or export absent | synth error: "scope net has no export vpc_id (apply net first?)" |
+| Stack or export absent | synth error: "stack net has no export vpc_id (apply net first?)" |
 | Row absent, or `creating`/`partial` | synth error naming the producer address and its status |
-| Row `gone`, moved ([14](14-scope-moves.md)) | follows the tombstone, reads the destination, warning "update the reference to <scope>/<address>" |
+| Row `gone`, moved ([14](14-stack-moves.md)) | follows the tombstone, reads the destination, warning "update the reference to <stack>/<address>" |
 | Attribute unknown in the producer (never observed) | synth error; `bdz refresh -s net` fixes it |
-| Scope in another store | not possible: error pointing to C |
+| Stack in another store | not possible: error pointing to C |
 
 ## Sensitive values
 
 - A sensitive export or attribute is never returned as a value to the
-  consumer's program. The handle `secret("buldoz:<scope>/<address>#<path>")`
-  (or `buldoz:<scope>/export/<name>`) is resolved at the consumer's apply,
+  consumer's program. The handle `secret("buldoz:<stack>/<address>#<path>")`
+  (or `buldoz:<stack>/export/<name>`) is resolved at the consumer's apply,
   in its `secrets` phase:
   - a **given** secret in the producer (stored as HMAC with its `ref`,
     [15](15-secrets.md#storage-classes)) resolves to that original `ref`
     (`ssm:/…`), fetched with the consumer's credentials;
   - a **generated** secret stored encrypted needs `kms:Decrypt` on the
-    producer scope's key: sharing a secret across scopes is an explicit IAM
+    producer stack's key: sharing a secret across stacks is an explicit IAM
     grant.
 - In the consumer, the value is a given secret like any other (HMAC, never
   stored).
@@ -96,22 +96,22 @@ ec2.SecurityGroup("app", vpc_id=vpc_id, …)
 ## Readers
 
 Every consumer apply replaces its own entries in the `readers` table
-([03](03-state.md#readers--cache)): one row per (producer scope, export or
-address) it read, pointing back to the consumer scope and run. Pointers
+([03](03-state.md#readers--cache)): one row per (producer stack, export or
+address) it read, pointing back to the consumer stack and run. Pointers
 only, no values.
 
 The producer's plan uses it:
 
-- a `delete`, `replace` or `move` of a row read by another scope, or the
-  removal or redefinition of an export read by another scope → warning
-  "net/vpc is read by scope app (run R)";
+- a `delete`, `replace` or `move` of a row read by another stack, or the
+  removal or redefinition of an export read by another stack → warning
+  "net/vpc is read by stack app (run R)";
 - with `--strict` → failure (exit 3), like drift: a CI gate against
   breaking consumers.
 
-Readers entries of a consumer scope that no longer reads something vanish at
-its next apply; `bdz state readers --prune` removes entries of scopes that
-no longer exist. This replaces "cross-scope dependencies are not tracked" in
-[14](14-scope-moves.md#references-left-in-the-source-program).
+Readers entries of a consumer stack that no longer reads something vanish at
+its next apply; `bdz state readers --prune` removes entries of stacks that
+no longer exist. This replaces "cross-stack dependencies are not tracked" in
+[14](14-stack-moves.md#references-left-in-the-source-program).
 
 ## C. Across stores and tools
 
@@ -130,10 +130,10 @@ db_pw  = secret("ssm:/exports/net/db-password")                # SecureString: g
 ```
 
 - The parameter is an ordinary owned resource of the producer: diffed,
-  drift-checked, deleted with the scope.
+  drift-checked, deleted with the stack.
 - The consumer's lookup is lock-pinned like every external lookup
   ([06](06-synth-rpc.md#lock-file)); `bdz lock refresh` picks up changes.
-- No reader tracking across stores; a naming convention (`/exports/<scope>/…`)
+- No reader tracking across stores; a naming convention (`/exports/<stack>/…`)
   and the SSM parameter's own tags make producers discoverable.
 - CloudFormation stack exports can be read the same way
   (`aws.lookup.cfn_export(name)`), which helps migrating from CloudFormation.

@@ -13,7 +13,7 @@ encrypted. Extends [03 § Secrets and HMAC](03-state.md#secrets-and-hmac).
 | `state_read` (S3 read access, a copied SQLite file) | infrastructure metadata only; nothing but addresses and pids in `full` mode |
 | the git repo (program, lock file) | no secret, ever |
 | CI artifacts (plan files) and CI logs | no secret, ever |
-| `kms:Decrypt` on a scope's key (`secrets` phase, [10](10-credentials.md)) | that scope's secrets, by design |
+| `kms:Decrypt` on a stack's key (`secrets` phase, [10](10-credentials.md)) | that stack's secrets, by design |
 | a KMS admin | everything, by design |
 
 ## Sensitivity
@@ -25,7 +25,7 @@ A value is **sensitive** if any of these holds:
   or the Terraform schema marks the attribute `sensitive` (generated layer);
 - it is derived from a sensitive value: through a `ref`, an `interp` part,
   or a `cel` `env` binding (the planner propagates the mark, like cty marks);
-- it is read from another scope and sensitive there ([16](16-remote-values.md)).
+- it is read from another stack and sensitive there ([16](16-remote-values.md)).
 
 The mark can only be removed explicitly in the program, with
 `nonsensitive(value)` ([12](12-frontend.md)); the plan lists every
@@ -35,7 +35,7 @@ The mark can only be removed explicitly in the program, with
 
 | Class | Examples | Persisted as |
 |---|---|---|
-| **Given** — a secret Buldoz is given and can fetch again | `secret("ssm:/…")`, a write-only password | `{"$t":"hmac","k":key_id,"v":hex,"ref":"ssm:/…"}`. Never the value. `ref` is kept (a ref is not a secret) so the value can be fetched again at apply and by other scopes ([16](16-remote-values.md)). |
+| **Given** — a secret Buldoz is given and can fetch again | `secret("ssm:/…")`, a write-only password | `{"$t":"hmac","k":key_id,"v":hex,"ref":"ssm:/…"}`. Never the value. `ref` is kept (a ref is not a secret) so the value can be fetched again at apply and by other stacks ([16](16-remote-values.md)). |
 | **Generated** — a secret the provider returns and cannot be fetched again | IAM `AccessKey.SecretAccessKey`, Terraform `random_password.result`, `tls_private_key` | **encrypted field** (below), or a **sink** if one is declared. |
 | **Echoed** — a given secret that also comes back in a read or a response | Lambda environment variables, a connection string | the same HMAC as the input; the observed copy is replaced by the HMAC before persisting. |
 | **Needed back by a provider** — sensitive attributes of plain Terraform providers' prior state | any `sensitive` attribute of a plain provider | encrypted field (the provider must receive its prior state verbatim). |
@@ -43,15 +43,15 @@ The mark can only be removed explicitly in the program, with
 ### Encrypted field
 
 ```json
-{ "$t": "enc", "k": "scope-key-3", "v": "<base64 nonce‖ciphertext‖tag>", "h": "<hmac hex>" }
+{ "$t": "enc", "k": "stack-key-3", "v": "<base64 nonce‖ciphertext‖tag>", "h": "<hmac hex>" }
 ```
 
-- AES-256-GCM with the scope's data key `k`; 96-bit random nonce.
-- Associated data = `JCS([store_id, scope, address, path])`: a ciphertext
+- AES-256-GCM with the stack's data key `k`; 96-bit random nonce.
+- Associated data = `JCS([store_id, stack, address, path])`: a ciphertext
   copied to another row or path fails to decrypt.
 - `h` = HMAC of the plaintext (store HMAC key): **diffing never decrypts**.
 - Decrypting needs the `secrets` phase. Done only when a provider needs the
-  value back (plain-provider prior state), when another scope resolves it
+  value back (plain-provider prior state), when another stack resolves it
   ([16](16-remote-values.md)), and for `bdz state show --reveal`.
 
 ### Sinks
@@ -80,30 +80,30 @@ Stored in the store's `meta` ([03](03-state.md#meta--authoritative-one-row-per-s
 encryption:
   mode: fields            # fields | full
   keys:
-    - key_id: scope-key-3
-      scope: demo-prod    # one data key per scope
+    - key_id: stack-key-3
+      stack: demo-prod    # one data key per stack
       wrapped: <base64>   # the data key, wrapped by the KEK
       kek: kms:arn:aws:kms:eu-west-3:123456789012:key/…   # or age:<recipient>, passphrase:argon2id
       status: active      # active | retired
 hmac_keys: […]            # unchanged, store-wide (03)
 ```
 
-- **Per-scope data keys** so `kms:Decrypt` can be granted per scope (a team
+- **Per-stack data keys** so `kms:Decrypt` can be granted per stack (a team
   sees its own secrets only).
 - **KEK options**: AWS KMS (and later Azure Key Vault, GCP KMS) for shared
   stores; `age` recipient or passphrase (argon2id) for local SQLite.
 - **Rotation**: new key `active`, old `retired` but readable; fields are
   re-encrypted when their row is next written; `bdz state rekey` does it
   eagerly. A key is deleted only when no field references it.
-- **Moves** ([14](14-scope-moves.md)): the associated data contains scope and
+- **Moves** ([14](14-stack-moves.md)): the associated data contains stack and
   address, so a move re-encrypts each encrypted field under the destination
   key. A move of a row with encrypted fields needs the `secrets` phase.
 
 ## Whole-state encryption (`mode: full`)
 
 - Every row payload (SQLite) and every S3 shard object is encrypted
-  client-side with the scope data key; plaintext keeps only what indexing
-  needs: `scope`, `address`, `pid`, `status`, `row_version`.
+  client-side with the stack data key; plaintext keeps only what indexing
+  needs: `stack`, `address`, `pid`, `status`, `row_version`.
 - Without `kms:Decrypt`, `state list` shows addresses only; plan needs the
   `secrets` phase. That is the price; hence `fields` is the default.
 - Journal entries and run records are encrypted the same way.

@@ -24,8 +24,8 @@ the project.
 ```toml
 [project]
 entry = "main.py"
-scope = "demo-{stage}"            # formatted with config values; must be a valid address
-previous_scopes = []              # scope rename: e.g. ["demo-old-{stage}"], see 14
+stack = "demo-{stage}"            # formatted with config values; must be a valid address
+previous_stacks = []              # stack rename: e.g. ["demo-old-{stage}"], see 14
 python = ">=3.12"
 
 [config]                          # defaults for config("…")
@@ -64,7 +64,7 @@ base = "web_identity"
   (they belong to the store, set once by `bdz state init`, stored in `meta`,
   [03](03-state.md#meta--authoritative-one-row-per-store)), and anything that
   changes what the program declares (that's the program). The two exceptions
-  are `scope` and `previous_scopes`: they name the scope rather than its
+  are `stack` and `previous_stacks`: they name the stack rather than its
   content, and are templated with config values like it.
 
 ### Precedence
@@ -76,7 +76,7 @@ CLI flag > environment variable > `[env.<name>]` > top level > built-in default.
 | program root | `-C <dir>` | — |
 | environment | `-e <name>` | `BULDOZ_ENV` |
 | config value | `-c key=value` (repeatable) | `BULDOZ_CONFIG_<KEY>` |
-| scope | `-s <scope>` | `BULDOZ_SCOPE` |
+| stack | `-s <stack>` | `BULDOZ_STACK` |
 | store | `--store <url>` | `BULDOZ_STORE` |
 | strict lock file | `--locked` | `BULDOZ_LOCKED=1` (CI) |
 
@@ -93,13 +93,13 @@ stdout for CI), `-v`.
 | `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…]` | Apply a plan file, or plan+confirm+apply. | 08 |
 | `bdz show <plan>` / `bdz show <address>` | Render a plan / a resource (state + last observation + origin). | 08 |
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
-| `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either scope. | 03, 14 |
+| `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either stack. | 03, 14 |
 | `bdz whoami` | Principal per (backend, phase), checked against backend config. | 10 |
 | `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n]` | Create the store's `meta`. | 03, 04, 15 |
 | `bdz state list \| show <a> [--reveal] \| history <a>` | Inspect rows; `--reveal` decrypts sensitive fields (`secrets` phase). | 03, 15 |
-| `bdz state rekey [-s scope]` | Re-encrypt fields under the active data key. | 15 |
-| `bdz state readers [<address>\|export:<name>] [--prune]` | Which scopes read this scope's rows and exports. | 16 |
-| `bdz output [name]` | Evaluate the scope's exports now from current rows; sensitive ones shown as `(sensitive)`. | 16 |
+| `bdz state rekey [-s stack]` | Re-encrypt fields under the active data key. | 15 |
+| `bdz state readers [<address>\|export:<name>] [--prune]` | Which stacks read this stack's rows and exports. | 16 |
+| `bdz output [name]` | Evaluate the stack's exports now from current rows; sensitive ones shown as `(sensitive)`. | 16 |
 | `bdz state rebuild [--dry-run] [--prune]` | Rebuild rows from the cloud. | 03 |
 | `bdz state release <a>` | Remove markers and tombstone, leave the object (manual `retain_on_delete`). | 03 |
 | `bdz state forget <a>` | Drop a row without touching the cloud. Requires typing the address. | |
@@ -110,10 +110,10 @@ stdout for CI), `-v`.
 
 Adoption and moves have no command: they are declared in the program
 (`adopt=`, `aliases=`, `moved_out`), so they are reviewed in a plan like any
-other change ([14](14-scope-moves.md#no-bdz-state-move-command)).
+other change ([14](14-stack-moves.md#no-bdz-state-move-command)).
 
 `bdz apply` also takes `--lock-timeout <duration>` (default `PT5M`): how long
-to keep retrying lease acquisition before exit 5 ([14](14-scope-moves.md#locking)).
+to keep retrying lease acquisition before exit 5 ([14](14-stack-moves.md#locking)).
 
 ### `--target`
 

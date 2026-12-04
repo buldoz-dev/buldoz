@@ -16,10 +16,10 @@ Three logical facts are written on every owned resource whose strategy is
 | Fact | Value |
 |---|---|
 | managed-by | **store ID** (proposal): random ID created with the store, in `meta`. |
-| scope | the scope |
+| stack | the stack |
 | address | the address |
 
-- A resource is **ours** iff all three match. Same scope but other store ID =
+- A resource is **ours** iff all three match. Same stack but other store ID =
   someone else's installation; treated as foreign (adopt needs `takeover`).
 - The marker keys are always in `owned_tags`. User tags written by Buldoz
   are added to `owned_tags` too; tags not in `owned_tags` are never removed.
@@ -47,9 +47,9 @@ digest is long, matching "is this object at address X?" is always
 
 | Backend | Keys | Values | Address in practice |
 |---|---|---|---|
-| `aws` (tags) | `buldoz:managed-by`, `buldoz:scope`, `buldoz:address` | ≤ 256, letters, digits, spaces, `_.:/=+-@` | verbatim |
+| `aws` (tags) | `buldoz:managed-by`, `buldoz:stack`, `buldoz:address` | ≤ 256, letters, digits, spaces, `_.:/=+-@` | verbatim |
 | `azure` (tags) | same keys (`:` allowed in names; `<>%&\?/` are not) | ≤ 256 | verbatim |
-| `gcp` (labels) | `buldoz-managed-by`, `buldoz-scope`, `buldoz-address` | ≤ 63, `[a-z0-9_-]`, lowercase | digest (always contains `/` or `:` once nested) |
+| `gcp` (labels) | `buldoz-managed-by`, `buldoz-stack`, `buldoz-address` | ≤ 63, `[a-z0-9_-]`, lowercase | digest (always contains `/` or `:` once nested) |
 | `fake` | configurable profile `aws` / `azure` / `gcp` | | used by the suite to exercise each |
 
 Where the address is digest-encoded:
@@ -63,7 +63,7 @@ Where the address is digest-encoded:
   `description`) where the backend also writes the full address; rebuild then
   reads it. This is optional and only for readability, not for ownership.
 
-The store ID is already in base32 lowercase and the scope is usually short,
+The store ID is already in base32 lowercase and the stack is usually short,
 so both normally fit verbatim everywhere; the same `encode` rule applies to
 them.
 
@@ -82,11 +82,11 @@ format of its kind; the engine treats a pid as an opaque, comparable string.
   order; `|` and `/` inside values are percent-encoded **in the pid only**.
 - The backend normalizes case where the provider is case-insensitive (ARM
   IDs), so two spellings of one object give one pid.
-- A pid is unique across all **non-`gone`** rows of a store (all scopes).
+- A pid is unique across all **non-`gone`** rows of a store (all stacks).
   Two such rows claiming the same pid is a state corruption error surfaced by
   every command until fixed. Tombstones keep their pid (a `moved` tombstone
   and its destination row share one). Single exception: a `moving` row and
-  the row its `move` field names, during a move ([14](14-scope-moves.md#move-protocol)).
+  the row its `move` field names, during a move ([14](14-stack-moves.md#move-protocol)).
 - A row may have no pid yet (`creating` with a provider-assigned identity).
 
 ## Tables
@@ -102,16 +102,19 @@ Each table is marked **authoritative** (cannot be rebuilt from the cloud) or
 | `state_version` | Highest schema version written to this store. |
 | `created_at` | |
 | `hmac_keys` | List of `{key_id, location, status: active|retired}`. Location is an SSM parameter or a KMS-encrypted blob reference — **never the key**. |
-| `encryption` | `{mode: fields|full, keys: [{key_id, scope, wrapped, kek, status}]}` — per-scope data keys, wrapped ([15](15-secrets.md#keys)). |
+| `encryption` | `{mode: fields|full, keys: [{key_id, stack, wrapped, kek, status}]}` — per-stack data keys, wrapped ([15](15-secrets.md#keys)). |
 | `settings` | Store-level settings (S3 shard count, tombstone retention). |
 
-### `resources` — cache (except `state_only` types, `private`, `applied_inputs` of write-only fields)
+### `resources`
 
-Primary key: `(scope, address)`. Unique: `pid` when not null.
+Cache, except what the cloud cannot give back: `state_only` rows, `private`
+blobs, `applied_inputs` of write-only fields, encrypted generated secrets.
+
+Primary key: `(stack, address)`. Unique: `pid` when not null.
 
 | Column | Type | Meaning |
 |---|---|---|
-| `scope`, `address` | | |
+| `stack`, `address` | | |
 | `type` | pinned type ref | |
 | `backend` | backend id + its config hash | Detects a backend config change (account/region move = replace). |
 | `pid` | string? | Physical identity. |
@@ -130,10 +133,10 @@ Primary key: `(scope, address)`. Unique: `pid` when not null.
 | `substeps` | map name → `{status, applied_hash, at}` | Composites only. `status`: `pending` · `done` · `failed`. |
 | `owned_tags` | string[] | Tag keys Buldoz wrote. |
 | `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, since_run}` ([08](08-plan.md#replace-and-deposed-objects)). |
-| `aliases` | string[] | Previous locations of this object, `<scope>//<address>` (audit). |
-| `move` | object? | When `status = moving`: `{to_scope, to_address, run_id, seq}` ([14](14-scope-moves.md#move-protocol)). |
+| `aliases` | string[] | Previous locations of this object, `<stack>//<address>` (audit). |
+| `move` | object? | When `status = moving`: `{to_stack, to_address, run_id, seq}` ([14](14-stack-moves.md#move-protocol)). |
 | `origin` | Origin | From the IR at last apply (for messages about resources no longer in the IR). |
-| `tombstone` | object? | When `status = gone`: `{at, run, reason: deleted|released|vanished|moved, to?: {scope, address}}` (`to` for `moved`). |
+| `tombstone` | object? | When `status = gone`: `{at, run, reason: deleted|released|vanished|moved, to?: {stack, address}}` (`to` for `moved`). |
 | `row_version` | int | Incremented on every write; the precondition (`If-Match`). |
 | `row_schema` | int | Schema version of this row (lazy migration). |
 
@@ -145,8 +148,8 @@ Status meanings:
 - `tainted`: create finished in the cloud but post-create steps failed in a
   way that requires replace (non-composite types, or an explicit taint).
 - `deleting`: delete intent journaled.
-- `moving`: a move to another address or scope is in progress; only the
-  move's run or `recover` may touch the row ([14](14-scope-moves.md)).
+- `moving`: a move to another address or stack is in progress; only the
+  move's run or `recover` may touch the row ([14](14-stack-moves.md)).
 - `gone`: tombstone. Kept for `settings.tombstone_retention` (default 30 days)
   so a stale plan cannot resurrect it and `rebuild` can tell "deleted" from
   "never seen". Exception: a `moved` tombstone is kept as long as its
@@ -160,10 +163,10 @@ Key: `(run_id, seq)`; `seq` is dense per run starting at 1.
 | Column | Meaning |
 |---|---|
 | `run_id`, `seq` | |
-| `scope`, `address` | |
+| `stack`, `address` | |
 | `op` | `create` · `update` · `delete` · `step` · `tag` · `untag` · `adopt` · `release` · `move` |
 | `step` | Sub-step name when `op = step` (also set on `create` of a composite = `create`). |
-| `intent` | `{inputs_hash, call_digest, client_token?, pid_expected?, prior_row_version}`; for `move`: `{from: {scope, address, row_version}, to: {scope, address}, pid, markers_before, markers_after}` (entry lives in the destination run, [14](14-scope-moves.md#move-protocol)). |
+| `intent` | `{inputs_hash, call_digest, client_token?, pid_expected?, prior_row_version}`; for `move`: `{from: {stack, address, row_version}, to: {stack, address}, pid, markers_before, markers_after}` (entry lives in the destination run, [14](14-stack-moves.md#move-protocol)). |
 | `status` | `intent` → `pending` → `done` / `failed` / `abandoned` |
 | `lro_token` | Set on `pending`. |
 | `outcome` | `{identifier?, error?: {class, path, raw, correlation_id}}` |
@@ -183,11 +186,11 @@ Key: `(run_id, seq)`; `seq` is dense per run starting at 1.
 
 | Column | Meaning |
 |---|---|
-| `scope`, `subtree` | Address prefix (`""` = whole scope). |
+| `stack`, `subtree` | Address prefix (`""` = whole stack). |
 | `holder` | `{run_id, host, pid, user}` |
 | `mode` | `exclusive` (refresh, apply, recover, rebuild) · `shared` (reserved). `plan` takes **no lease** and writes nothing: its row preconditions cover concurrency ([10](10-credentials.md#phases)). |
 | `acquired_at`, `expires_at` | Lease; holder renews before half-life. |
-| `fence` | Monotonic integer per `(scope, subtree)`, incremented on every acquisition. |
+| `fence` | Monotonic integer per `(stack, subtree)`, incremented on every acquisition. |
 
 Overlap rule: two leases conflict iff their subtrees are prefix-related
 (segment-wise, `net` covers `net/vpc` but not `network`) and at least one is
@@ -198,7 +201,7 @@ exclusive.
 | Column | Meaning |
 |---|---|
 | `run_id` | ULID |
-| `scope`, `subtrees` | |
+| `stack`, `subtrees` | |
 | `kind` | `plan` · `apply` · `refresh` · `recover` · `rebuild` · `import` · `release` |
 | `status` | `running` · `finished` · `failed` · `interrupted` (set by `recover`) |
 | `plan_hash` | For applies: the plan artifact applied (format open, Q1). |
@@ -209,7 +212,7 @@ exclusive.
 
 ### `exports` — authoritative
 
-Key: `(scope, name)`. Written at apply from the IR's `outputs`
+Key: `(stack, name)`. Written at apply from the IR's `outputs`
 ([16](16-remote-values.md#b-exports-producer-side)).
 
 | Column | Meaning |
@@ -220,7 +223,7 @@ Key: `(scope, name)`. Written at apply from the IR's `outputs`
 
 ### `readers` — cache
 
-Key: `(producer_scope, target, consumer_scope)`; `target` = `export:<name>`
+Key: `(producer_stack, target, consumer_stack)`; `target` = `export:<name>`
 or `address:<address>`. Written by each consumer apply (replacing its own
 entries), read by the producer's plan ([16](16-remote-values.md#readers)).
 Columns: `consumer_run`, `at`. Pointers only, no values. Losing it only
@@ -271,7 +274,7 @@ processes journal entries not in a terminal status, oldest first:
 | `intent`, op `update`/`step` | Observe; if observed matches the intent's inputs on the covered paths → done; else `abandoned` (the next plan redoes it — steps are idempotent). |
 | `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live`. |
 | `pending` | `poll(lro_token)` and continue the normal protocol. |
-| op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-scope-moves.md#recover). Takes the leases of both scopes (ordered). |
+| op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-stack-moves.md#recover). Takes the leases of both stacks (ordered). |
 | Non-idempotent create not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for untagged objects created within the entry's time window, show them, never delete them automatically. |
 
 Recover never calls `apply`: it only observes, polls, and fixes state. It
@@ -279,11 +282,11 @@ marks the interrupted run `interrupted`.
 
 ## Rebuild
 
-`bdz state rebuild [--scope S] [--dry-run]` reconstructs `resources` from the
+`bdz state rebuild [--stack S] [--dry-run]` reconstructs `resources` from the
 cloud:
 
-1. For each type in the scope's registries, bulk observe by
-   the encoded scope marker (`tags` strategy), then walk `exclusive` collections of
+1. For each type in the stack's registries, bulk observe by
+   the encoded stack marker (`tags` strategy), then walk `exclusive` collections of
    found parents, then resolve `natural_key` and `marker` types using the
    current IR (synth is required for those).
 2. Recreate rows with `observed` filled and `applied_inputs` **unknown**
@@ -297,7 +300,7 @@ cloud:
 
 What rebuild cannot restore and says so: `private` blobs, write-only applied
 values (HMACs), `state_only` rows, tombstones (except `moved` ones, re-derived
-from other scopes' rows, [14](14-scope-moves.md#rebuild)).
+from other stacks' rows, [14](14-stack-moves.md#rebuild)).
 
 ## Three-way diff
 
@@ -334,7 +337,7 @@ After a rebuild, `A` is unknown: rows are `D` vs `O` only, differences shown as
 - Losing every key: all write-only fields become "unknown" (like after a
   rebuild); the next apply resends them.
 - The HMAC carries the secret's `ref` when there is one (`ssm:/…`), so other
-  scopes can resolve it ([16](16-remote-values.md#sensitive-values)).
+  stacks can resolve it ([16](16-remote-values.md#sensitive-values)).
 - Generated secrets, encryption keys, sinks, whole-state encryption,
   redaction: [15](15-secrets.md).
 

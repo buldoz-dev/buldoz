@@ -23,13 +23,13 @@ something bigger than what was planned.
 ## Artifact
 
 One JSON document (JCS), optionally zstd-compressed. File name
-`<scope>.<hash12>.bdz-plan`. Its identity is `plan_hash` = hash of the whole
+`<stack>.<hash12>.bdz-plan`. Its identity is `plan_hash` = hash of the whole
 document.
 
 | Field | Meaning |
 |---|---|
 | `plan_version` | `1` |
-| `store_id`, `scope`, `subtrees` | Where it applies. Apply refuses any other store. |
+| `store_id`, `stack`, `subtrees` | Where it applies. Apply refuses any other store. |
 | `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, engine version, `strict`, `refresh` mode. |
 | `created_at`, `expires_at?` | `expires_at` optional (org policy); staleness does not depend on it. |
 | `preconditions` | See below. |
@@ -57,9 +57,9 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 - `rows`: `row_version` of **every** row in the planned subtrees (or `absent`),
   not only the changed ones: a noop decision depends on a row as much as an
   update does.
-- `foreign_rows`: rows of other scopes the plan read — sources of moves
-  between scopes ([14](14-scope-moves.md#plan)) and every row behind the IR's
-  `scope_reads` ([16](16-remote-values.md)). Same staleness rule.
+- `foreign_rows`: rows of other stacks the plan read — sources of moves
+  between stacks ([14](14-stack-moves.md#plan)) and every row behind the IR's
+  `stack_reads` ([16](16-remote-values.md)). Same staleness rule.
 - `observed`: hash of the normalized observation each **action** was diffed
   against.
 - `secrets`: HMAC of each secret value resolved at plan time.
@@ -89,8 +89,8 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `replace` | Expanded at plan time into two actions `replace.create` and `replace.delete`, ordered by `create_before_destroy`; dependents' updates sit between them. |
 | `delete` | Remove object (ordering from state `deps`). |
 | `release` | `retain_on_delete`: remove markers, tombstone. |
-| `move` | Alias: `from: {scope, address}` → this address. Rewrites the ownership markers and moves the row, within a scope or between scopes; never a create or delete ([14](14-scope-moves.md)). Follow-up changes are separate actions after it. |
-| `await_move` | Source side of a move between scopes (`moved_out`, row still live): no call, never a delete. |
+| `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. |
+| `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
 | `adopt` | Import + write markers. |
 | `resume` | Composite in `partial`: run the listed unfinished steps. |
 | `record` | State-only: "converged outside", write `A := D` without any call. |
@@ -156,11 +156,11 @@ bdz apply <plan> [--expect-hash sha256:…]
 ```
 
 1. Verify `plan_hash` (and `--expect-hash` if given — lets a PR comment pin
-   the hash a reviewer approved). Verify `store_id`, `scope`.
+   the hash a reviewer approved). Verify `store_id`, `stack`.
 2. Refuse if a `runs` row already applied this `plan_hash` ("already applied").
 3. Acquire exclusive leases on `subtrees`, plus each move source address in
-   its own scope, in `(scope, subtree)` order, releasing all on conflict
-   ([14](14-scope-moves.md#locking)); run `recover` on them.
+   its own stack, in `(stack, subtree)` order, releasing all on conflict
+   ([14](14-stack-moves.md#locking)); run `recover` on them.
 4. **Row check**: every `preconditions.rows` and `foreign_rows` entry must match. Any mismatch
    → abort before the first cloud call ("stale plan: N rows changed since
    plan", listing them). Cheap: one store read.

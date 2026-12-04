@@ -49,7 +49,7 @@ Exit code `3` = drift under `--strict` (full list in
 
 Drift is always shown in its own section, before config changes, with
 before (applied), observed, and what will be sent. A run's `summary` counts
-drift findings and reverts separately from config changes, so a scope that
+drift findings and reverts separately from config changes, so a stack that
 keeps getting reverted is visible in `runs` history.
 
 ## Escape hatch
@@ -73,8 +73,8 @@ default leans on bulk reads, which cost per type, not per resource.
 | `full` | Every resource read, ignoring the cache. |
 | `none` | Cache only. Plan marked `refresh: none`; drift detection not asserted. Refused with `--strict`. |
 
-- `max_age` default **10 minutes**, overridable per scope and per type in the
-  scope settings.
+- `max_age` default **10 minutes**, overridable per stack and per type in the
+  stack settings.
 - `events` (when a backend supports them, e.g. EventBridge/CloudTrail later)
   only invalidate cache entries; they never replace a read.
 - Apply always re-observes the resources it touches (step 5 of

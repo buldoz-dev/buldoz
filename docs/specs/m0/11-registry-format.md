@@ -93,7 +93,7 @@ Merge rules:
 - Distribution channel (PyPI package, HTTPS index, OCI) is not a contract;
   M0 accepts a local directory.
 - Upgrading a registry is a lock-file diff. `bdz plan` prints a banner when
-  the pinned registry differs from the one used for the scope's last apply
+  the pinned registry differs from the one used for the stack's last apply
   (`runs.registries`), because normalizer or default changes can show up as
   diffs.
 - A `project` layer changes the root hash (it is merged into the bundle at

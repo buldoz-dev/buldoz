@@ -39,7 +39,7 @@ revision per namespace.
 ```yaml
 identity:
   primary: [QueueUrl]          # CFN primaryIdentifier, in order
-  scope: regional              # regional | global (region part of pid is "-")
+  location: regional           # regional | global (region part of pid is "-")
   assigned: provider           # provider: known only after create
                                # derived: computable from desired props (derive)
   natural_key: [QueueName]     # props that make the resource unique in (account, region)
@@ -48,7 +48,7 @@ identity:
 pid canonical string: backend-defined per kind
 ([03](03-state.md#physical-identity)); for AWS
 `aws/<partition>/<account>/<region|->/<type>/<primary values joined by "|">`.
-`scope: regional|global` is AWS vocabulary; other kinds declare their own
+`location: regional|global` is AWS vocabulary; other kinds declare their own
 location parts (Azure: subscription + resource group; GCP: project + zone or
 region).
 
@@ -63,9 +63,9 @@ and how do we find ours again without state?*
 
 | Strategy | Proof of ownership | Found by `rebuild` via | Example |
 |---|---|---|---|
-| `tags` | ownership markers in the resource's tags/labels ([codec](03-state.md#ownership-codec-per-backend)) | bulk observe filtered by the encoded scope marker | VPC, Subnet, SQS Queue, S3 Bucket, IAM Role |
+| `tags` | ownership markers in the resource's tags/labels ([codec](03-state.md#ownership-codec-per-backend)) | bulk observe filtered by the encoded stack marker | VPC, Subnet, SQS Queue, S3 Bucket, IAM Role |
 | `natural_key` | identity derived from desired props + state row (tags if any) | IR + natural key lookup | resources without tags but with a unique name |
-| `marker` | a marker string written in a free-text field | listing + marker match | SG rule `Description = "bdz:<scope>/<address>"` when chosen |
+| `marker` | a marker string written in a free-text field | listing + marker match | SG rule `Description = "bdz:<stack>/<address>"` when chosen |
 | `parent_exclusive` | parent is owned and its collection is `exclusive` | listing the parent's children | `AWS::EC2::SecurityGroupIngress` under an owned SG |
 | `state_only` | state row only | — (reported as not recoverable) | anything else |
 
@@ -88,7 +88,7 @@ ownership:
 - `marker` declares `marker_property` and the marker template.
 - `parent_exclusive` declares `parent: {type, ref_property}` and requires the
   parent type to declare the collection as `exclusive`.
-- `rebuild --dry-run` reports, per type in the scope, which strategy applies
+- `rebuild --dry-run` reports, per type in the stack, which strategy applies
   and how many state rows it could not re-derive (`state_only`, broken markers).
 
 ## Collections
