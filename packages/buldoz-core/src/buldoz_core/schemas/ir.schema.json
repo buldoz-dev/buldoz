@@ -1,0 +1,625 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/ir/0.1.json",
+  "title": "Buldoz IR 0.1",
+  "description": "Shape only, for IR 0.1 producers. Readers of a newer 0.x drop unknown fields before validating. Graph rules (unique addresses, ref targets, cycles, mangled tokens) are in 01-ir.md.",
+  "type": "object",
+  "required": [
+    "ir_version",
+    "stack",
+    "program",
+    "lock_hash",
+    "registries",
+    "backends",
+    "resources"
+  ],
+  "properties": {
+    "ir_version": {
+      "const": "0.1"
+    },
+    "stack": {
+      "$ref": "#/$defs/stack"
+    },
+    "program": {
+      "type": "object",
+      "required": [
+        "entry",
+        "sources_hash",
+        "buldoz",
+        "python"
+      ],
+      "properties": {
+        "entry": {
+          "type": "string"
+        },
+        "sources_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "buldoz": {
+          "type": "string"
+        },
+        "python": {
+          "type": "string"
+        }
+      }
+    },
+    "lock_hash": {
+      "$ref": "#/$defs/hash"
+    },
+    "registries": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/namespace"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/hash"
+      }
+    },
+    "backends": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/backend"
+      }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/node"
+      }
+    },
+    "outputs": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/value"
+      }
+    },
+    "stack_reads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "stack",
+          "value_hash"
+        ],
+        "properties": {
+          "stack": {
+            "$ref": "#/$defs/stack"
+          },
+          "export": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "address": {
+            "$ref": "#/$defs/address"
+          },
+          "path": {
+            "$ref": "#/$defs/path"
+          },
+          "value_hash": {
+            "$ref": "#/$defs/hash"
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "export"
+            ],
+            "not": {
+              "required": [
+                "address"
+              ]
+            }
+          },
+          {
+            "required": [
+              "address",
+              "path"
+            ],
+            "not": {
+              "required": [
+                "export"
+              ]
+            }
+          }
+        ],
+        "additionalProperties": false
+      }
+    },
+    "known_reads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "address",
+          "path",
+          "value_hash"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/$defs/address"
+          },
+          "path": {
+            "$ref": "#/$defs/path"
+          },
+          "value_hash": {
+            "$ref": "#/$defs/hash"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "moved_out": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "address",
+          "to_stack"
+        ],
+        "properties": {
+          "address": {
+            "$ref": "#/$defs/address"
+          },
+          "to_stack": {
+            "$ref": "#/$defs/stack"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "level",
+          "message"
+        ],
+        "properties": {
+          "level": {
+            "enum": [
+              "info",
+              "warning"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "origin": {
+            "$ref": "#/$defs/origin"
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "namespace": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}$"
+    },
+    "address": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?(/[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?)*$"
+    },
+    "type_ref": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?$"
+    },
+    "path": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer",
+            "minimum": 0
+          }
+        ]
+      }
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^P(?!$)(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$"
+    },
+    "origin": {
+      "type": "object",
+      "required": [
+        "file",
+        "line"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stack": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "file",
+              "line"
+            ],
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "column": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "required": [
+        "kind",
+        "config"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/namespace"
+        },
+        "config": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": false
+    },
+    "node": {
+      "type": "object",
+      "required": [
+        "address",
+        "type",
+        "backend",
+        "properties",
+        "origin"
+      ],
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/address"
+        },
+        "type": {
+          "$ref": "#/$defs/type_ref"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        "lifecycle": {
+          "$ref": "#/$defs/lifecycle"
+        },
+        "adopt": {
+          "type": "object",
+          "required": [
+            "identifier"
+          ],
+          "properties": {
+            "identifier": {
+              "type": "object"
+            },
+            "if_missing": {
+              "enum": [
+                "fail",
+                "create"
+              ],
+              "default": "fail"
+            },
+            "takeover": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "address"
+            ],
+            "properties": {
+              "address": {
+                "$ref": "#/$defs/address"
+              },
+              "stack": {
+                "$ref": "#/$defs/stack",
+                "description": "Source stack of a move between stacks (14-stack-moves.md). Omitted = this IR's stack."
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "sinks": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/secret_ref"
+          },
+          "description": "Attribute (dotted registry path) -> store-ref secret URI (15-secrets.md#sinks)."
+        },
+        "sensitive_paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/path"
+          }
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        }
+      },
+      "additionalProperties": false
+    },
+    "lifecycle": {
+      "type": "object",
+      "properties": {
+        "protect": {
+          "type": "boolean"
+        },
+        "retain_on_delete": {
+          "type": "boolean"
+        },
+        "ignore_changes": {
+          "oneOf": [
+            {
+              "const": "all"
+            },
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/path"
+              }
+            }
+          ]
+        },
+        "replace_on": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        "replace_on_paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/path"
+          }
+        },
+        "create_before_destroy": {
+          "type": "boolean"
+        },
+        "depends_on": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/address"
+          },
+          "uniqueItems": true
+        },
+        "timeouts": {
+          "type": "object",
+          "properties": {
+            "create": {
+              "$ref": "#/$defs/duration"
+            },
+            "update": {
+              "$ref": "#/$defs/duration"
+            },
+            "delete": {
+              "$ref": "#/$defs/duration"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "value": {
+      "oneOf": [
+        {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        {
+          "type": "object",
+          "not": {
+            "required": [
+              "$t"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        {
+          "$ref": "#/$defs/tagged"
+        }
+      ]
+    },
+    "tagged": {
+      "type": "object",
+      "required": [
+        "$t"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "$t": {
+              "const": "ref"
+            },
+            "address": {
+              "$ref": "#/$defs/address"
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            }
+          },
+          "required": [
+            "address",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": {
+              "const": "interp"
+            },
+            "parts": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/tagged"
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "parts"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": {
+              "const": "cel"
+            },
+            "src": {
+              "type": "string",
+              "minLength": 1
+            },
+            "env": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/value"
+              }
+            }
+          },
+          "required": [
+            "src"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": {
+              "const": "secret"
+            },
+            "ref": {
+              "$ref": "#/$defs/secret_ref"
+            }
+          },
+          "required": [
+            "ref"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": {
+              "const": "autoname"
+            },
+            "prefix": {
+              "type": "string",
+              "minLength": 1
+            },
+            "suffix_len": {
+              "type": "integer",
+              "minimum": 4,
+              "maximum": 16
+            }
+          },
+          "required": [
+            "prefix",
+            "suffix_len"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": {
+              "const": "nonsensitive"
+            },
+            "v": {
+              "$ref": "#/$defs/value"
+            }
+          },
+          "required": [
+            "v"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": {
+              "const": "lit"
+            },
+            "v": true
+          },
+          "required": [
+            "v"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "stack": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+    },
+    "secret_ref": {
+      "type": "string",
+      "pattern": "^((ssm|secretsmanager):([a-z][a-z0-9_.-]{0,63}@)?.+|buldoz:[A-Za-z0-9][A-Za-z0-9_.-]*/.+#.+|buldoz-export:[A-Za-z0-9][A-Za-z0-9_.-]*/[a-z][a-z0-9_]{0,63}|env:[A-Za-z_][A-Za-z0-9_]*)$"
+    }
+  }
+}

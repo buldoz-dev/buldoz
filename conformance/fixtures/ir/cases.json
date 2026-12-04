@@ -1,0 +1,860 @@
+{
+  "cases_version": 1,
+  "about": "IR validation cases (07-conformance.md IR-*). Each case applies an RFC 6902 JSON Patch to base/<base>.json and expects exactly the listed diagnostic codes (empty = valid). Codes: packages/buldoz-core/src/buldoz_core/ir/validate.py docstring.",
+  "cases": [
+    {
+      "id": "full-valid",
+      "test": "IR-01",
+      "base": "full",
+      "patch": [],
+      "expect": []
+    },
+    {
+      "id": "example-valid",
+      "test": "IR-01",
+      "base": "example",
+      "patch": [],
+      "expect": []
+    },
+    {
+      "id": "duplicate-address",
+      "test": "IR-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/4",
+          "value": {
+            "address": "net/vpc",
+            "type": "aws:AWS::EC2::VPC",
+            "backend": "aws.default",
+            "properties": {
+              "CidrBlock": "10.0.0.0/16"
+            },
+            "lifecycle": {
+              "protect": true
+            },
+            "origin": {
+              "file": "net.py",
+              "line": 3
+            }
+          }
+        }
+      ],
+      "expect": [
+        "ir.duplicate_address"
+      ]
+    },
+    {
+      "id": "ref-unknown-property",
+      "test": "IR-03",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/resources/2/properties/AssumeRolePolicyDocument",
+          "value": {
+            "$t": "ref",
+            "address": "nope/x",
+            "path": [
+              "Arn"
+            ]
+          }
+        }
+      ],
+      "expect": [
+        "ir.ref_unknown_address"
+      ]
+    },
+    {
+      "id": "ref-unknown-output",
+      "test": "IR-03",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/outputs/queue_url",
+          "value": {
+            "$t": "ref",
+            "address": "missing",
+            "path": [
+              "QueueUrl"
+            ]
+          }
+        }
+      ],
+      "expect": [
+        "ir.ref_unknown_address"
+      ]
+    },
+    {
+      "id": "ref-unknown-known-reads",
+      "test": "IR-03",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/known_reads/0/address",
+          "value": "gone"
+        }
+      ],
+      "expect": [
+        "ir.ref_unknown_address"
+      ]
+    },
+    {
+      "id": "depends-on-unknown",
+      "test": "IR-03",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/lifecycle/depends_on",
+          "value": [
+            "nowhere"
+          ]
+        }
+      ],
+      "expect": [
+        "ir.depends_on_unknown_address"
+      ]
+    },
+    {
+      "id": "depends-on-self",
+      "test": "IR-04",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/lifecycle/depends_on",
+          "value": [
+            "net/vpc"
+          ]
+        }
+      ],
+      "expect": [
+        "ir.depends_on_self"
+      ]
+    },
+    {
+      "id": "cycle-via-refs",
+      "test": "IR-04",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/Tags",
+          "value": [
+            {
+              "Key": "fn",
+              "Value": {
+                "$t": "ref",
+                "address": "app/fn",
+                "path": [
+                  "Arn"
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ir.cycle"
+      ]
+    },
+    {
+      "id": "cycle-via-depends-on",
+      "test": "IR-04",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/lifecycle/depends_on",
+          "value": [
+            "app/fn"
+          ]
+        }
+      ],
+      "expect": [
+        "ir.cycle"
+      ]
+    },
+    {
+      "id": "cycle-via-cel-env",
+      "test": "IR-04",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/X",
+          "value": {
+            "$t": "cel",
+            "src": "a",
+            "env": {
+              "a": {
+                "$t": "ref",
+                "address": "app/fn",
+                "path": [
+                  "Arn"
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "expect": [
+        "ir.cycle"
+      ]
+    },
+    {
+      "id": "self-ref-allowed",
+      "test": "IR-04",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/2/properties/Description",
+          "value": {
+            "$t": "ref",
+            "address": "app/role",
+            "path": [
+              "Arn"
+            ]
+          }
+        }
+      ],
+      "expect": [],
+      "note": "a node referring to its own attribute is not a cycle at this layer"
+    },
+    {
+      "id": "token-in-nested-string",
+      "test": "IR-05",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/resources/3/properties/CidrBlock",
+          "value": "10.0.bdz:1:abcd1234"
+        }
+      ],
+      "expect": [
+        "ir.mangled_token"
+      ]
+    },
+    {
+      "id": "token-in-map-key",
+      "test": "IR-05",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/Labels",
+          "value": {
+            "bdz:2:abcd1234": "v"
+          }
+        }
+      ],
+      "expect": [
+        "ir.mangled_token"
+      ]
+    },
+    {
+      "id": "token-in-interp-part",
+      "test": "IR-05",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/resources/0/properties/Environment/Variables/QUEUE/parts/0",
+          "value": "https://bdz:3:deadbeef"
+        }
+      ],
+      "expect": [
+        "ir.mangled_token"
+      ]
+    },
+    {
+      "id": "token-bare-pattern",
+      "test": "IR-05",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/resources/3/properties/CidrBlock",
+          "value": "x-bdz:12:0123abcd"
+        }
+      ],
+      "expect": [
+        "ir.mangled_token"
+      ],
+      "note": "sentinels stripped (e.g. non-ASCII removed)"
+    },
+    {
+      "id": "token-lone-sentinel",
+      "test": "IR-05",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/resources/3/properties/CidrBlock",
+          "value": "10.0.0.0/16"
+        }
+      ],
+      "expect": [
+        "ir.mangled_token"
+      ]
+    },
+    {
+      "id": "address-256-ok",
+      "test": "IR-06",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/-",
+          "value": {
+            "address": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            "type": "aws:AWS::SQS::Queue",
+            "backend": "aws.default",
+            "properties": {},
+            "origin": {
+              "file": "x.py",
+              "line": 1
+            }
+          }
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "address-257-rejected",
+      "test": "IR-06",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/-",
+          "value": {
+            "address": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+            "type": "aws:AWS::SQS::Queue",
+            "backend": "aws.default",
+            "properties": {},
+            "origin": {
+              "file": "x.py",
+              "line": 1
+            }
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "address-bracket-rejected",
+      "test": "IR-06",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/-",
+          "value": {
+            "address": "z[1]",
+            "type": "aws:AWS::SQS::Queue",
+            "backend": "aws.default",
+            "properties": {},
+            "origin": {
+              "file": "x.py",
+              "line": 1
+            }
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "address-space-rejected",
+      "test": "IR-06",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/-",
+          "value": {
+            "address": "z 1",
+            "type": "aws:AWS::SQS::Queue",
+            "backend": "aws.default",
+            "properties": {},
+            "origin": {
+              "file": "x.py",
+              "line": 1
+            }
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "address-empty-key-rejected",
+      "test": "IR-06",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/-",
+          "value": {
+            "address": "z:",
+            "type": "aws:AWS::SQS::Queue",
+            "backend": "aws.default",
+            "properties": {},
+            "origin": {
+              "file": "x.py",
+              "line": 1
+            }
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "address-leading-underscore-rejected",
+      "test": "IR-06",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/-",
+          "value": {
+            "address": "_z",
+            "type": "aws:AWS::SQS::Queue",
+            "backend": "aws.default",
+            "properties": {},
+            "origin": {
+              "file": "x.py",
+              "line": 1
+            }
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "address-uppercase-allowed",
+      "test": "IR-06",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/0",
+          "value": {
+            "address": "Zed/web-1.v2",
+            "type": "aws:AWS::SQS::Queue",
+            "backend": "aws.default",
+            "properties": {},
+            "origin": {
+              "file": "x.py",
+              "line": 1
+            }
+          }
+        }
+      ],
+      "expect": [],
+      "note": "name charset relaxed (12 § A2)"
+    },
+    {
+      "id": "stack-with-slash-rejected",
+      "test": "IR-06",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/stack",
+          "value": "a/b"
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "literal-map-with-tag-unwrapped",
+      "test": "IR-07",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/Meta",
+          "value": {
+            "$t": "custom",
+            "a": 1
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "literal-map-with-tag-wrapped",
+      "test": "IR-07",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/Meta",
+          "value": {
+            "$t": "lit",
+            "v": {
+              "$t": "custom",
+              "a": 1
+            }
+          }
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "alias-is-live-address",
+      "test": "IR-09",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/0/aliases/-",
+          "value": {
+            "address": "net/vpc"
+          }
+        }
+      ],
+      "expect": [
+        "ir.alias_is_live_address"
+      ]
+    },
+    {
+      "id": "alias-claimed-twice",
+      "test": "IR-09",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/2/aliases",
+          "value": [
+            {
+              "stack": "legacy",
+              "address": "fn"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ir.alias_claimed_twice"
+      ]
+    },
+    {
+      "id": "alias-own-stack-equals-omitted",
+      "test": "IR-09",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/2/aliases",
+          "value": [
+            {
+              "stack": "demo",
+              "address": "lambda:main"
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ir.alias_claimed_twice"
+      ]
+    },
+    {
+      "id": "alias-other-stack-accepted",
+      "test": "IR-09",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/2/aliases",
+          "value": [
+            {
+              "stack": "legacy",
+              "address": "role"
+            }
+          ]
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "backend-kind-mismatch",
+      "test": "IR-10",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/resources/1/type",
+          "value": "fake:Tagged"
+        }
+      ],
+      "expect": [
+        "ir.backend_kind_mismatch"
+      ]
+    },
+    {
+      "id": "backend-unknown",
+      "test": "IR-10",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/resources/3/backend",
+          "value": "aws.nowhere"
+        }
+      ],
+      "expect": [
+        "ir.backend_unknown"
+      ]
+    },
+    {
+      "id": "moved-out-is-node",
+      "test": "IR-12",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/moved_out/-",
+          "value": {
+            "address": "net/vpc",
+            "to_stack": "x"
+          }
+        }
+      ],
+      "expect": [
+        "ir.moved_out_is_node"
+      ]
+    },
+    {
+      "id": "moved-out-same-stack",
+      "test": "IR-12",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/moved_out/-",
+          "value": {
+            "address": "y",
+            "to_stack": "demo"
+          }
+        }
+      ],
+      "expect": [
+        "ir.moved_out_same_stack"
+      ]
+    },
+    {
+      "id": "unsorted-resources",
+      "test": "IR-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "move",
+          "from": "/resources/0",
+          "path": "/resources/4"
+        }
+      ],
+      "expect": [
+        "ir.unsorted_resources"
+      ]
+    },
+    {
+      "id": "version-major-unsupported",
+      "test": "IR-01",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/ir_version",
+          "value": "1.0"
+        }
+      ],
+      "expect": [
+        "ir.version_unsupported"
+      ]
+    },
+    {
+      "id": "version-newer-minor-unknown-fields-dropped",
+      "test": "IR-01",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/ir_version",
+          "value": "0.7"
+        },
+        {
+          "op": "add",
+          "path": "/future_envelope_field",
+          "value": 1
+        },
+        {
+          "op": "add",
+          "path": "/resources/3/future_node_field",
+          "value": true
+        },
+        {
+          "op": "add",
+          "path": "/resources/3/lifecycle/future_lifecycle_field",
+          "value": "x"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "unknown-node-field-current-minor",
+      "test": "IR-01",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/future_node_field",
+          "value": true
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "secret-backend-named-unknown",
+      "test": "SECRET",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/resources/0/properties/Environment/Variables/DB_PASSWORD/ref",
+          "value": "ssm:aws.nowhere@/x"
+        }
+      ],
+      "expect": [
+        "ir.secret_backend_unknown"
+      ]
+    },
+    {
+      "id": "secret-backend-ambiguous",
+      "test": "SECRET",
+      "base": "full",
+      "patch": [
+        {
+          "op": "move",
+          "from": "/backends/aws.default",
+          "path": "/backends/aws.eu"
+        },
+        {
+          "op": "replace",
+          "path": "/resources/0/backend",
+          "value": "aws.eu"
+        },
+        {
+          "op": "replace",
+          "path": "/resources/2/backend",
+          "value": "aws.eu"
+        },
+        {
+          "op": "replace",
+          "path": "/resources/3/backend",
+          "value": "aws.eu"
+        },
+        {
+          "op": "replace",
+          "path": "/resources/4/backend",
+          "value": "aws.eu"
+        }
+      ],
+      "expect": [
+        "ir.secret_backend_ambiguous"
+      ],
+      "note": "two aws backends, none named aws.default, ref without backend"
+    },
+    {
+      "id": "secret-backend-missing",
+      "test": "SECRET",
+      "base": "example",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/backends",
+          "value": {
+            "fake.main": {
+              "kind": "fake",
+              "config": {}
+            }
+          }
+        },
+        {
+          "op": "replace",
+          "path": "/resources",
+          "value": [
+            {
+              "address": "a",
+              "type": "fake:Tagged",
+              "backend": "fake.main",
+              "properties": {
+                "Password": {
+                  "$t": "secret",
+                  "ref": "ssm:/x"
+                }
+              },
+              "origin": {
+                "file": "a.py",
+                "line": 1
+              }
+            }
+          ]
+        }
+      ],
+      "expect": [
+        "ir.secret_backend_missing"
+      ]
+    },
+    {
+      "id": "integer-beyond-2^53",
+      "test": "IR-01",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/Big",
+          "value": 9007199254740993
+        }
+      ],
+      "expect": [
+        "ir.number_out_of_range"
+      ],
+      "note": "integers must stay within +-(2**53-1); bigger values are strings"
+    },
+    {
+      "id": "integer-max-safe-ok",
+      "test": "IR-01",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/Big",
+          "value": 9007199254740991
+        }
+      ],
+      "expect": []
+    }
+  ]
+}

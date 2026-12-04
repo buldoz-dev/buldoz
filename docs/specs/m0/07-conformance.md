@@ -60,12 +60,12 @@ fallback from M1, long before a real Terraform provider is plugged in.
 
 | ID | Test |
 |---|---|
-| IR-01 | Every example in `01-ir.md` validates against `ir.schema.json`. |
+| IR-01 | Every example in `01-ir.md` validates against `ir.schema.json`; an unknown major version is refused; a newer minor has its unknown fields dropped before validation; an integer outside ±(2^53−1) is refused. Cases: `conformance/fixtures/ir/cases.json` (JSON Patch on base documents, expected diagnostic codes). |
 | IR-02 | Duplicate address → graph error naming both origins. |
 | IR-03 | Ref to a missing address → error with the property path. |
 | IR-04 | Cycle through refs, through `depends_on`, through a CEL `env` → error listing the cycle. |
 | IR-05 | A string containing the token sentinel anywhere (nested, in a map key, in an interp part) → mangled-token error. |
-| IR-06 | Address grammar: 256 chars accepted, 257 rejected; `[`, space, uppercase name, empty key rejected. No backend codec limit is applied at this layer. |
+| IR-06 | Address grammar: 256 chars accepted, 257 rejected; `[`, space, leading `_`, empty key rejected; uppercase, `.` and digits accepted ([12 § A2](12-frontend.md#a2-addresses)); a stack containing `/` rejected. No backend codec limit is applied at this layer. |
 | IR-07 | Literal map containing `$t` must be wrapped in `lit`; unwrapped → shape error. |
 | IR-08 | Semantic hash ignores `program`, `diagnostics`, `origin`, key order; changes with any property. |
 | IR-09 | Alias equal to a live address, or the same (stack, address) claimed by two nodes → error. AliasRef with `stack` accepted; `stack` equal to the IR's stack ≡ omitted. |
