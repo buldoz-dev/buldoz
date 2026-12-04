@@ -14,6 +14,6 @@
   msgpack: the extension never needs a cty schema to decode, and the same
   encoding works for the fake and every Buldoz provider.
 - **tfplugin6** is not here: `tfplugin6.10.proto` is taken from
-  `opentofu/opentofu` (`docs/plugin-protocol/`), MPL-2.0, and lives in the
-  separate MPL package ([05 § Proto sources](../05-backend.md#proto-sources)).
+  `opentofu/opentofu` (`docs/plugin-protocol/`), MPL-2.0, vendored unmodified
+  in `packages/buldoz-plugin/proto/` ([05 § Proto sources](../05-backend.md#proto-sources)).
   `extension.proto` does not import it.

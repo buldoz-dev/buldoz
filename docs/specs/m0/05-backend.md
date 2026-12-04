@@ -204,7 +204,14 @@ engine ──go-plugin handshake, gRPC──► provider process
 
 - **Process model**: go-plugin conventions (magic-cookie env var, handshake
   line on stdout, gRPC over a Unix socket, AutoMTLS). Any Terraform provider
-  binary starts unchanged.
+  binary starts unchanged. Implementation: `packages/buldoz-plugin`
+  (`goplugin.py`), each detail traced to go-plugin / terraform-plugin-go source.
+- **AutoMTLS caveat** (found in step 4): go-plugin generates ECDSA **P-521**
+  certificates, which gRPC's TLS stacks (BoringSSL; rustls/ring likewise)
+  cannot negotiate. Buldoz providers use P-256 and AutoMTLS works with
+  them. Plain Terraform providers are launched **without** AutoMTLS (go-plugin
+  then serves plaintext) on a Unix socket inside a private `0700` directory
+  owned by the engine; to be re-checked against a real Go provider (WP-01).
 - **tfplugin6** is used as defined upstream (proto source:
   [§ Proto sources](#proto-sources)). Values are cty `DynamicValue`s.
 - **`buldoz.v1.Extension`** is a second gRPC service in the same server. It
@@ -259,9 +266,12 @@ unchanged, and the engine never needs a second code path for it.
 
 ### Proto sources
 
-`tfplugin6.proto` is taken from upstream, pinned by version, under its own
-licence, in the MPL package; `buldoz/v1/extension.proto` is ours
-(Apache-2.0).
+`tfplugin6.10.proto` (and go-plugin's controller/stdio/broker protos) are
+vendored **unmodified**, with their MPL-2.0 headers and a `NOTICE.md`, in
+`packages/buldoz-plugin/proto/` (package licence `Apache-2.0 AND MPL-2.0`;
+MPL is file-level, so an unmodified MPL file can ship inside an Apache
+package). `buldoz/v1/extension.proto` is ours (Apache-2.0) and has a
+single copy, in `docs/specs/m0/proto/`, read by the codegen script.
 
 ### Proto source check
 
