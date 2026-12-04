@@ -55,7 +55,7 @@ tests for JCS, the diff table, the token codec), `cel-expr-python`.
 | 3 | S3 store (MinIO in CI; group commit, fencing check) | store | ST-01…14 on S3 |
 | 4 | Wire protocol: handshake, tfplugin6 client, extension proto; fake provider (both services) + control API + contract kit | plugin, fake | CF-02 on fake (both modes), WP-01, WP-08 |
 | 5 | Registry loader + hand-written fake bundle (`fake:*` types of [02](../specs/m0/02-registry.md#m0-type-set)) | core, fake | RG-01, RG-03, RG-04 |
-| 6 | Front-end + synth subprocess + RPC + lock file + sandbox | frontend, engine | FE-*, SY-* |
+| 6 | Front-end (contract + Pulumi-style Python binding) + synth subprocess + RPC (`known` answered from state in step 7) + lock file + sandbox | frontend, engine | FE-01…12, FE-17…20, SY-* (FE-13…16, FE-21 close in step 7, with the planner) |
 
 **M0 done** = steps 1–6 green: contracts frozen in code, fake and suite
 ready, engine still empty.

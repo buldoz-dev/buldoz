@@ -35,7 +35,7 @@ The mark can only be removed explicitly in the program, with
 
 | Class | Examples | Persisted as |
 |---|---|---|
-| **Given** — a secret Buldoz is given and can fetch again | `secret("ssm:/…")`, a write-only password | `{"$t":"hmac","k":key_id,"v":hex,"ref":"ssm:/…"}`. Never the value. `ref` is kept (a ref is not a secret) so the value can be fetched again at apply and by other stacks ([16](16-remote-values.md)). |
+| **Given** — a secret Buldoz is given and can fetch again | `secret_ref("ssm:/…")`, `Config().require_secret()`, a write-only password | `{"$t":"hmac","k":key_id,"v":hex,"ref":"ssm:/…"}`. Never the value. `ref` is kept (a ref is not a secret) so the value can be fetched again at apply and by other stacks ([16](16-remote-values.md)). |
 | **Generated** — a secret the provider returns and cannot be fetched again | IAM `AccessKey.SecretAccessKey`, Terraform `random_password.result`, `tls_private_key` | **encrypted field** (below), or a **sink** if one is declared. |
 | **Echoed** — a given secret that also comes back in a read or a response | Lambda environment variables, a connection string | the same HMAC as the input; the observed copy is replaced by the HMAC before persisting. |
 | **Needed back by a provider** — sensitive attributes of plain Terraform providers' prior state | any `sensitive` attribute of a plain provider | encrypted field (the provider must receive its prior state verbatim). |

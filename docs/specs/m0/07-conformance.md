@@ -74,18 +74,27 @@ fallback from M1, long before a real Terraform provider is plugged in.
 
 | ID | Test |
 |---|---|
-| FE-01 | The program in 12 § "A program" synthesizes to the expected IR (golden file). |
-| FE-02 | f-string, `str()`, `.format`, `%` with a ref → `interp`; a string that is exactly one token → bare `ref`. |
+| FE-01 | The program in 12 § B1 synthesizes to the expected IR (golden file), including the autoname and the traced `apply`. |
+| FE-02 | f-string, `str()`, `.format`, `%`, `Output.concat`, `Output.format`, `Output.json_dumps` with an `Output` → `interp`; a string that is exactly one token → bare `ref`. |
 | FE-03 | `.upper()`, slicing, `encode('ascii','ignore')` on a tokenized string → mangled-token error with property path and origin. |
-| FE-04 | Token in a map key, a name, a key, a group name → error at the call. |
-| FE-05 | `bool`/`==`/`int`/`len`/iteration on a ref → `UnknownAtSynth` with origin. |
-| FE-06 | Unknown kwarg → error with suggestion; missing required → error; literal enum violation → error; tokenized string skips length checks. |
-| FE-07 | Origin points at the user's line through two levels of helper functions (`stack` filled). |
+| FE-04 | Token in a map key, a name, a key, a component name → error at the call. |
+| FE-05 | `bool`/`==`/`int`/`len`/iteration on an unknown `Output` → `UnknownAtSynth` with origin; on a known one → works. |
+| FE-06 | Unknown kwarg → error with suggestion, including a Pulumi-classic name (`bucket` → `bucket_name`); missing required → error; literal enum violation → error; tokenized string skips length checks. |
+| FE-07 | Origin points at the user's line through two levels of helper functions and a component (`stack` filled). |
 | FE-08 | Same program with resources declared in a different order → identical IR. |
-| FE-09 | Setting a `buldoz:` tag → error; `default_tags` merged, resource tags win, final tags explicit in IR. |
-| FE-10 | Two backends of one kind and a resource without `backend=` → error. |
+| FE-09 | Setting a `buldoz:` tag → error; provider `default_tags` merged, resource tags win, final tags explicit in IR. |
+| FE-10 | Two providers of one kind, no default provider config, and a resource without `provider=` → error; with `aws:region` + `aws:account` config → default provider used. |
 | FE-11 | Importing one service module loads only that service's registry entries. |
-| FE-12 | `testing.synth` returns the IR without an engine; lock-file miss fails. |
+| FE-12 | `testing.synth` returns the IR without an engine; lock-file miss fails; `known={…}` drives `apply`. |
+| FE-13 | `apply` on a value known at plan (existing row, derived ARN, autoname) runs the function for real → literal in the IR + a `known_reads` entry. |
+| FE-14 | `apply` on an unknown value (new resource's provider-assigned ID) building a JSON policy → `interp`; inspecting it (`split`) → error naming `cel()` and the two-apply way out. |
+| FE-15 | Plan where a `known_reads` value is changed by the same plan (attribute updated, resource replaced) → plan error naming the `apply` origin. |
+| FE-16 | Autoname: omitted name → `autoname` in IR; resolved at plan to `prefix-<7 chars>` within the type's charset and length (prefix truncated, never the suffix); same store/stack/address → same name; replace → new generation, new name, create-before-destroy succeeds; alias move keeps the applied name. |
+| FE-17 | `ResourceOptions` → IR mapping, one assertion per row of 12 § A6, including `delete_before_replace`, `replace_on_changes`, `custom_timeouts` (Go durations → ISO 8601), `import_`, `additional_secret_outputs`. |
+| FE-18 | Unsupported Pulumi features (`transformations`, `deleted_with`, `version=`, dynamic providers, provider credential arguments) → error with the hint of 12 § B9. |
+| FE-19 | `ComponentResource` with `parent=self` → child addresses prefixed by the component name; `register_outputs` accepted; `group()` sugar gives the same addresses. |
+| FE-20 | `Config().require/get/require_secret`, `get_stack()`, `get_project()`, `StackReference().get_output()` (known `Output`, `.apply` runs immediately) and `.get_output_details().value` (literal). |
+| FE-21 | Default replacement order: create-before-destroy for provider-assigned/autonamed identity, delete-before-replace for a literal natural-key name; `create_before_destroy=True` with a literal natural key → planner error. |
 
 ## C. State store (`ST-`) — run against SQLite and S3 (S3 via MinIO or Floci S3)
 

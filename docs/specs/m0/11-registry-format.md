@@ -107,6 +107,8 @@ Merge rules:
 | `default` | Provider default; absent ≡ default in comparisons. |
 | `set_key` | For lists that are sets: element identity path (`[Key]` for tags, whole element if `[]`). Order ignored. |
 | `sensitive` | Treated like a secret in display and HMAC storage even when given as a literal. |
+| `autoname` | On the naming property: `{charset, case, max_len, suffix_len}`; lets programs omit the name ([12 § A5](12-frontend.md#a5-autonaming)). |
+| `classic_aliases` | Names other tools use for this property (Pulumi classic / Terraform: `bucket` for `bucket_name`), for "did you mean" errors only. |
 | `provider_computed` | Value may be set or changed by the provider on create/update → unknown with `certain: false` in plans ([08](08-plan.md#unknowns)). |
 | `consistency` | `{after: <type>, retry: Invalid|NotFound, for: PT2M}` — eventual-consistency pairs (IAM role just created → Lambda create fails). Drives EN-32. |
 | `api_calls` | Per op (`observe`, `create`, `update:<step>`, `delete`), the provider actions used. Feeds the future least-privilege policy generator ([10](10-credentials.md#later)). |

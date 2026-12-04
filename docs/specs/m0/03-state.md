@@ -132,6 +132,7 @@ Primary key: `(stack, address)`. Unique: `pid` when not null.
 | `private` | bytes? | Opaque backend blob, returned to the backend unchanged. |
 | `substeps` | map name → `{status, applied_hash, at}` | Composites only. `status`: `pending` · `done` · `failed`. |
 | `owned_tags` | string[] | Tag keys Buldoz wrote. |
+| `generation` | int | Starts at 0, incremented on every replace; seeds autonames so a replacement gets a new name ([12 § A5](12-frontend.md#a5-autonaming)). |
 | `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, since_run}` ([08](08-plan.md#replace-and-deposed-objects)). |
 | `aliases` | string[] | Previous locations of this object, `<stack>//<address>` (audit). |
 | `move` | object? | When `status = moving`: `{to_stack, to_address, run_id, seq}` ([14](14-stack-moves.md#move-protocol)). |

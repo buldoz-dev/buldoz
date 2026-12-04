@@ -23,13 +23,18 @@ the project.
 
 ```toml
 [project]
+name = "demo"                     # get_project()
+runtime = "python"                # python (M0); deno later (12 § A1)
 entry = "main.py"
-stack = "demo-{stage}"            # formatted with config values; must be a valid address
+stack = "demo-{stage}"            # formatted with config values; must be a valid stack name (01)
 previous_stacks = []              # stack rename: e.g. ["demo-old-{stage}"], see 14
 python = ">=3.12"
 
-[config]                          # defaults for config("…")
+[config]                          # Config().get/require("…"); Config("aws").require("region")
 stage = "dev"
+"aws:region" = "eu-west-3"        # default provider (12 § B6)
+"aws:account" = "123456789012"
+db_password = { secret = "ssm:/demo/db-password" }   # Config().require_secret("db_password")
 
 [store]
 url = "sqlite:.buldoz/state.db" # or "s3://bucket/prefix?region=eu-west-3"
@@ -90,7 +95,7 @@ stdout for CI), `-v`.
 | `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |
 | `bdz synth [--out f]` | Run synth, print/write the IR. | 06, 12 |
 | `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode]` | Synth + observe + plan. Writes nothing to the store. | 08, 09, 10 |
-| `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…]` | Apply a plan file, or plan+confirm+apply. | 08 |
+| `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…] [--destroy]` | Apply a plan file, or plan+confirm+apply. `--destroy` plans as if the program declared nothing (all owned resources deleted, `protect` still applies). | 08 |
 | `bdz show <plan>` / `bdz show <address>` | Render a plan / a resource (state + last observation + origin). | 08 |
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
 | `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either stack. | 03, 14 |

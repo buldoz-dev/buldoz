@@ -19,7 +19,7 @@ reopen these documents.
 | [09-drift.md](09-drift.md) | Drift reverted by default, `--strict` fails on drift; refresh modes and freshness (open question 3) | planner, CI |
 | [10-credentials.md](10-credentials.md) | One identity per phase, kept out of the IR; `whoami` account check; expiry (open question 4) | engine, backends, CI |
 | [11-registry-format.md](11-registry-format.md) | Layers and overlays, content-hashed bundles loaded per type, pinning, normalizer catalog (open question 2) | registry build, engine |
-| [12-frontend.md](12-frontend.md) | Python authoring API: resource classes, addresses, refs, tokens, lookups, tags | users, front-end |
+| [12-frontend.md](12-frontend.md) | Front-end: language-neutral contract (addresses, tokens, `apply`, autonaming, options) + Pulumi-style Python binding | users, front-ends |
 | [13-cli-config.md](13-cli-config.md) | `buldoz.toml`, environments, precedence, `bdz` commands, `--target`, exit codes | users, CI |
 | [14-stack-moves.md](14-stack-moves.md) | Moves between stacks: destination-driven aliases, `moved_out`, ordered leases, journaled move protocol and recover (open question 5) | planner, executor, recover |
 | [15-secrets.md](15-secrets.md) | Sensitivity marks, HMAC / encrypted fields / sinks, per-stack keys, `full` mode, redaction | engine, stores |
@@ -90,6 +90,15 @@ These fill gaps the design conversation left open. Each is marked
     read time; same-store consumers read live (`stack_reads` in the IR,
     `foreign_rows` in the plan, `readers` for warnings); across stores or
     tools, publish in the cloud ([16](16-remote-values.md)).
+12. **Decided:** the Python front-end follows Pulumi's surface (`ResourceOptions`,
+    `ComponentResource`, `Provider`, `Config`, `export`, `StackReference`,
+    `Output`), property names follow CloudFormation in snake_case; other
+    languages implement the same contract ([12](12-frontend.md)).
+13. **Decided:** `scope` renamed `stack` everywhere (2026-12-04).
+14. `apply` runs on values known at plan time, is traced otherwise; the
+    plan rejects a known read that the same plan changes ([12 § A4](12-frontend.md#a4-deferred-functions-apply)).
+15. **Decided:** deterministic autonaming from (store, stack, address,
+    generation), resolved by the engine at plan ([12 § A5](12-frontend.md#a5-autonaming)).
 
 ## Open questions from the handoff
 

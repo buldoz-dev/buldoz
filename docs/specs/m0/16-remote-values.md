@@ -50,7 +50,7 @@ ec2.SecurityGroup("app", vpc_id=vpc_id, …)
   the `state_read` phase ([10](10-credentials.md)). No cloud call.
 - Results are **literals** in the program (usable in `if`, loops), except
   sensitive ones, which come back as a secret handle:
-  `secret("buldoz:net/db/password#Password")`, resolved at the consumer's
+  `secret_ref("buldoz:net/db/password#Password")`, resolved at the consumer's
   **apply** ([§ Sensitive values](#sensitive-values)).
 - **Not in the lock file.** The lock file pins external, non-deterministic
   sources; upstream values change with every upstream apply, and pinning
@@ -81,8 +81,8 @@ ec2.SecurityGroup("app", vpc_id=vpc_id, …)
 ## Sensitive values
 
 - A sensitive export or attribute is never returned as a value to the
-  consumer's program. The handle `secret("buldoz:<stack>/<address>#<path>")`
-  (or `buldoz:<stack>/export/<name>`) is resolved at the consumer's apply,
+  consumer's program. The handle `buldoz:<stack>/<address>#<path>`
+  (or `buldoz-export:<stack>/<name>`, grammar in [01](01-ir.md#values)) is resolved at the consumer's apply,
   in its `secrets` phase:
   - a **given** secret in the producer (stored as HMAC with its `ref`,
     [15](15-secrets.md#storage-classes)) resolves to that original `ref`
@@ -126,7 +126,7 @@ ssm.Parameter("export", key="vpc-id", name="/exports/net/vpc-id",
 
 # consumer (another store)
 vpc_id = aws.lookup.ssm_parameter("/exports/net/vpc-id")       # literal, lock-pinned
-db_pw  = secret("ssm:/exports/net/db-password")                # SecureString: given secret
+db_pw  = secret_ref("ssm:/exports/net/db-password")                # SecureString: given secret
 ```
 
 - The parameter is an ordinary owned resource of the producer: diffed,
