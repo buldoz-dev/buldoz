@@ -40,9 +40,10 @@ Control API (test-only, not part of the backend contract):
 | IR-06 | Address grammar: 256 chars accepted, 257 rejected; `[`, space, uppercase name, empty key rejected. No backend codec limit is applied at this layer. |
 | IR-07 | Literal map containing `$t` must be wrapped in `lit`; unwrapped → shape error. |
 | IR-08 | Semantic hash ignores `program`, `diagnostics`, `origin`, key order; changes with any property. |
-| IR-09 | Alias equal to a live address, or claimed by two nodes → error. AliasRef with `scope` → rejected (M0). |
+| IR-09 | Alias equal to a live address, or the same (scope, address) claimed by two nodes → error. AliasRef with `scope` accepted; `scope` equal to the IR's scope ≡ omitted. |
 | IR-10 | Backend kind ≠ type namespace → error. |
 | IR-11 | Unversioned type ref is pinned at resolve; plan output shows the pinned form. |
+| IR-12 | `moved_out` entry also declared as a node, or with `to_scope` = own scope → error. |
 
 ## B. Synth (`SY-`)
 
@@ -118,7 +119,7 @@ Control API (test-only, not part of the backend contract):
 | EN-11 | Additive collection: extra `fake:Member` → never touched. |
 | EN-12 | Object with our scope but another `store_id` → treated as foreign; create of same natural key → `AlreadyExists` → fail with adopt hint. |
 | EN-13 | `adopt` with `if_missing: fail` / `create`; adopt of an object owned by another scope without `takeover` → error; with → journaled takeover. |
-| EN-14 | Alias move: row moved, address marker updated, no delete/create calls. |
+| EN-14 | Alias move within a scope: row moved through the move protocol of [14](14-scope-moves.md), address marker updated, no delete/create calls. |
 | EN-15 | Codec: with the fake on profile `aws`/`azure`/`gcp`, the same IR (nested addresses with `:` keys, one address > 63 chars) applies, plans empty on re-run, and markers are verbatim on `aws`/`azure`, digests on `gcp`. |
 | EN-16 | Codec: an address that fits verbatim on one profile and not on another never produces two encodings on the same backend (`encode` is deterministic per backend). |
 
@@ -206,6 +207,32 @@ Control API (test-only, not part of the backend contract):
 | RG-06 | Normalizer fix (new version bound) changes a plan's diff without any state migration (state stores raw values). |
 | RG-07 | Post-apply check: fake returning a value equivalent but differently spelled, with no normalizer bound → perpetual-diff suspect reported; with the normalizer → nothing reported, next plan empty. |
 | RG-08 | Registry pin change since last apply → plan banner. Strict mode with an unresolved registry version → refused. |
+
+## D″. Moves between scopes (`MV-`) — [14](14-scope-moves.md)
+
+| ID | Test |
+|---|---|
+| MV-01 | Destination declares `{scope: A, address: x}` for a `fake:Tagged` live in A → plan shows `move`, apply makes exactly one backend call (marker rewrite), no create/delete; dest row `live` with `A//x` in `aliases`; source tombstone `moved` with `to`. |
+| MV-02 | Crash after each of X1–X5 × {`fake:Tagged`, `fake:Opaque` (no markers)} → `recover` → exactly one non-`gone` row for the pid across both scopes, markers consistent with it, no create/delete in the call log, `recover` made no `apply` call. |
+| MV-03 | Crash after X2 with markers already rewritten out of band to `markers_after` → roll forward; left at `markers_before` → roll back; a half-written marker set → roll back, then the source's next plan reverts the markers as drift. |
+| MV-04 | A `moving` row recovered from the source scope (`bdz recover -s A`) and, in another run, from the destination scope: same outcome. |
+| MV-05 | Two concurrent applies, A→B moving x and B→A moving y, plus a source-scope apply holding a lease on A → no deadlock: every run finishes or exits 5 after `--lock-timeout`, none holds a lease while waiting. |
+| MV-06 | Fencing: the destination run's source lease expires mid-move (renew failure) and a `recover -s A` takes it over → the paused run's later X5 write is rejected (`LeaseLost`); the recover completes the move. |
+| MV-07 | Source program still declares x after the move → source plan fails naming the destination; never plans a create. Removing the node clears it. |
+| MV-08 | `moved_out` in the source, source applied **first** → `await_move`, no delete; then destination apply moves; then source plan reports the move complete. |
+| MV-09 | No `moved_out`, source applied first → plan shows `delete` (and `protect` blocks it): documents the hazard. |
+| MV-10 | Refusals, each with its reason: source scope in another store; different account/region (config hash); different type name; source row `creating`/`partial`/`tainted`/with `deposed`; marker on a create-only field; row at the destination address **and** a live alias source. |
+| MV-11 | Backend id differs but config hash equal (`aws.paris` → `aws.main`) → move allowed, row's backend id rewritten. |
+| MV-12 | Exclusive parent moved without all its child rows claimed → plan error listing them; with the group sugar → parent and children moved in one plan. |
+| MV-13 | Source row changed between destination plan and apply → `foreign_rows` mismatch → stale, no call. |
+| MV-14 | Profile `gcp` (digest markers): MV-01 and MV-02 pass; journal stores encoded markers; recover compares encoded values. |
+| MV-15 | Desired state differs from the source row → plan has `move` then `update` (after it); only the update's paths change. |
+| MV-16 | `scope_resource("B", "x")` from the source program → literal attributes from B's row, pinned in the lock file; strict mode miss → `LockMiss`. |
+| MV-17 | `moved` tombstone older than retention is kept while the destination row exists, purged after the destination row is `gone`. |
+| MV-18 | `previous_scopes` scope rename: every resource moved, zero create/delete. |
+| MV-19 | `fake:Rule` moved to another scope without its `fake:Parent` → plan error; with it → both moved. |
+| MV-20 | Between X4 and X5, `find_by_pid` returns the destination row and no corruption error is raised; any other duplicate pid still is (ST-05). |
+| MV-21 | `state rebuild` of the source scope recreates its `moved` tombstones from the destination rows' `aliases`; the source program still declaring the node then fails as in MV-07. |
 
 ## E. Rebuild (`RB-`)
 

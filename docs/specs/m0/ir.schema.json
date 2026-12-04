@@ -35,6 +35,18 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,63}$" },
       "additionalProperties": { "$ref": "#/$defs/value" }
     },
+    "moved_out": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["address", "to_scope"],
+        "properties": {
+          "address": { "$ref": "#/$defs/address" },
+          "to_scope": { "$ref": "#/$defs/address" }
+        },
+        "additionalProperties": false
+      }
+    },
     "diagnostics": {
       "type": "array",
       "items": {
@@ -121,7 +133,7 @@
             "required": ["address"],
             "properties": {
               "address": { "$ref": "#/$defs/address" },
-              "scope": { "$ref": "#/$defs/address", "description": "Reserved (moves between scopes). M0 rejects it." }
+              "scope": { "$ref": "#/$defs/address", "description": "Source scope of a move between scopes (14-scope-moves.md). Omitted = this IR's scope." }
             },
             "additionalProperties": false
           }

@@ -21,6 +21,7 @@ reopen these documents.
 | [11-registry-format.md](11-registry-format.md) | Layers and overlays, content-hashed bundles loaded per type, pinning, normalizer catalog (open question 2) | registry build, engine |
 | [12-frontend.md](12-frontend.md) | Python authoring API: resource classes, addresses, refs, tokens, lookups, tags | users, front-end |
 | [13-cli-config.md](13-cli-config.md) | `buldoz.toml`, environments, precedence, `bdz` commands, `--target`, exit codes | users, CI |
+| [14-scope-moves.md](14-scope-moves.md) | Moves between scopes: destination-driven aliases, `moved_out`, ordered leases, journaled move protocol and recover (open question 5) | planner, executor, recover |
 
 ## Conventions used in all M0 docs
 
@@ -71,14 +72,21 @@ These fill gaps the design conversation left open. Each is marked
 6. Leases carry a **fencing token**; every state write presents it ([04](04-state-store.md#leases)).
 7. The PEP 578 sandbox is a determinism guard, not a security boundary
    ([06](06-synth-rpc.md#sandbox)).
+8. Every move (within or between scopes) uses one journaled protocol that
+   touches two rows with single-row CAS only; recover decides roll back or
+   forward from the object's markers, without calling `apply`
+   ([14](14-scope-moves.md#move-protocol)).
 
-## Out of M0 (still open)
+## Open questions from the handoff
 
-Open question 1 (plan artifact, unknown resolving to a replace) has a
-proposal in [08](08-plan.md): apply does the approved plan or less; anything
-larger stops that resource. Open question 3 is decided ([09](09-drift.md)):
-drift reverted by default, `--strict` fails on it. Open question 4 has a
-proposal in [10](10-credentials.md), open question 2 in
-[11](11-registry-format.md). Still open: moves between scopes.
-M0 leaves hooks for each (fields reserved, behaviour unspecified) and says so
-where they appear.
+All five now have a doc:
+
+| # | Question | Status |
+|---|---|---|
+| 1 | Plan artifact, unknown resolving to a replace | proposal, [08](08-plan.md): apply does the approved plan or less; anything larger stops that resource |
+| 2 | Registry format, overlays, normalizer catalog | proposal, [11](11-registry-format.md) |
+| 3 | Drift policy, freshness | **decided**, [09](09-drift.md): drift reverted by default, `--strict` fails on it |
+| 4 | Credentials per phase | proposal, [10](10-credentials.md) |
+| 5 | Refactoring: aliases and moves between scopes | proposal, [14](14-scope-moves.md): the destination drives, same store only, no create/delete, no `bdz state move` |
+
+Nothing is left reserved-but-unspecified in M0.

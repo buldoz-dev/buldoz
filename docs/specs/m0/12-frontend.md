@@ -137,6 +137,7 @@ check     = 8HEXDIG (lowercase)           ; first 4 bytes of HMAC-SHA256(run_key
 | `buldoz.aws.lookup.*` (`ami(...)`, `azs(...)`, `caller_account(...)`) | literals | `lookup` RPC, lock-file backed |
 | `ec2.Vpc.existing(backend=…, tags={…})` / `.existing(id=…)` | read-only object, attributes are literals | `inventory` RPC (unowned snapshot) |
 | `@data_source` function call | literal (JSON) | `data` RPC, runs in the engine's worker |
+| `scope_resource("net", "net/vpc")` | read-only object, attributes are literals from another scope's row (same store) | `lookup` RPC, kind `scope_resource`, lock-file backed ([14](14-scope-moves.md#references-left-in-the-source-program)) |
 | `secret("ssm:/prod/db/password")` | `Secret` (token-like, never a value) | IR `secret` value |
 
 Literals from lookups behave like normal Python values (`if`, loops): that is
@@ -150,8 +151,17 @@ Lifecycle(protect=True, retain_on_delete=False,
           replace_on=[image.digest], create_before_destroy=True,
           timeouts={"create": "PT30M"})
 adopt=Adopt(bucket_name="legacy-logs", if_missing="fail")
-aliases=["old/queue:orders"]
+aliases=["old/queue:orders", Alias("queue:orders", scope="legacy")]
 depends_on=[role]                                  # resources, not strings
+```
+
+Moves between scopes ([14](14-scope-moves.md)):
+
+```python
+with group("net", moved_from=Scope("legacy", "network")):   # alias per node, prefix rewritten
+    vpc = ec2.Vpc("vpc", …)                                 # net/vpc ← legacy / network/vpc
+
+moved_out("network/vpc", to_scope="net")                    # in the source program
 ```
 
 ## Tags

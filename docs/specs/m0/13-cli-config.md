@@ -25,6 +25,7 @@ the project.
 [project]
 entry = "main.py"
 scope = "demo-{stage}"            # formatted with config values; must be a valid address
+previous_scopes = []              # scope rename: e.g. ["demo-old-{stage}"], see 14
 python = ">=3.12"
 
 [config]                          # defaults for config("…")
@@ -62,7 +63,9 @@ base = "web_identity"
 - What is **not** here, on purpose: the HMAC key location and S3 shard count
   (they belong to the store, set once by `bdz state init`, stored in `meta`,
   [03](03-state.md#meta--authoritative-one-row-per-store)), and anything that
-  changes what the program declares (that's the program).
+  changes what the program declares (that's the program). The two exceptions
+  are `scope` and `previous_scopes`: they name the scope rather than its
+  content, and are templated with config values like it.
 
 ### Precedence
 
@@ -90,7 +93,7 @@ stdout for CI), `-v`.
 | `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…]` | Apply a plan file, or plan+confirm+apply. | 08 |
 | `bdz show <plan>` / `bdz show <address>` | Render a plan / a resource (state + last observation + origin). | 08 |
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
-| `bdz recover` | Finish or roll back interrupted journal entries. | 03 |
+| `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either scope. | 03, 14 |
 | `bdz whoami` | Principal per (backend, phase), checked against backend config. | 10 |
 | `bdz state init [--hmac-key ssm:/…] [--shards n]` | Create the store's `meta`. | 03, 04 |
 | `bdz state list \| show <a> \| history <a>` | Inspect rows. | 03 |
@@ -102,8 +105,12 @@ stdout for CI), `-v`.
 | `bdz registry upgrade <ns> [version]` | Move a registry pin. | 11 |
 | `bdz sdk stubs` | Generate `.pyi` stubs for the pinned registries. | 12 |
 
-Adoption has no command: it is declared in the program (`adopt=`), so it is
-reviewed in a plan like any other change.
+Adoption and moves have no command: they are declared in the program
+(`adopt=`, `aliases=`, `moved_out`), so they are reviewed in a plan like any
+other change ([14](14-scope-moves.md#no-bdz-state-move-command)).
+
+`bdz apply` also takes `--lock-timeout <duration>` (default `PT5M`): how long
+to keep retrying lease acquisition before exit 5 ([14](14-scope-moves.md#locking)).
 
 ### `--target`
 

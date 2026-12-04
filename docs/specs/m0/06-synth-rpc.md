@@ -38,7 +38,7 @@ answer out of order in the future but M0 doesn't need it.
 | Method | Params | Result | Notes |
 |---|---|---|---|
 | `hello` | `{synth_version, ir_versions}` | `{scope, backends, mode: strict|resolve, config}` | First message. `config` = user parameters (stage, etc.). |
-| `lookup` | `{kind, backend, args}` | `{value}` | Built-in lookups (AMI by filter, AZs, account ID, caller identity…). Lock-file backed. |
+| `lookup` | `{kind, backend, args}` | `{value}` | Built-in lookups (AMI by filter, AZs, account ID, caller identity…), and `scope_resource` (another scope's row in the same store, `state_read` phase, [14](14-scope-moves.md#references-left-in-the-source-program)). Lock-file backed. |
 | `inventory` | `{backend, type, filter}` | `{items: [{pid, properties, tags}]}` | Existing unowned resources, from the preloaded snapshot. Lock-file backed. |
 | `data` | `{name, args}` | `{value}` | User-written Python data source, run by the engine in a worker process. Lock-file backed. |
 | `secret` | `{ref}` | `{handle: {"$t":"secret","ref":…}}` | Never returns the value. Lets the program validate that a ref exists. |

@@ -82,9 +82,11 @@ format of its kind; the engine treats a pid as an opaque, comparable string.
   order; `|` and `/` inside values are percent-encoded **in the pid only**.
 - The backend normalizes case where the provider is case-insensitive (ARM
   IDs), so two spellings of one object give one pid.
-- A pid is unique across all rows of a store (all scopes). Two rows claiming
-  the same pid is a state corruption error surfaced by every command until
-  fixed.
+- A pid is unique across all **non-`gone`** rows of a store (all scopes).
+  Two such rows claiming the same pid is a state corruption error surfaced by
+  every command until fixed. Tombstones keep their pid (a `moved` tombstone
+  and its destination row share one). Single exception: a `moving` row and
+  the row its `move` field names, during a move ([14](14-scope-moves.md#move-protocol)).
 - A row may have no pid yet (`creating` with a provider-assigned identity).
 
 ## Tables
@@ -113,7 +115,7 @@ Primary key: `(scope, address)`. Unique: `pid` when not null.
 | `backend` | backend id + its config hash | Detects a backend config change (account/region move = replace). |
 | `pid` | string? | Physical identity. |
 | `identifier` | object? | Primary identifier values. |
-| `status` | enum | `creating` · `live` · `partial` · `tainted` · `deleting` · `gone` |
+| `status` | enum | `creating` · `live` · `partial` · `tainted` · `deleting` · `moving` · `gone` |
 | `applied_inputs` | Value map | Inputs last **successfully** sent, **as sent** (not normalized: normalization happens at diff time, [11](11-registry-format.md#normalization)), refs resolved. Secret and write-only values replaced by `{"$t":"hmac","k":key_id,"v":hex}`. |
 | `applied_hash` | hash | Hash of `applied_inputs`. |
 | `applied_at`, `applied_run` | | |
@@ -127,9 +129,10 @@ Primary key: `(scope, address)`. Unique: `pid` when not null.
 | `substeps` | map name → `{status, applied_hash, at}` | Composites only. `status`: `pending` · `done` · `failed`. |
 | `owned_tags` | string[] | Tag keys Buldoz wrote. |
 | `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, since_run}` ([08](08-plan.md#replace-and-deposed-objects)). |
-| `aliases` | address[] | Addresses this row had before moves (audit). |
+| `aliases` | string[] | Previous locations of this object, `<scope>//<address>` (audit). |
+| `move` | object? | When `status = moving`: `{to_scope, to_address, run_id, seq}` ([14](14-scope-moves.md#move-protocol)). |
 | `origin` | Origin | From the IR at last apply (for messages about resources no longer in the IR). |
-| `tombstone` | object? | When `status = gone`: `{at, run, reason: deleted|released|vanished|moved}`. |
+| `tombstone` | object? | When `status = gone`: `{at, run, reason: deleted|released|vanished|moved, to?: {scope, address}}` (`to` for `moved`). |
 | `row_version` | int | Incremented on every write; the precondition (`If-Match`). |
 | `row_schema` | int | Schema version of this row (lazy migration). |
 
@@ -141,9 +144,13 @@ Status meanings:
 - `tainted`: create finished in the cloud but post-create steps failed in a
   way that requires replace (non-composite types, or an explicit taint).
 - `deleting`: delete intent journaled.
+- `moving`: a move to another address or scope is in progress; only the
+  move's run or `recover` may touch the row ([14](14-scope-moves.md)).
 - `gone`: tombstone. Kept for `settings.tombstone_retention` (default 30 days)
   so a stale plan cannot resurrect it and `rebuild` can tell "deleted" from
-  "never seen".
+  "never seen". Exception: a `moved` tombstone is kept as long as its
+  destination row exists (it is what stops the source program from
+  recreating the object).
 
 ### `journal` — authoritative, append-mostly
 
@@ -155,7 +162,7 @@ Key: `(run_id, seq)`; `seq` is dense per run starting at 1.
 | `scope`, `address` | |
 | `op` | `create` · `update` · `delete` · `step` · `tag` · `untag` · `adopt` · `release` · `move` |
 | `step` | Sub-step name when `op = step` (also set on `create` of a composite = `create`). |
-| `intent` | `{inputs_hash, call_digest, client_token?, pid_expected?, prior_row_version}` |
+| `intent` | `{inputs_hash, call_digest, client_token?, pid_expected?, prior_row_version}`; for `move`: `{from: {scope, address, row_version}, to: {scope, address}, pid, markers_before, markers_after}` (entry lives in the destination run, [14](14-scope-moves.md#move-protocol)). |
 | `status` | `intent` → `pending` → `done` / `failed` / `abandoned` |
 | `lro_token` | Set on `pending`. |
 | `outcome` | `{identifier?, error?: {class, path, raw, correlation_id}}` |
@@ -244,6 +251,7 @@ processes journal entries not in a terminal status, oldest first:
 | `intent`, op `update`/`step` | Observe; if observed matches the intent's inputs on the covered paths → done; else `abandoned` (the next plan redoes it — steps are idempotent). |
 | `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live`. |
 | `pending` | `poll(lro_token)` and continue the normal protocol. |
+| op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-scope-moves.md#recover). Takes the leases of both scopes (ordered). |
 | Non-idempotent create not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for untagged objects created within the entry's time window, show them, never delete them automatically. |
 
 Recover never calls `apply`: it only observes, polls, and fixes state. It
@@ -268,7 +276,8 @@ cloud:
    automatically).
 
 What rebuild cannot restore and says so: `private` blobs, write-only applied
-values (HMACs), `state_only` rows, tombstones.
+values (HMACs), `state_only` rows, tombstones (except `moved` ones, re-derived
+from other scopes' rows, [14](14-scope-moves.md#rebuild)).
 
 ## Three-way diff
 

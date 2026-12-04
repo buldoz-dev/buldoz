@@ -47,6 +47,7 @@ showing the value.
 ```json
 "preconditions": {
   "rows":   { "network/vpc": 12, "network/subnet:a": 7, "…": "absent" },
+  "foreign_rows": { "legacy": { "network/vpc": 12 } },
   "observed": { "network/vpc": { "hash": "sha256:…", "etag": null, "at": "…" } },
   "secrets": { "db/password": { "k": "k1", "v": "…hmac…" } }
 }
@@ -55,6 +56,8 @@ showing the value.
 - `rows`: `row_version` of **every** row in the planned subtrees (or `absent`),
   not only the changed ones: a noop decision depends on a row as much as an
   update does.
+- `foreign_rows`: rows of other scopes the plan read — sources of moves
+  between scopes ([14](14-scope-moves.md#plan)). Same staleness rule.
 - `observed`: hash of the normalized observation each **action** was diffed
   against.
 - `secrets`: HMAC of each secret value resolved at plan time.
@@ -84,7 +87,8 @@ showing the value.
 | `replace` | Expanded at plan time into two actions `replace.create` and `replace.delete`, ordered by `create_before_destroy`; dependents' updates sit between them. |
 | `delete` | Remove object (ordering from state `deps`). |
 | `release` | `retain_on_delete`: remove markers, tombstone. |
-| `move` | Alias: rewrite address marker, move row. |
+| `move` | Alias: `from: {scope, address}` → this address. Rewrites the ownership markers and moves the row, within a scope or between scopes; never a create or delete ([14](14-scope-moves.md)). Follow-up changes are separate actions after it. |
+| `await_move` | Source side of a move between scopes (`moved_out`, row still live): no call, never a delete. |
 | `adopt` | Import + write markers. |
 | `resume` | Composite in `partial`: run the listed unfinished steps. |
 | `record` | State-only: "converged outside", write `A := D` without any call. |
@@ -152,8 +156,10 @@ bdz apply <plan> [--expect-hash sha256:…]
 1. Verify `plan_hash` (and `--expect-hash` if given — lets a PR comment pin
    the hash a reviewer approved). Verify `store_id`, `scope`.
 2. Refuse if a `runs` row already applied this `plan_hash` ("already applied").
-3. Acquire exclusive leases on `subtrees`; run `recover` on them.
-4. **Row check**: every `preconditions.rows` entry must match. Any mismatch
+3. Acquire exclusive leases on `subtrees`, plus each move source address in
+   its own scope, in `(scope, subtree)` order, releasing all on conflict
+   ([14](14-scope-moves.md#locking)); run `recover` on them.
+4. **Row check**: every `preconditions.rows` and `foreign_rows` entry must match. Any mismatch
    → abort before the first cloud call ("stale plan: N rows changed since
    plan", listing them). Cheap: one store read.
 5. **Observation check**: bulk re-observe the resources touched by actions
