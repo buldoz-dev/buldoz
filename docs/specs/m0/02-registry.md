@@ -19,18 +19,20 @@ revision per namespace.
 | Field | Meaning |
 |---|---|
 | `type` | Pinned type ref, e.g. `aws:AWS::S3::Bucket`. |
-| `schema` | Property schema (JSON Schema subset): types, enums, required. |
+| `schema` | Property schema (JSON Schema subset): types, enums, required. A `default` found in an upstream schema is moved by the build to `properties.<path>.default`. |
+| `names` | JSON Pointer → snake_case name for every property and attribute (front-end mapping, [12 § B2](12-frontend.md#b2-modules-and-classes)). |
 | `create_only` | Paths whose change forces **replace**. |
 | `read_only` | Attributes the provider assigns (`Arn`, `QueueUrl`). Valid ref targets, never sent. |
 | `write_only` | Paths never returned by reads (passwords, policy bodies on some APIs). Diffed through `applied` only; secrets HMACed. |
-| `defaults` | Provider-side defaults, used by normalization and by "field removed from config" (see [03](03-state.md#three-way-diff)). |
 | `derive` | CEL expressions for attributes computable at plan time (ARN from partition/account/region/name). Feeds partial evaluation. |
 | `identity` | See below. |
 | `ownership` | See below. |
 | `collections` | See below (on parent types). |
 | `composite` | See below (optional). |
-| `observe` | How to observe in bulk: list operation, filter capability (by tag, by parent), page size. |
-| `properties` | Per property path: `normalize` (ordered normalizer refs from the catalog, [11](11-registry-format.md#catalog)), `default`, `set_key`, `provider_computed`, `consistency`, `api_calls`, `autoname`, `sensitive` ([11 § Per-property metadata](11-registry-format.md#per-property-metadata-additions-to-02)). Paths are arrays in the compiled entry; YAML overlays may write them `/`-joined as a shorthand. |
+| `observe` | `bulk` (bool), `list_operation`, `read_operation`, `selectors` (subset of [05](05-backend.md#observerequests--stream-of-observation)'s the type supports), `tag_filter` (`server` · `client` · `none`), `page_size`. |
+| `lro` | Operations that are long-running for this type (`create`, `update`, `delete`): the extension returns `Pending` for them. |
+| `api_calls` | Per operation (`read`, `observe`, `create`, `update:<step>`, `delete`, `delete:<step>`), the provider actions used. Feeds the future least-privilege policy generator ([10](10-credentials.md#later)). |
+| `properties` | Keyed by JSON Pointer (RFC 6901, `*` for every list element): `normalize` (ordered normalizer refs from the catalog, [11](11-registry-format.md#catalog)), `default` (provider default: normalization and "field removed from config", [03](03-state.md#three-way-diff)), `set_key`, `provider_computed`, `consistency`, `autoname`, `sensitive`, `classic_aliases` ([11 § Per-property metadata](11-registry-format.md#per-property-metadata-additions-to-02)). Path *values* elsewhere in the entry are arrays. |
 | `timeouts` | Defaults for create/update/delete. |
 | `cbd_default` | Default `create_before_destroy`. |
 
@@ -103,6 +105,11 @@ collections:
     mode: exclusive          # exclusive | additive
 ```
 
+A parent type MUST NOT also expose those children inline (e.g. the
+CloudFormation `SecurityGroupIngress` list on `AWS::EC2::SecurityGroup`): the
+curated overlay removes the inline property, otherwise two owners would
+diff the same rules.
+
 - `exclusive`: every child observed under an owned parent that is not in the
   IR is **planned for deletion** (and reported as drift before that, per the
   drift policy). Children need no tags: `parent_exclusive` ownership.
@@ -119,7 +126,8 @@ backend call journaled separately. S3 Bucket is the reference case:
 composite:
   steps:
     - name: create
-      op: create                       # runs on create only; sends Tags (tag on create)
+      op: create                       # runs on create only; CreateBucket takes no tags (to re-verify on real AWS in M4),
+                                       # so tag_on_create: false + idempotency: natural_key; `tags` runs right after
       covers: [BucketName, ObjectLockEnabled]
     - name: tags                       # every later tag change, incl. ownership-marker rewrites (moves)
       covers: [Tags]
@@ -161,14 +169,19 @@ Rules:
 The fake backend ([07](07-conformance.md#fake-backend)) exposes types that
 cover every combination above; the AWS types of M2 must map onto one of them:
 
+Shape of a compiled entry: [registry-entry.schema.json](registry-entry.schema.json); examples in [examples/](examples/). Location vocabularies beyond AWS's `regional|global` are listed in that schema.
+
 | Fake type | Mirrors |
 |---|---|
-| `fake:Tagged` (tag_on_create, provider-assigned id) | VPC, Subnet, SQS Queue |
-| `fake:TaggedLate` (separate tag call, no idempotency) | create-then-tag APIs |
-| `fake:Named` (natural_key, derived identity, tags) | IAM Role |
-| `fake:Composite` (3 steps) | S3 Bucket |
-| `fake:Parent` + `fake:Rule` (exclusive collection) | SecurityGroup + SecurityGroupIngress |
-| `fake:Additive` + `fake:Member` (additive collection) | additive attachments |
-| `fake:Opaque` (state_only) | worst case |
-| `fake:Single` (tags, **no bulk observe**: per-resource reads only) | types without a list API; exercises `max_age` and events (EN-41, DR-05) |
+| `fake:Tagged` (tag on create, provider-assigned id, autoname, provider-computed `Endpoint`, set list) | VPC, Subnet, SQS Queue |
+| `fake:TaggedLate` (create then tag, idempotency none) | create-then-tag APIs |
+| `fake:Named` (natural key, derived identity + `derive` Arn, create-only `Target`) | IAM Role |
+| `fake:Composite` (4 steps: create, tags, versioning, encryption with reset; optional `empty` on delete) | S3 Bucket |
+| `fake:Parent` + `fake:Rule` (exclusive collection; tagless parent_exclusive child, `cidr@1`) | SecurityGroup + SecurityGroupIngress |
+| `fake:Additive` + `fake:Member` (additive collection; tagless natural-key member) | additive attachments |
+| `fake:Opaque` (state_only, client-token idempotency) | worst case |
+| `fake:Single` (tags, no bulk observe, natural key) | types without a list API (EN-41, DR-05) |
 | `fake:Slow` (LRO create/delete) | Cloud Control, RDS-like |
+| `fake:Secretive` (generated sensitive attribute + write-only sensitive property) | IAM AccessKey, DB passwords |
+
+Bundle: [fake-registry/](fake-registry/README.md).

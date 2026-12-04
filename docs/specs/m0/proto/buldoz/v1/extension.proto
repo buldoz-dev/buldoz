@@ -1,0 +1,435 @@
+// Copyright 2026 The Buldoz Authors
+// SPDX-License-Identifier: Apache-2.0
+//
+// buldoz.v1.Extension — the second gRPC service a Buldoz provider serves
+// next to tfplugin6.Provider (05-backend.md § Wire protocol). It carries the
+// semantic operations tfplugin6 lacks: batch observation, LROs with resumable
+// tokens, one call per composite step, typed errors, identity checks,
+// credentials per phase, secret sinks, change events.
+//
+// Rules:
+// - Additive changes only within v1 (new fields, messages, RPCs, enum values).
+//   Anything breaking goes to buldoz.v2.
+// - A plain Terraform provider answers UNIMPLEMENTED to Describe; the engine
+//   then uses the tfplugin6 fallback for every operation (05 § Operation mapping).
+// - No hidden state in the provider: everything needed across calls comes back
+//   in the arguments, except the opaque `private` blob (05 intro).
+
+syntax = "proto3";
+
+package buldoz.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+service Extension {
+  // 05 § describe. Called once per provider process; UNIMPLEMENTED ⇒ plain provider.
+  rpc Describe(DescribeRequest) returns (DescribeResponse);
+
+  // 10 § Identity check. Once per (backend, phase) per run, before the phase's first call.
+  rpc WhoAmI(WhoAmIRequest) returns (WhoAmIResponse);
+
+  // 10 § Backend contract impact. Short-lived credentials for one phase,
+  // before first use and on every refresh. Never long-lived keys.
+  rpc UpdateCredentials(UpdateCredentialsRequest) returns (UpdateCredentialsResponse);
+
+  // 05 § observe. The engine groups requests; the provider chooses the calls
+  // and streams results as they arrive (one paged list per type × region).
+  rpc ObserveBatch(ObserveBatchRequest) returns (stream ObserveBatchResponse);
+
+  // 05 § identify. `plan`: pid if derivable. `recover`: find an object a crashed
+  // run may have created (03 § Recover, § Replace).
+  rpc Identify(IdentifyRequest) returns (IdentifyResponse);
+
+  // 05 § apply. One mutation, or one composite step (05 § Composites).
+  rpc Apply(ApplyRequest) returns (OperationResult);
+
+  // 05 § poll. Advance a Pending operation; the token survives restarts.
+  rpc Poll(PollRequest) returns (OperationResult);
+
+  // 05 § import. Read one resource by identifier for adoption; writes nothing.
+  rpc Import(ImportRequest) returns (ImportResponse);
+
+  // 05 § events. Cursor-based pull, not a server stream: the engine asks once
+  // per plan/refresh ("what changed since cursor C?"). A long-lived stream
+  // would be state held in the provider process (05: no hidden state) and
+  // would not survive engine restarts; a cursor is journaled like any other
+  // opaque token. Events only invalidate freshness (09 § Freshness).
+  rpc Events(EventsRequest) returns (EventsResponse);
+
+  // 15 § Sinks. Write a generated secret to a secret store owned by this
+  // provider (ssm:, secretsmanager:), `apply` phase, before the row write.
+  rpc PutSecret(PutSecretRequest) returns (PutSecretResponse);
+}
+
+// ───────────────────────────── common ─────────────────────────────
+
+// 10 § Phases. The credentials the provider must use for this call.
+// state_read / state_write are engine-only phases and never reach a provider.
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  PHASE_RESOLVE = 1;   // lookups, inventory, data-source worker
+  PHASE_OBSERVE = 2;   // reads: refresh, re-observation, recover, rebuild
+  PHASE_SECRETS = 3;   // secret resolution
+  PHASE_APPLY = 4;     // apply, poll, import, put_secret
+}
+
+// A JSON value. Same role as tfplugin6.DynamicValue, JSON encoding only
+// (05 § Wire protocol): no schema-typed msgpack on this service.
+// Values are in registry property names (02), NOT normalized (11 § Normalization).
+message JsonValue {
+  bytes json = 1;  // UTF-8 JSON (RFC 8259); canonical form (JCS) not required on the wire
+}
+
+// Path into a value (README conventions: paths are segment arrays, never
+// dotted strings). Shape mirrors tfplugin6.AttributePath.
+message AttributePath {
+  message Step {
+    oneof selector {
+      string attribute_name = 1;    // object property
+      string element_key_string = 2; // map key
+      int64 element_key_int = 3;    // list index
+    }
+  }
+  repeated Step steps = 1;
+}
+
+// Every value a provider returns carries its sensitivity marks (05 § Operation
+// mapping, last paragraph; 15 § Sensitivity). The engine applies 15 before
+// anything is persisted.
+message MarkedValue {
+  JsonValue value = 1;
+  repeated AttributePath sensitive_paths = 2;
+}
+
+// Backend instance config from the IR (01 § Backend instance), validated
+// against Describe.config_schema. Never contains credentials.
+message BackendConfig {
+  string backend_id = 1;  // e.g. "aws.paris"
+  JsonValue config = 2;   // e.g. {"partition":"aws","account":"…","region":"eu-west-3"}
+}
+
+// 05 § Error taxonomy. Closed set; unknown provider codes map to FATAL.
+message Error {
+  enum Class {
+    CLASS_UNSPECIFIED = 0;
+    TRANSIENT = 1;
+    THROTTLED = 2;
+    ALREADY_EXISTS = 3;
+    PRECONDITION_FAILED = 4;
+    DEPENDENCY_VIOLATION = 5;
+    OPERATION_IN_PROGRESS = 6;
+    NOT_FOUND = 7;
+    INVALID = 8;
+    FORBIDDEN = 9;
+    QUOTA_EXCEEDED = 10;
+    FATAL = 11;
+  }
+  // The provider's own error, verbatim (redacted by the engine before persisting, 15 § Redaction).
+  message Raw {
+    string code = 1;         // e.g. "RequestLimitExceeded"
+    string message = 2;
+    int32 http_status = 3;
+    bytes body = 4;          // optional raw payload
+  }
+  Class class = 1;
+  string message = 2;
+  AttributePath path = 3;                     // offending property, when known
+  Raw raw = 4;
+  string correlation_id = 5;                  // provider request id
+  google.protobuf.Duration retry_after = 6;   // THROTTLED / OPERATION_IN_PROGRESS hint
+  bool refresh_credentials = 7;               // expired credentials: refresh, retry once (10 § Expiry)
+}
+
+// ───────────────────────────── Describe ─────────────────────────────
+
+message DescribeRequest {}
+
+message DescribeResponse {
+  string kind = 1;                 // suggested backend kind, e.g. "aws" (13 § Providers: the project's key wins)
+  uint32 contract = 2;             // backend contract major (05 § describe)
+  JsonValue config_schema = 3;     // JSON Schema for IR backends[*].config
+  repeated string identity_config = 4;  // config fields that are part of pids and of the config hash (03)
+  map<string, TypeInfo> types = 5; // type ref ("aws:AWS::S3::Bucket") → info
+  Capabilities capabilities = 6;
+  OwnershipCodec ownership_codec = 7;   // 03 § Ownership codec
+  string pid_format = 8;           // documentation only; pids are opaque to the engine
+  Concurrency concurrency = 9;
+}
+
+message TypeInfo {
+  string registry_entry_hash = 1;  // "sha256:…" of the registry entry this provider implements (11)
+}
+
+message Capabilities {
+  bool events = 1;
+  bool lro = 2;
+  bool unowned_since = 3;          // ObserveBatch selector supported (orphan-suspect search)
+  bool put_secret = 4;             // serves sink URIs
+  repeated string sink_schemes = 5; // e.g. ["ssm", "secretsmanager"]
+}
+
+message OwnershipCodec {
+  message Keys {
+    string managed_by = 1;  // "buldoz:managed-by"
+    string stack = 2;       // "buldoz:stack"
+    string address = 3;     // "buldoz:address"
+  }
+  Keys keys = 1;
+  string value_charset = 2;   // regex character class a verbatim value must match
+  uint32 value_max = 3;       // max length of a value
+  bool case_sensitive = 4;
+  // encode(v) itself is fixed by 03 (verbatim if it fits, else "h-"+base32(sha256)[:52]);
+  // the engine encodes, providers only declare the limits.
+}
+
+// 05 § describe `concurrency`. The executor owns rate limiting (AIMD);
+// providers never sleep-retry.
+message Concurrency {
+  uint32 max_inflight = 1;
+  map<string, double> rates_per_second = 2;   // op family → requests/s, e.g. "ec2:mutate" → 5
+  map<string, OpFamilies> op_family = 3;      // type ref → op → family
+}
+
+message OpFamilies {
+  map<string, string> by_op = 1;  // "create"/"update"/"delete"/"observe"/"step:<name>" → family
+}
+
+// ───────────────────────────── WhoAmI / credentials ─────────────────────────────
+
+message WhoAmIRequest {
+  Phase phase = 1;
+  BackendConfig backend = 2;
+}
+
+message WhoAmIResponse {
+  string principal = 1;                 // e.g. assumed-role ARN; recorded in runs.actor
+  // Identity fields compared with the backend config's identity_config
+  // (aws: partition, account; azure: tenant, subscription; gcp: project).
+  map<string, string> identity = 2;
+  Error error = 3;                      // set iff the identity could not be determined
+}
+
+message UpdateCredentialsRequest {
+  Phase phase = 1;
+  BackendConfig backend = 2;
+  // Provider-specific short-lived credentials, e.g. {"access_key_id","secret_access_key","session_token"}.
+  // Sensitive: providers MUST NOT log or persist it.
+  JsonValue credentials = 3;
+  google.protobuf.Timestamp expires_at = 4;
+}
+
+message UpdateCredentialsResponse {
+  Error error = 1;
+}
+
+// ───────────────────────────── ObserveBatch ─────────────────────────────
+
+message ObserveBatchRequest {
+  Phase phase = 1;
+  BackendConfig backend = 2;
+  repeated ObserveRequest requests = 3;
+}
+
+// One selector over one type (05 § observe).
+message ObserveRequest {
+  uint32 request_id = 1;   // echoed in results; unique within the batch
+  string type = 2;
+  oneof selector {
+    ByIds by_ids = 3;
+    ByOwner by_owner = 4;
+    ChildrenOf children_of = 5;
+    ByNaturalKey by_natural_key = 6;
+    UnownedSince unowned_since = 7;
+    Inventory inventory = 8;
+  }
+}
+
+message ByIds { repeated JsonValue identifiers = 1; }
+
+message ByOwner {
+  string encoded_store_id = 1;  // codec-encoded values, compared as-is (03)
+  string encoded_stack = 2;
+}
+
+message ChildrenOf {
+  string parent_pid = 1;
+  string collection = 2;        // registry collection name (02 § Collections)
+}
+
+message ByNaturalKey { repeated JsonValue keys = 1; }
+
+// Objects WITHOUT our markers created after `since` (03 § Recover orphan suspects).
+message UnownedSince { google.protobuf.Timestamp since = 1; }
+
+message Inventory { JsonValue filter = 1; }  // unowned resources for synth lookups (06)
+
+message ObserveBatchResponse {
+  uint32 request_id = 1;
+  oneof result {
+    Observation observation = 2;
+    Absent absent = 3;     // a requested id does not exist
+    Partial partial = 4;   // a page failed: no absence may be concluded for this request
+    Done done = 5;         // request complete (all pages read)
+  }
+  message Absent { JsonValue identifier = 1; }
+  message Partial { Error error = 1; }
+  message Done {}
+}
+
+message Observation {
+  string pid = 1;
+  JsonValue identifier = 2;
+  string type = 3;
+  MarkedValue properties = 4;     // registry schema, not normalized
+  map<string, string> tags = 5;   // includes ownership markers as stored
+  string etag = 6;                // provider version, if any
+  google.protobuf.Timestamp observed_at = 7;
+  enum Via { VIA_UNSPECIFIED = 0; BULK = 1; READ = 2; }
+  Via via = 8;
+  google.protobuf.Timestamp created_at = 9;  // when the provider exposes it (orphan search)
+}
+
+// ───────────────────────────── Identify ─────────────────────────────
+
+message IdentifyRequest {
+  Phase phase = 1;
+  BackendConfig backend = 2;
+  string type = 3;
+  enum Mode { MODE_UNSPECIFIED = 0; PLAN = 1; RECOVER = 2; }
+  Mode mode = 4;
+  JsonValue desired = 5;          // resolved desired properties (PLAN), or the intent's inputs (RECOVER)
+  // RECOVER hints, from the journal intent (03 § Recover, § Replace):
+  string client_token = 6;
+  map<string, string> ownership_tags = 7;   // encoded markers
+  string pid_expected = 8;
+  JsonValue identifier_hint = 9;            // journaled Pending.identifier
+  repeated string exclude_pids = 10;        // replace: the old object (replacing.old_pid)
+  google.protobuf.Timestamp window_from = 11;
+  google.protobuf.Timestamp window_to = 12;
+}
+
+message IdentifyResponse {
+  oneof result {
+    Found found = 1;
+    NotFound not_found = 2;
+    Ambiguous ambiguous = 3;
+    UnknownUntilCreate unknown_until_create = 4;  // PLAN only: provider-assigned identity
+    Error error = 5;
+  }
+  message Found { string pid = 1; JsonValue identifier = 2; }
+  message NotFound {}
+  message Ambiguous { repeated Found candidates = 1; }
+  message UnknownUntilCreate {}
+}
+
+// ───────────────────────────── Apply / Poll ─────────────────────────────
+
+message ApplyRequest {
+  Phase phase = 1;                 // always PHASE_APPLY
+  BackendConfig backend = 2;
+  enum Op { OP_UNSPECIFIED = 0; CREATE = 1; UPDATE = 2; DELETE = 3; }
+  Op op = 3;
+  string step = 4;                 // composite step name (02 § Composites); empty = whole resource
+  string type = 5;
+  JsonValue identifier = 6;        // absent on CREATE
+  JsonValue desired = 7;           // fully resolved, secrets included (in memory only)
+  Prior prior = 8;
+  map<string, string> ownership_tags = 9;  // already encoded with this provider's codec
+  string client_token = 10;        // deterministic, reused on retries (03 § journal)
+  google.protobuf.Timestamp deadline = 11; // from lifecycle.timeouts
+}
+
+message Prior {
+  JsonValue applied = 1;   // as sent last time; sensitive values are HMACs, never plaintext
+  JsonValue observed = 2;
+  bytes private = 3;       // opaque blob this provider returned earlier
+  string etag = 4;         // sent as precondition when the API supports it
+}
+
+message PollRequest {
+  Phase phase = 1;
+  BackendConfig backend = 2;
+  string type = 3;
+  string lro_token = 4;
+  google.protobuf.Timestamp deadline = 5;
+}
+
+// Result of Apply and Poll (05 § apply, § poll).
+message OperationResult {
+  oneof result {
+    Done done = 1;
+    Pending pending = 2;
+    Error error = 3;
+  }
+  message Done {
+    string pid = 1;
+    JsonValue identifier = 2;
+    MarkedValue properties = 3;   // when the response carries the new state (observed_via = apply)
+    bytes private = 4;
+    string etag = 5;
+  }
+  message Pending {
+    string lro_token = 1;                     // opaque, MUST survive provider and engine restarts
+    JsonValue identifier = 2;                 // as soon as known (journaled, 03 § Write protocol)
+    google.protobuf.Duration retry_after = 3;
+  }
+}
+
+// ───────────────────────────── Import ─────────────────────────────
+
+message ImportRequest {
+  Phase phase = 1;
+  BackendConfig backend = 2;
+  string type = 3;
+  JsonValue identifier = 4;
+}
+
+message ImportResponse {
+  Observation observation = 1;
+  bytes private = 2;
+  Error error = 3;
+}
+
+// ───────────────────────────── Events ─────────────────────────────
+
+message EventsRequest {
+  Phase phase = 1;                 // PHASE_OBSERVE
+  BackendConfig backend = 2;
+  string cursor = 3;               // empty = start from now (returns a cursor, no events)
+  repeated string types = 4;       // restrict to these types; empty = all
+  uint32 max_events = 5;
+}
+
+message EventsResponse {
+  repeated Event events = 1;
+  string cursor = 2;               // pass back next time
+  bool cursor_expired = 3;         // history lost: engine treats every row as stale
+  Error error = 4;
+}
+
+message Event {
+  string pid = 1;
+  enum Kind { KIND_UNSPECIFIED = 0; CHANGED = 1; DELETED = 2; }
+  Kind kind = 2;
+  google.protobuf.Timestamp at = 3;
+}
+
+// ───────────────────────────── PutSecret ─────────────────────────────
+
+message PutSecretRequest {
+  Phase phase = 1;                 // PHASE_APPLY
+  BackendConfig backend = 2;
+  string uri = 3;                  // store-ref grammar (01 § Values): ssm:[backend@]/path, secretsmanager:…
+  bytes value = 4;                 // the generated secret; never logged
+  // Written as tags on the secret so recover can tell a fresh value from an
+  // older one at the same path (03 § Write protocol, recover `sink` row).
+  string pid = 5;
+  uint64 generation = 6;
+  map<string, string> ownership_tags = 7;
+}
+
+message PutSecretResponse {
+  string version = 1;              // provider version id of the written secret
+  Error error = 2;
+}

@@ -25,6 +25,18 @@ reopen these documents.
 | [15-secrets.md](15-secrets.md) | Sensitivity marks, HMAC / encrypted fields / sinks, per-stack keys, `full` mode, redaction | engine, stores |
 | [16-remote-values.md](16-remote-values.md) | Values from other stacks: exports as pointers read live (same store), cloud publishing (across stores/tools), readers | users, engine |
 
+Machine-readable contracts (validated in CF-01):
+
+| File | Contract | Consumers |
+|---|---|---|
+| [ir.schema.json](ir.schema.json) | IR (01) | front-ends, engine |
+| [registry-entry.schema.json](registry-entry.schema.json) | Compiled registry type entry (02 + 11): paths as arrays, per-property metadata keyed by JSON Pointer, snake_case names, semantic rules | registry build, engine |
+| [lock.schema.json](lock.schema.json) | `buldoz.lock`: entries keyed by the derivation rule, providers, registries | engine, CI |
+| [plan.schema.json](plan.schema.json) | Plan artifact (08) | planner, executor, CI |
+| [proto/buldoz/v1/extension.proto](proto/README.md) | `buldoz.v1` extension gRPC service (05) | providers, engine |
+| [fake-registry/](fake-registry/README.md) | Fixture bundle of the fake provider: 12 types covering every case the suite needs | fake provider, registry loader, suite |
+| [examples/](examples/) | Validated examples of each of the above | everyone |
+
 ## Conventions used in all M0 docs
 
 - **MUST / SHOULD / MAY** as in RFC 2119.

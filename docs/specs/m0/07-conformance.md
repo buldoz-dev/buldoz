@@ -143,7 +143,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | ID | Test |
 |---|---|
 | EN-01 | Empty state + IR of each fake type → plan creates all, in dependency order. Apply → state rows `live`, ownership tags present, second plan empty. |
-| EN-02 | Each row of the three-way table in [03](03-state.md#three-way-diff) has one test (in sync, config change, drift, converged outside, change + drift, owned by others, removed from config, ignore_changes, create-only → replace, write-only). |
+| EN-02 | Each row of the three-way table in [03](03-state.md#three-way-diff) has one test (in sync, config change, drift, converged outside, change + drift, owned by others, removed from config, ignore_changes, create-only → replace, write-only on `fake:Secretive`). |
 | EN-03 | Derived identity: plan shows the concrete pid/ARN of a `fake:Named` and of a ref to it. |
 | EN-04 | `replace_on` value change → replace; `create_before_destroy` respected; CBD on a non-coexisting natural key → planner error. |
 | EN-05 | `protect` blocks delete and replace at plan time. |
@@ -167,7 +167,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 
 | ID | Test |
 |---|---|
-| EN-20 | For each crash point C1–C5 × op {create, update, delete} × identity {tag_on_create, natural_key, provider-assigned with client_token}: crash, run `recover`, then plan → **no duplicate object, no lost object, plan converges to empty after one apply**. |
+| EN-20 | For each crash point C1–C5 × op {create, update, delete} × identity {tag on create: `fake:Tagged`, natural key: `fake:Named`, client token: `fake:Opaque`, no idempotency: `fake:TaggedLate`}: crash, run `recover`, then plan → **no duplicate object, no lost object, plan converges to empty after one apply**. |
 | EN-21 | C2 on `fake:TaggedLate` (create done, tag call not): recover abandons the entry and reports the untagged object as an orphan suspect; never deletes it. |
 | EN-22 | Composite: crash between steps 2 and 3 → row `partial`; next apply runs only steps 3.. (call log shows no repeat of 1–2). |
 | EN-23 | Composite: step 2 fails `Invalid` → row `partial`, step 2 `failed`, dependents of the resource blocked, independent resources applied. |
@@ -333,7 +333,7 @@ Spec: [16](16-remote-values.md).
 
 | ID | Test |
 |---|---|
-| RB-01 | Apply a stack using every fake type; delete the state store; `rebuild` → rows for every type except `fake:Opaque`; `--dry-run` coverage report matches. |
+| RB-01 | Apply a stack using every fake type; delete the state store; `rebuild` with the program's IR available ([03 § Rebuild](03-state.md#rebuild) step 1) → rows for every type except `fake:Opaque`; without the IR, `fake:Single` and `fake:Member` (natural key only) are also missing; `--dry-run` coverage report matches. |
 | RB-02 | After rebuild, plan shows no changes for unchanged config except write-only fields marked "unverified". |
 | RB-03 | Two cloud objects claiming the same address → conflict reported, neither row created. |
 | RB-04 | State row whose object vanished → reported `vanished`, kept unless `--prune`. |
@@ -356,7 +356,7 @@ Spec: [16](16-remote-values.md).
 
 | ID | Test |
 |---|---|
-| CF-01 | Every ```` ```json ```` block in these docs parses as JSON (illustrative fragments with `…` elisions are ```` ```jsonc ````); the IR example validates against `ir.schema.json`. Schemas for the lock file, plan artifact, registry entry, `describe` and the extension messages are M0 step-1 deliverables; once each exists, its examples are added here. |
+| CF-01 | Every ```` ```json ```` block in these docs parses as JSON (illustrative fragments with `…` elisions are ```` ```jsonc ````); and: the IR example validates against `ir.schema.json`; `examples/buldoz.lock.example.json` validates against `lock.schema.json` and every entry key equals `sha256(JCS([kind, backend, args, source_hash]))`; `examples/plan.example.json` validates against `plan.schema.json` (resolving the IR and registry-entry schemas) and every embedded `entry_hash` matches; every `examples/registry-entry.*.json` and every `fake-registry/types/*` entry validates against `registry-entry.schema.json`; the fake bundle's entry hashes and root hash recompute from JCS and every referenced normalizer has vectors; `proto/buldoz/v1/extension.proto` compiles. The registry build enforces the semantic rules listed in `registry-entry.schema.json`'s description. |
 | CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now (both modes), AWS in M2, a real Terraform provider in M5. |
 
 ## WP. Wire protocol

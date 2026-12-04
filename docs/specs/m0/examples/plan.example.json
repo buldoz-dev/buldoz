@@ -1,0 +1,1479 @@
+{
+  "plan_version": 1,
+  "nonce": "q4mvl2xk7d3hzrw5tpajc6eyng",
+  "store_id": "b7k2m4q6s3u2w4y6a3c5e7g2i4",
+  "stack": "net",
+  "subtrees": [
+    ""
+  ],
+  "inputs": {
+    "ir_hash": "sha256:08c85bd37cdd0ffce8c39ecd7c7f0ff94e6f45af2aa986673b0c9f1a8a2fffea",
+    "lock_hash": "sha256:0c030586945fe504b604ecc2e875c38ede400cd5cd73da9730302162e6b02c6f",
+    "registries": {
+      "aws": "sha256:7dcb21063fb2ed1e186cfbdfdffb683ddd94ab9881c3d8c07e99f6b76b9e8372"
+    },
+    "providers": {
+      "aws": "sha256:7aed859173c8cb769fef202eb886e86911caaa6f3297c1101d243599dcd20515"
+    },
+    "engine": "buldoz 0.1.0",
+    "strict": false,
+    "refresh": "auto",
+    "no_secrets": false
+  },
+  "created_at": "2026-12-04T16:42:07Z",
+  "expires_at": "2026-12-11T16:42:07Z",
+  "preconditions": {
+    "rows": {
+      "net/subnet:a": 7,
+      "net/endpoint:ssm": 4,
+      "net/dns:ssm": 3,
+      "net/flowlogs": 11,
+      "net/fn:dns-sync": 5,
+      "net/vpc": "absent"
+    },
+    "foreign_rows": {
+      "legacy": {
+        "network/vpc": 12
+      }
+    },
+    "observed": {
+      "net/subnet:a": {
+        "hash": "sha256:7e082fb08d74682676fbea0df3a8a3a976b396d0d5a3fda8d76c32450d7f085e",
+        "etag": null,
+        "at": "2026-12-04T16:41:58Z",
+        "via": "bulk"
+      },
+      "net/endpoint:ssm": {
+        "hash": "sha256:18635f1b0766bd44e48bd966246b05dfe7937202f37aab781d9cd0bf16046793",
+        "etag": null,
+        "at": "2026-12-04T16:41:58Z",
+        "via": "bulk"
+      },
+      "net/dns:ssm": {
+        "hash": "sha256:3340d8e83fcc404545004ff63528ab4b610d54284fefc9e8ba1809175508c0cd",
+        "etag": null,
+        "at": "2026-12-04T16:41:59Z",
+        "via": "bulk"
+      },
+      "net/flowlogs": {
+        "hash": "sha256:76df97ed36d36832966fa415198e4941670815083d0a81e607e9a3e5e125310f",
+        "etag": null,
+        "at": "2026-12-04T16:41:59Z",
+        "via": "bulk"
+      },
+      "net/fn:dns-sync": {
+        "hash": "sha256:9ac38cfbae500eedf3c38ea1f1e7c6870d11f624c36d414c6a5d4aaa566e3e7f",
+        "etag": "8b1f0c3e-2d4a-4e6b-9f70-1a2b3c4d5e6f",
+        "at": "2026-12-04T16:41:58Z",
+        "via": "bulk"
+      },
+      "net/vpc": {
+        "hash": "sha256:d682edadd211ff6e89c50ac349b9c4c23a71341acbcc086f8b73989d649e61a0",
+        "etag": null,
+        "at": "2026-12-04T16:41:58Z",
+        "via": "bulk"
+      }
+    },
+    "secrets": {
+      "ssm:/net/dns-api-token": {
+        "$t": "hmac",
+        "k": "hmac-key-2",
+        "v": "348e9df2a42bd6e3c6356ca9c95c5f1fe9a6b3e5cd25f4ae58df0f09049c3209"
+      }
+    },
+    "foreign_exports": {
+      "core": 3
+    }
+  },
+  "registry": {
+    "aws:AWS::EC2::Subnet": {
+      "entry_hash": "sha256:56d5e578993d3a65cd0aabb6643b8e4ef12f225ae4c44f100c3a54ea411626ae",
+      "entry": {
+        "entry_version": "0.1",
+        "type": "aws:AWS::EC2::Subnet",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "VpcId": {
+              "type": "string"
+            },
+            "CidrBlock": {
+              "type": "string"
+            },
+            "AvailabilityZone": {
+              "type": "string"
+            },
+            "Tags": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "required": [
+                  "Key",
+                  "Value"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "Key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "Value": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                }
+              }
+            },
+            "SubnetId": {
+              "type": "string"
+            }
+          }
+        },
+        "create_only": [
+          [
+            "VpcId"
+          ],
+          [
+            "CidrBlock"
+          ],
+          [
+            "AvailabilityZone"
+          ]
+        ],
+        "read_only": [
+          [
+            "SubnetId"
+          ]
+        ],
+        "identity": {
+          "primary": [
+            [
+              "SubnetId"
+            ]
+          ],
+          "location": "regional",
+          "assigned": "provider"
+        },
+        "ownership": {
+          "strategy": "tags",
+          "tag_property": [
+            "Tags"
+          ],
+          "tag_format": "list_kv",
+          "tag_on_create": true,
+          "tag_api": "separate",
+          "idempotency": "none"
+        },
+        "observe": {
+          "bulk": true,
+          "list_operation": "ec2:DescribeSubnets",
+          "read_operation": "ec2:DescribeSubnets",
+          "selectors": [
+            "by_ids",
+            "by_owner"
+          ]
+        },
+        "names": {
+          "/VpcId": "vpc_id",
+          "/CidrBlock": "cidr_block",
+          "/AvailabilityZone": "availability_zone",
+          "/Tags": "tags",
+          "/SubnetId": "subnet_id"
+        }
+      }
+    },
+    "aws:AWS::EC2::VPC": {
+      "entry_hash": "sha256:229c36ed384d0ed0cdefe4a48656c4dd53a1b05713d855a5a116a877cfdba733",
+      "entry": {
+        "entry_version": "0.1",
+        "type": "aws:AWS::EC2::VPC",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "CidrBlock": {
+              "type": "string"
+            },
+            "Tags": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "required": [
+                  "Key",
+                  "Value"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "Key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "Value": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                }
+              }
+            },
+            "VpcId": {
+              "type": "string"
+            }
+          }
+        },
+        "create_only": [
+          [
+            "CidrBlock"
+          ]
+        ],
+        "read_only": [
+          [
+            "VpcId"
+          ]
+        ],
+        "identity": {
+          "primary": [
+            [
+              "VpcId"
+            ]
+          ],
+          "location": "regional",
+          "assigned": "provider"
+        },
+        "ownership": {
+          "strategy": "tags",
+          "tag_property": [
+            "Tags"
+          ],
+          "tag_format": "list_kv",
+          "tag_on_create": true,
+          "tag_api": "separate",
+          "idempotency": "none"
+        },
+        "observe": {
+          "bulk": true,
+          "list_operation": "ec2:DescribeVpcs",
+          "read_operation": "ec2:DescribeVpcs",
+          "selectors": [
+            "by_ids",
+            "by_owner"
+          ]
+        },
+        "names": {
+          "/CidrBlock": "cidr_block",
+          "/Tags": "tags",
+          "/VpcId": "vpc_id"
+        }
+      }
+    },
+    "aws:AWS::EC2::VPCEndpoint": {
+      "entry_hash": "sha256:a5de86a5ebb3df24483ca51aa333bb1886b16140104b933d413420a7ccc09fe0",
+      "entry": {
+        "entry_version": "0.1",
+        "type": "aws:AWS::EC2::VPCEndpoint",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "VpcId": {
+              "type": "string"
+            },
+            "ServiceName": {
+              "type": "string"
+            },
+            "VpcEndpointType": {
+              "enum": [
+                "Interface",
+                "Gateway",
+                "GatewayLoadBalancer"
+              ]
+            },
+            "SubnetIds": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string"
+              }
+            },
+            "PrivateDnsEnabled": {
+              "type": "boolean"
+            },
+            "DnsEntries": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "DnsName": {
+                    "type": "string"
+                  },
+                  "HostedZoneId": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "Tags": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "required": [
+                  "Key",
+                  "Value"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "Key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "Value": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                }
+              }
+            },
+            "Id": {
+              "type": "string"
+            }
+          }
+        },
+        "create_only": [
+          [
+            "VpcId"
+          ],
+          [
+            "ServiceName"
+          ],
+          [
+            "VpcEndpointType"
+          ]
+        ],
+        "read_only": [
+          [
+            "Id"
+          ],
+          [
+            "DnsEntries"
+          ]
+        ],
+        "identity": {
+          "primary": [
+            [
+              "Id"
+            ]
+          ],
+          "location": "regional",
+          "assigned": "provider"
+        },
+        "ownership": {
+          "strategy": "tags",
+          "tag_property": [
+            "Tags"
+          ],
+          "tag_format": "list_kv",
+          "tag_on_create": true,
+          "tag_api": "separate",
+          "idempotency": "none"
+        },
+        "observe": {
+          "bulk": true,
+          "list_operation": "ec2:DescribeVpcEndpoints",
+          "read_operation": "ec2:DescribeVpcEndpoints",
+          "selectors": [
+            "by_ids",
+            "by_owner"
+          ]
+        },
+        "names": {
+          "/VpcId": "vpc_id",
+          "/ServiceName": "service_name",
+          "/VpcEndpointType": "vpc_endpoint_type",
+          "/SubnetIds": "subnet_ids",
+          "/PrivateDnsEnabled": "private_dns_enabled",
+          "/DnsEntries": "dns_entries",
+          "/Tags": "tags",
+          "/Id": "id"
+        }
+      }
+    },
+    "aws:AWS::Route53::RecordSet": {
+      "entry_hash": "sha256:43a81e46f4de53a6e715a1a8816f138e799959706d1e057c641985f0aba40a2f",
+      "entry": {
+        "entry_version": "0.1",
+        "type": "aws:AWS::Route53::RecordSet",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "HostedZoneId": {
+              "type": "string"
+            },
+            "Name": {
+              "type": "string"
+            },
+            "Type": {
+              "type": "string"
+            },
+            "TTL": {
+              "type": "string"
+            },
+            "ResourceRecords": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "create_only": [
+          [
+            "HostedZoneId"
+          ],
+          [
+            "Name"
+          ],
+          [
+            "Type"
+          ]
+        ],
+        "read_only": [],
+        "identity": {
+          "primary": [
+            [
+              "HostedZoneId"
+            ],
+            [
+              "Name"
+            ],
+            [
+              "Type"
+            ]
+          ],
+          "location": "global",
+          "assigned": "derived"
+        },
+        "ownership": {
+          "strategy": "parent_exclusive",
+          "parent": {
+            "type": "aws:AWS::Route53::HostedZone",
+            "ref_property": [
+              "HostedZoneId"
+            ]
+          },
+          "idempotency": "natural_key"
+        },
+        "observe": {
+          "bulk": true,
+          "list_operation": "route53:ListResourceRecordSets",
+          "read_operation": "route53:ListResourceRecordSets",
+          "selectors": [
+            "by_ids",
+            "by_owner"
+          ]
+        },
+        "names": {
+          "/HostedZoneId": "hosted_zone_id",
+          "/Name": "name",
+          "/Type": "type",
+          "/TTL": "ttl",
+          "/ResourceRecords": "resource_records"
+        }
+      }
+    },
+    "aws:AWS::Lambda::Function": {
+      "entry_hash": "sha256:68fd8716d91336fc368c63bf38561eedf9b8a78c1ea299a38e321e0f24393ab8",
+      "entry": {
+        "entry_version": "0.1",
+        "type": "aws:AWS::Lambda::Function",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "FunctionName": {
+              "type": "string"
+            },
+            "Runtime": {
+              "type": "string"
+            },
+            "Handler": {
+              "type": "string"
+            },
+            "Environment": {
+              "type": "object",
+              "properties": {
+                "Variables": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "Tags": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "required": [
+                  "Key",
+                  "Value"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "Key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128
+                  },
+                  "Value": {
+                    "type": "string",
+                    "maxLength": 256
+                  }
+                }
+              }
+            },
+            "Arn": {
+              "type": "string"
+            }
+          }
+        },
+        "create_only": [
+          [
+            "FunctionName"
+          ]
+        ],
+        "read_only": [
+          [
+            "Arn"
+          ]
+        ],
+        "identity": {
+          "primary": [
+            [
+              "FunctionName"
+            ]
+          ],
+          "location": "regional",
+          "assigned": "provider"
+        },
+        "ownership": {
+          "strategy": "tags",
+          "tag_property": [
+            "Tags"
+          ],
+          "tag_format": "list_kv",
+          "tag_on_create": true,
+          "tag_api": "separate",
+          "idempotency": "none"
+        },
+        "observe": {
+          "bulk": true,
+          "list_operation": "lambda:ListFunctions",
+          "read_operation": "lambda:GetFunction",
+          "selectors": [
+            "by_ids",
+            "by_owner"
+          ]
+        },
+        "names": {
+          "/FunctionName": "function_name",
+          "/Runtime": "runtime",
+          "/Handler": "handler",
+          "/Environment": "environment",
+          "/Tags": "tags",
+          "/Arn": "arn"
+        }
+      }
+    },
+    "aws:AWS::S3::Bucket": {
+      "entry_hash": "sha256:06982b120dea7f0b07e3507e6766f0f630d0057150b8128108c35ac43019879c",
+      "entry": {
+        "entry_version": "0.1",
+        "type": "aws:AWS::S3::Bucket",
+        "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "definitions": {
+            "Tag": {
+              "type": "object",
+              "required": [
+                "Key",
+                "Value"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "Key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "Value": {
+                  "type": "string",
+                  "maxLength": 256
+                }
+              }
+            }
+          },
+          "properties": {
+            "BucketName": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+            },
+            "ObjectLockEnabled": {
+              "type": "boolean"
+            },
+            "Tags": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/definitions/Tag"
+              }
+            },
+            "OwnershipControls": {
+              "type": "object",
+              "properties": {
+                "Rules": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "ObjectOwnership": {
+                        "type": "string",
+                        "enum": [
+                          "ObjectWriter",
+                          "BucketOwnerPreferred",
+                          "BucketOwnerEnforced"
+                        ]
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "PublicAccessBlockConfiguration": {
+              "type": "object",
+              "properties": {
+                "BlockPublicAcls": {
+                  "type": "boolean"
+                },
+                "BlockPublicPolicy": {
+                  "type": "boolean"
+                },
+                "IgnorePublicAcls": {
+                  "type": "boolean"
+                },
+                "RestrictPublicBuckets": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "BucketEncryption": {
+              "type": "object",
+              "properties": {
+                "ServerSideEncryptionConfiguration": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "BucketKeyEnabled": {
+                        "type": "boolean"
+                      },
+                      "ServerSideEncryptionByDefault": {
+                        "type": "object",
+                        "properties": {
+                          "SSEAlgorithm": {
+                            "type": "string",
+                            "enum": [
+                              "AES256",
+                              "aws:kms",
+                              "aws:kms:dsse"
+                            ]
+                          },
+                          "KMSMasterKeyID": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "VersioningConfiguration": {
+              "type": "object",
+              "required": [
+                "Status"
+              ],
+              "properties": {
+                "Status": {
+                  "type": "string",
+                  "enum": [
+                    "Enabled",
+                    "Suspended"
+                  ]
+                }
+              }
+            },
+            "LifecycleConfiguration": {
+              "type": "object",
+              "properties": {
+                "Rules": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "Status"
+                    ],
+                    "properties": {
+                      "Id": {
+                        "type": "string",
+                        "maxLength": 255
+                      },
+                      "Status": {
+                        "type": "string",
+                        "enum": [
+                          "Enabled",
+                          "Disabled"
+                        ]
+                      },
+                      "Prefix": {
+                        "type": "string"
+                      },
+                      "ExpirationInDays": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "Arn": {
+              "type": "string"
+            },
+            "DomainName": {
+              "type": "string"
+            },
+            "RegionalDomainName": {
+              "type": "string"
+            }
+          }
+        },
+        "create_only": [
+          [
+            "BucketName"
+          ],
+          [
+            "ObjectLockEnabled"
+          ]
+        ],
+        "read_only": [
+          [
+            "Arn"
+          ],
+          [
+            "DomainName"
+          ],
+          [
+            "RegionalDomainName"
+          ]
+        ],
+        "derive": {
+          "Arn": {
+            "cel": "'arn:' + partition + ':s3:::' + props.BucketName"
+          },
+          "DomainName": {
+            "cel": "props.BucketName + (partition == 'aws-cn' ? '.s3.amazonaws.com.cn' : '.s3.amazonaws.com')"
+          },
+          "RegionalDomainName": {
+            "cel": "props.BucketName + '.s3.' + region + (partition == 'aws-cn' ? '.amazonaws.com.cn' : '.amazonaws.com')"
+          }
+        },
+        "identity": {
+          "primary": [
+            [
+              "BucketName"
+            ]
+          ],
+          "location": "regional",
+          "assigned": "derived",
+          "natural_key": [
+            [
+              "BucketName"
+            ]
+          ]
+        },
+        "ownership": {
+          "strategy": "tags",
+          "tag_property": [
+            "Tags"
+          ],
+          "tag_format": "list_kv",
+          "tag_on_create": false,
+          "tag_api": "separate",
+          "idempotency": "natural_key"
+        },
+        "composite": {
+          "steps": [
+            {
+              "name": "create",
+              "op": "create",
+              "covers": [
+                [
+                  "BucketName"
+                ],
+                [
+                  "ObjectLockEnabled"
+                ]
+              ]
+            },
+            {
+              "name": "tags",
+              "covers": [
+                [
+                  "Tags"
+                ]
+              ]
+            },
+            {
+              "name": "ownership_controls",
+              "covers": [
+                [
+                  "OwnershipControls"
+                ]
+              ],
+              "reset": "s3:DeleteBucketOwnershipControls"
+            },
+            {
+              "name": "public_access_block",
+              "covers": [
+                [
+                  "PublicAccessBlockConfiguration"
+                ]
+              ],
+              "reset": "s3:DeletePublicAccessBlock"
+            },
+            {
+              "name": "encryption",
+              "covers": [
+                [
+                  "BucketEncryption"
+                ]
+              ],
+              "reset": "s3:DeleteBucketEncryption"
+            },
+            {
+              "name": "versioning",
+              "covers": [
+                [
+                  "VersioningConfiguration"
+                ]
+              ]
+            },
+            {
+              "name": "lifecycle",
+              "covers": [
+                [
+                  "LifecycleConfiguration"
+                ]
+              ],
+              "reset": "s3:DeleteBucketLifecycle"
+            }
+          ],
+          "delete_steps": [
+            {
+              "name": "empty",
+              "optional": true
+            },
+            {
+              "name": "delete"
+            }
+          ]
+        },
+        "observe": {
+          "bulk": true,
+          "list_operation": "s3:ListBuckets",
+          "read_operation": "s3:GetBucketTagging",
+          "selectors": [
+            "by_ids",
+            "by_owner",
+            "by_natural_key",
+            "unowned_since"
+          ],
+          "tag_filter": "client",
+          "page_size": 1000
+        },
+        "properties": {
+          "/BucketName": {
+            "autoname": {
+              "charset": "[a-z0-9-]",
+              "case": "lower",
+              "max_len": 63,
+              "suffix_len": 7
+            }
+          },
+          "/ObjectLockEnabled": {
+            "default": false
+          },
+          "/Tags": {
+            "normalize": [
+              "set@1"
+            ],
+            "set_key": [
+              "Key"
+            ]
+          },
+          "/OwnershipControls/Rules/*/ObjectOwnership": {
+            "default": "BucketOwnerEnforced"
+          },
+          "/PublicAccessBlockConfiguration": {
+            "default": {
+              "BlockPublicAcls": true,
+              "BlockPublicPolicy": true,
+              "IgnorePublicAcls": true,
+              "RestrictPublicBuckets": true
+            }
+          },
+          "/BucketEncryption": {
+            "default": {
+              "ServerSideEncryptionConfiguration": [
+                {
+                  "BucketKeyEnabled": false,
+                  "ServerSideEncryptionByDefault": {
+                    "SSEAlgorithm": "AES256"
+                  }
+                }
+              ]
+            }
+          },
+          "/BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault/KMSMasterKeyID": {
+            "normalize": [
+              "arn_or_name@1"
+            ]
+          },
+          "/VersioningConfiguration/Status": {
+            "default": "Suspended"
+          },
+          "/LifecycleConfiguration/Rules": {
+            "normalize": [
+              "set@1"
+            ],
+            "set_key": [
+              "Id"
+            ]
+          }
+        },
+        "names": {
+          "/BucketName": "bucket_name",
+          "/ObjectLockEnabled": "object_lock_enabled",
+          "/Tags": "tags",
+          "/Tags/*/Key": "key",
+          "/Tags/*/Value": "value",
+          "/OwnershipControls": "ownership_controls",
+          "/OwnershipControls/Rules": "rules",
+          "/OwnershipControls/Rules/*/ObjectOwnership": "object_ownership",
+          "/PublicAccessBlockConfiguration": "public_access_block_configuration",
+          "/PublicAccessBlockConfiguration/BlockPublicAcls": "block_public_acls",
+          "/PublicAccessBlockConfiguration/BlockPublicPolicy": "block_public_policy",
+          "/PublicAccessBlockConfiguration/IgnorePublicAcls": "ignore_public_acls",
+          "/PublicAccessBlockConfiguration/RestrictPublicBuckets": "restrict_public_buckets",
+          "/BucketEncryption": "bucket_encryption",
+          "/BucketEncryption/ServerSideEncryptionConfiguration": "server_side_encryption_configuration",
+          "/BucketEncryption/ServerSideEncryptionConfiguration/*/BucketKeyEnabled": "bucket_key_enabled",
+          "/BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault": "server_side_encryption_by_default",
+          "/BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault/SSEAlgorithm": "sse_algorithm",
+          "/BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault/KMSMasterKeyID": "kms_master_key_id",
+          "/VersioningConfiguration": "versioning_configuration",
+          "/VersioningConfiguration/Status": "status",
+          "/LifecycleConfiguration": "lifecycle_configuration",
+          "/LifecycleConfiguration/Rules": "rules",
+          "/LifecycleConfiguration/Rules/*/Id": "id",
+          "/LifecycleConfiguration/Rules/*/Status": "status",
+          "/LifecycleConfiguration/Rules/*/Prefix": "prefix",
+          "/LifecycleConfiguration/Rules/*/ExpirationInDays": "expiration_in_days",
+          "/Arn": "arn",
+          "/DomainName": "domain_name",
+          "/RegionalDomainName": "regional_domain_name"
+        },
+        "api_calls": {
+          "observe": [
+            "s3:ListAllMyBuckets",
+            "s3:GetBucketTagging",
+            "s3:GetBucketLocation"
+          ],
+          "read": [
+            "s3:GetBucketTagging",
+            "s3:GetBucketOwnershipControls",
+            "s3:GetBucketPublicAccessBlock",
+            "s3:GetEncryptionConfiguration",
+            "s3:GetBucketVersioning",
+            "s3:GetLifecycleConfiguration",
+            "s3:GetBucketObjectLockConfiguration"
+          ],
+          "create": [
+            "s3:CreateBucket"
+          ],
+          "update:tags": [
+            "s3:PutBucketTagging"
+          ],
+          "update:ownership_controls": [
+            "s3:PutBucketOwnershipControls",
+            "s3:DeleteBucketOwnershipControls"
+          ],
+          "update:public_access_block": [
+            "s3:PutBucketPublicAccessBlock",
+            "s3:DeleteBucketPublicAccessBlock"
+          ],
+          "update:encryption": [
+            "s3:PutEncryptionConfiguration"
+          ],
+          "update:versioning": [
+            "s3:PutBucketVersioning"
+          ],
+          "update:lifecycle": [
+            "s3:PutLifecycleConfiguration"
+          ],
+          "delete:empty": [
+            "s3:ListBucket",
+            "s3:ListBucketVersions",
+            "s3:DeleteObject",
+            "s3:DeleteObjectVersion"
+          ],
+          "delete": [
+            "s3:DeleteBucket"
+          ]
+        },
+        "timeouts": {
+          "create": "PT5M",
+          "update": "PT5M",
+          "delete": "PT30M"
+        }
+      }
+    }
+  },
+  "actions": [
+    {
+      "id": "a1",
+      "address": "net/subnet:a",
+      "type": "aws:AWS::EC2::Subnet",
+      "backend": "aws.paris",
+      "kind": "replace.create",
+      "diff": [
+        {
+          "path": [
+            "CidrBlock"
+          ],
+          "class": "config",
+          "before": "10.40.1.0/24",
+          "after": "10.40.8.0/22"
+        }
+      ],
+      "after": {
+        "VpcId": "vpc-0f3e2d1c0b9a87654",
+        "CidrBlock": "10.40.8.0/22",
+        "AvailabilityZone": "eu-west-3a",
+        "Tags": [
+          {
+            "Key": "Name",
+            "Value": "net-private-a"
+          }
+        ]
+      },
+      "envelope": "replace",
+      "after_actions": [
+        "a4"
+      ],
+      "replace": {
+        "mode": "cbd",
+        "generation": 2,
+        "old_pid": "aws/aws/123456789012/eu-west-3/AWS::EC2::Subnet/subnet-0a1b2c3d4e5f60718"
+      },
+      "reason": "CidrBlock is create-only",
+      "origin": {
+        "file": "net.py",
+        "line": 14,
+        "column": 1
+      }
+    },
+    {
+      "id": "a2",
+      "address": "net/endpoint:ssm",
+      "type": "aws:AWS::EC2::VPCEndpoint",
+      "backend": "aws.paris",
+      "kind": "update",
+      "diff": [
+        {
+          "path": [
+            "SubnetIds",
+            0
+          ],
+          "class": "config",
+          "before": "subnet-0a1b2c3d4e5f60718",
+          "after": {
+            "$t": "unknown",
+            "from": {
+              "address": "net/subnet:a",
+              "path": [
+                "SubnetId"
+              ]
+            }
+          }
+        }
+      ],
+      "after": {
+        "VpcId": "vpc-0f3e2d1c0b9a87654",
+        "ServiceName": "com.amazonaws.eu-west-3.ssm",
+        "VpcEndpointType": "Interface",
+        "SubnetIds": [
+          {
+            "$t": "unknown",
+            "from": {
+              "address": "net/subnet:a",
+              "path": [
+                "SubnetId"
+              ]
+            }
+          }
+        ],
+        "PrivateDnsEnabled": true
+      },
+      "envelope": "update",
+      "after_actions": [
+        "a1"
+      ],
+      "reason": "depends on the replacement subnet",
+      "origin": {
+        "file": "net.py",
+        "line": 31,
+        "column": 1
+      }
+    },
+    {
+      "id": "a3",
+      "address": "net/subnet:a",
+      "type": "aws:AWS::EC2::Subnet",
+      "backend": "aws.paris",
+      "kind": "replace.delete",
+      "pid": "aws/aws/123456789012/eu-west-3/AWS::EC2::Subnet/subnet-0a1b2c3d4e5f60718",
+      "replace": {
+        "mode": "cbd",
+        "generation": 2,
+        "old_pid": "aws/aws/123456789012/eu-west-3/AWS::EC2::Subnet/subnet-0a1b2c3d4e5f60718"
+      },
+      "after_actions": [
+        "a2"
+      ],
+      "reason": "delete the replaced subnet once dependents moved",
+      "origin": {
+        "file": "net.py",
+        "line": 14,
+        "column": 1
+      }
+    },
+    {
+      "id": "a4",
+      "address": "net/vpc",
+      "type": "aws:AWS::EC2::VPC",
+      "backend": "aws.paris",
+      "kind": "move",
+      "from": {
+        "stack": "legacy",
+        "address": "network/vpc"
+      },
+      "after_actions": [],
+      "reason": "alias {stack: legacy, address: network/vpc}",
+      "origin": {
+        "file": "net.py",
+        "line": 8,
+        "column": 1
+      }
+    },
+    {
+      "id": "a5",
+      "address": "net/flowlogs",
+      "type": "aws:AWS::S3::Bucket",
+      "backend": "aws.paris",
+      "kind": "revert",
+      "steps": [
+        "versioning"
+      ],
+      "diff": [
+        {
+          "path": [
+            "VersioningConfiguration",
+            "Status"
+          ],
+          "class": "drift",
+          "before": "Enabled",
+          "observed": "Suspended",
+          "after": "Enabled"
+        }
+      ],
+      "after": {
+        "BucketName": "net-flowlogs-k3f9a2q",
+        "VersioningConfiguration": {
+          "Status": "Enabled"
+        }
+      },
+      "envelope": "update",
+      "after_actions": [],
+      "reason": "drift reverted (default policy)",
+      "origin": {
+        "file": "net.py",
+        "line": 52,
+        "column": 1
+      }
+    },
+    {
+      "id": "a6",
+      "address": "net/dns:ssm",
+      "type": "aws:AWS::Route53::RecordSet",
+      "backend": "aws.paris",
+      "kind": "update",
+      "diff": [
+        {
+          "path": [
+            "ResourceRecords",
+            0
+          ],
+          "class": "config",
+          "before": "vpce-0123456789abcdef0-abcdefgh.ssm.eu-west-3.vpce.amazonaws.com",
+          "after": {
+            "$t": "unknown",
+            "from": {
+              "address": "net/endpoint:ssm",
+              "path": [
+                "DnsEntries",
+                0,
+                "DnsName"
+              ]
+            }
+          }
+        }
+      ],
+      "after": {
+        "HostedZoneId": "Z0123456789ABCDEFGHIJ",
+        "Name": "ssm.net.internal.",
+        "Type": "CNAME",
+        "TTL": "60",
+        "ResourceRecords": [
+          {
+            "$t": "unknown",
+            "from": {
+              "address": "net/endpoint:ssm",
+              "path": [
+                "DnsEntries",
+                0,
+                "DnsName"
+              ]
+            }
+          }
+        ]
+      },
+      "envelope": "update",
+      "after_actions": [
+        "a2"
+      ],
+      "reason": "may change: depends on net/endpoint:ssm.DnsEntries (known after apply)",
+      "origin": {
+        "file": "net.py",
+        "line": 44,
+        "column": 1
+      }
+    },
+    {
+      "id": "a7",
+      "address": "net/fn:dns-sync",
+      "type": "aws:AWS::Lambda::Function",
+      "backend": "aws.paris",
+      "kind": "update",
+      "diff": [
+        {
+          "path": [
+            "Environment",
+            "Variables",
+            "API_TOKEN"
+          ],
+          "class": "config",
+          "before": {
+            "$t": "hmac",
+            "k": "hmac-key-2",
+            "v": "9bdf10a691a1cfda89d9ff66629d1609ab176cec9b6a3146a8929f28937a9fce",
+            "ref": "ssm:/net/dns-api-token"
+          },
+          "after": {
+            "$t": "hmac",
+            "k": "hmac-key-2",
+            "v": "348e9df2a42bd6e3c6356ca9c95c5f1fe9a6b3e5cd25f4ae58df0f09049c3209",
+            "ref": "ssm:/net/dns-api-token"
+          }
+        }
+      ],
+      "after": {
+        "FunctionName": "net-dns-sync-7q2mzpa",
+        "Runtime": "python3.13",
+        "Handler": "app.handler",
+        "Environment": {
+          "Variables": {
+            "API_TOKEN": {
+              "$t": "hmac",
+              "k": "hmac-key-2",
+              "v": "348e9df2a42bd6e3c6356ca9c95c5f1fe9a6b3e5cd25f4ae58df0f09049c3209",
+              "ref": "ssm:/net/dns-api-token"
+            },
+            "ZONE": "net.internal."
+          }
+        }
+      },
+      "envelope": "update",
+      "after_actions": [],
+      "reason": "secret ssm:/net/dns-api-token changed",
+      "origin": {
+        "file": "net.py",
+        "line": 61,
+        "column": 1
+      }
+    }
+  ],
+  "unknowns": [
+    {
+      "value": {
+        "address": "net/subnet:a",
+        "path": [
+          "SubnetId"
+        ]
+      },
+      "flows_into": [
+        {
+          "action": "a2",
+          "path": [
+            "SubnetIds",
+            0
+          ],
+          "effect": "update",
+          "certain": true
+        }
+      ]
+    },
+    {
+      "value": {
+        "address": "net/endpoint:ssm",
+        "path": [
+          "DnsEntries",
+          0,
+          "DnsName"
+        ]
+      },
+      "flows_into": [
+        {
+          "action": "a6",
+          "path": [
+            "ResourceRecords",
+            0
+          ],
+          "effect": "update",
+          "certain": false
+        }
+      ]
+    }
+  ],
+  "exports": [
+    {
+      "name": "vpc_id",
+      "change": "added",
+      "after": {
+        "$t": "ref",
+        "address": "net/vpc",
+        "path": [
+          "VpcId"
+        ]
+      },
+      "sensitive": false,
+      "readers": [],
+      "origin": {
+        "file": "net.py",
+        "line": 70,
+        "column": 1
+      }
+    },
+    {
+      "name": "legacy_cidr",
+      "change": "removed",
+      "before": {
+        "$t": "ref",
+        "address": "net/vpc",
+        "path": [
+          "CidrBlock"
+        ]
+      },
+      "sensitive": false,
+      "readers": [
+        {
+          "stack": "app",
+          "run": "01JEFQ4M8ZK6T3V9W2X5Y7B1CD"
+        }
+      ]
+    }
+  ],
+  "summary": {
+    "counts": {
+      "replace.create": 1,
+      "replace.delete": 1,
+      "update": 3,
+      "move": 1,
+      "revert": 1
+    },
+    "strict_findings": [
+      {
+        "kind": "drift",
+        "action": "a5",
+        "address": "net/flowlogs",
+        "message": "VersioningConfiguration.Status drifted: applied Enabled, observed Suspended"
+      },
+      {
+        "kind": "reader_break",
+        "export": "legacy_cidr",
+        "readers": [
+          {
+            "stack": "app",
+            "run": "01JEFQ4M8ZK6T3V9W2X5Y7B1CD"
+          }
+        ],
+        "message": "export legacy_cidr is removed but read by stack app (run 01JEFQ4M8ZK6T3V9W2X5Y7B1CD)"
+      }
+    ],
+    "warnings": [
+      {
+        "message": "may update net/dns:ssm: depends on net/endpoint:ssm.DnsEntries, known after apply",
+        "action": "a6"
+      },
+      {
+        "message": "net/vpc moved from stack legacy (network/vpc): remove it from legacy's program or declare moved_out",
+        "action": "a4"
+      }
+    ],
+    "nonsensitive": [
+      {
+        "address": "net/fn:dns-sync",
+        "path": [
+          "Environment",
+          "Variables",
+          "ZONE"
+        ],
+        "origin": {
+          "file": "net.py",
+          "line": 63,
+          "column": 9
+        }
+      }
+    ],
+    "blocked": []
+  }
+}

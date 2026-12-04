@@ -1,0 +1,284 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/lock/1.json",
+  "title": "Buldoz lock file (buldoz.lock), version 1",
+  "description": "Pins every external, non-deterministic input of synth (06-synth-rpc.md#lock-file): lookup, inventory and data-source results, provider binaries (13-cli-config.md#providers) and registry bundles (11-registry-format.md#pinning-and-distribution). Committed with the program. ENTRY KEY: key = 'sha256:' + hex(SHA-256(JCS([kind, backend, args, source_hash]))) where backend is the entry's backend identity object or null, args the call arguments, source_hash the data source's source.hash or null; JCS = RFC 8785. IR lock_hash (01-ir.md): 'sha256:' + hex(SHA-256(JCS({key: value}))) over the entries CONSUMED by that synth only, keyed by entry key, values only (resolved_at excluded, so a refresh that returns the same value does not change the IR). Providers and registries are not part of lock_hash (registries are pinned in the IR, provider hashes in the plan). SENSITIVITY: values never contain a secret; a sensitive result is stored only as a secret-ref object {\"$t\":\"secret\",\"ref\":...}. The schema can only check that tagged objects are secret refs; it cannot tell a plaintext password from any other string: sensitivity is enforced by the engine (15-secrets.md#everything-else-that-persists), not by this schema.",
+  "type": "object",
+  "required": [
+    "lock_version",
+    "entries"
+  ],
+  "properties": {
+    "lock_version": {
+      "const": 1
+    },
+    "entries": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/entry"
+      }
+    },
+    "providers": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9]{0,15}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/provider"
+      }
+    },
+    "registries": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9]{0,15}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/registry"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?Z$"
+    },
+    "secret_ref": {
+      "type": "string",
+      "pattern": "^((ssm|secretsmanager):([a-z][a-z0-9_.-]{0,63}@)?.+|buldoz:[A-Za-z0-9][A-Za-z0-9_.-]*/.+#.+|buldoz-export:[A-Za-z0-9][A-Za-z0-9_.-]*/[a-z][a-z0-9_]{0,63}|env:[A-Za-z_][A-Za-z0-9_]*)$",
+      "description": "Copy of ir.schema.json $defs.secret_ref (01-ir.md#values)."
+    },
+    "entry": {
+      "type": "object",
+      "required": [
+        "kind",
+        "args",
+        "value",
+        "resolved_at"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "description": "lookup:<ns>.<function path>  (built-in or provider data source, e.g. lookup:aws.ec2.get_ami) | inventory:<pinned type ref>  (e.g. inventory:aws:AWS::EC2::VPC) | data:<module>:<function>  (user data source, 06-synth-rpc.md#user-data-sources)",
+          "pattern": "^(lookup:[a-z][a-z0-9]{0,15}(\\.[a-z_][a-z0-9_]*)+|inventory:[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?|data:[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*)$"
+        },
+        "backend": {
+          "$ref": "#/$defs/backend_identity"
+        },
+        "args": {
+          "type": "object",
+          "description": "Call arguments as sent, JCS-canonical; no secrets (a secret argument is a secret ref)."
+        },
+        "source": {
+          "type": "object",
+          "required": [
+            "module",
+            "hash"
+          ],
+          "properties": {
+            "module": {
+              "type": "string",
+              "pattern": "^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$"
+            },
+            "hash": {
+              "$ref": "#/$defs/hash",
+              "description": "SHA-256 of the module's source file(s); editing the data source changes the key."
+            }
+          },
+          "additionalProperties": false
+        },
+        "value": {
+          "$ref": "#/$defs/value"
+        },
+        "resolved_at": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "pattern": "^data:"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "source"
+            ]
+          },
+          "else": {
+            "required": [
+              "backend"
+            ],
+            "not": {
+              "required": [
+                "source"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "backend_identity": {
+      "type": "object",
+      "description": "The backend's kind plus its identity_config fields only (05-backend.md#describe--description), never credentials and never other config (default tags...), so the key does not change with who runs the synth.",
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9]{0,15}$"
+        }
+      },
+      "propertyNames": {
+        "not": {
+          "pattern": "(?i)(credential|secret|password|token|access_key|session|profile|role|assume)"
+        }
+      },
+      "additionalProperties": {
+        "type": "string"
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "aws"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "partition",
+              "account",
+              "region"
+            ],
+            "properties": {
+              "partition": {
+                "enum": [
+                  "aws",
+                  "aws-cn",
+                  "aws-us-gov"
+                ]
+              },
+              "account": {
+                "pattern": "^[0-9]{12}$"
+              },
+              "region": {
+                "pattern": "^([a-z]{2}(-gov)?-[a-z]+-[0-9]|-)$"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "value": {
+      "description": "Any JSON; objects carrying \"$t\" are allowed only as secret refs.",
+      "oneOf": [
+        {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        {
+          "type": "object",
+          "not": {
+            "required": [
+              "$t"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/value"
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "$t",
+            "ref"
+          ],
+          "properties": {
+            "$t": {
+              "const": "secret"
+            },
+            "ref": {
+              "$ref": "#/$defs/secret_ref"
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "provider": {
+      "type": "object",
+      "required": [
+        "source",
+        "version",
+        "hashes"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "description": "Buldoz provider name (buldoz/<name>) or Terraform registry address (<host>/<namespace>/<name>).",
+          "pattern": "^(buldoz/[a-z][a-z0-9-]*|[a-z0-9.-]+\\.[a-z]{2,}/[a-z0-9-]+/[a-z0-9-]+)$"
+        },
+        "version": {
+          "type": "string",
+          "description": "Exact version.",
+          "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?([-+][0-9A-Za-z.-]+)?$"
+        },
+        "hashes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {
+            "pattern": "^(linux|darwin|windows|freebsd)_(amd64|arm64|arm|386)$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/hash"
+          },
+          "description": "SHA-256 of the provider binary per platform."
+        }
+      },
+      "additionalProperties": false
+    },
+    "registry": {
+      "type": "object",
+      "required": [
+        "version",
+        "root"
+      ],
+      "properties": {
+        "version": {
+          "type": "string",
+          "description": "Bundle version (e.g. 2026.12.1), resolved from buldoz.toml [registries]."
+        },
+        "root": {
+          "$ref": "#/$defs/hash",
+          "description": "Bundle root hash (Merkle root of index.json), the value pinned in the IR's registries."
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

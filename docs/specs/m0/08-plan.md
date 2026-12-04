@@ -31,14 +31,17 @@ document.
 | `plan_version` | `1` |
 | `nonce` | Random 128-bit value, base32. Used as associated data by `enc` fields in the plan ([15](15-secrets.md#everything-else-that-persists)); `plan_hash` cannot be, since it covers those fields. |
 | `store_id`, `stack`, `subtrees` | Where it applies. Apply refuses any other store. |
-| `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, `providers` (binary hash per backend kind, from the lock file, [13](13-cli-config.md#providers)), engine version, `strict`, `refresh` mode. Apply refuses to start a provider binary whose hash differs. |
+| `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, `providers` (binary hash per backend kind, from the lock file, [13](13-cli-config.md#providers)), engine version, `strict`, `refresh` mode, `no_secrets` (planned with `--no-secrets`: empty secret preconditions are intended). Apply refuses to start a provider binary whose hash differs. |
 | `registry` | The registry entries this plan uses (types of its actions and of the rows it read, their normalizers), each with its entry hash; apply checks them against `inputs.registries` and never needs the bundle or overlays on disk ([11](11-registry-format.md#build-output-bundle)). |
 | `created_at`, `expires_at?` | `expires_at` optional (org policy); staleness does not depend on it. |
 | `preconditions` | See below. |
 | `actions` | The DAG. |
 | `unknowns` | Every unknown value, where it comes from, what it can cause. |
-| `exports` | Export definitions added, removed or changed ([16](16-remote-values.md)), with readers affected. No values. |
-| `summary` | Counts per action kind, drift findings, warnings. |
+| `exports` | Export changes ([16](16-remote-values.md)): `{name, change: added|removed|changed, before?, after?, sensitive, readers: [{stack, run}], origin?}`; definitions only, never values. |
+| `summary` | `counts` per action kind, `strict_findings` (`drift` · `reader_break` · `blocked`, [09](09-drift.md#--strict)), `warnings`, `nonsensitive` uses with origin ([15](15-secrets.md#sensitivity)), `blocked` resources ([03](03-state.md#recover)). |
+
+Full shape: [plan.schema.json](plan.schema.json); example:
+[examples/plan.example.json](examples/plan.example.json).
 
 Secrets are never in the artifact: secret and write-only values appear as
 HMACs (same form as `applied_inputs`), so the plan shows "changes" without
@@ -47,12 +50,13 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 
 ### Preconditions
 
-```json
+```jsonc
 "preconditions": {
-  "rows":   { "network/vpc": 12, "network/subnet:a": 7, "…": "absent" },
+  "rows":   { "network/vpc": 12, "network/subnet:a": 7, "network/nat": "absent" },
   "foreign_rows": { "legacy": { "network/vpc": 12 } },
-  "observed": { "network/vpc": { "hash": "sha256:…", "etag": null, "at": "…" } },
-  "secrets": { "db/password": { "k": "k1", "v": "…hmac…" } }
+  "foreign_exports": { "core": 3 },
+  "observed": { "network/vpc": { "hash": "sha256:…", "etag": null, "at": "…", "via": "bulk" } },
+  "secrets": { "ssm:/demo/db-password": { "$t": "hmac", "k": "k1", "v": "…" } }
 }
 ```
 
@@ -65,16 +69,22 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 - `foreign_rows`: rows of other stacks the plan read — sources of moves
   between stacks ([14](14-stack-moves.md#plan)) and every row behind the IR's
   `stack_reads` ([16](16-remote-values.md)). Same staleness rule.
+- `foreign_exports`: version of each other stack's export set read through
+  exports ([16](16-remote-values.md)); a separate map so it cannot collide with
+  a row address.
 - `observed`: hash of the normalized observation each **action** was diffed
-  against.
-- `secrets`: HMAC of each secret value resolved at plan time.
+  against, with `at` and `via`.
+- `secrets`: HMAC of each secret value resolved at plan time, keyed by
+  secret ref.
 
 ### Actions
 
-```json
+```jsonc
 {
   "id": "a7",
   "address": "network/subnet:a",
+  "type": "aws:AWS::EC2::Subnet",
+  "backend": "aws.paris",
   "kind": "update",
   "steps": ["tags"],
   "diff": [
@@ -83,7 +93,8 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
   "after": { "…": "…" },
   "envelope": "update",
   "after_actions": ["a3"],
-  "reason": "config change"
+  "reason": "config change",
+  "origin": { "file": "network.py", "line": 18 }
 }
 ```
 
@@ -91,8 +102,8 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 |---|---|
 | `create` | New object. |
 | `update` | In-place change, limited to the paths in `diff` (composites: to `steps`). |
-| `replace` | Expanded at plan time into two actions `replace.create` and `replace.delete`, ordered by `create_before_destroy`; dependents' updates sit between them. |
-| `delete` | Remove object (ordering from state `deps`). |
+| `replace` | Expanded at plan time into two actions `replace.create` and `replace.delete`, ordered by `create_before_destroy`; dependents' updates sit between them. Both carry `replace: {mode, generation, old_pid}`; `replace.delete` also carries the `pid` it deletes. |
+| `delete` | Remove object (ordering from state `deps`). A delete of a deposed object carries its `pid` (the address alone does not identify it). |
 | `release` | `retain_on_delete`: remove markers, tombstone. |
 | `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. |
 | `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
@@ -100,6 +111,10 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `resume` | Composite in `partial`: run the listed unfinished steps. |
 | `record` | State-only: "converged outside", write `A := D` without any call. |
 | `revert` | Drift reverted (the default; `--strict` fails instead, [09](09-drift.md)). |
+
+`envelope` exists only on `update`, `revert` and `record`; for the other kinds
+the kind itself is the action. Drift diff entries also carry `observed`
+(applied → observed → sent, [09](09-drift.md#display)).
 
 `diff[].class` ∈ `config`, `drift`, `unverified` (after rebuild), `reset`
 (removed from config). `before`/`after` may be HMACs or unknowns.

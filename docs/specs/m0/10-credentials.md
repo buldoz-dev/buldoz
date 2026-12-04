@@ -23,7 +23,7 @@ Answers open question 4. **(proposal)** — whole doc.
 | `resolve` | lookups, inventory snapshot, user data-source worker ([06](06-synth-rpc.md)) | read-only on lookup targets | PR job |
 | `observe` | plan refresh, apply's re-observation, recover, rebuild | `Describe*`/`List*`/`Get*` on managed types, tag reads | PR job + deploy job |
 | `secrets` | secret refs resolution, HMAC key read, `kms:Decrypt` of stack data keys ([15](15-secrets.md#keys)) — including other stacks' keys for sensitive remote reads ([16](16-remote-values.md#sensitive-values)) | `ssm:GetParameter` / `secretsmanager:GetSecretValue` on referenced secrets, the HMAC key | deploy job (optional for plan) |
-| `apply` | `apply`, `poll`, `import` | write on managed types | deploy job only |
+| `apply` | `apply`, `poll`, `import`, `put_secret` (sinks) | write on managed types and on sink paths | deploy job only |
 | `state_read` | every command, `remote()` reads of other stacks ([16](16-remote-values.md)) | store read (S3 `GetObject`/`ListBucket`, SQLite file read); **no** decrypt | PR job + deploy job |
 | `state_write` | apply, refresh, recover, rebuild, `state *` | store write (S3 `PutObject` with conditions) | deploy job only |
 
@@ -81,13 +81,16 @@ New required backend operation ([05](05-backend.md)):
 
 ```
 whoami(phase) → { principal: "arn:aws:sts::123456789012:assumed-role/buldoz-apply/…",
-                  account: "123456789012", partition: "aws" }
+                  identity: { partition: "aws", account: "123456789012" } }
 ```
+
+`identity` holds the backend kind's `identity_config` fields that a
+credential determines ([05](05-backend.md#describe--description)): AWS
+partition + account, Azure tenant + subscription, GCP project.
 
 - Called once per (backend, phase) per run, before the first call of that
   phase.
-- `account`/`partition` (Azure: tenant + subscription; GCP: project access)
-  MUST match the backend config, else the run stops with "credentials for
+- Every field of `identity` MUST match the backend config, else the run stops with "credentials for
   phase X of backend Y point to account Z, expected W".
 - Principals are recorded in `runs.actor` per phase, so every mutation is
   attributable.

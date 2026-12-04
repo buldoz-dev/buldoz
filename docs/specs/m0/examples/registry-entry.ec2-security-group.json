@@ -1,0 +1,179 @@
+{
+  "entry_version": "0.1",
+  "type": "aws:AWS::EC2::SecurityGroup",
+  "description": "Inline SecurityGroupIngress/SecurityGroupEgress lists of the CloudFormation schema are removed by the curated overlay: rules are managed as the exclusive collection below.",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "definitions": {
+      "Tag": {
+        "type": "object",
+        "required": [
+          "Key",
+          "Value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "Key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "Value": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "required": [
+      "GroupDescription"
+    ],
+    "properties": {
+      "GroupDescription": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "GroupName": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "VpcId": {
+        "type": "string"
+      },
+      "Tags": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/definitions/Tag"
+        }
+      },
+      "GroupId": {
+        "type": "string"
+      },
+      "Id": {
+        "type": "string"
+      }
+    }
+  },
+  "create_only": [
+    [
+      "GroupDescription"
+    ],
+    [
+      "GroupName"
+    ],
+    [
+      "VpcId"
+    ]
+  ],
+  "read_only": [
+    [
+      "GroupId"
+    ],
+    [
+      "Id"
+    ]
+  ],
+  "identity": {
+    "primary": [
+      [
+        "Id"
+      ]
+    ],
+    "location": "regional",
+    "assigned": "provider",
+    "natural_key": [
+      [
+        "VpcId"
+      ],
+      [
+        "GroupName"
+      ]
+    ]
+  },
+  "ownership": {
+    "strategy": "tags",
+    "tag_property": [
+      "Tags"
+    ],
+    "tag_format": "list_kv",
+    "tag_on_create": true,
+    "tag_api": "separate",
+    "idempotency": "natural_key"
+  },
+  "collections": {
+    "ingress": {
+      "child": "aws:AWS::EC2::SecurityGroupIngress",
+      "parent_property": [
+        "GroupId"
+      ],
+      "mode": "exclusive"
+    }
+  },
+  "observe": {
+    "bulk": true,
+    "list_operation": "ec2:DescribeSecurityGroups",
+    "read_operation": "ec2:DescribeSecurityGroups",
+    "selectors": [
+      "by_ids",
+      "by_owner",
+      "by_natural_key",
+      "unowned_since",
+      "inventory"
+    ],
+    "tag_filter": "server",
+    "page_size": 1000
+  },
+  "properties": {
+    "/GroupName": {
+      "autoname": {
+        "charset": "[A-Za-z0-9 ._:/()#,@\\[\\]+=&;{}!$*-]",
+        "case": "any",
+        "max_len": 255,
+        "suffix_len": 7
+      }
+    },
+    "/Tags": {
+      "normalize": [
+        "set@1"
+      ],
+      "set_key": [
+        "Key"
+      ]
+    }
+  },
+  "names": {
+    "/GroupDescription": "group_description",
+    "/GroupName": "group_name",
+    "/VpcId": "vpc_id",
+    "/Tags": "tags",
+    "/Tags/*/Key": "key",
+    "/Tags/*/Value": "value",
+    "/GroupId": "group_id",
+    "/Id": "id"
+  },
+  "api_calls": {
+    "observe": [
+      "ec2:DescribeSecurityGroups"
+    ],
+    "read": [
+      "ec2:DescribeSecurityGroups"
+    ],
+    "create": [
+      "ec2:CreateSecurityGroup",
+      "ec2:CreateTags"
+    ],
+    "update:tags": [
+      "ec2:CreateTags",
+      "ec2:DeleteTags"
+    ],
+    "delete": [
+      "ec2:DeleteSecurityGroup"
+    ]
+  },
+  "timeouts": {
+    "create": "PT5M",
+    "delete": "PT15M"
+  }
+}

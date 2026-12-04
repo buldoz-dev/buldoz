@@ -1,0 +1,282 @@
+{
+  "entry_version": "0.1",
+  "type": "aws:AWS::SQS::Queue",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "definitions": {
+      "Tag": {
+        "type": "object",
+        "required": [
+          "Key",
+          "Value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "Key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "Value": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "properties": {
+      "QueueName": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_-]{1,75}(\\.fifo)?$",
+        "maxLength": 80
+      },
+      "FifoQueue": {
+        "type": "boolean"
+      },
+      "ContentBasedDeduplication": {
+        "type": "boolean"
+      },
+      "DelaySeconds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 900
+      },
+      "MaximumMessageSize": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 262144
+      },
+      "MessageRetentionPeriod": {
+        "type": "integer",
+        "minimum": 60,
+        "maximum": 1209600
+      },
+      "ReceiveMessageWaitTimeSeconds": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 20
+      },
+      "VisibilityTimeout": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 43200
+      },
+      "KmsMasterKeyId": {
+        "type": "string"
+      },
+      "RedrivePolicy": {
+        "type": "object",
+        "format": "json",
+        "properties": {
+          "deadLetterTargetArn": {
+            "type": "string"
+          },
+          "maxReceiveCount": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "Tags": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/definitions/Tag"
+        }
+      },
+      "Arn": {
+        "type": "string"
+      },
+      "QueueUrl": {
+        "type": "string"
+      }
+    }
+  },
+  "create_only": [
+    [
+      "QueueName"
+    ],
+    [
+      "FifoQueue"
+    ]
+  ],
+  "read_only": [
+    [
+      "Arn"
+    ],
+    [
+      "QueueUrl"
+    ]
+  ],
+  "derive": {
+    "Arn": {
+      "cel": "'arn:' + partition + ':sqs:' + region + ':' + account + ':' + props.QueueName"
+    }
+  },
+  "identity": {
+    "primary": [
+      [
+        "QueueUrl"
+      ]
+    ],
+    "location": "regional",
+    "assigned": "provider",
+    "natural_key": [
+      [
+        "QueueName"
+      ]
+    ]
+  },
+  "ownership": {
+    "strategy": "tags",
+    "tag_property": [
+      "Tags"
+    ],
+    "tag_format": "list_kv",
+    "tag_on_create": true,
+    "tag_api": "separate",
+    "idempotency": "natural_key"
+  },
+  "observe": {
+    "bulk": true,
+    "list_operation": "sqs:ListQueues",
+    "read_operation": "sqs:GetQueueAttributes",
+    "selectors": [
+      "by_ids",
+      "by_owner",
+      "by_natural_key",
+      "unowned_since"
+    ],
+    "tag_filter": "client",
+    "page_size": 1000
+  },
+  "properties": {
+    "/QueueName": {
+      "autoname": {
+        "charset": "[A-Za-z0-9_-]",
+        "case": "any",
+        "max_len": 80,
+        "suffix_len": 7,
+        "ending": {
+          "text": ".fifo",
+          "when": {
+            "cel": "has(props.FifoQueue) && props.FifoQueue"
+          }
+        }
+      }
+    },
+    "/FifoQueue": {
+      "default": false
+    },
+    "/ContentBasedDeduplication": {
+      "default": false
+    },
+    "/DelaySeconds": {
+      "default": 0,
+      "normalize": [
+        "number_string@1"
+      ]
+    },
+    "/MaximumMessageSize": {
+      "default": 262144,
+      "normalize": [
+        "number_string@1"
+      ]
+    },
+    "/MessageRetentionPeriod": {
+      "default": 345600,
+      "normalize": [
+        "number_string@1"
+      ]
+    },
+    "/ReceiveMessageWaitTimeSeconds": {
+      "default": 0,
+      "normalize": [
+        "number_string@1"
+      ]
+    },
+    "/VisibilityTimeout": {
+      "default": 30,
+      "normalize": [
+        "number_string@1"
+      ]
+    },
+    "/KmsMasterKeyId": {
+      "normalize": [
+        "arn_or_name@1"
+      ]
+    },
+    "/RedrivePolicy": {
+      "normalize": [
+        "json_semantic@1"
+      ]
+    },
+    "/RedrivePolicy/deadLetterTargetArn": {
+      "consistency": {
+        "after": "aws:AWS::SQS::Queue",
+        "retry": [
+          "Invalid"
+        ],
+        "for": "PT1M"
+      }
+    },
+    "/Tags": {
+      "normalize": [
+        "set@1"
+      ],
+      "set_key": [
+        "Key"
+      ]
+    }
+  },
+  "names": {
+    "/QueueName": "queue_name",
+    "/FifoQueue": "fifo_queue",
+    "/ContentBasedDeduplication": "content_based_deduplication",
+    "/DelaySeconds": "delay_seconds",
+    "/MaximumMessageSize": "maximum_message_size",
+    "/MessageRetentionPeriod": "message_retention_period",
+    "/ReceiveMessageWaitTimeSeconds": "receive_message_wait_time_seconds",
+    "/VisibilityTimeout": "visibility_timeout",
+    "/KmsMasterKeyId": "kms_master_key_id",
+    "/RedrivePolicy": "redrive_policy",
+    "/RedrivePolicy/deadLetterTargetArn": "dead_letter_target_arn",
+    "/RedrivePolicy/maxReceiveCount": "max_receive_count",
+    "/Tags": "tags",
+    "/Tags/*/Key": "key",
+    "/Tags/*/Value": "value",
+    "/Arn": "arn",
+    "/QueueUrl": "queue_url"
+  },
+  "api_calls": {
+    "observe": [
+      "sqs:ListQueues",
+      "sqs:ListQueueTags",
+      "sqs:GetQueueAttributes"
+    ],
+    "read": [
+      "sqs:GetQueueAttributes",
+      "sqs:ListQueueTags"
+    ],
+    "create": [
+      "sqs:CreateQueue",
+      "sqs:TagQueue"
+    ],
+    "update:attributes": [
+      "sqs:SetQueueAttributes"
+    ],
+    "update:tags": [
+      "sqs:TagQueue",
+      "sqs:UntagQueue"
+    ],
+    "delete": [
+      "sqs:DeleteQueue"
+    ]
+  },
+  "timeouts": {
+    "create": "PT2M",
+    "update": "PT2M",
+    "delete": "PT2M"
+  }
+}

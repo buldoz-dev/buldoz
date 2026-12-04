@@ -111,8 +111,8 @@ When a program omits a type's naming property (`bucket_name`, `queue_name`,
 { "$t": "autoname", "prefix": "orders", "suffix_len": 7 }
 ```
 
-- The registry declares, per type, the naming property, its charset, case
-  and maximum length (`autoname` in [11](11-registry-format.md#per-property-metadata-additions-to-02));
+- The registry declares, per type, the naming property, its charset, case,
+  maximum length and any fixed ending such as `.fifo` (`autoname` in [11](11-registry-format.md#per-property-metadata-additions-to-02));
   types without one have provider-assigned identities and need nothing.
 - The **engine** resolves it at plan:
   `prefix-` + `base32lower(sha256(store_id, stack, address, generation))[:suffix_len]`,

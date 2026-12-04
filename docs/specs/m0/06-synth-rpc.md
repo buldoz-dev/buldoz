@@ -53,24 +53,39 @@ provider error), `Forbidden` (sandbox: should not reach here, see below),
 
 ## Lock file
 
-`buldoz.lock`, JSON, committed with the program.
+`buldoz.lock`, JSON, committed with the program. Shape:
+[lock.schema.json](lock.schema.json); full example:
+[examples/buldoz.lock.example.json](examples/buldoz.lock.example.json).
 
-```json
+```jsonc
 {
   "lock_version": 1,
   "entries": {
     "sha256:<key>": {
-      "kind": "lookup:aws.ami",
+      "kind": "lookup:aws.ec2.get_ami",
       "backend": { "kind": "aws", "partition": "aws", "account": "123456789012", "region": "eu-west-3" },
       "args": { "owners": ["amazon"], "name": "al2023-ami-*-x86_64", "most_recent": true },
-      "value": "ami-0abc…",
+      "value": { "id": "ami-0abc…" },
       "resolved_at": "2026-12-03T20:00:00Z"
     }
-  }
+  },
+  "providers": { … },
+  "registries": { … }
 }
 ```
 
-- `key = hash(kind, backend identity (no credentials), JCS(args))`.
+- Kinds: `lookup:<ns>.<function path>`, `inventory:<pinned type ref>`,
+  `data:<module>:<function>`.
+- `key = sha256(JCS([kind, backend | null, args, source_hash | null]))`, where
+  `backend` is the backend's `kind` plus its `identity_config` fields only
+  (never credentials, [05](05-backend.md#describe--description)) and
+  `source_hash` is the data source module's hash (data sources only).
+- The stored `value` is exactly the RPC result (for `inventory`: `{items: [...]}`).
+- `lock_hash` (IR, [01](01-ir.md#document-envelope)) = `sha256(JCS({key: value}))`
+  over the entries consumed by this synth, values only: `resolved_at` is
+  excluded, so a refresh returning the same value does not change the IR.
+  Providers and registries are not in it (registries are pinned in the IR,
+  provider hashes in the plan).
 - **resolve mode** (local default): hit → answer; miss → engine resolves,
   writes the entry, answers.
 - **strict mode** (CI, `--locked`): miss → `LockMiss`, synth fails with the
@@ -85,7 +100,8 @@ provider error), `Forbidden` (sandbox: should not reach here, see below),
 - A `providers` section pins each provider binary: `{kind: {source, version,
   hashes: {<os_arch>: sha256}}}` ([13](13-cli-config.md#providers)), same
   resolve/strict rules.
-- A `registries` section pins each namespace's registry bundle by root hash
+- A `registries` section pins each namespace's registry bundle:
+  `{ns: {version, root}}`, `root` being the bundle root hash pinned in the IR
   ([11](11-registry-format.md#pinning-and-distribution)), under the same
   resolve/strict rules.
 

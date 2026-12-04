@@ -1,0 +1,57 @@
+# Fake registry bundle (`fake` namespace)
+
+Hand-written fixture: the registry bundle of the fake provider
+([07 § Fake backend](../07-conformance.md#fake-backend)). It is the input of
+build-order steps 4–5 (fake provider, registry loader) and of every engine
+test that names a `fake:*` type. Layout and hashing follow
+[11 § Build output](../11-registry-format.md#build-output-bundle); every
+entry validates against [registry-entry.schema.json](../registry-entry.schema.json)
+and satisfies the semantic rules listed in that schema's description.
+
+```
+manifest.json            ns, version, root hash, hashes of the side files, engine compatibility
+index.json               type → entry hash, sorted
+types/<hex>.json         one entry per type; file name = entry hash without "sha256:"
+normalizers/vectors.json test vectors of every normalizer the entries reference
+provenance.json          side table: every entry is layer "curated", hand-written
+```
+
+## Types
+
+| Type | Exercises | Used by |
+|---|---|---|
+| `fake:Tagged` | tags on create, provider-assigned `Id`, autonamed create-only `Name`, set-typed `Labels` (`set_key: []`), `case_insensitive@1` on `Mode`, **provider-computed** `Endpoint` | EN-01/02/04, EN-15/16, MV-01/02, FE-16, PL-08, PL-09 (as the source), WP-08 |
+| `fake:TaggedLate` | create then tag, **idempotency none** (non-idempotent create), `unowned_since` | EN-21, EN-20 (tag-after-create row) |
+| `fake:Named` | natural key + **derived identity** (`derive` Arn), autonamed `Name`, **create-only `Target`** to wire to `fake:Tagged.Endpoint`, `json_semantic@1` on `Policy` | EN-03, EN-12/13, PL-07, PL-09, FE-21 |
+| `fake:Composite` | 4 steps (create, tags, versioning, encryption with `reset`), delete steps with optional `empty`, tags not accepted by create | EN-22, EN-23, WP-04 |
+| `fake:Parent` + `fake:Rule` | **exclusive** collection; tagless `parent_exclusive` child with natural key; `cidr@1` on `Cidr` | EN-10, RB-06, MV-12, MV-19, RG-05, RG-07 |
+| `fake:Additive` + `fake:Member` | **additive** collection; tagless natural-key member | EN-11 |
+| `fake:Opaque` | **state_only**, client-token idempotency (the client-token row of EN-20) | EN-20, MV-02, RB-01 |
+| `fake:Slow` | **LRO** create and delete | EN-24, EN-25, WP-03 |
+| `fake:Single` | **no bulk observe** (per-resource reads), natural key | EN-41, DR-05, WP-05, WP-09 |
+| `fake:Secretive` | **generated sensitive** read-only `Secret`, **write-only sensitive** `Password` | SC-01…04, SC-11, EN-02 (write-only row), EN-29, SE-01…04 |
+
+Every type except `fake:Rule`, `fake:Member` and `fake:Opaque` carries the
+ownership markers in `Tags` (`list_kv`, `set@1` with `set_key: ["Key"]`).
+
+## Hashes
+
+- Entry hash = `sha256:` + hex(SHA-256(JCS(entry))). `types/*.json` and
+  `index.json` are stored **as their JCS bytes**, so hashing the file bytes
+  gives the same value.
+- Root hash (manifest `root`, the value pinned in an IR's `registries`) =
+  hash of `index.json`.
+- `manifest.files` holds the hashes of `normalizers/vectors.json` and
+  `provenance.json`, which the root does not cover.
+- JCS assumption: these documents contain no floating-point numbers and only
+  ASCII object keys, so RFC 8785 output equals
+  `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
+  The engine's JCS module must reproduce the same bytes (its own RFC 8785
+  vectors cover the general case).
+
+## Changing the fixture
+
+Edit an entry, recompute its hash, rename its file, update `index.json`,
+the manifest's `root` and `files`. Until `bdz-registry build` exists
+(build-order step 16), that is done by hand or with a throwaway script;
+never commit the script here.

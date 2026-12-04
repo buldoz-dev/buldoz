@@ -10,7 +10,7 @@ lives in the other docs; this one only names it and fixes precedence.
 ```
 myinfra/
   buldoz.toml        project configuration (committed)
-  buldoz.lock        lookups + registry pins (committed, 06 / 11)
+  buldoz.lock        lookups, provider and registry pins (committed, 06 / 11 / 13)
   main.py              entry (configurable)
   registry/            optional project overlay layer (11)
   .buldoz/           local only, git-ignored: state.db (SQLite store), plans/

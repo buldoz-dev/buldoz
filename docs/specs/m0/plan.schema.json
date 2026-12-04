@@ -1,0 +1,1132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/plan/1.json",
+  "title": "Buldoz plan artifact, version 1",
+  "description": "Shape of the plan artifact (08-plan.md). Plan values are defined locally (#/$defs/plan_value): they are IR literals plus the plan-only tags unknown/hmac/enc; IR tags that the planner always resolves (ref, cel, autoname, secret, nonsensitive) never appear in them. Export definitions, which are IR values with refs unresolved, $ref the IR schema. Embedded registry entries $ref the registry-entry schema.",
+  "type": "object",
+  "required": [
+    "plan_version",
+    "nonce",
+    "store_id",
+    "stack",
+    "subtrees",
+    "inputs",
+    "created_at",
+    "preconditions",
+    "registry",
+    "actions",
+    "unknowns",
+    "exports",
+    "summary"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "plan_version": {
+      "const": 1
+    },
+    "nonce": {
+      "$ref": "#/$defs/base32_128"
+    },
+    "store_id": {
+      "$ref": "#/$defs/base32_128"
+    },
+    "stack": {
+      "$ref": "#/$defs/stack"
+    },
+    "subtrees": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/subtree"
+      }
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ir_hash",
+        "lock_hash",
+        "registries",
+        "providers",
+        "engine",
+        "strict",
+        "refresh"
+      ],
+      "properties": {
+        "ir_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "lock_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "registries": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/namespace"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/hash"
+          }
+        },
+        "providers": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/namespace"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/hash"
+          },
+          "description": "Provider binary hash per backend kind, for this platform (13-cli-config.md#providers)."
+        },
+        "engine": {
+          "type": "string",
+          "minLength": 1
+        },
+        "strict": {
+          "type": "boolean"
+        },
+        "refresh": {
+          "enum": [
+            "auto",
+            "full",
+            "none"
+          ]
+        },
+        "no_secrets": {
+          "type": "boolean",
+          "default": false,
+          "description": "Planned with --no-secrets: no HMAC key, HMAC-compared paths are unknowns (15-secrets.md#plan-without-secrets)."
+        }
+      }
+    },
+    "created_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "expires_at": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "preconditions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rows",
+        "foreign_rows",
+        "observed",
+        "secrets"
+      ],
+      "properties": {
+        "rows": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/address"
+          },
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "const": "absent"
+              }
+            ]
+          },
+          "description": "content_version of every row in the planned subtrees, or \"absent\"."
+        },
+        "foreign_rows": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/stack"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "propertyNames": {
+              "$ref": "#/$defs/address"
+            },
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                {
+                  "const": "absent"
+                }
+              ]
+            }
+          }
+        },
+        "observed": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/address"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "hash",
+              "at",
+              "via"
+            ],
+            "properties": {
+              "hash": {
+                "$ref": "#/$defs/hash"
+              },
+              "etag": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "at": {
+                "$ref": "#/$defs/timestamp"
+              },
+              "via": {
+                "enum": [
+                  "bulk",
+                  "event",
+                  "read",
+                  "apply"
+                ]
+              }
+            }
+          }
+        },
+        "secrets": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/secret_ref"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/hmac"
+          },
+          "description": "HMAC of each secret value resolved at plan time, keyed by secret ref. Empty when inputs.no_secrets."
+        },
+        "foreign_exports": {
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/stack"
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Version of each other stack's export set read through exports (16-remote-values.md)."
+        }
+      }
+    },
+    "registry": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/type_ref"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "entry_hash",
+          "entry"
+        ],
+        "properties": {
+          "entry_hash": {
+            "$ref": "#/$defs/hash"
+          },
+          "entry": {
+            "$ref": "https://buldoz.dev/schemas/registry-entry/0.1.json"
+          }
+        }
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/action"
+      }
+    },
+    "unknowns": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/unknown_entry"
+      }
+    },
+    "exports": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/export_change"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/summary"
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "address": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?(/[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?)*$"
+    },
+    "stack": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+    },
+    "path": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer",
+            "minimum": 0
+          }
+        ]
+      }
+    },
+    "origin": {
+      "type": "object",
+      "required": [
+        "file",
+        "line"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "line": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "column": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "stack": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "file",
+              "line"
+            ],
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "column": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "secret_ref": {
+      "type": "string",
+      "pattern": "^((ssm|secretsmanager):([a-z][a-z0-9_.-]{0,63}@)?.+|buldoz:[A-Za-z0-9][A-Za-z0-9_.-]*/.+#.+|buldoz-export:[A-Za-z0-9][A-Za-z0-9_.-]*/[a-z][a-z0-9_]{0,63}|env:[A-Za-z_][A-Za-z0-9_]*)$"
+    },
+    "type_ref": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?$"
+    },
+    "namespace": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}$"
+    },
+    "base32_128": {
+      "type": "string",
+      "pattern": "^[a-z2-7]{26}$",
+      "description": "128 random bits, base32 lowercase, no padding."
+    },
+    "ulid": {
+      "type": "string",
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "subtree": {
+      "anyOf": [
+        {
+          "const": ""
+        },
+        {
+          "$ref": "#/$defs/address"
+        }
+      ],
+      "description": "Address prefix; \"\" = whole stack."
+    },
+    "action_id": {
+      "type": "string",
+      "pattern": "^a[1-9][0-9]*$"
+    },
+    "hmac": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$t",
+        "k",
+        "v"
+      ],
+      "properties": {
+        "$t": {
+          "const": "hmac"
+        },
+        "k": {
+          "type": "string",
+          "minLength": 1
+        },
+        "v": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ref": {
+          "$ref": "#/$defs/secret_ref"
+        }
+      }
+    },
+    "enc": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$t",
+        "k",
+        "v",
+        "hk",
+        "h"
+      ],
+      "properties": {
+        "$t": {
+          "const": "enc"
+        },
+        "k": {
+          "type": "string",
+          "minLength": 1
+        },
+        "v": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]+={0,2}$"
+        },
+        "hk": {
+          "type": "string",
+          "minLength": 1
+        },
+        "h": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "unknown": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$t",
+        "from"
+      ],
+      "properties": {
+        "$t": {
+          "const": "unknown"
+        },
+        "from": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "address",
+            "path"
+          ],
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/address"
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            }
+          }
+        }
+      }
+    },
+    "plan_value": {
+      "oneOf": [
+        {
+          "type": [
+            "string",
+            "number",
+            "boolean",
+            "null"
+          ]
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/plan_value"
+          }
+        },
+        {
+          "type": "object",
+          "not": {
+            "required": [
+              "$t"
+            ]
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/plan_value"
+          }
+        },
+        {
+          "$ref": "#/$defs/plan_tagged"
+        }
+      ]
+    },
+    "plan_tagged": {
+      "type": "object",
+      "required": [
+        "$t"
+      ],
+      "oneOf": [
+        {
+          "$ref": "#/$defs/unknown"
+        },
+        {
+          "$ref": "#/$defs/hmac"
+        },
+        {
+          "$ref": "#/$defs/enc"
+        },
+        {
+          "properties": {
+            "$t": {
+              "const": "interp"
+            },
+            "parts": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/unknown"
+                  },
+                  {
+                    "$ref": "#/$defs/hmac"
+                  }
+                ]
+              }
+            }
+          },
+          "required": [
+            "parts"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": {
+              "const": "lit"
+            },
+            "v": true
+          },
+          "required": [
+            "v"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "diff_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "class"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/path"
+        },
+        "class": {
+          "enum": [
+            "config",
+            "drift",
+            "unverified",
+            "reset"
+          ]
+        },
+        "before": {
+          "$ref": "#/$defs/plan_value"
+        },
+        "after": {
+          "$ref": "#/$defs/plan_value"
+        },
+        "observed": {
+          "$ref": "#/$defs/plan_value",
+          "description": "Observed value; present for class drift (09-drift.md#display)."
+        }
+      }
+    },
+    "action": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "address",
+        "type",
+        "backend",
+        "kind",
+        "after_actions",
+        "reason",
+        "origin"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/action_id"
+        },
+        "address": {
+          "$ref": "#/$defs/address"
+        },
+        "type": {
+          "$ref": "#/$defs/type_ref"
+        },
+        "backend": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+        },
+        "kind": {
+          "enum": [
+            "create",
+            "update",
+            "replace.create",
+            "replace.delete",
+            "delete",
+            "release",
+            "move",
+            "await_move",
+            "adopt",
+            "resume",
+            "record",
+            "revert"
+          ]
+        },
+        "steps": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "diff": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diff_entry"
+          }
+        },
+        "after": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/plan_value"
+          },
+          "description": "Desired properties as they will be sent, refs resolved or unknown."
+        },
+        "envelope": {
+          "enum": [
+            "noop",
+            "record",
+            "update",
+            "replace"
+          ]
+        },
+        "after_actions": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/action_id"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        },
+        "from": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "stack",
+            "address"
+          ],
+          "properties": {
+            "stack": {
+              "$ref": "#/$defs/stack"
+            },
+            "address": {
+              "$ref": "#/$defs/address"
+            }
+          }
+        },
+        "to_stack": {
+          "$ref": "#/$defs/stack"
+        },
+        "pid": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Target object when the address alone is ambiguous: replace.delete and deposed deletes."
+        },
+        "replace": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "mode",
+            "generation",
+            "old_pid"
+          ],
+          "properties": {
+            "mode": {
+              "enum": [
+                "cbd",
+                "dbr"
+              ]
+            },
+            "generation": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "old_pid": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "move"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "from"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "await_move"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "to_stack"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "replace.create",
+                  "replace.delete"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "replace"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "replace.delete"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "pid"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "update",
+                  "revert",
+                  "record"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "diff",
+              "envelope"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "resume"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "steps"
+            ]
+          }
+        }
+      ]
+    },
+    "unknown_entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "value",
+        "flows_into"
+      ],
+      "properties": {
+        "value": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "address",
+            "path"
+          ],
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/address"
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            }
+          }
+        },
+        "flows_into": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "path",
+              "effect",
+              "certain"
+            ],
+            "properties": {
+              "action": {
+                "$ref": "#/$defs/action_id"
+              },
+              "path": {
+                "$ref": "#/$defs/path"
+              },
+              "effect": {
+                "enum": [
+                  "update",
+                  "replace"
+                ]
+              },
+              "certain": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "reader": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stack",
+        "run"
+      ],
+      "properties": {
+        "stack": {
+          "$ref": "#/$defs/stack"
+        },
+        "run": {
+          "$ref": "#/$defs/ulid"
+        }
+      }
+    },
+    "export_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "change",
+        "sensitive",
+        "readers"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,63}$"
+        },
+        "change": {
+          "enum": [
+            "added",
+            "removed",
+            "changed"
+          ]
+        },
+        "before": {
+          "$ref": "https://buldoz.dev/schemas/ir/0.1.json#/$defs/value"
+        },
+        "after": {
+          "$ref": "https://buldoz.dev/schemas/ir/0.1.json#/$defs/value"
+        },
+        "sensitive": {
+          "type": "boolean"
+        },
+        "readers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/reader"
+          }
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "change": {
+                "const": "added"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "after"
+            ],
+            "not": {
+              "required": [
+                "before"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "change": {
+                "const": "removed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "before"
+            ],
+            "not": {
+              "required": [
+                "after"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "change": {
+                "const": "changed"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "before",
+              "after"
+            ]
+          }
+        }
+      ]
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "counts",
+        "strict_findings",
+        "warnings",
+        "nonsensitive",
+        "blocked"
+      ],
+      "properties": {
+        "counts": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "create",
+              "update",
+              "replace.create",
+              "replace.delete",
+              "delete",
+              "release",
+              "move",
+              "await_move",
+              "adopt",
+              "resume",
+              "record",
+              "revert"
+            ]
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "strict_findings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "message"
+            ],
+            "properties": {
+              "kind": {
+                "enum": [
+                  "drift",
+                  "reader_break",
+                  "blocked"
+                ]
+              },
+              "action": {
+                "$ref": "#/$defs/action_id"
+              },
+              "address": {
+                "$ref": "#/$defs/address"
+              },
+              "export": {
+                "type": "string"
+              },
+              "readers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/reader"
+                }
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "message"
+            ],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "action": {
+                "$ref": "#/$defs/action_id"
+              },
+              "origin": {
+                "$ref": "#/$defs/origin"
+              }
+            }
+          }
+        },
+        "nonsensitive": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "address",
+              "path",
+              "origin"
+            ],
+            "properties": {
+              "address": {
+                "$ref": "#/$defs/address"
+              },
+              "path": {
+                "$ref": "#/$defs/path"
+              },
+              "origin": {
+                "$ref": "#/$defs/origin"
+              }
+            }
+          }
+        },
+        "blocked": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "address",
+              "cause",
+              "message"
+            ],
+            "properties": {
+              "address": {
+                "$ref": "#/$defs/address"
+              },
+              "cause": {
+                "enum": [
+                  "creating",
+                  "deleting",
+                  "moving",
+                  "replacing",
+                  "open_journal_entry"
+                ]
+              },
+              "run": {
+                "$ref": "#/$defs/ulid"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

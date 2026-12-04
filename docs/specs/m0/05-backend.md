@@ -42,7 +42,7 @@ config_schema: {…}                # validates IR backends[*].config
 identity_config: [partition, account, region]   # config fields that are part of pids; only these form the
                                   # backend "config hash" (03): changing another field never forces a replace
 types: { "aws:AWS::S3::Bucket": { registry: "sha256:…" }, … }
-capabilities: { plan_resource: false, events: false, lro: true }
+capabilities: { plan_resource: false, events: false, lro: true, unowned_since: true, sink_schemes: [ssm, secretsmanager] }
 ownership_codec:                  # see 03 § Ownership codec
   keys: { managed_by: "buldoz:managed-by", stack: "buldoz:stack", address: "buldoz:address" }
   value_charset: "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]"
@@ -64,8 +64,10 @@ and never sleep-retry internally.
 
 - `plan`: return the pid if computable from desired properties (`derived`
   identity) or `unknown_until_create`.
-- `recover`: given a journal intent (`client_token`, ownership tags, time
-  window), find the object if it exists → `Found(identifier) | NotFound |
+- `recover`: given a journal intent (`client_token`, `pid_expected`, the
+  journaled `identifier` as a hint, ownership tags, time window, and
+  `exclude_pids` — the old object during a replace, [03 § Replace](03-state.md#replace)),
+  find the object if it exists → `Found(identifier) | NotFound |
   Ambiguous([identifier…])`.
 
 ### `validate(type, properties, backend_config) → Diagnostic[]`
@@ -93,13 +95,15 @@ pid, identifier, type
 properties: {…}          # in the registry schema, NOT normalized (engine normalizes)
 tags: {…}
 etag: "…"?               # provider version if any
+created_at: …?           # when the provider says (needed by unowned_since)
 observed_at: …
 via: bulk | read
 ```
 
-Plus `Absent(identifier)` for requested ids that do not exist, and
-`Partial(error)` when one page fails (the engine knows which selectors are
-incomplete and does not conclude absence from them).
+Plus `Absent(identifier)` for requested ids that do not exist,
+`Partial(error)` when one page fails, and `Done(selector)` when a selector
+has been read completely: the engine concludes absence only from selectors
+that reached `Done` without `Partial`.
 
 ### `plan_resource(type, prior_applied, prior_private, observed, desired) → Planned`
 
@@ -147,7 +151,10 @@ update afterwards (an `adopt` journal entry).
 ### `events(cursor) → [Event], cursor`
 
 Optional. `{pid, kind: changed|deleted, at}`. Used only to invalidate
-freshness; never trusted as the content of a change.
+freshness; never trusted as the content of a change. A cursor-based pull,
+not a stream, so the provider keeps no state and the cursor survives
+restarts. `cursor_expired` (history lost) makes the engine treat every row
+of that backend as stale.
 
 ## Composites
 
@@ -186,6 +193,8 @@ DAG continue unless the run is stopped.
 
 **(proposal)** One wire protocol for every backend, so the engine has one
 client and Terraform providers are not a separate kind of backend.
+Message-level contract: [proto/buldoz/v1/extension.proto](proto/buldoz/v1/extension.proto)
+([proto/README.md](proto/README.md)).
 
 ```
 engine ──go-plugin handshake, gRPC──► provider process

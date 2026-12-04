@@ -1,0 +1,462 @@
+{
+  "entry_version": "0.1",
+  "type": "aws:AWS::S3::Bucket",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "definitions": {
+      "Tag": {
+        "type": "object",
+        "required": [
+          "Key",
+          "Value"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "Key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "Value": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      }
+    },
+    "properties": {
+      "BucketName": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
+      },
+      "ObjectLockEnabled": {
+        "type": "boolean"
+      },
+      "Tags": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/definitions/Tag"
+        }
+      },
+      "OwnershipControls": {
+        "type": "object",
+        "properties": {
+          "Rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ObjectOwnership": {
+                  "type": "string",
+                  "enum": [
+                    "ObjectWriter",
+                    "BucketOwnerPreferred",
+                    "BucketOwnerEnforced"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "PublicAccessBlockConfiguration": {
+        "type": "object",
+        "properties": {
+          "BlockPublicAcls": {
+            "type": "boolean"
+          },
+          "BlockPublicPolicy": {
+            "type": "boolean"
+          },
+          "IgnorePublicAcls": {
+            "type": "boolean"
+          },
+          "RestrictPublicBuckets": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BucketEncryption": {
+        "type": "object",
+        "properties": {
+          "ServerSideEncryptionConfiguration": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "BucketKeyEnabled": {
+                  "type": "boolean"
+                },
+                "ServerSideEncryptionByDefault": {
+                  "type": "object",
+                  "properties": {
+                    "SSEAlgorithm": {
+                      "type": "string",
+                      "enum": [
+                        "AES256",
+                        "aws:kms",
+                        "aws:kms:dsse"
+                      ]
+                    },
+                    "KMSMasterKeyID": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "VersioningConfiguration": {
+        "type": "object",
+        "required": [
+          "Status"
+        ],
+        "properties": {
+          "Status": {
+            "type": "string",
+            "enum": [
+              "Enabled",
+              "Suspended"
+            ]
+          }
+        }
+      },
+      "LifecycleConfiguration": {
+        "type": "object",
+        "properties": {
+          "Rules": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "Status"
+              ],
+              "properties": {
+                "Id": {
+                  "type": "string",
+                  "maxLength": 255
+                },
+                "Status": {
+                  "type": "string",
+                  "enum": [
+                    "Enabled",
+                    "Disabled"
+                  ]
+                },
+                "Prefix": {
+                  "type": "string"
+                },
+                "ExpirationInDays": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        }
+      },
+      "Arn": {
+        "type": "string"
+      },
+      "DomainName": {
+        "type": "string"
+      },
+      "RegionalDomainName": {
+        "type": "string"
+      }
+    }
+  },
+  "create_only": [
+    [
+      "BucketName"
+    ],
+    [
+      "ObjectLockEnabled"
+    ]
+  ],
+  "read_only": [
+    [
+      "Arn"
+    ],
+    [
+      "DomainName"
+    ],
+    [
+      "RegionalDomainName"
+    ]
+  ],
+  "derive": {
+    "Arn": {
+      "cel": "'arn:' + partition + ':s3:::' + props.BucketName"
+    },
+    "DomainName": {
+      "cel": "props.BucketName + (partition == 'aws-cn' ? '.s3.amazonaws.com.cn' : '.s3.amazonaws.com')"
+    },
+    "RegionalDomainName": {
+      "cel": "props.BucketName + '.s3.' + region + (partition == 'aws-cn' ? '.amazonaws.com.cn' : '.amazonaws.com')"
+    }
+  },
+  "identity": {
+    "primary": [
+      [
+        "BucketName"
+      ]
+    ],
+    "location": "regional",
+    "assigned": "derived",
+    "natural_key": [
+      [
+        "BucketName"
+      ]
+    ]
+  },
+  "ownership": {
+    "strategy": "tags",
+    "tag_property": [
+      "Tags"
+    ],
+    "tag_format": "list_kv",
+    "tag_on_create": false,
+    "tag_api": "separate",
+    "idempotency": "natural_key"
+  },
+  "composite": {
+    "steps": [
+      {
+        "name": "create",
+        "op": "create",
+        "covers": [
+          [
+            "BucketName"
+          ],
+          [
+            "ObjectLockEnabled"
+          ]
+        ]
+      },
+      {
+        "name": "tags",
+        "covers": [
+          [
+            "Tags"
+          ]
+        ]
+      },
+      {
+        "name": "ownership_controls",
+        "covers": [
+          [
+            "OwnershipControls"
+          ]
+        ],
+        "reset": "s3:DeleteBucketOwnershipControls"
+      },
+      {
+        "name": "public_access_block",
+        "covers": [
+          [
+            "PublicAccessBlockConfiguration"
+          ]
+        ],
+        "reset": "s3:DeletePublicAccessBlock"
+      },
+      {
+        "name": "encryption",
+        "covers": [
+          [
+            "BucketEncryption"
+          ]
+        ],
+        "reset": "s3:DeleteBucketEncryption"
+      },
+      {
+        "name": "versioning",
+        "covers": [
+          [
+            "VersioningConfiguration"
+          ]
+        ]
+      },
+      {
+        "name": "lifecycle",
+        "covers": [
+          [
+            "LifecycleConfiguration"
+          ]
+        ],
+        "reset": "s3:DeleteBucketLifecycle"
+      }
+    ],
+    "delete_steps": [
+      {
+        "name": "empty",
+        "optional": true
+      },
+      {
+        "name": "delete"
+      }
+    ]
+  },
+  "observe": {
+    "bulk": true,
+    "list_operation": "s3:ListBuckets",
+    "read_operation": "s3:GetBucketTagging",
+    "selectors": [
+      "by_ids",
+      "by_owner",
+      "by_natural_key",
+      "unowned_since"
+    ],
+    "tag_filter": "client",
+    "page_size": 1000
+  },
+  "properties": {
+    "/BucketName": {
+      "autoname": {
+        "charset": "[a-z0-9-]",
+        "case": "lower",
+        "max_len": 63,
+        "suffix_len": 7
+      }
+    },
+    "/ObjectLockEnabled": {
+      "default": false
+    },
+    "/Tags": {
+      "normalize": [
+        "set@1"
+      ],
+      "set_key": [
+        "Key"
+      ]
+    },
+    "/OwnershipControls/Rules/*/ObjectOwnership": {
+      "default": "BucketOwnerEnforced"
+    },
+    "/PublicAccessBlockConfiguration": {
+      "default": {
+        "BlockPublicAcls": true,
+        "BlockPublicPolicy": true,
+        "IgnorePublicAcls": true,
+        "RestrictPublicBuckets": true
+      }
+    },
+    "/BucketEncryption": {
+      "default": {
+        "ServerSideEncryptionConfiguration": [
+          {
+            "BucketKeyEnabled": false,
+            "ServerSideEncryptionByDefault": {
+              "SSEAlgorithm": "AES256"
+            }
+          }
+        ]
+      }
+    },
+    "/BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault/KMSMasterKeyID": {
+      "normalize": [
+        "arn_or_name@1"
+      ]
+    },
+    "/VersioningConfiguration/Status": {
+      "default": "Suspended"
+    },
+    "/LifecycleConfiguration/Rules": {
+      "normalize": [
+        "set@1"
+      ],
+      "set_key": [
+        "Id"
+      ]
+    }
+  },
+  "names": {
+    "/BucketName": "bucket_name",
+    "/ObjectLockEnabled": "object_lock_enabled",
+    "/Tags": "tags",
+    "/Tags/*/Key": "key",
+    "/Tags/*/Value": "value",
+    "/OwnershipControls": "ownership_controls",
+    "/OwnershipControls/Rules": "rules",
+    "/OwnershipControls/Rules/*/ObjectOwnership": "object_ownership",
+    "/PublicAccessBlockConfiguration": "public_access_block_configuration",
+    "/PublicAccessBlockConfiguration/BlockPublicAcls": "block_public_acls",
+    "/PublicAccessBlockConfiguration/BlockPublicPolicy": "block_public_policy",
+    "/PublicAccessBlockConfiguration/IgnorePublicAcls": "ignore_public_acls",
+    "/PublicAccessBlockConfiguration/RestrictPublicBuckets": "restrict_public_buckets",
+    "/BucketEncryption": "bucket_encryption",
+    "/BucketEncryption/ServerSideEncryptionConfiguration": "server_side_encryption_configuration",
+    "/BucketEncryption/ServerSideEncryptionConfiguration/*/BucketKeyEnabled": "bucket_key_enabled",
+    "/BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault": "server_side_encryption_by_default",
+    "/BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault/SSEAlgorithm": "sse_algorithm",
+    "/BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault/KMSMasterKeyID": "kms_master_key_id",
+    "/VersioningConfiguration": "versioning_configuration",
+    "/VersioningConfiguration/Status": "status",
+    "/LifecycleConfiguration": "lifecycle_configuration",
+    "/LifecycleConfiguration/Rules": "rules",
+    "/LifecycleConfiguration/Rules/*/Id": "id",
+    "/LifecycleConfiguration/Rules/*/Status": "status",
+    "/LifecycleConfiguration/Rules/*/Prefix": "prefix",
+    "/LifecycleConfiguration/Rules/*/ExpirationInDays": "expiration_in_days",
+    "/Arn": "arn",
+    "/DomainName": "domain_name",
+    "/RegionalDomainName": "regional_domain_name"
+  },
+  "api_calls": {
+    "observe": [
+      "s3:ListAllMyBuckets",
+      "s3:GetBucketTagging",
+      "s3:GetBucketLocation"
+    ],
+    "read": [
+      "s3:GetBucketTagging",
+      "s3:GetBucketOwnershipControls",
+      "s3:GetBucketPublicAccessBlock",
+      "s3:GetEncryptionConfiguration",
+      "s3:GetBucketVersioning",
+      "s3:GetLifecycleConfiguration",
+      "s3:GetBucketObjectLockConfiguration"
+    ],
+    "create": [
+      "s3:CreateBucket"
+    ],
+    "update:tags": [
+      "s3:PutBucketTagging"
+    ],
+    "update:ownership_controls": [
+      "s3:PutBucketOwnershipControls",
+      "s3:DeleteBucketOwnershipControls"
+    ],
+    "update:public_access_block": [
+      "s3:PutBucketPublicAccessBlock",
+      "s3:DeleteBucketPublicAccessBlock"
+    ],
+    "update:encryption": [
+      "s3:PutEncryptionConfiguration"
+    ],
+    "update:versioning": [
+      "s3:PutBucketVersioning"
+    ],
+    "update:lifecycle": [
+      "s3:PutLifecycleConfiguration"
+    ],
+    "delete:empty": [
+      "s3:ListBucket",
+      "s3:ListBucketVersions",
+      "s3:DeleteObject",
+      "s3:DeleteObjectVersion"
+    ],
+    "delete": [
+      "s3:DeleteBucket"
+    ]
+  },
+  "timeouts": {
+    "create": "PT5M",
+    "update": "PT5M",
+    "delete": "PT30M"
+  }
+}

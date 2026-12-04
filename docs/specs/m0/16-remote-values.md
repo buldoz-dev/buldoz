@@ -26,8 +26,8 @@ output("db_url", cel("'postgres://' + h + ':5432/app'", h=db.endpoint_address))
   Never the resolved value. The export set is one versioned object per
   stack, written only by an apply holding the **whole-stack** lease (an
   apply with `--target` leaves exports untouched and says so).
-- A consumer plan pins the export set's version in `foreign_rows` (as
-  `"<stack>": {"exports": <version>}`), so redefining an export between a
+- A consumer plan pins the export set's version in `foreign_exports`
+  ([08](08-plan.md#preconditions)), so redefining an export between a
   consumer's plan and apply makes the consumer's plan stale.
 - An export is evaluated **at read time** against the producer's current
   rows: refs resolve to `observed` values for read-only attributes, else to

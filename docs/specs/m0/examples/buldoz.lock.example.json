@@ -1,0 +1,191 @@
+{
+  "lock_version": 1,
+  "entries": {
+    "sha256:2cb6b29a014e5f21d8276bff70f46a5367b8df0e352d85a7f61175b7fd64d037": {
+      "kind": "data:infra.datasources:office_cidrs",
+      "source": {
+        "module": "infra.datasources:office_cidrs",
+        "hash": "sha256:a3cf03a8303d3a2be53c914fa9967ef9884180e8952c1d398b606033a3b8447c"
+      },
+      "args": {
+        "site": "paris"
+      },
+      "value": [
+        "198.51.100.0/24",
+        "203.0.113.16/28"
+      ],
+      "resolved_at": "2026-12-04T09:12:06Z"
+    },
+    "sha256:2eb6195af5e2e2aee79806726c0b3083893bb14e64876dd3b107c546cc11c675": {
+      "kind": "inventory:aws:AWS::EC2::VPC",
+      "backend": {
+        "kind": "aws",
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "args": {
+        "tags": {
+          "Name": "legacy"
+        }
+      },
+      "value": {
+        "items": [
+          {
+            "pid": "aws/aws/123456789012/eu-west-3/AWS::EC2::VPC/vpc-0f9e8d7c6b5a40312",
+            "properties": {
+              "VpcId": "vpc-0f9e8d7c6b5a40312",
+              "CidrBlock": "10.10.0.0/16"
+            },
+            "tags": {
+              "Name": "legacy"
+            }
+          }
+        ]
+      },
+      "resolved_at": "2026-12-04T09:12:05Z"
+    },
+    "sha256:43742233b072eaa256bb128a17dc5aef8af72c1a17f3c04176c6a51c140a36bc": {
+      "kind": "lookup:aws.get_availability_zones",
+      "backend": {
+        "kind": "aws",
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "args": {
+        "state": "available"
+      },
+      "value": {
+        "names": [
+          "eu-west-3a",
+          "eu-west-3b",
+          "eu-west-3c"
+        ],
+        "zone_ids": [
+          "euw3-az1",
+          "euw3-az2",
+          "euw3-az3"
+        ]
+      },
+      "resolved_at": "2026-12-04T09:12:03Z"
+    },
+    "sha256:61e51da30a5d4c4dabc75189bebbf04195651e4e748211bc96cd26204a1b4f6c": {
+      "kind": "lookup:aws.ssm.get_parameter",
+      "backend": {
+        "kind": "aws",
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "args": {
+        "name": "/exports/net/db-password",
+        "with_decryption": false
+      },
+      "value": {
+        "name": "/exports/net/db-password",
+        "type": "SecureString",
+        "value": {
+          "$t": "secret",
+          "ref": "ssm:aws.paris@/exports/net/db-password"
+        },
+        "version": 7
+      },
+      "resolved_at": "2026-12-04T09:12:04Z"
+    },
+    "sha256:81b9ec5f18b748619ef6b26ee9158035ac5c7048af1c5a16fef47438e3064b35": {
+      "kind": "lookup:aws.ssm.get_parameter",
+      "backend": {
+        "kind": "aws",
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "args": {
+        "name": "/exports/net/vpc-id"
+      },
+      "value": {
+        "name": "/exports/net/vpc-id",
+        "type": "String",
+        "value": "vpc-0a1b2c3d4e5f60718",
+        "version": 3
+      },
+      "resolved_at": "2026-12-04T09:12:04Z"
+    },
+    "sha256:94a1fff69a41b83869c1475b911a5b89d93c4d7b895308db79427c07ae202c7b": {
+      "kind": "lookup:aws.ec2.get_ami",
+      "backend": {
+        "kind": "aws",
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "args": {
+        "owners": [
+          "amazon"
+        ],
+        "most_recent": true,
+        "filters": [
+          {
+            "name": "name",
+            "values": [
+              "al2023-ami-2023.*-x86_64"
+            ]
+          }
+        ]
+      },
+      "value": {
+        "id": "ami-0c9a8f1e2d3b4a5c6",
+        "name": "al2023-ami-2023.6.20261201.0-kernel-6.1-x86_64",
+        "creation_date": "2026-12-01T18:42:11Z"
+      },
+      "resolved_at": "2026-12-04T09:12:03Z"
+    },
+    "sha256:cde8b1db7d173884a130226af9719e29597256205e78c34d48591da0c9772922": {
+      "kind": "lookup:aws.cloudformation.get_export",
+      "backend": {
+        "kind": "aws",
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "args": {
+        "name": "legacy-network-PrivateSubnetIds"
+      },
+      "value": {
+        "name": "legacy-network-PrivateSubnetIds",
+        "value": "subnet-0aa11bb22cc33dd44,subnet-0ee55ff66aa77bb88",
+        "exporting_stack_id": "arn:aws:cloudformation:eu-west-3:123456789012:stack/legacy-network/5f1c2a90-8b3e-11ef-9a1d-0a1b2c3d4e5f"
+      },
+      "resolved_at": "2026-12-04T09:12:05Z"
+    }
+  },
+  "providers": {
+    "aws": {
+      "source": "buldoz/aws",
+      "version": "0.3.0",
+      "hashes": {
+        "linux_amd64": "sha256:7aed859173c8cb769fef202eb886e86911caaa6f3297c1101d243599dcd20515",
+        "darwin_arm64": "sha256:7855e3db0341d8120f2ffa3203e4dc780abee5c1812728f02632e5d1efd43eb5"
+      }
+    },
+    "tfrandom": {
+      "source": "registry.opentofu.org/hashicorp/random",
+      "version": "3.6.3",
+      "hashes": {
+        "linux_amd64": "sha256:662d49b0309ec4d318b8566dd7925eeda280ac1d1b06f5b114551206ad8399d2",
+        "darwin_arm64": "sha256:599d7fa1858d5655bf1202576bd6f3bf9d4a39e6848c0f94ec10138fce7f9689"
+      }
+    }
+  },
+  "registries": {
+    "aws": {
+      "version": "2026.12.1",
+      "root": "sha256:7dcb21063fb2ed1e186cfbdfdffb683ddd94ab9881c3d8c07e99f6b76b9e8372"
+    },
+    "fake": {
+      "version": "0.1.0",
+      "root": "sha256:3cf2f5cfb6e8d7c528eadd5e3ee02ea60ad2cbca8fdcf1803b8afd186001a793"
+    }
+  }
+}

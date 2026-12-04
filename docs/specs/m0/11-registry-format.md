@@ -48,6 +48,10 @@ properties:
       reason: "CFN schema has no default; API returns absent until first enabled"
 ```
 
+The YAML key `VersioningConfiguration/Status` is shorthand for the JSON
+Pointer `/VersioningConfiguration/Status` used in the compiled entry
+([registry-entry.schema.json](registry-entry.schema.json)).
+
 Merge rules:
 
 - Merge points are the **top-level fields** of a type entry and **each
@@ -68,15 +72,20 @@ Merge rules:
 
 ```
 <ns>-<version>/
-  manifest.json            ns, version (2026.12.1), root hash, layer sources+hashes, engine compatibility
-  index.json               type → entry hash, sorted
-  types/<entry-hash>.json  one merged entry per type, JCS
-  normalizers/vectors.json test vectors for every normalizer referenced
-  provenance.json
+  manifest.json            ns, version (2026.12.1), root hash, layer sources+hashes, engine
+                           compatibility, files: {path → hash} for vectors.json and provenance.json
+  index.json               type → entry hash, sorted (stored as its JCS bytes)
+  types/<hex>.json         one merged entry per type, stored as its JCS bytes; <hex> = entry hash
+                           without the "sha256:" prefix
+  normalizers/vectors.json {vectors_version, normalizers: {ref: [{args?, ctx?, input, output}]}}
+  provenance.json          {provenance_version, entries: {type: {pointer: {layer, source}}}}, "/" = whole entry
 ```
 
+Reference fixture: [fake-registry/](fake-registry/README.md) (namespace `fake`).
+
 - **Root hash** = hash of `index.json` (which lists every entry hash): a Merkle
-  root. That is the value pinned in the IR's `registries`.
+  root. `vectors.json` and `provenance.json` are not covered by it; the
+  manifest's `files` hashes cover them. That is the value pinned in the IR's `registries`.
 - Content-addressed entries: two revisions that share a type share its file.
 - The engine loads `manifest` + `index` at startup (tens of KB) and each type
   entry on first use. The Rust engine may repack the bundle (mmap); only the
@@ -107,11 +116,10 @@ Merge rules:
 | `default` | Provider default; absent ≡ default in comparisons. |
 | `set_key` | For lists that are sets: element identity path (`[Key]` for tags, whole element if `[]`). Order ignored. |
 | `sensitive` | Treated like a secret in display and HMAC storage even when given as a literal. |
-| `autoname` | On the naming property: `{charset, case, max_len, suffix_len}`; lets programs omit the name ([12 § A5](12-frontend.md#a5-autonaming)). |
+| `autoname` | On the naming property: `{charset, case, max_len, suffix_len, ending?: {text, when: cel}}`; lets programs omit the name ([12 § A5](12-frontend.md#a5-autonaming)). `ending` covers fixed suffixes such as SQS FIFO's `.fifo`, counted in `max_len`. |
 | `classic_aliases` | Names other tools use for this property (Pulumi classic / Terraform: `bucket` for `bucket_name`), for "did you mean" errors only. |
 | `provider_computed` | Value may be set or changed by the provider on create/update → unknown with `certain: false` in plans ([08](08-plan.md#unknowns)). |
 | `consistency` | `{after: <type>, retry: Invalid|NotFound, for: PT2M}` — eventual-consistency pairs (IAM role just created → Lambda create fails). Drives EN-32. |
-| `api_calls` | Per op (`observe`, `create`, `update:<step>`, `delete`), the provider actions used. Feeds the future least-privilege policy generator ([10](10-credentials.md#later)). |
 
 ## Normalization
 

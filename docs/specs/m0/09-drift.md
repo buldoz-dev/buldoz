@@ -45,7 +45,7 @@ other tools, controllers or humans on paths Buldoz never set are
 - `--strict` with `--refresh=none` is refused: drift cannot be asserted from
   cache.
 
-Exit code `3` = drift under `--strict` (full list in
+Exit code `3` = strict findings under `--strict` (full list in
 [13](13-cli-config.md#exit-codes-all-commands)).
 
 ## Display

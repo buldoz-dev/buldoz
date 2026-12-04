@@ -1,0 +1,205 @@
+{
+  "entry_version": "0.1",
+  "type": "aws:AWS::EC2::SecurityGroupIngress",
+  "schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "GroupId",
+      "IpProtocol"
+    ],
+    "properties": {
+      "GroupId": {
+        "type": "string"
+      },
+      "IpProtocol": {
+        "type": "string"
+      },
+      "FromPort": {
+        "type": "integer"
+      },
+      "ToPort": {
+        "type": "integer"
+      },
+      "CidrIp": {
+        "type": "string"
+      },
+      "CidrIpv6": {
+        "type": "string"
+      },
+      "SourceSecurityGroupId": {
+        "type": "string"
+      },
+      "SourcePrefixListId": {
+        "type": "string"
+      },
+      "Description": {
+        "type": "string",
+        "maxLength": 255
+      },
+      "Id": {
+        "type": "string"
+      }
+    }
+  },
+  "create_only": [
+    [
+      "GroupId"
+    ],
+    [
+      "IpProtocol"
+    ],
+    [
+      "FromPort"
+    ],
+    [
+      "ToPort"
+    ],
+    [
+      "CidrIp"
+    ],
+    [
+      "CidrIpv6"
+    ],
+    [
+      "SourceSecurityGroupId"
+    ],
+    [
+      "SourcePrefixListId"
+    ]
+  ],
+  "read_only": [
+    [
+      "Id"
+    ]
+  ],
+  "identity": {
+    "primary": [
+      [
+        "Id"
+      ]
+    ],
+    "location": "regional",
+    "assigned": "provider",
+    "natural_key": [
+      [
+        "GroupId"
+      ],
+      [
+        "IpProtocol"
+      ],
+      [
+        "FromPort"
+      ],
+      [
+        "ToPort"
+      ],
+      [
+        "CidrIp"
+      ],
+      [
+        "CidrIpv6"
+      ],
+      [
+        "SourceSecurityGroupId"
+      ],
+      [
+        "SourcePrefixListId"
+      ]
+    ]
+  },
+  "ownership": {
+    "strategy": "parent_exclusive",
+    "parent": {
+      "type": "aws:AWS::EC2::SecurityGroup",
+      "ref_property": [
+        "GroupId"
+      ]
+    },
+    "idempotency": "natural_key"
+  },
+  "observe": {
+    "bulk": true,
+    "list_operation": "ec2:DescribeSecurityGroupRules",
+    "read_operation": "ec2:DescribeSecurityGroupRules",
+    "selectors": [
+      "by_ids",
+      "children_of",
+      "by_natural_key"
+    ],
+    "tag_filter": "none",
+    "page_size": 1000
+  },
+  "properties": {
+    "/IpProtocol": {
+      "normalize": [
+        {
+          "cel": "v == 'all' ? '-1' : (v == '6' ? 'tcp' : (v == '17' ? 'udp' : (v == '1' ? 'icmp' : v.lowerAscii())))"
+        }
+      ]
+    },
+    "/FromPort": {
+      "normalize": [
+        "number_string@1"
+      ]
+    },
+    "/ToPort": {
+      "normalize": [
+        "number_string@1"
+      ]
+    },
+    "/CidrIp": {
+      "normalize": [
+        "cidr@1"
+      ]
+    },
+    "/CidrIpv6": {
+      "normalize": [
+        "cidr@1"
+      ]
+    },
+    "/SourceSecurityGroupId": {
+      "consistency": {
+        "after": "aws:AWS::EC2::SecurityGroup",
+        "retry": [
+          "NotFound",
+          "Invalid"
+        ],
+        "for": "PT30S"
+      }
+    }
+  },
+  "names": {
+    "/GroupId": "group_id",
+    "/IpProtocol": "ip_protocol",
+    "/FromPort": "from_port",
+    "/ToPort": "to_port",
+    "/CidrIp": "cidr_ip",
+    "/CidrIpv6": "cidr_ipv6",
+    "/SourceSecurityGroupId": "source_security_group_id",
+    "/SourcePrefixListId": "source_prefix_list_id",
+    "/Description": "description",
+    "/Id": "id"
+  },
+  "api_calls": {
+    "observe": [
+      "ec2:DescribeSecurityGroupRules"
+    ],
+    "read": [
+      "ec2:DescribeSecurityGroupRules"
+    ],
+    "create": [
+      "ec2:AuthorizeSecurityGroupIngress"
+    ],
+    "update:description": [
+      "ec2:UpdateSecurityGroupRuleDescriptionsIngress"
+    ],
+    "delete": [
+      "ec2:RevokeSecurityGroupIngress"
+    ]
+  },
+  "timeouts": {
+    "create": "PT2M",
+    "delete": "PT2M"
+  }
+}
