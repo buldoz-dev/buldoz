@@ -34,9 +34,12 @@ other tools, controllers or humans on paths Buldoz never set are
 ## `--strict`
 
 - Available on `bdz plan` and `bdz apply` (without a plan file).
-- The plan is computed exactly as by default; if it contains any drift row
-  from the table above, the command **fails**: drift report printed, exit
-  code 3, no plan artifact written (plan) or no cloud call made (apply).
+- The plan is computed exactly as by default; if it contains any **strict
+  finding**, the command **fails**: report printed, exit code 3, no plan
+  artifact written (plan) or no cloud call made (apply). Strict findings
+  are: every drift row of the table above; a delete, replace, move or
+  export change that breaks another stack's reads ([16 § Readers](16-remote-values.md#readers));
+  resources blocked by an unfinished operation ([03 § Recover](03-state.md#recover)).
 - Typical uses: CI gate on the main branch, scheduled drift check
   (`bdz plan --strict` in a cron, alert on exit 3).
 - `--strict` with `--refresh=none` is refused: drift cannot be asserted from

@@ -27,7 +27,7 @@ Answers open question 5: moving owned resources from stack A to stack B
 
 In the destination IR:
 
-```json
+```jsonc
 { "address": "net/vpc",
   "type": "aws:AWS::EC2::VPC",
   "aliases": [ { "stack": "legacy", "address": "network/vpc" } ],
@@ -104,7 +104,7 @@ New and changed action kinds ([08](08-plan.md#actions)):
   A `replace` right after a move is allowed but shown prominently.
 - Preconditions gain a section for rows of other stacks:
 
-  ```json
+  ```jsonc
   "preconditions": {
     "rows": { … },
     "foreign_rows": { "legacy": { "network/vpc": 12 } }
@@ -123,14 +123,20 @@ each source address (subtree = the exact address, so the rest of the source
 stack stays usable).
 
 - **Ordered acquisition:** all leases of a run are sorted by
-  `(stack, subtree)` (bytewise) and acquired in that order.
+  `(stack, subtree)` (bytewise) and acquired in that order. A source address
+  already covered by one of the run's own leases (a move within the stack)
+  is not requested again.
+- **Leases discovered late:** when the recover that starts an apply meets a
+  move entry needing a lease the run does not hold, the run releases
+  everything and re-acquires the full sorted set (its own subtrees plus the
+  move's), never acquiring out of order.
 - **No hold-and-wait:** on `Locked`, the run releases every lease it holds,
   backs off with jitter, and retries until `--lock-timeout` (default 5 min),
   then exits 5. Ordering plus release-on-conflict rules out deadlock between,
   for example, a run moving A→B and another moving B→A.
 - **Fencing:** each write presents the fence of the lease covering that row:
   the source fence for source-row writes, the destination fence for
-  destination-row writes ([04](04-state-store.md#leases)).
+  destination-row writes ([04](04-state-store.md#leases-and-fencing)).
 - A source-stack apply that holds a lease covering the source address blocks
   the move (and vice versa); the waiting side follows the rule above.
 
@@ -149,6 +155,7 @@ X1. dest journal.append(move, status=intent)
 X2. source row put (If-Match row_version, source fence):
       status = moving, move = {to_stack, to_address, run_id, seq}
 X3. backend.apply(update, owned tags only: stack + address markers := markers_after)
+      Pending → journal.update(pending, lro_token) before polling
       skipped for types without markers (tagless, parent_exclusive, state_only)
 X4. dest row put (create-only, or If-Match over a `gone` tombstone already at
     that address — its version is pinned in the plan's `rows`; dest fence):
@@ -171,7 +178,7 @@ touched:
 | Crash after | State found | Recover does |
 |---|---|---|
 | X1 | intent; source `live` | `abandoned`. Nothing changed. |
-| X2 | source `moving`; dest absent | Observe the object (by pid). Markers = `markers_before` → **roll back**: source back to `live`, entry `abandoned`. Markers = `markers_after`, **or** the type has no markers → **roll forward**: X4, X5, done. Any other marker combination (partial write) → roll back; the source's next plan reverts the markers as drift ([09](09-drift.md)). Object absent → roll back; the source's next plan shows it deleted outside. |
+| X2 | source `moving`; dest absent | Observe the object (by pid), repeating the read until two reads agree over the type's consistency window (registry `consistency`, default 30 s); if X3 was journaled `pending`, poll its token first. Markers = `markers_before` → **roll back**: source back to `live`, entry `abandoned`. Markers = `markers_after`, **or** the type has no markers → **roll forward**: X4, X5, done. Any other marker combination (partial write) → roll back; the source's next plan reverts the markers as drift ([09](09-drift.md)). Object absent → roll back; the source's next plan shows it deleted outside. |
 | X3 | same as X2, markers rewritten | roll forward (X4, X5, done). |
 | X4 | dest row exists; source `moving` | X5, done. |
 | X5 | source `gone`/moved; entry open | done. |
@@ -201,8 +208,9 @@ node at that address (and no `moved_out` for it):
   create a new resource at that address again, the user gives it another
   address or runs `bdz state forget -s legacy network/vpc` on the tombstone
   ([13](13-cli-config.md)), which is explicit.
-- `moved` tombstones are **not purged by retention while the destination row
-  exists** (otherwise the guard would expire after 30 days).
+- `moved` tombstones are **not purged by retention while their chain of moves
+  ends in a live row** (A→B→C: A's tombstone stays while C lives); otherwise
+  the guard would expire after 30 days, or after an intermediate hop.
 
 ### References left in the source program
 

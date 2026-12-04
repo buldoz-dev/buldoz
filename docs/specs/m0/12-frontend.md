@@ -341,6 +341,7 @@ shipped with the SDK.
   order does not matter. `PYTHONHASHSEED=0`; a `set` into a property is
   sorted when the registry says the property is a set, an error otherwise.
 - `buldoz.testing.synth(entry, config={…}, lock=path, stack="test",
-  known={…})` runs synth in-process (no sandbox, no engine): lookups from the
-  lock file only, `known` values supplied by the test, `autoname` left
+  known={…}, stacks={"net": {"exports": {…}, "resources": {…}}})` runs synth
+  in-process (no sandbox, no engine): lookups from the lock file only, `known`
+  values and other stacks' values supplied by the test, `autoname` left
   unresolved. Returns the IR for the user's unit tests.

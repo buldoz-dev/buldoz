@@ -71,7 +71,7 @@ These fill gaps the design conversation left open. Each is marked
    (contention) ([04](04-state-store.md#s3-layout)).
 5. A composite's sub-step is one `apply` call; the engine journals sub-steps,
    the backend never loops over them itself ([05](05-backend.md#composites)).
-6. Leases carry a **fencing token**; every state write presents it ([04](04-state-store.md#leases)).
+6. Leases carry a **fencing token**; every state write presents it ([04](04-state-store.md#leases-and-fencing)).
 7. The PEP 578 sandbox is a determinism guard, not a security boundary
    ([06](06-synth-rpc.md#sandbox)).
 8. Every move (within or between stacks) uses one journaled protocol that

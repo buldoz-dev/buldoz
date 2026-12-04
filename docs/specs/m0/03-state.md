@@ -83,10 +83,16 @@ format of its kind; the engine treats a pid as an opaque, comparable string.
 - The backend normalizes case where the provider is case-insensitive (ARM
   IDs), so two spellings of one object give one pid.
 - A pid is unique across all **non-`gone`** rows of a store (all stacks).
-  Two such rows claiming the same pid is a state corruption error surfaced by
-  every command until fixed. Tombstones keep their pid (a `moved` tombstone
-  and its destination row share one). Single exception: a `moving` row and
-  the row its `move` field names, during a move ([14](14-stack-moves.md#move-protocol)).
+  Tombstones keep their pid (a `moved` tombstone and its destination row
+  share one). Single exception: a `moving` row and the row its `move` field
+  names, during a move ([14](14-stack-moves.md#move-protocol)).
+- Uniqueness is **kept by the protocols, detected by the store**: a create
+  happens only after `identify` found nothing, a move goes through `moving`,
+  and adopting with `takeover` a resource owned by **another stack of the
+  same store** is a move ([14](14-stack-moves.md)), never a second row. The
+  store does not index pids across stacks; `verify` scans and reports
+  duplicates as `Corrupt` ([04](04-state-store.md#operations)), and every
+  apply runs `verify` on the pids it is about to create or adopt.
 - A row may have no pid yet (`creating` with a provider-assigned identity).
 
 ## Tables
@@ -110,18 +116,19 @@ Each table is marked **authoritative** (cannot be rebuilt from the cloud) or
 Cache, except what the cloud cannot give back: `state_only` rows, `private`
 blobs, `applied_inputs` of write-only fields, encrypted generated secrets.
 
-Primary key: `(stack, address)`. Unique: `pid` when not null.
+Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physical-identity).
 
 | Column | Type | Meaning |
 |---|---|---|
 | `stack`, `address` | | |
 | `type` | pinned type ref | |
-| `backend` | backend id + its config hash | Detects a backend config change (account/region move = replace). |
+| `backend` | backend id + its config hash | The hash covers only the `identity_config` fields of `describe` ([05](05-backend.md#describe--description)): an account/region change means a replace, a `default_tags` change does not. |
 | `pid` | string? | Physical identity. |
 | `identifier` | object? | Primary identifier values. |
 | `status` | enum | `creating` · `live` · `partial` · `tainted` · `deleting` · `moving` · `gone` |
 | `applied_inputs` | Value map | Inputs last **successfully** sent, **as sent** (not normalized: normalization happens at diff time, [11](11-registry-format.md#normalization)), refs resolved. Secret and write-only values replaced by `{"$t":"hmac","k":key_id,"v":hex,"ref"?}`; generated secrets by `{"$t":"enc",…}` ([15](15-secrets.md#storage-classes)). |
 | `applied_hash` | hash | Hash of `applied_inputs`. |
+| `applied_unknown` | bool | True after a rebuild: `applied_inputs` and `applied_hash` are null, the next plan diffs desired vs observed only ([§ Rebuild](#rebuild)). |
 | `applied_at`, `applied_run` | | |
 | `observed` | object? | Last observed properties **as received**, tags included — except sensitive attributes, persisted as `hmac`/`enc` per [15](15-secrets.md#storage-classes). |
 | `observed_at` | timestamp? | Freshness. |
@@ -133,12 +140,14 @@ Primary key: `(stack, address)`. Unique: `pid` when not null.
 | `substeps` | map name → `{status, applied_hash, at}` | Composites only. `status`: `pending` · `done` · `failed`. |
 | `owned_tags` | string[] | Tag keys Buldoz wrote. |
 | `generation` | int | Starts at 0, incremented on every replace; seeds autonames so a replacement gets a new name ([12 § A5](12-frontend.md#a5-autonaming)). |
-| `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, since_run}` ([08](08-plan.md#replace-and-deposed-objects)). |
+| `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, since_run, status: live|deleting}` ([§ Replace](#replace)). |
+| `replacing` | object? | During a replace: `{mode: cbd|dbr, generation, new_pid_expected?, run_id, seq}` ([§ Replace](#replace)). |
 | `aliases` | string[] | Previous locations of this object, `<stack>//<address>` (audit). |
 | `move` | object? | When `status = moving`: `{to_stack, to_address, run_id, seq}` ([14](14-stack-moves.md#move-protocol)). |
 | `origin` | Origin | From the IR at last apply (for messages about resources no longer in the IR). |
 | `tombstone` | object? | When `status = gone`: `{at, run, reason: deleted|released|vanished|moved, to?: {stack, address}}` (`to` for `moved`). |
 | `row_version` | int | Incremented on every write; the precondition (`If-Match`). |
+| `content_version` | int | Incremented on every write **except** observation-only writes (refresh, re-observation). Plans pin this, not `row_version`, so a refresh does not make approved plans stale ([08](08-plan.md#preconditions)); observation changes are caught by the observation check instead. |
 | `row_schema` | int | Schema version of this row (lazy migration). |
 
 Status meanings:
@@ -165,15 +174,15 @@ Key: `(run_id, seq)`; `seq` is dense per run starting at 1.
 |---|---|
 | `run_id`, `seq` | |
 | `stack`, `address` | |
-| `op` | `create` · `update` · `delete` · `step` · `tag` · `untag` · `adopt` · `release` · `move` |
+| `op` | `create` · `update` · `delete` · `step` · `tag` · `untag` · `adopt` · `release` · `move` · `sink` |
 | `step` | Sub-step name when `op = step` (also set on `create` of a composite = `create`). |
-| `intent` | `{inputs_hash, call_digest, client_token?, pid_expected?, prior_row_version}`; for `move`: `{from: {stack, address, row_version}, to: {stack, address}, pid, markers_before, markers_after}` (entry lives in the destination run, [14](14-stack-moves.md#move-protocol)). |
+| `intent` | `{inputs_hash, call_digest, client_token?, pid_expected?, prior_row_version, replace?: {mode, old_pid, generation}}`; for `sink`: `{uri, pid, generation}`; for `move`: `{from: {stack, address, row_version}, to: {stack, address}, pid, markers_before, markers_after}` (entry lives in the destination run, [14](14-stack-moves.md#move-protocol)). |
 | `status` | `intent` → `pending` → `done` / `failed` / `abandoned` |
 | `lro_token` | Set on `pending`. |
 | `outcome` | `{identifier?, error?: {class, path, raw, correlation_id}}` |
 | `started_at`, `updated_at` | |
 | `attempt` | Retry counter for the same intent. |
-| `fence` | Lease fencing token in force when written ([04](04-state-store.md#leases)). |
+| `fence` | Lease fencing token in force when written ([04](04-state-store.md#leases-and-fencing)). |
 
 - `client_token` is deterministic: `hash(run_id, address, op, step, attempt=0)`
   truncated to the API's limit. Reused on retries of the same intent, so APIs
@@ -185,17 +194,26 @@ Key: `(run_id, seq)`; `seq` is dense per run starting at 1.
 
 ### `locks` — authoritative while held, disposable after expiry
 
-| Column | Meaning |
+One **lease record** per stack ([04 § Leases and fencing](04-state-store.md#leases-and-fencing)):
+a stack-wide `fence_counter` that only grows, and the current leases.
+
+| Lease field | Meaning |
 |---|---|
-| `stack`, `subtree` | Address prefix (`""` = whole stack). |
+| `subtree` | Address prefix (`""` = whole stack). |
 | `holder` | `{run_id, host, pid, user}` |
-| `mode` | `exclusive` (refresh, apply, recover, rebuild) · `shared` (reserved). `plan` takes **no lease** and writes nothing: its row preconditions cover concurrency ([10](10-credentials.md#phases)). |
-| `acquired_at`, `expires_at` | Lease; holder renews before half-life. |
-| `fence` | Monotonic integer per `(stack, subtree)`, incremented on every acquisition. |
+| `mode` | `exclusive` · `shared` (store capability; no M0 command uses it) |
+| `granted_at`, `ttl_s` | Store time of the grant or last renewal; renewed every TTL/3. |
+| `fence` | Value of `fence_counter` at acquisition; comparable across subtrees of the stack. |
 
 Overlap rule: two leases conflict iff their subtrees are prefix-related
 (segment-wise, `net` covers `net/vpc` but not `network`) and at least one is
 exclusive.
+
+Which command takes what ([13](13-cli-config.md#commands)): `plan`, `show`,
+`output`, `state list/show/history/readers`, `whoami` take **no lease** and
+write nothing; `apply`, `refresh`, `recover`, `rebuild`, `state release`,
+`state forget`, `state rekey`, `state migrate` take exclusive leases on what
+they write (the whole stack unless `--target`).
 
 ### `runs` — authoritative (audit)
 
@@ -203,9 +221,9 @@ exclusive.
 |---|---|
 | `run_id` | ULID |
 | `stack`, `subtrees` | |
-| `kind` | `plan` · `apply` · `refresh` · `recover` · `rebuild` · `import` · `release` |
+| `kind` | `apply` · `refresh` · `recover` · `rebuild` · `release` · `forget` · `rekey` · `migrate` (commands that write; `plan` writes nothing, so it has no run record) |
 | `status` | `running` · `finished` · `failed` · `interrupted` (set by `recover`) |
-| `plan_hash` | For applies: the plan artifact applied (format open, Q1). |
+| `plan_hash` | For applies: the plan artifact applied ([08](08-plan.md)). |
 | `ir_hash`, `lock_hash`, `registries` | Inputs, for reproducibility. |
 | `actor` | User / CI identity, engine version, host, and the principal used per (backend, phase) from `whoami`. |
 | `started_at`, `finished_at` | |
@@ -230,12 +248,14 @@ entries), read by the producer's plan ([16](16-remote-values.md#readers)).
 Columns: `consumer_run`, `at`. Pointers only, no values. Losing it only
 loses warnings.
 
-### `inventory` — cache, optional
+### Inventory (not in the store)
 
-Snapshot of **unowned** resources observed in bulk, serving synth lookups of
-existing resources ([06](06-synth-rpc.md)). Columns: `pid`, `type`, `backend`,
-`properties`, `tags`, `observed_at`. Never used for planning owned resources.
-Can be dropped any time.
+The snapshot of **unowned** resources serving synth lookups of existing
+resources ([06](06-synth-rpc.md)) is a **local cache** in
+`~/.cache/buldoz/inventory/`, not a store table: `plan` writes nothing to
+the store, and the snapshot is per machine anyway. Entries: `pid`, `type`,
+`backend`, `properties`, `tags`, `observed_at`. Never used for planning owned
+resources; can be dropped any time.
 
 ## Write protocol
 
@@ -263,6 +283,54 @@ C1 is between 1 and 2 (intent recorded, nothing sent).
   as a store consistency error).
 - On `failed`, the row keeps its previous `applied_*`; the error is in the
   journal and in `runs.summary`.
+- `Pending` responses that carry an `identifier` are journaled with it
+  (`update_journal(pending, lro_token, identifier)`), so recover can find the
+  object by identifier even when the LRO token is useless.
+- A sink write ([15 § Sinks](15-secrets.md#sinks)) is its own journal entry
+  (`op: sink`) between steps 3 and 4. The written secret carries the pid and
+  generation (SSM/Secrets Manager tags), so recover can tell a fresh value
+  from an older one at the same path.
+
+### Replace
+
+A replace touches one row and two objects. The row keeps tracking the **old**
+object until the new one is confirmed; `replacing` records the operation.
+
+**Create-before-destroy** (`replacing.mode = cbd`):
+
+```
+R1. journal.append(create, replace={cbd, old_pid, generation+1});
+    row.replacing = {cbd, generation+1, new_pid_expected?, run, seq}   (row stays live)
+R2. backend.apply(create …)               ── C2/C3 as usual
+R3. row: pid := new, generation += 1, applied_* := new,
+         deposed += {old pid, …, status: live}, replacing := null
+R4. journal.update(done)
+    … dependents updated …
+R5. journal.append(delete, replace={cbd, old_pid}); deposed[old].status := deleting
+R6. backend.apply(delete old)
+R7. row: deposed -= old;  journal.update(done)
+```
+
+**Delete-before-replace** (`replacing.mode = dbr`):
+
+```
+D1. journal.append(delete, replace={dbr, old_pid, generation+1}); row.replacing = {dbr, …}
+D2. backend.apply(delete old)
+D3. row: pid := null, status := creating, generation += 1   (applied_* kept for the create)
+D4. journal.update(done); then the normal create protocol (steps 1-5)
+```
+
+Recover rules specific to replace (on top of the table below):
+
+- A `create` entry with `replace.old_pid`: the new object is the one carrying
+  our markers at this address **whose pid is not `old_pid`** (or matching
+  `new_pid_expected` / `client_token`). Found → finish R3. Not found →
+  `abandoned`, `replacing := null`, the row still tracks the old object.
+  Two candidates → `Ambiguous`: both are listed, nothing is changed, the
+  stack is blocked until `bdz state` resolves it (never guessed).
+- A `delete` entry with `replace` (R5 or D1): old object absent → finish (R7
+  or D3); present → `abandoned`, `deposed[old].status := live` (R5) or
+  `replacing := null` (D1).
 
 ## Recover
 
@@ -271,15 +339,27 @@ processes journal entries not in a terminal status, oldest first:
 
 | Entry state | Resolution |
 |---|---|
-| `intent`, op `create` | Find the resource: by `pid_expected` (derived identity), by ownership tags (`tags` strategy), by `client_token` (backend `identify`), by natural key. Found → treat as done, observe, write row. Not found → `abandoned`, row back to absent. |
+| `intent`, op `create` | Find the resource: by `pid_expected` (derived identity), by journaled `identifier`, by ownership tags (`tags` strategy), by `client_token` (backend `identify`), by natural key. Found → treat as done, observe, write row — except when the type has a **generated secret** that cannot be read back and no sink holds it: then the row is `tainted` (replace needed). Not found → `abandoned`, row deleted (`delete_resource`). Replace entries: [§ Replace](#replace). |
 | `intent`, op `update`/`step` | Observe; if observed matches the intent's inputs on the covered paths → done; else `abandoned` (the next plan redoes it — steps are idempotent). |
 | `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live`. |
-| `pending` | `poll(lro_token)` and continue the normal protocol. |
+| `pending` | `poll(lro_token)` and continue the normal protocol; if the token is rejected, fall back to the `intent` rules using the journaled `identifier`. |
+| op `sink` | Read the sink's tags: same pid and generation → done; older or absent → the value is lost: row `tainted`. |
 | op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-stack-moves.md#recover). Takes the leases of both stacks (ordered). |
-| Non-idempotent create not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for untagged objects created within the entry's time window, show them, never delete them automatically. |
+| Non-idempotent create not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
 
 Recover never calls `apply`: it only observes, polls, and fixes state. It
-marks the interrupted run `interrupted`.
+marks the interrupted run `interrupted`. It runs with the `observe`,
+`state_write` **and** `secrets` phases ([10](10-credentials.md)): sink checks
+and re-encryption when finishing a move need them.
+
+Commands that meet a row in a non-terminal state (`creating`, `deleting`,
+`moving`, `replacing` set) or an open journal entry:
+
+- `plan` does not recover (it writes nothing): it plans those resources as
+  blocked, lists them, and tells the user to run `bdz recover` (or apply,
+  which recovers first). `--strict` fails.
+- `apply` recovers the subtrees it locked before anything else; entries
+  outside its leases block only the resources they concern.
 
 ## Rebuild
 
@@ -290,8 +370,9 @@ cloud:
    the encoded stack marker (`tags` strategy), then walk `exclusive` collections of
    found parents, then resolve `natural_key` and `marker` types using the
    current IR (synth is required for those).
-2. Recreate rows with `observed` filled and `applied_inputs` **unknown**
-   (a marker value, not empty). The first plan after a rebuild therefore diffs
+2. Recreate rows with `observed` filled and `applied_inputs` **unknown**:
+   `applied_inputs = null`, `applied_hash = null`, `applied_unknown = true`
+   (distinct from an empty map). The first plan after a rebuild therefore diffs
    desired vs observed only (two-way) and reports it.
 3. Rows that exist in state but are not found: `state_only` types are kept;
    others are reported (`vanished`), not deleted, unless `--prune`.

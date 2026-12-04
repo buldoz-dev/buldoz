@@ -30,7 +30,7 @@ revision per namespace.
 | `collections` | See below (on parent types). |
 | `composite` | See below (optional). |
 | `observe` | How to observe in bulk: list operation, filter capability (by tag, by parent), page size. |
-| `normalize` | Per property path: ordered normalizer refs from the catalog ([11](11-registry-format.md#catalog)). Other per-property fields (`default`, `set_key`, `provider_computed`, `consistency`, `api_calls`) are listed there. |
+| `properties` | Per property path: `normalize` (ordered normalizer refs from the catalog, [11](11-registry-format.md#catalog)), `default`, `set_key`, `provider_computed`, `consistency`, `api_calls`, `autoname`, `sensitive` ([11 § Per-property metadata](11-registry-format.md#per-property-metadata-additions-to-02)). Paths are arrays in the compiled entry; YAML overlays may write them `/`-joined as a shorthand. |
 | `timeouts` | Defaults for create/update/delete. |
 | `cbd_default` | Default `create_before_destroy`. |
 
@@ -65,7 +65,7 @@ and how do we find ours again without state?*
 |---|---|---|---|
 | `tags` | ownership markers in the resource's tags/labels ([codec](03-state.md#ownership-codec-per-backend)) | bulk observe filtered by the encoded stack marker | VPC, Subnet, SQS Queue, S3 Bucket, IAM Role |
 | `natural_key` | identity derived from desired props + state row (tags if any) | IR + natural key lookup | resources without tags but with a unique name |
-| `marker` | a marker string written in a free-text field | listing + marker match | SG rule `Description = "bdz:<stack>/<address>"` when chosen |
+| `marker` | a marker string written in a free-text field: `bdz:<store_id>:<stack>/<address>`, encoded by the codec | listing + marker match (store id included, like the managed-by tag) | SG rule `Description` when chosen |
 | `parent_exclusive` | parent is owned and its collection is `exclusive` | listing the parent's children | `AWS::EC2::SecurityGroupIngress` under an owned SG |
 | `state_only` | state row only | — (reported as not recoverable) | anything else |
 
@@ -119,8 +119,10 @@ backend call journaled separately. S3 Bucket is the reference case:
 composite:
   steps:
     - name: create
-      op: create                       # runs on create only
-      covers: [BucketName, ObjectLockEnabled, Tags]
+      op: create                       # runs on create only; sends Tags (tag on create)
+      covers: [BucketName, ObjectLockEnabled]
+    - name: tags                       # every later tag change, incl. ownership-marker rewrites (moves)
+      covers: [Tags]
     - name: ownership_controls
       covers: [OwnershipControls]
     - name: public_access_block
@@ -168,4 +170,5 @@ cover every combination above; the AWS types of M2 must map onto one of them:
 | `fake:Parent` + `fake:Rule` (exclusive collection) | SecurityGroup + SecurityGroupIngress |
 | `fake:Additive` + `fake:Member` (additive collection) | additive attachments |
 | `fake:Opaque` (state_only) | worst case |
+| `fake:Single` (tags, **no bulk observe**: per-resource reads only) | types without a list API; exercises `max_age` and events (EN-41, DR-05) |
 | `fake:Slow` (LRO create/delete) | Cloud Control, RDS-like |

@@ -43,13 +43,13 @@ The mark can only be removed explicitly in the program, with
 ### Encrypted field
 
 ```json
-{ "$t": "enc", "k": "stack-key-3", "v": "<base64 nonce‖ciphertext‖tag>", "h": "<hmac hex>" }
+{ "$t": "enc", "k": "stack-key-3", "v": "<base64 nonce‖ciphertext‖tag>", "hk": "hmac-key-2", "h": "<hmac hex>" }
 ```
 
 - AES-256-GCM with the stack's data key `k`; 96-bit random nonce.
 - Associated data = `JCS([store_id, stack, address, path])`: a ciphertext
   copied to another row or path fails to decrypt.
-- `h` = HMAC of the plaintext (store HMAC key): **diffing never decrypts**.
+- `h` = HMAC of the plaintext under the store HMAC key `hk`: **diffing never decrypts** (it needs the HMAC key, i.e. the `secrets` phase).
 - Decrypting needs the `secrets` phase. Done only when a provider needs the
   value back (plain-provider prior state), when another stack resolves it
   ([16](16-remote-values.md)), and for `bdz state show --reveal`.
@@ -92,21 +92,33 @@ hmac_keys: […]            # unchanged, store-wide (03)
   sees its own secrets only).
 - **KEK options**: AWS KMS (and later Azure Key Vault, GCP KMS) for shared
   stores; `age` recipient or passphrase (argon2id) for local SQLite.
-- **Rotation**: new key `active`, old `retired` but readable; fields are
-  re-encrypted when their row is next written; `bdz state rekey` does it
-  eagerly. A key is deleted only when no field references it.
+- **Rotation**: `bdz state keys rotate` adds a new key `active`, the old one
+  becomes `retired` but readable; fields are re-encrypted when their row is
+  next written; `bdz state rekey` does it eagerly.
+- **Deletion** (`bdz state keys delete`) is refused while any of these may
+  still reference the key: a row or journal entry (scan), a run that
+  started before the rotation and is still `running`, a plan artifact
+  created before the rotation and not yet expired (plans older than
+  `settings.plan_max_age`, default 7 days, are refused at apply anyway), or
+  S3 object versions younger than the bucket's noncurrent-version
+  retention. The same rules apply to HMAC keys.
 - **Moves** ([14](14-stack-moves.md)): the associated data contains stack and
   address, so a move re-encrypts each encrypted field under the destination
   key. A move of a row with encrypted fields needs the `secrets` phase.
 
 ## Whole-state encryption (`mode: full`)
 
-- Every row payload (SQLite) and every S3 shard object is encrypted
-  client-side with the stack data key; plaintext keeps only what indexing
-  needs: `stack`, `address`, `pid`, `status`, `row_version`.
-- Without `kms:Decrypt`, `state list` shows addresses only; plan needs the
-  `secrets` phase. That is the price; hence `fields` is the default.
-- Journal entries and run records are encrypted the same way.
+- Inside each S3 shard (and each SQLite row), every row keeps in plaintext
+  only what indexing and fencing need — `stack`, `address`, `pid`, `status`,
+  `row_version`, `content_version`, and the shard's fence floors — and its
+  payload is one `enc` blob under the stack data key (associated data:
+  store, stack, address).
+- Journal entries, run records, `exports` and `readers` objects are
+  encrypted the same way (payload `enc`, keys in plaintext).
+- Without `kms:Decrypt`, `state list` shows addresses only; `plan` needs the
+  `secrets` phase, and so do `remote()` reads of a `full`-mode producer
+  ([16](16-remote-values.md)). That is the price; hence `fields` is the
+  default.
 - Independent of the mode, the S3 store refuses a bucket without default
   encryption and recommends SSE-KMS with a key restricted to Buldoz roles
   (defence in depth; it does not replace client-side encryption).
@@ -115,7 +127,7 @@ hmac_keys: […]            # unchanged, store-wide (03)
 
 | Artifact | Rule |
 |---|---|
-| Plan artifact ([08](08-plan.md)) | sensitive values as HMAC; plain-provider planned/prior states with `enc` fields (same keys, associated data adds `plan_hash`). `bdz show` prints `(sensitive)`. |
+| Plan artifact ([08](08-plan.md)) | sensitive values as HMAC; plain-provider planned/prior states with `enc` fields (same keys, associated data adds the plan's random `nonce`, [08](08-plan.md#artifact)). `bdz show` prints `(sensitive)`. |
 | Journal | `call_digest` already HMACs; `outcome.raw` and every diagnostic are **redacted** (below) before writing. |
 | Lock file ([06](06-synth-rpc.md#lock-file)) | never a sensitive value: a lookup or data source returning one is refused unless it returns a `secret` ref. |
 | Logs, `--json` events | redacted; sensitive values render as `(sensitive)`. |
@@ -140,9 +152,12 @@ never written to disk.
 
 ## Plan without secrets
 
-`--no-secrets` ([10](10-credentials.md#plan-without-secrets)) still works:
-HMAC comparisons need no decryption. For plain Terraform providers whose
-prior state contains `enc` fields, the engine plans those resources with
-its own diff only (envelope `update` on the sensitive paths) and lets the
-provider's `PlanResourceChange` run at apply, under the envelope rule of
+`--no-secrets` ([10](10-credentials.md#plan-without-secrets)) means no
+`secrets` phase, so neither data keys **nor the HMAC key** (state readers
+must not be able to test guesses against stored HMACs). Every path compared
+through an HMAC (given secrets, write-only fields, `enc` fields) is planned
+as unknown with envelope `update` and narrowed at apply. For plain Terraform
+providers whose prior state contains `enc` fields, the engine plans those
+resources with its own diff only and lets the provider's
+`PlanResourceChange` run at apply, under the envelope rule of
 [08](08-plan.md#envelope-rule-the-answer-to-q1).

@@ -27,7 +27,7 @@ engine ──spawn──► synth (python -I -m buldoz.synth <entry>)
 the synth side is synchronous (one outstanding request), the engine may
 answer out of order in the future but M0 doesn't need it.
 
-```json
+```jsonc
 { "id": 7, "method": "lookup", "params": {…} }
 { "id": 7, "result": {…} }
 { "id": 7, "error": { "code": "LockMiss", "message": "…", "data": {…} } }
@@ -82,6 +82,9 @@ provider error), `Forbidden` (sandbox: should not reach here, see below),
 - Secret values are never in the lock file (only refs exist). A lookup or
   data source whose result is sensitive is refused unless it returns a
   `secret` ref ([15](15-secrets.md#everything-else-that-persists)).
+- A `providers` section pins each provider binary: `{kind: {source, version,
+  hashes: {<os_arch>: sha256}}}` ([13](13-cli-config.md#providers)), same
+  resolve/strict rules.
 - A `registries` section pins each namespace's registry bundle by root hash
   ([11](11-registry-format.md#pinning-and-distribution)), under the same
   resolve/strict rules.
@@ -119,7 +122,8 @@ later milestone, the RPC design doesn't change.
 
 ## Determinism rules (checked in conformance)
 
-- Same program sources + same lock file + same `hello` → byte-identical IR
+- Same program sources + same lock file + same `hello` + same answers to
+  `stack_read` and `known` (recorded as `stack_reads` / `known_reads` in the IR) → byte-identical IR
   (JCS). Dict ordering, `set` iteration and `random` without a seed are the
   usual culprits; the front-end sorts what it emits.
 - `PYTHONHASHSEED=0` is set for the subprocess.

@@ -18,10 +18,13 @@ few architectural constraints that are expensive to change later.
    Terraform providers is tested from M1 by switching the extension off.
    Values in the extension and towards the fake use JSON `DynamicValue`;
    schema-typed msgpack is only needed for real Terraform providers (M5).
-3. **Crash injection kills the real process.** The fake blocks at the
-   requested point (C1–C5, X1–X5, between composite steps) and tells the
-   harness, which `SIGKILL`s the engine. No simulated exceptions: they
-   run `finally` blocks and flush buffers a real crash would not.
+3. **Crash injection kills the real process.** Backend-side points (C2,
+   C3) are triggered by the fake, which has the harness `SIGKILL` the
+   engine; engine- and store-side points by the test-only `BULDOZ_FAULT`
+   hook, where the engine `SIGKILL`s itself
+   ([07 § Fault hooks](../specs/m0/07-conformance.md#fault-hooks)). No
+   simulated exceptions: they run `finally` blocks and flush buffers a real
+   crash would not.
 4. **Canonical JSON and hashing are one module used everywhere**, with its
    own test vectors (RFC 8785 has them). Every hash in every artifact goes
    through it.
@@ -51,8 +54,8 @@ tests for JCS, the diff table, the token codec), `cel-expr-python`.
 | # | Step | Packages | Closes |
 |---|---|---|---|
 | 1 | JCS + hashing + IR shape/graph validation | core | IR-01…12, CF-01 |
-| 2 | Store interface + SQLite | store | ST-01…12, ST-14 |
-| 3 | S3 store (MinIO in CI; group commit, fencing check) | store | ST-01…14 on S3 |
+| 2 | Store interface + SQLite + `bdz internal store-rpc` harness | store | ST-01…12, ST-14…17 |
+| 3 | S3 store (MinIO in CI; lease record, fence floors, group commit) | store | ST-01…17 on S3 |
 | 4 | Wire protocol: handshake, tfplugin6 client, extension proto; fake provider (both services) + control API + contract kit | plugin, fake | CF-02 on fake (both modes), WP-01, WP-08 |
 | 5 | Registry loader + hand-written fake bundle (`fake:*` types of [02](../specs/m0/02-registry.md#m0-type-set)) | core, fake | RG-01, RG-03, RG-04 |
 | 6 | Front-end (contract + Pulumi-style Python binding) + synth subprocess + RPC (`known` answered from state in step 7) + lock file + sandbox | frontend, engine | FE-01…12, FE-17…20, SY-* (FE-13…16, FE-21 close in step 7, with the planner) |
@@ -63,17 +66,18 @@ ready, engine still empty.
 | # | Step | Closes |
 |---|---|---|
 | 7 | Planner: three-way diff, normalization at diff time, actions DAG, plan artifact (no apply yet) | EN-01 (plan half), EN-02…05, PL-07, PL-10, RG-05, RG-06 |
-| 8 | Executor + write protocol + journal, no crashes yet | EN-01, EN-06…16, EN-30…34 |
-| 9 | Crash injection + `recover` | EN-20…27, PL-11 |
-| 10 | Apply from artifact: preconditions, observation/secret checks, envelope rule | PL-01…06, PL-08, PL-09, PL-12 |
+| 8 | Executor + write protocol + journal, no crashes yet | EN-01, EN-06…13, EN-15, EN-16, EN-30…34 |
+| 9 | Fault hooks + crash injection + `recover`, replace protocol | EN-20…29, EN-35, PL-11 |
+| 10 | Apply from artifact: preconditions, embedded registry, provider pins, observation/secret checks, envelope rule | PL-01…06, PL-08, PL-09, PL-12…15 |
 | 11 | Refresh modes, drift, `--strict` | EN-40…42, DR-* |
 | 12 | Credentials per phase (fake identities), `whoami` | CR-* |
 | 13 | `state rebuild` | RB-* |
 | 14 | Secrets: sensitivity marks, HMAC, encrypted fields, per-stack keys, sinks, redaction, `full` mode; migrations | SE-*, SC-*, MG-01 |
 | 14b | Exports, `remote()` reads, `stack_reads`, readers | RV-* |
-| 15 | Moves (within stack, then between stacks) | MV-* |
+| 15 | Moves (within stack, then between stacks) | EN-14, MV-* |
 | 16 | Registry build tool (layers, overrides, provenance), post-apply perpetual-diff check | RG-02, RG-07, RG-08 |
-| 17 | Plain-provider mode: fallback layer per operation, diagnostic pattern table | WP-02…07, whole suite with `extension(off)` |
+| 17 | Plain-provider mode: fallback layer per operation, diagnostic pattern table | WP-02…07, WP-09, whole suite with `extension(off)` |
+| 18 | CLI surface: precedence, environments, `--target`, exit codes, `[providers]` | CL-* |
 
 **M1 done** = every test in 07 green on SQLite and S3, all three fake
 profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off

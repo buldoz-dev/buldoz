@@ -22,7 +22,7 @@ Control API (test-only, not part of the backend contract):
 |---|---|
 | `mutate(pid, patch)` / `delete(pid)` / `create(type, props, tags)` | Out-of-band change (drift, other writer, foreign resources). |
 | `fail(op, type?, address?, error, times=n)` | Inject an error class from the taxonomy. |
-| `crash_at(point)` | Raise a process-kill signal at C1–C5 ([03](03-state.md#write-protocol)) or inside a composite between steps. |
+| `crash_at(point)` | Backend-side crash points only (C2: call received and performed, before answering; C3: `Pending` returned): the fake performs the call, then tells the harness to `SIGKILL` the engine before the response is read. Engine- and store-side points use [fault hooks](#fault-hooks). |
 | `lose_response(op)` | Perform the call, then fail with `Transient` (C2). |
 | `lag(type, reads=n)` | Eventual consistency: the next *n* reads after a write return the old state / NotFound. |
 | `throttle(family, rate)` | Return `Throttled` above a rate. |
@@ -30,6 +30,24 @@ Control API (test-only, not part of the backend contract):
 | `profile(aws\|azure\|gcp)` | Tag/label rules and ownership codec of that provider (charset, length, key names, case), set per backend instance. |
 | `extension(on\|off)` | `off`: the extension service answers `UNIMPLEMENTED`, the fake behaves as a plain Terraform provider (blocking apply, diagnostics-only errors, `ListResource` per a per-type switch). |
 | `calls()` | Recorded call log (op, step, client_token, args digest), for assertions. |
+
+### Fault hooks
+
+Crash points that happen inside the engine (C1, C4, C5, X1–X6, R1–R7, D1–D4,
+between composite steps) or in the store cannot be triggered by the fake.
+Every engine therefore honours, **only in test builds** (Python:
+`BULDOZ_TEST_FAULTS=1`; Rust: the `fault-injection` cargo feature), the
+environment variable:
+
+```
+BULDOZ_FAULT=<point>[@<n>][,<point>[@<n>]…]
+  point = C1…C5 | X1…X6 | R1…R7 | D1…D4 | step:<name>      → SIGKILL self when reached (n-th time)
+        | store:renew_fail | store:pause=<seconds>         → lease renewals fail / the next store write is delayed
+        | store:412@<n>                                     → the n-th conditional write fails as if concurrent
+```
+
+The engine kills itself with `SIGKILL` (no `finally`, no flush), exactly like
+a real crash. Production builds ignore the variable.
 
 ### Plain-provider mode
 
@@ -59,7 +77,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 
 | ID | Test |
 |---|---|
-| SY-01 | Same sources + lock + hello → byte-identical IR across 10 runs and two machines (CI). |
+| SY-01 | Same sources + lock + hello + same answers to `stack_read`/`known` → byte-identical IR across 10 runs and two machines (CI). |
 | SY-02 | Network access from user code → blocked with a message naming `lookup`. |
 | SY-03 | Subprocess, `os.system`, fork → blocked. |
 | SY-04 | File write outside the run temp dir → blocked; inside → allowed. |
@@ -100,20 +118,23 @@ fallback from M1, long before a real Terraform provider is plugged in.
 
 | ID | Test |
 |---|---|
-| ST-01 | `open` on empty store creates `meta` with a fresh `store_id`; reopening keeps it. |
+| ST-01 | `init` creates `meta` with a fresh `store_id`; `open` keeps it; `open` on an empty store fails (`NotFound`) unless the test-only `auto_init` is set; `init` on an initialized store → `Conflict`. |
 | ST-02 | `put_resource` with stale `expected_version` → `Conflict`; row unchanged. |
 | ST-03 | Create-only semantics: two concurrent creates of the same row → exactly one succeeds. |
 | ST-04 | 100 concurrent writers on distinct rows in the same S3 shard → all succeed (group commit + retry), no lost update. |
-| ST-05 | `find_by_pid` across stacks; inserting a second row with an existing pid → `Corrupt` surfaced. |
+| ST-05 | `find_by_pid` returns every row with the pid across stacks; two live rows with one pid (written directly through the harness) → `verify` reports `Corrupt`; a `moving` row and its move destination → not reported. |
 | ST-06 | Journal: `(run_id, seq)` reuse → `Conflict`; backward status transition → `IllegalTransition`. |
 | ST-07 | `open_journal` returns only non-terminal entries, oldest run first. |
 | ST-08 | Lease overlap: `net` vs `net/vpc` conflict; `net` vs `network` don't; two shared leases coexist; shared vs exclusive conflict. |
-| ST-09 | Lease expiry: a new holder acquires with `fence + 1`; the old holder's next write → `LeaseLost`. |
-| ST-10 | Paused holder (simulated: stop renewing, resume after takeover) cannot write a row or journal entry. |
+| ST-09 | Lease expiry judged with store time: a new holder takes over with the next `fence_counter` value, raises the fence floors; the old holder's next row write → `LeaseLost`, even with a client clock skewed ±10 min. |
+| ST-10 | Paused holder (`store:pause`, resume after takeover) cannot write a row (fence floor, even holding a pre-takeover ETag) nor append a journal entry (run marked `interrupted`). |
 | ST-11 | Durability: kill the process right after a successful `put_resource`; reopen; row present. |
 | ST-12 | Row with `row_schema` older → upgraded on read, rewritten only on next write. Newer → read refused for write (`VersionTooNew`). |
 | ST-13 | S3 history: previous shard versions are readable through `state history`. |
 | ST-14 | Tombstones are listed only with `include_gone`, and purged after retention. |
+| ST-15 | 50 concurrent `acquire` of overlapping subtrees (`""`, `net`, `net/vpc`) on S3 → never two overlapping exclusive leases granted; `fence_counter` strictly increasing; releasing never resets it. |
+| ST-16 | Fences compare across subtrees: holder of `""` with fence 3 writes fine while an expired, never-taken-over `net/vpc` lease had fence 7 (only newer overlapping acquisitions count). |
+| ST-17 | Every operation of [04](04-state-store.md#operations) is reachable through `bdz internal store-rpc`; the ST-* suite uses nothing else. |
 
 ## D. Engine with the fake backend (`EN-`)
 
@@ -154,6 +175,9 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | EN-25 | LRO resumed after restart from the journaled `lro_token`, no second create call. |
 | EN-26 | Lease lost mid-apply (renew failure injected) → no further backend calls after the expiry instant. |
 | EN-27 | Recover never calls `apply` (call log). |
+| EN-28 | Replace × crash at each of R1–R7 (CBD) and D1–D4 (DBR) × {provider-assigned, autonamed} → `recover` → the row tracks exactly one live object, deposed list correct, no object leaked or deleted twice; two candidate new objects → `Ambiguous`, nothing changed. |
+| EN-29 | Generated secret without sink, crash at C4 → recover marks the row `tainted`; with a sink holding the new generation → `live`; sink holding an older generation → `tainted`. |
+| EN-35 | `plan` meeting a `creating`/`moving` row or an open journal entry → those resources blocked and listed, nothing written; `--strict` fails. |
 
 ### Errors & executor
 
@@ -162,7 +186,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | EN-30 | One test per error class, asserting the reaction in the [taxonomy table](05-backend.md#error-taxonomy), including retry count, same `client_token` on retries, and blocked-dependents behaviour. |
 | EN-31 | `Throttled` at a fixed rate → executor converges to that rate (AIMD), run completes, no call exceeds `max_inflight`. |
 | EN-32 | `lag` (eventual consistency): create then dependent's create referencing it gets `NotFound`/`Invalid` once → retried as transient only for registry-declared consistency-sensitive pairs. |
-| EN-33 | `PreconditionFailed`: out-of-band change between plan and apply → resource stopped with "changed during apply", rest of the run continues. |
+| EN-33 | `PreconditionFailed`: out-of-band change injected **after** apply's observation check and before the call → resource stopped with "changed during apply", rest of the run continues (a change before the check is PL-04). |
 | EN-34 | `NotFound` on update (deleted outside) → resource reported, not recreated in the same run. |
 
 ### Observation
@@ -189,6 +213,9 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | PL-10 | Possible replace (envelope) of a `protect`ed resource → plan error. |
 | PL-11 | CBD replace: crash after `replace.create` → row has new pid + one `deposed`; next plan deletes the deposed object only. |
 | PL-12 | No secret plaintext anywhere in the artifact (grep). |
+| PL-13 | Apply with the registry bundle and overlays deleted from disk and cache → succeeds from the entries embedded in the plan; a tampered embedded entry → refused. |
+| PL-14 | Provider binary replaced between plan and apply (different hash) → refused before any call. |
+| PL-15 | `bdz refresh` between plan and apply → plan not stale (`content_version` unchanged); an observation that actually changed is caught by the observation check. |
 
 ### Drift & freshness ([09](09-drift.md))
 
@@ -231,7 +258,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 
 | ID | Test |
 |---|---|
-| MV-01 | Destination declares `{stack: A, address: x}` for a `fake:Tagged` live in A → plan shows `move`, apply makes exactly one backend call (marker rewrite), no create/delete; dest row `live` with `A//x` in `aliases`; source tombstone `moved` with `to`. |
+| MV-01 | Destination declares `{stack: A, address: x}` for a `fake:Tagged` live in A → plan shows `move`, apply makes exactly one mutating backend call (marker rewrite), no create/delete; dest row `live` with `A//x` in `aliases`; source tombstone `moved` with `to`. |
 | MV-02 | Crash after each of X1–X5 × {`fake:Tagged`, `fake:Opaque` (no markers)} → `recover` → exactly one non-`gone` row for the pid across both stacks, markers consistent with it, no create/delete in the call log, `recover` made no `apply` call. |
 | MV-03 | Crash after X2 with markers already rewritten out of band to `markers_after` → roll forward; left at `markers_before` → roll back; a half-written marker set → roll back, then the source's next plan reverts the markers as drift. |
 | MV-04 | A `moving` row recovered from the source stack (`bdz recover -s A`) and, in another run, from the destination stack: same outcome. |
@@ -247,11 +274,23 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | MV-14 | Profile `gcp` (digest markers): MV-01 and MV-02 pass; journal stores encoded markers; recover compares encoded values. |
 | MV-15 | Desired state differs from the source row → plan has `move` then `update` (after it); only the update's paths change. |
 | MV-16 | After a move, the source program reads the moved resource with `remote("B").resource("x")` → literal attributes from B's row, recorded in `stack_reads`, A registered as reader of B. |
-| MV-17 | `moved` tombstone older than retention is kept while the destination row exists, purged after the destination row is `gone`. |
+| MV-17 | `moved` tombstone older than retention is kept while its chain of moves ends in a live row (A→B→C: A's tombstone kept while C lives), purged once the chain ends in a deleted object. |
 | MV-18 | `previous_stacks` stack rename: every resource moved, zero create/delete. |
 | MV-19 | `fake:Rule` moved to another stack without its `fake:Parent` → plan error; with it → both moved. |
-| MV-20 | Between X4 and X5, `find_by_pid` returns the destination row and no corruption error is raised; any other duplicate pid still is (ST-05). |
+| MV-20 | Between X4 and X5, `find_by_pid` returns both rows and `verify` reports nothing (a `moving` row and its destination); any other duplicate pid still is reported (ST-05). |
 | MV-21 | `state rebuild` of the source stack recreates its `moved` tombstones from the destination rows' `aliases`; the source program still declaring the node then fails as in MV-07. |
+
+## CL. CLI and configuration
+
+Spec: [13](13-cli-config.md).
+
+| ID | Test |
+|---|---|
+| CL-01 | Precedence: a setting given as flag, environment variable, `[env.<name>]` and top level → the flag wins; remove it → the variable wins; and so on down to the default. |
+| CL-02 | `-e prod` overlays tables key by key (leaf replaces, tables merge); `-c k=v` overrides `[config]`. |
+| CL-03 | `--target net`: actions only under `net`; a dependency outside needing an update → `skipped: outside target`, dependent blocked; leases only on `net`; exports not written. |
+| CL-04 | Exit codes: one scenario per code of [13](13-cli-config.md#exit-codes-all-commands). |
+| CL-05 | `[providers]`: the same kind declared twice → error; a plain provider under a chosen kind coexists with the native `aws`. |
 
 ## SC. Secrets and encryption
 
@@ -261,7 +300,7 @@ Spec: [15](15-secrets.md).
 |---|---|
 | SC-01 | Sensitivity propagates through `ref`, `interp`, `cel`: a Lambda env var built from a secret is stored as HMAC in the Lambda row; plan shows `(sensitive)`. |
 | SC-02 | Generated secret (fake type with a sensitive read-only attribute) → `enc` field in state; ciphertext moved to another row or path fails to decrypt (associated data). |
-| SC-03 | Diff on an `enc` field without decrypt rights (`--no-secrets`, no `kms:Decrypt`) → correct no-change / change via `h`. |
+| SC-03 | With the `secrets` phase, diff on an `enc` or `hmac` field never decrypts (compares HMACs). With `--no-secrets` (no HMAC key) every HMAC-compared path is planned as unknown with envelope `update` and narrowed at apply. |
 | SC-04 | Sink: value written to the sink before the row; row holds HMAC + `ref`; crash between → sink present: fine; sink absent: row `tainted`. |
 | SC-05 | Grep for every sensitive plaintext of a full run (including an error injected with the value echoed in its message) in: store files, journal, plan artifact, lock file, logs, `--json` events → no match. |
 | SC-06 | Lookup or data source returning a sensitive value → refused unless it returns a `secret` ref. |
@@ -317,7 +356,7 @@ Spec: [16](16-remote-values.md).
 
 | ID | Test |
 |---|---|
-| CF-01 | Every JSON payload in these docs (IR example, lock file, describe, apply request) parses against its schema. |
+| CF-01 | Every ```` ```json ```` block in these docs parses as JSON (illustrative fragments with `…` elisions are ```` ```jsonc ````); the IR example validates against `ir.schema.json`. Schemas for the lock file, plan artifact, registry entry, `describe` and the extension messages are M0 step-1 deliverables; once each exists, its examples are added here. |
 | CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now (both modes), AWS in M2, a real Terraform provider in M5. |
 
 ## WP. Wire protocol
@@ -333,4 +372,5 @@ Spec: [05 § Wire protocol](05-backend.md#wire-protocol).
 | WP-05 | Plain mode, degraded: type without `ListResource` → refresh uses one `ReadResource` per row; `rebuild` reports the type as "not discoverable" (RB-01 coverage drops accordingly). |
 | WP-06 | Plain mode: diagnostics classified through the pattern table; an unmatched diagnostic → `Fatal`; EN-31 (AIMD) not applicable, concurrency cap respected. |
 | WP-07 | Plain mode: `whoami` through the curated identity data source; without one → run refused at the identity check. |
+| WP-09 | Plain mode, degraded by design — tests that pass with different expectations: EN-20 (no client-token identity: that row of the matrix is skipped), EN-30 and CR-05 (retries carry no `client_token`), EN-40 (refresh cost per resource for types without `ListResource`), EN-41 and DR-05 (no `events`; freshness by `max_age` only). |
 | WP-08 | The fake's tfplugin6 surface alone, driven by OpenTofu with a tiny config, creates/updates/deletes a `fake:Tagged` (proves Buldoz providers also serve Terraform). |

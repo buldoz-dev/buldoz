@@ -42,6 +42,10 @@ url = "sqlite:.buldoz/state.db" # or "s3://bucket/prefix?region=eu-west-3"
 [registries]
 aws = "2026.12"                   # resolved to a root hash in buldoz.lock
 
+[providers]                       # backend kinds this project uses (05 § Wire protocol)
+aws = { source = "buldoz/aws", version = "0.3" }                             # Buldoz provider
+tfrandom = { source = "registry.opentofu.org/hashicorp/random", version = "3.6.3" }   # plain Terraform provider
+
 [refresh]
 max_age = "PT10M"
 [refresh.types."aws:AWS::IAM::Role"]
@@ -71,6 +75,21 @@ base = "web_identity"
   changes what the program declares (that's the program). The two exceptions
   are `stack` and `previous_stacks`: they name the stack rather than its
   content, and are templated with config values like it.
+
+### Providers
+
+- The key of each `[providers]` entry **is the backend kind**, i.e. the
+  type namespace in the IR (`aws:AWS::S3::Bucket`, `tfrandom:random_id`).
+  Buldoz providers suggest their own kind (`aws`); a plain Terraform
+  provider gets the key the project chooses, and a key used twice is an
+  error. So Buldoz's native `aws` and HashiCorp's AWS provider (`tfaws`,
+  say) can coexist.
+- `source` is a Buldoz provider name or a Terraform registry address
+  (`registry.opentofu.org/<ns>/<name>`); `version` is exact.
+- The resolved binary's hash per platform is recorded in `buldoz.lock`
+  (`providers` section, [06](06-synth-rpc.md#lock-file)), and the plan pins
+  the hash it used ([08](08-plan.md#artifact)); a different binary at apply
+  is refused. Binaries are cached in `~/.cache/buldoz/providers/<hash>/`.
 
 ### Precedence
 
@@ -102,6 +121,7 @@ stdout for CI), `-v`.
 | `bdz whoami` | Principal per (backend, phase), checked against backend config. | 10 |
 | `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n]` | Create the store's `meta`. | 03, 04, 15 |
 | `bdz state list \| show <a> [--reveal] \| history <a>` | Inspect rows; `--reveal` decrypts sensitive fields (`secrets` phase). | 03, 15 |
+| `bdz state keys list \| rotate [--stack s] [--hmac] \| delete <key_id>` | Data and HMAC key management; deletion rules in 15. | 15 |
 | `bdz state rekey [-s stack]` | Re-encrypt fields under the active data key. | 15 |
 | `bdz state readers [<address>\|export:<name>] [--prune]` | Which stacks read this stack's rows and exports. | 16 |
 | `bdz output [name]` | Evaluate the stack's exports now from current rows; sensitive ones shown as `(sensitive)`. | 16 |
@@ -133,5 +153,8 @@ to keep retrying lease acquisition before exit 5 ([14](14-stack-moves.md#locking
 ### Exit codes (all commands)
 
 `0` success / nothing to do · `1` error · `2` changes planned (`plan
---detailed-exitcode`) · `3` drift under `--strict` · `4` stale plan or plan
-already applied · `5` lease held by another run.
+--detailed-exitcode`) · `3` strict findings under `--strict` (drift, a
+change breaking another stack's reads, blocked resources) · `4` stale plan
+or plan already applied · `5` lease held by another run · `6` apply
+finished with some actions `failed`, `stale`, `exceeded` or `blocked` (the
+rest applied).

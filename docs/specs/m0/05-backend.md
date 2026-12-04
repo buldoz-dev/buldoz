@@ -30,6 +30,8 @@ the backend uses that phase's credentials ([10](10-credentials.md)).
 | `poll` | ✓ if any type has LROs | Advance a pending operation. |
 | `import` | ✓ | Read a resource by identifier for adoption. |
 | `events` | | Change feed for freshness. |
+| `lookup` | | Data sources for synth lookups ([06](06-synth-rpc.md)). |
+| `put_secret` | | Write a generated secret to a sink ([15 § Sinks](15-secrets.md#sinks)). |
 
 ### `describe() → Description`
 
@@ -37,6 +39,8 @@ the backend uses that phase's credentials ([10](10-credentials.md)).
 kind: aws
 contract: 1                       # backend contract major
 config_schema: {…}                # validates IR backends[*].config
+identity_config: [partition, account, region]   # config fields that are part of pids; only these form the
+                                  # backend "config hash" (03): changing another field never forces a replace
 types: { "aws:AWS::S3::Bucket": { registry: "sha256:…" }, … }
 capabilities: { plan_resource: false, events: false, lro: true }
 ownership_codec:                  # see 03 § Ownership codec
@@ -79,6 +83,7 @@ Requests are grouped by the engine; the backend chooses the calls.
 | `by_owner: {store_id, stack}` | Every object of the type carrying our ownership tags (bulk `Describe*` with tag filter). |
 | `children_of: {parent pid, collection}` | Every child, owned or not. |
 | `by_natural_key: [{…}]` | Find by unique name. |
+| `unowned_since: {since}` | Optional: objects of the type **without** our markers created after `since` (orphan-suspect search, [03](03-state.md#recover)). Backends that cannot answer say so; recover then reports that suspects cannot be listed. |
 | `inventory: {filter}` | Unowned resources for lookups. |
 
 Observation:
@@ -136,7 +141,7 @@ journals; it MUST survive a process restart (no in-memory handles).
 
 ### `import(type, identifier) → Observation + private`
 
-For adoption and `bdz import`. Does not write tags; the engine plans a tag
+For adoption (`adopt`, [01](01-ir.md#adopt)). Does not write tags; the engine plans a tag
 update afterwards (an `adopt` journal entry).
 
 ### `events(cursor) → [Event], cursor`
@@ -153,7 +158,7 @@ at step granularity without the backend knowing about the journal.
 
 ## Error taxonomy
 
-Every error: `{class, message, path?, raw: {code, message, http_status, body?}, correlation_id, retry_after?}`.
+Every error: `{class, message, path?, raw: {code, message, http_status, body?}, correlation_id, retry_after?, refresh_credentials?}`.
 `path` points at the offending property when the provider says which.
 
 | Class | Meaning | Engine reaction |
@@ -206,7 +211,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 
 | Semantic op | Extension (Buldoz providers) | tfplugin6 fallback (plain Terraform providers) | Lost in fallback |
 |---|---|---|---|
-| `describe` | `Describe` | `GetMetadata` + `GetProviderSchema` (cached by binary hash) → generated registry layer ([11](11-registry-format.md#layers)) | ownership codec → default codec of the kind's tag rules, declared in a curated overlay |
+| `describe` | `Describe` | `GetMetadata` + `GetProviderSchema` + `GetResourceIdentitySchemas` (cached by binary hash) → generated registry layer ([11](11-registry-format.md#layers)) | ownership codec → declared in a curated overlay; **pids are built by the engine**: `<kind>/<identity_config values joined by />/<type>/<JCS of the identity attributes>`, `identity_config` declared in the overlay |
 | `whoami` | `WhoAmI` | `ReadDataSource` of a curated identity data source (`aws_caller_identity`, `google_client_config`…) | none if the overlay names one; else refused |
 | `update_credentials` | `UpdateCredentials` | one provider instance per (backend, phase), `ConfigureProvider` with that phase's credentials ([10](10-credentials.md#backend-contract-impact)) | in-place refresh: the instance is restarted on refresh |
 | `validate` | `ValidateResourceConfig` (tfplugin6) | same | — |

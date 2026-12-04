@@ -29,8 +29,10 @@ document.
 | Field | Meaning |
 |---|---|
 | `plan_version` | `1` |
+| `nonce` | Random 128-bit value, base32. Used as associated data by `enc` fields in the plan ([15](15-secrets.md#everything-else-that-persists)); `plan_hash` cannot be, since it covers those fields. |
 | `store_id`, `stack`, `subtrees` | Where it applies. Apply refuses any other store. |
-| `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, engine version, `strict`, `refresh` mode. |
+| `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, `providers` (binary hash per backend kind, from the lock file, [13](13-cli-config.md#providers)), engine version, `strict`, `refresh` mode. Apply refuses to start a provider binary whose hash differs. |
+| `registry` | The registry entries this plan uses (types of its actions and of the rows it read, their normalizers), each with its entry hash; apply checks them against `inputs.registries` and never needs the bundle or overlays on disk ([11](11-registry-format.md#build-output-bundle)). |
 | `created_at`, `expires_at?` | `expires_at` optional (org policy); staleness does not depend on it. |
 | `preconditions` | See below. |
 | `actions` | The DAG. |
@@ -54,9 +56,12 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 }
 ```
 
-- `rows`: `row_version` of **every** row in the planned subtrees (or `absent`),
-  not only the changed ones: a noop decision depends on a row as much as an
-  update does.
+- `rows`: `content_version` ([03](03-state.md#resources)) of **every** row in
+  the planned subtrees (or `absent`), not only the changed ones: a noop
+  decision depends on a row as much as an update does. `content_version`
+  ignores observation-only writes, so a `bdz refresh` between plan and apply
+  does not make the plan stale; changed observations are caught by the
+  observation check (apply step 5).
 - `foreign_rows`: rows of other stacks the plan read — sources of moves
   between stacks ([14](14-stack-moves.md#plan)) and every row behind the IR's
   `stack_reads` ([16](16-remote-values.md)). Same staleness rule.
@@ -171,7 +176,10 @@ bdz apply <plan> [--expect-hash sha256:…]
    covers the gap between this check and the call.
 6. **Secrets check**: resolve secrets, compare HMACs; a mismatch stops the
    actions using that secret (`secret changed since plan`).
-7. Execute the DAG with late binding and the envelope rule.
+7. Execute the DAG with late binding and the envelope rule. Rows the run
+   reads but does not lease (`foreign_rows`, `--target` dependencies) are
+   re-read right before late binding uses them; a changed `content_version`
+   stops the action as `stale` (the step-4 check alone would leave a window).
 8. Record the run with `plan_hash`, per-action outcome (`done`, `narrowed`,
    `exceeded`, `stale`, `failed`, `blocked`).
 
@@ -181,16 +189,13 @@ same artifact in memory, same checks (step 4 trivially passes).
 ## Replace and deposed objects
 
 Replace keeps two physical objects for one address for a while (always with
-CBD, briefly without). State gets a new column on `resources`
-([03](03-state.md#resources)):
+CBD, briefly without). The row-level protocol, journal entries and recover
+rules are in [03 § Replace](03-state.md#replace); in the plan:
 
-| Column | Meaning |
-|---|---|
-| `deposed` | List of `{pid, identifier, private, since_run}`: old objects of a replace not yet deleted. |
-
-- `replace.create` (CBD): the new object is created with the normal markers;
-  the row's pid becomes the new one and the old one moves to `deposed` in the
-  same row write.
+- `replace.create` (CBD): the new object is created with the normal markers
+  (and, for autonamed types, the next generation's name); the row's pid
+  becomes the new one and the old one moves to `deposed` in the same row
+  write.
 - `replace.delete` deletes the deposed object and removes it from the list.
 - A crash in between leaves a `deposed` entry; the next plan contains a
   `delete` action for it (kind `delete`, `reason: deposed`).

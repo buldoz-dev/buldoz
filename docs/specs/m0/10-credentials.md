@@ -36,9 +36,10 @@ update. It reads a snapshot, and the plan's row preconditions
 ### Plan without secrets
 
 `bdz plan --no-secrets` (for jobs that must not read secrets, e.g. PRs from
-forks): secret values are not resolved; every path fed by a secret becomes an
-unknown with `certain: false`, so its action's envelope includes an update of
-that path. At apply, the `secrets` phase resolves them and the envelope rule
+forks): secret values are not resolved and the HMAC key is not read; every
+path compared through an HMAC becomes an unknown with `certain: false`, so
+its action's envelope includes an update of that path
+([15](15-secrets.md#plan-without-secrets)). At apply, the `secrets` phase resolves them and the envelope rule
 of [08](08-plan.md#envelope-rule-the-answer-to-q1) applies: same HMAC →
 narrowed to no change; different → the planned update.
 
