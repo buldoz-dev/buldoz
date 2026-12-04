@@ -656,10 +656,14 @@ version = "0.1.0"
 source = { editable = "packages/trimaran-fake" }
 dependencies = [
     { name = "jsonschema" },
+    { name = "trimaran-plugin" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "jsonschema", specifier = ">=4.23" }]
+requires-dist = [
+    { name = "jsonschema", specifier = ">=4.23" },
+    { name = "trimaran-plugin", editable = "packages/trimaran-plugin" },
+]
 
 [[package]]
 name = "trimaran-plugin"

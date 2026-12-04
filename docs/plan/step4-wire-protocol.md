@@ -42,3 +42,22 @@ engine ──go-plugin, gRPC──► fake provider ──► fake cloud daemon
 
 msgpack is only needed for real Terraform tools (05 § Wire protocol); 4a/4b
 use JSON `DynamicValue` end to end.
+
+## Status
+
+- **4a done (2026-12-05)**: `buldoz-plugin` (handshake, protos, contract
+  kit), `buldoz-fake` (daemon, control API, provider). CF-02 passes in
+  extension mode; `extension(off)` makes the Extension service
+  `UNIMPLEMENTED`.
+
+## Follow-ups found in 4a
+
+- **Ownership codec per backend instance.** `Describe` takes no backend, so
+  a provider can report only one codec, while the fake (and EN-15) needs a
+  codec per profile, i.e. per backend instance. Options: a `backend` field
+  in `DescribeRequest`, or the codec in `WhoAmIResponse` (already per
+  backend). To settle before step 8 (EN-15).
+- **Recover by client token** (03 § Recover) needs a lookup by token; the
+  fake daemon has none. Add `cloud.find_by_client_token` when EN-20's
+  client-token row is implemented (step 9).
+- AutoMTLS P-521 caveat to confirm against a real Go provider in 4b (WP-01).

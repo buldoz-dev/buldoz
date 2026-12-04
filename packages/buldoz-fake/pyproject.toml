@@ -4,7 +4,10 @@ version = "0.1.0"
 description = "Buldoz fake cloud: in-memory cloud daemon driven by the fake registry bundle, with a test control API"
 license = "Apache-2.0"
 requires-python = ">=3.13"
-dependencies = ["jsonschema>=4.23"]
+dependencies = ["jsonschema>=4.23", "buldoz-plugin"]
+
+[tool.uv.sources]
+buldoz-plugin = { workspace = true }
 
 [build-system]
 requires = ["hatchling>=1.25"]
