@@ -22,9 +22,9 @@ Answers open question 4. **(proposal)** — whole doc.
 |---|---|---|---|
 | `resolve` | lookups, inventory snapshot, user data-source worker ([06](06-synth-rpc.md)) | read-only on lookup targets | PR job |
 | `observe` | plan refresh, apply's re-observation, recover, rebuild | `Describe*`/`List*`/`Get*` on managed types, tag reads | PR job + deploy job |
-| `secrets` | secret refs resolution, HMAC key read | `ssm:GetParameter` / `secretsmanager:GetSecretValue` on referenced secrets, the HMAC key | deploy job (optional for plan) |
+| `secrets` | secret refs resolution, HMAC key read, `kms:Decrypt` of scope data keys ([15](15-secrets.md#keys)) — including other scopes' keys for sensitive remote reads ([16](16-remote-values.md#sensitive-values)) | `ssm:GetParameter` / `secretsmanager:GetSecretValue` on referenced secrets, the HMAC key | deploy job (optional for plan) |
 | `apply` | `apply`, `poll`, `import` | write on managed types | deploy job only |
-| `state_read` | every command | store read (S3 `GetObject`/`ListBucket`, SQLite file read) | PR job + deploy job |
+| `state_read` | every command, `remote()` reads of other scopes ([16](16-remote-values.md)) | store read (S3 `GetObject`/`ListBucket`, SQLite file read); **no** decrypt | PR job + deploy job |
 | `state_write` | apply, refresh, recover, rebuild, `state *` | store write (S3 `PutObject` with conditions) | deploy job only |
 
 Consequence for state: **`bdz plan` writes nothing** — no lease, no cache

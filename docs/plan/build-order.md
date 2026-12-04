@@ -69,7 +69,8 @@ ready, engine still empty.
 | 11 | Refresh modes, drift, `--strict` | EN-40…42, DR-* |
 | 12 | Credentials per phase (fake identities), `whoami` | CR-* |
 | 13 | `state rebuild` | RB-* |
-| 14 | Secrets HMAC, key rotation, migrations | SE-*, MG-01 |
+| 14 | Secrets: sensitivity marks, HMAC, encrypted fields, per-scope keys, sinks, redaction, `full` mode; migrations | SE-*, SC-*, MG-01 |
+| 14b | Exports, `remote()` reads, `scope_reads`, readers | RV-* |
 | 15 | Moves (within scope, then between scopes) | MV-* |
 | 16 | Registry build tool (layers, overrides, provenance), post-apply perpetual-diff check | RG-02, RG-07, RG-08 |
 | 17 | Plain-provider mode: fallback layer per operation, diagnostic pattern table | WP-02…07, whole suite with `extension(off)` |

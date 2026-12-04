@@ -218,6 +218,12 @@ engine ──go-plugin handshake, gRPC──► provider process
 | `import` | `Import` | `ImportResourceState` + `ReadResource` | — |
 | `events` | `Events` | none | event-driven freshness |
 | `lookup` ([06](06-synth-rpc.md)) | `ReadDataSource` (tfplugin6) | same | — |
+| `put_secret` (sinks, [15](15-secrets.md#sinks)) | `PutSecret` | none | sinks need a Buldoz provider for the sink's URI (any account's `aws` provider serves `ssm:`/`secretsmanager:`) |
+
+Sensitivity crosses the wire as marks: the extension flags sensitive
+attributes in every value it returns; for plain providers the schema's
+`sensitive` flags are used. The engine applies [15](15-secrets.md) before
+anything is persisted — providers never write state themselves.
 
 ### Errors in fallback
 

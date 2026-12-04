@@ -1,0 +1,148 @@
+# 15 — Secrets and encryption
+
+How sensitive values are kept out of everything Buldoz persists (state,
+journal, plan artifacts, lock file, logs), and how the state itself is
+encrypted. Extends [03 § Secrets and HMAC](03-state.md#secrets-and-hmac).
+
+**(proposal)** — whole doc.
+
+## Threat model
+
+| Who has | Must see |
+|---|---|
+| `state_read` (S3 read access, a copied SQLite file) | infrastructure metadata only; nothing but addresses and pids in `full` mode |
+| the git repo (program, lock file) | no secret, ever |
+| CI artifacts (plan files) and CI logs | no secret, ever |
+| `kms:Decrypt` on a scope's key (`secrets` phase, [10](10-credentials.md)) | that scope's secrets, by design |
+| a KMS admin | everything, by design |
+
+## Sensitivity
+
+A value is **sensitive** if any of these holds:
+
+- it comes from `secret()` ([01](01-ir.md#values));
+- its registry property is `sensitive` or `write_only` ([11](11-registry-format.md#per-property-metadata-additions-to-02)),
+  or the Terraform schema marks the attribute `sensitive` (generated layer);
+- it is derived from a sensitive value: through a `ref`, an `interp` part,
+  or a `cel` `env` binding (the planner propagates the mark, like cty marks);
+- it is read from another scope and sensitive there ([16](16-remote-values.md)).
+
+The mark can only be removed explicitly in the program, with
+`nonsensitive(value)` ([12](12-frontend.md)); the plan lists every
+`nonsensitive` use with its origin, and the journal records it.
+
+## Storage classes
+
+| Class | Examples | Persisted as |
+|---|---|---|
+| **Given** — a secret Buldoz is given and can fetch again | `secret("ssm:/…")`, a write-only password | `{"$t":"hmac","k":key_id,"v":hex,"ref":"ssm:/…"}`. Never the value. `ref` is kept (a ref is not a secret) so the value can be fetched again at apply and by other scopes ([16](16-remote-values.md)). |
+| **Generated** — a secret the provider returns and cannot be fetched again | IAM `AccessKey.SecretAccessKey`, Terraform `random_password.result`, `tls_private_key` | **encrypted field** (below), or a **sink** if one is declared. |
+| **Echoed** — a given secret that also comes back in a read or a response | Lambda environment variables, a connection string | the same HMAC as the input; the observed copy is replaced by the HMAC before persisting. |
+| **Needed back by a provider** — sensitive attributes of plain Terraform providers' prior state | any `sensitive` attribute of a plain provider | encrypted field (the provider must receive its prior state verbatim). |
+
+### Encrypted field
+
+```json
+{ "$t": "enc", "k": "scope-key-3", "v": "<base64 nonce‖ciphertext‖tag>", "h": "<hmac hex>" }
+```
+
+- AES-256-GCM with the scope's data key `k`; 96-bit random nonce.
+- Associated data = `JCS([store_id, scope, address, path])`: a ciphertext
+  copied to another row or path fails to decrypt.
+- `h` = HMAC of the plaintext (store HMAC key): **diffing never decrypts**.
+- Decrypting needs the `secrets` phase. Done only when a provider needs the
+  value back (plain-provider prior state), when another scope resolves it
+  ([16](16-remote-values.md)), and for `bdz state show --reveal`.
+
+### Sinks
+
+```python
+key = iam.AccessKey("ci", user_name=ci_user.user_name,
+                    sinks={"secret_access_key": "ssm:/ci/aws-secret-key"})
+```
+
+- A generated sensitive attribute MAY declare a sink: at apply, the engine
+  writes the value there (SSM SecureString, Secrets Manager) through the
+  backend owning that URI (`Extension.PutSecret`, `apply` phase), **before**
+  the row write, and stores only `{"$t":"hmac", …, "ref": "<sink>"}`.
+- Dependents then use it as an ordinary given secret.
+- Crash between the sink write and the row write: recover finds the object
+  (tags) and the sink present → fine; sink absent → the value is lost, the
+  row is marked `tainted` (replace needed: a new access key).
+- Recommended for long-lived credentials: the secret then lives in one
+  place, with its own access control and rotation.
+
+## Keys
+
+Stored in the store's `meta` ([03](03-state.md#meta--authoritative-one-row-per-store)):
+
+```yaml
+encryption:
+  mode: fields            # fields | full
+  keys:
+    - key_id: scope-key-3
+      scope: demo-prod    # one data key per scope
+      wrapped: <base64>   # the data key, wrapped by the KEK
+      kek: kms:arn:aws:kms:eu-west-3:123456789012:key/…   # or age:<recipient>, passphrase:argon2id
+      status: active      # active | retired
+hmac_keys: […]            # unchanged, store-wide (03)
+```
+
+- **Per-scope data keys** so `kms:Decrypt` can be granted per scope (a team
+  sees its own secrets only).
+- **KEK options**: AWS KMS (and later Azure Key Vault, GCP KMS) for shared
+  stores; `age` recipient or passphrase (argon2id) for local SQLite.
+- **Rotation**: new key `active`, old `retired` but readable; fields are
+  re-encrypted when their row is next written; `bdz state rekey` does it
+  eagerly. A key is deleted only when no field references it.
+- **Moves** ([14](14-scope-moves.md)): the associated data contains scope and
+  address, so a move re-encrypts each encrypted field under the destination
+  key. A move of a row with encrypted fields needs the `secrets` phase.
+
+## Whole-state encryption (`mode: full`)
+
+- Every row payload (SQLite) and every S3 shard object is encrypted
+  client-side with the scope data key; plaintext keeps only what indexing
+  needs: `scope`, `address`, `pid`, `status`, `row_version`.
+- Without `kms:Decrypt`, `state list` shows addresses only; plan needs the
+  `secrets` phase. That is the price; hence `fields` is the default.
+- Journal entries and run records are encrypted the same way.
+- Independent of the mode, the S3 store refuses a bucket without default
+  encryption and recommends SSE-KMS with a key restricted to Buldoz roles
+  (defence in depth; it does not replace client-side encryption).
+
+## Everything else that persists
+
+| Artifact | Rule |
+|---|---|
+| Plan artifact ([08](08-plan.md)) | sensitive values as HMAC; plain-provider planned/prior states with `enc` fields (same keys, associated data adds `plan_hash`). `bdz show` prints `(sensitive)`. |
+| Journal | `call_digest` already HMACs; `outcome.raw` and every diagnostic are **redacted** (below) before writing. |
+| Lock file ([06](06-synth-rpc.md#lock-file)) | never a sensitive value: a lookup or data source returning one is refused unless it returns a `secret` ref. |
+| Logs, `--json` events | redacted; sensitive values render as `(sensitive)`. |
+| Registry, IR | never contain values of secrets by construction. |
+
+### Redaction
+
+During a run the engine holds the plaintext of every sensitive value it
+resolved or received. Before anything is persisted or printed it replaces
+each of them (and their base64 / URL-encoded / JSON-escaped forms) by
+`(sensitive)` in raw provider errors, diagnostics, journal outcomes, logs
+and events. Values shorter than 6 characters are not substring-redacted
+(too many false hits); they are still never rendered where the mark is
+known.
+
+### Process hygiene
+
+Core dumps disabled for the engine and its provider processes
+(`RLIMIT_CORE = 0`, `PR_SET_DUMPABLE = 0` on Linux); secrets are handed to
+providers only in the calls that need them; credentials and data keys are
+never written to disk.
+
+## Plan without secrets
+
+`--no-secrets` ([10](10-credentials.md#plan-without-secrets)) still works:
+HMAC comparisons need no decryption. For plain Terraform providers whose
+prior state contains `enc` fields, the engine plans those resources with
+its own diff only (envelope `update` on the sensitive paths) and lets the
+provider's `PlanResourceChange` run at apply, under the envelope rule of
+[08](08-plan.md#envelope-rule-the-answer-to-q1).

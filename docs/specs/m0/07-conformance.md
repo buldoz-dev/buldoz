@@ -237,12 +237,49 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | MV-13 | Source row changed between destination plan and apply → `foreign_rows` mismatch → stale, no call. |
 | MV-14 | Profile `gcp` (digest markers): MV-01 and MV-02 pass; journal stores encoded markers; recover compares encoded values. |
 | MV-15 | Desired state differs from the source row → plan has `move` then `update` (after it); only the update's paths change. |
-| MV-16 | `scope_resource("B", "x")` from the source program → literal attributes from B's row, pinned in the lock file; strict mode miss → `LockMiss`. |
+| MV-16 | After a move, the source program reads the moved resource with `remote("B").resource("x")` → literal attributes from B's row, recorded in `scope_reads`, A registered as reader of B. |
 | MV-17 | `moved` tombstone older than retention is kept while the destination row exists, purged after the destination row is `gone`. |
 | MV-18 | `previous_scopes` scope rename: every resource moved, zero create/delete. |
 | MV-19 | `fake:Rule` moved to another scope without its `fake:Parent` → plan error; with it → both moved. |
 | MV-20 | Between X4 and X5, `find_by_pid` returns the destination row and no corruption error is raised; any other duplicate pid still is (ST-05). |
 | MV-21 | `state rebuild` of the source scope recreates its `moved` tombstones from the destination rows' `aliases`; the source program still declaring the node then fails as in MV-07. |
+
+## SC. Secrets and encryption
+
+Spec: [15](15-secrets.md).
+
+| ID | Test |
+|---|---|
+| SC-01 | Sensitivity propagates through `ref`, `interp`, `cel`: a Lambda env var built from a secret is stored as HMAC in the Lambda row; plan shows `(sensitive)`. |
+| SC-02 | Generated secret (fake type with a sensitive read-only attribute) → `enc` field in state; ciphertext moved to another row or path fails to decrypt (associated data). |
+| SC-03 | Diff on an `enc` field without decrypt rights (`--no-secrets`, no `kms:Decrypt`) → correct no-change / change via `h`. |
+| SC-04 | Sink: value written to the sink before the row; row holds HMAC + `ref`; crash between → sink present: fine; sink absent: row `tainted`. |
+| SC-05 | Grep for every sensitive plaintext of a full run (including an error injected with the value echoed in its message) in: store files, journal, plan artifact, lock file, logs, `--json` events → no match. |
+| SC-06 | Lookup or data source returning a sensitive value → refused unless it returns a `secret` ref. |
+| SC-07 | `nonsensitive()` removes the mark; the plan lists the use with its origin. |
+| SC-08 | `mode: full`: store objects contain no plaintext except scope, address, pid, status, row_version; `state list` without decrypt shows addresses only. |
+| SC-09 | Data key rotation: old fields readable, re-encrypted on next write; `rekey` re-encrypts all; deleting a key still referenced → refused. |
+| SC-10 | Per-scope keys: credentials with decrypt on scope A only → `state show --reveal` works for A, refused for B. |
+| SC-11 | Moving a row with `enc` fields between scopes re-encrypts under the destination key; without `secrets` phase → refused. |
+| SC-12 | Plain-provider mode: sensitive prior state stored `enc`, handed back verbatim to `PlanResourceChange`; with `--no-secrets` planned by envelope and re-planned at apply. |
+| SC-13 | S3 store on a bucket without default encryption → refused at `state init`. |
+
+## RV. Values from other scopes
+
+Spec: [16](16-remote-values.md).
+
+| ID | Test |
+|---|---|
+| RV-01 | Producer `output("vpc_id", vpc.vpc_id)` → `exports` row holds the definition (a ref), never the value; consumer `remote().export()` gets the current value. |
+| RV-02 | Producer re-applies with a new VPC ID → consumer's next synth reads the new value; IR hash changes; no lock-file change. |
+| RV-03 | Producer applies between consumer plan and apply → consumer apply stale (exit 4), no call. |
+| RV-04 | Missing scope / export / row / unobserved attribute → synth error naming the producer. |
+| RV-05 | Producer resource moved (alias) → consumer read follows the tombstone with a warning. |
+| RV-06 | Sensitive export → consumer gets a handle; resolved at consumer apply; given secret resolves via its original `ref`; generated secret needs decrypt on the producer key (refused without). |
+| RV-07 | Readers: consumer apply registers its reads; producer plan deleting / replacing / moving a read row, or removing a read export → warning; `--strict` → exit 3. |
+| RV-08 | Consumer stops reading → its readers entries are gone after its next apply; `readers --prune` drops entries of deleted scopes. |
+| RV-09 | `export` evaluation uses `observed` for read-only attributes and `applied` otherwise; `cel`/`interp` exports evaluated by the engine. |
+| RV-10 | C: producer publishes an `ssm.Parameter`; consumer in another store reads it with `ssm_parameter()` (lock-pinned) and a SecureString with `secret("ssm:…")`. |
 
 ## E. Rebuild (`RB-`)
 

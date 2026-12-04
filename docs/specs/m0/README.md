@@ -22,6 +22,8 @@ reopen these documents.
 | [12-frontend.md](12-frontend.md) | Python authoring API: resource classes, addresses, refs, tokens, lookups, tags | users, front-end |
 | [13-cli-config.md](13-cli-config.md) | `buldoz.toml`, environments, precedence, `bdz` commands, `--target`, exit codes | users, CI |
 | [14-scope-moves.md](14-scope-moves.md) | Moves between scopes: destination-driven aliases, `moved_out`, ordered leases, journaled move protocol and recover (open question 5) | planner, executor, recover |
+| [15-secrets.md](15-secrets.md) | Sensitivity marks, HMAC / encrypted fields / sinks, per-scope keys, `full` mode, redaction | engine, stores |
+| [16-remote-values.md](16-remote-values.md) | Values from other scopes: exports as pointers read live (same store), cloud publishing (across stores/tools), readers | users, engine |
 
 ## Conventions used in all M0 docs
 
@@ -81,6 +83,13 @@ These fill gaps the design conversation left open. Each is marked
    client with per-operation fallbacks replaces the separate Terraform
    adapter; Buldoz providers also work from OpenTofu/Terraform
    ([05](05-backend.md#wire-protocol)).
+10. Nothing sensitive is persisted in clear: given secrets as HMAC (+ ref),
+    generated ones as per-field AES-GCM under per-scope KMS-wrapped keys or
+    routed to a sink; optional whole-state encryption ([15](15-secrets.md)).
+11. **Decided:** no output values stored. Exports are pointers evaluated at
+    read time; same-store consumers read live (`scope_reads` in the IR,
+    `foreign_rows` in the plan, `readers` for warnings); across stores or
+    tools, publish in the cloud ([16](16-remote-values.md)).
 
 ## Open questions from the handoff
 

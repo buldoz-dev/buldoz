@@ -38,7 +38,8 @@ answer out of order in the future but M0 doesn't need it.
 | Method | Params | Result | Notes |
 |---|---|---|---|
 | `hello` | `{synth_version, ir_versions}` | `{scope, backends, mode: strict|resolve, config}` | First message. `config` = user parameters (stage, etc.). |
-| `lookup` | `{kind, backend, args}` | `{value}` | Built-in lookups (AMI by filter, AZs, account ID, caller identity…), and `scope_resource` (another scope's row in the same store, `state_read` phase, [14](14-scope-moves.md#references-left-in-the-source-program)). Lock-file backed. |
+| `lookup` | `{kind, backend, args}` | `{value}` | Built-in lookups (AMI by filter, AZs, account ID, caller identity, SSM parameter, CloudFormation export…). Lock-file backed. |
+| `scope_read` | `{scope, export}` or `{scope, address, path}` | `{value}` or `{handle}` (sensitive) | Another scope of the same store, `state_read` phase. **Not** lock-file backed: recorded in the IR's `scope_reads` ([16](16-remote-values.md)). |
 | `inventory` | `{backend, type, filter}` | `{items: [{pid, properties, tags}]}` | Existing unowned resources, from the preloaded snapshot. Lock-file backed. |
 | `data` | `{name, args}` | `{value}` | User-written Python data source, run by the engine in a worker process. Lock-file backed. |
 | `secret` | `{ref}` | `{handle: {"$t":"secret","ref":…}}` | Never returns the value. Lets the program validate that a ref exists. |
@@ -77,7 +78,9 @@ provider error), `Forbidden` (sandbox: should not reach here, see below),
   expire on their own: a change of value is always a visible lock-file diff.
 - Unused entries are reported by `bdz lock prune`; the IR's `lock_hash`
   covers only the entries consumed by the synth that produced it.
-- Secret values are never in the lock file (only refs exist).
+- Secret values are never in the lock file (only refs exist). A lookup or
+  data source whose result is sensitive is refused unless it returns a
+  `secret` ref ([15](15-secrets.md#everything-else-that-persists)).
 - A `registries` section pins each namespace's registry bundle by root hash
   ([11](11-registry-format.md#pinning-and-distribution)), under the same
   resolve/strict rules.

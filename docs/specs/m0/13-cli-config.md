@@ -95,8 +95,11 @@ stdout for CI), `-v`.
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
 | `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either scope. | 03, 14 |
 | `bdz whoami` | Principal per (backend, phase), checked against backend config. | 10 |
-| `bdz state init [--hmac-key ssm:/…] [--shards n]` | Create the store's `meta`. | 03, 04 |
-| `bdz state list \| show <a> \| history <a>` | Inspect rows. | 03 |
+| `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n]` | Create the store's `meta`. | 03, 04, 15 |
+| `bdz state list \| show <a> [--reveal] \| history <a>` | Inspect rows; `--reveal` decrypts sensitive fields (`secrets` phase). | 03, 15 |
+| `bdz state rekey [-s scope]` | Re-encrypt fields under the active data key. | 15 |
+| `bdz state readers [<address>\|export:<name>] [--prune]` | Which scopes read this scope's rows and exports. | 16 |
+| `bdz output [name]` | Evaluate the scope's exports now from current rows; sensitive ones shown as `(sensitive)`. | 16 |
 | `bdz state rebuild [--dry-run] [--prune]` | Rebuild rows from the cloud. | 03 |
 | `bdz state release <a>` | Remove markers and tombstone, leave the object (manual `retain_on_delete`). | 03 |
 | `bdz state forget <a>` | Drop a row without touching the cloud. Requires typing the address. | |

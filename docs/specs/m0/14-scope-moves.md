@@ -207,23 +207,23 @@ node at that address (and no `moved_out` for it):
 ### References left in the source program
 
 There are no cross-scope refs. Resources that stay in A and used `ref`s to
-the moved resource switch to a lookup of the other scope's row:
+the moved resource read it from the other scope instead
+([16](16-remote-values.md)):
 
 ```python
-vpc = scope_resource("net", "net/vpc")      # read-only, attributes are literals
-ec2.Subnet("subnet", key="a", vpc_id=vpc.vpc_id, …)
+vpc_id = remote("net").export("vpc_id")          # if net exports it
+ec2.Subnet("subnet", key="a", vpc_id=vpc_id, …)
 ```
 
-- Served by the engine from the **same store** (`state_read` phase,
-  [10](10-credentials.md)), from the row's `observed` values, through the
-  `lookup` RPC, and pinned in the lock file like every lookup
-  ([06](06-synth-rpc.md#lock-file)). A later change in B shows up as a lock
-  refresh diff in A, never silently.
-- Dependencies across scopes are **not** tracked: if B deletes the VPC while
-  A's subnets still use it, the provider's `DependencyViolation` surfaces it
-  ([05](05-backend.md#error-taxonomy)). The rows' `deps` only list same-scope
-  addresses; the destination row's `deps` are rewritten from the destination
-  IR at the move.
+- Read live from the same store at synth, recorded in the IR's
+  `scope_reads` and pinned in the plan's `foreign_rows`; A is registered as
+  a reader of B, so B's plan warns before deleting, replacing or moving what
+  A reads ([16 § Readers](16-remote-values.md#readers)).
+- The rows' `deps` only list same-scope addresses; the destination row's
+  `deps` are rewritten from the destination IR at the move.
+- Encrypted fields are re-encrypted under the destination scope's key at X4
+  ([15](15-secrets.md#keys)): moving a row with encrypted fields needs the
+  `secrets` phase.
 
 ### Rebuild
 

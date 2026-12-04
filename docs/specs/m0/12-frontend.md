@@ -137,11 +137,28 @@ check     = 8HEXDIG (lowercase)           ; first 4 bytes of HMAC-SHA256(run_key
 | `buldoz.aws.lookup.*` (`ami(...)`, `azs(...)`, `caller_account(...)`) | literals | `lookup` RPC, lock-file backed |
 | `ec2.Vpc.existing(backend=…, tags={…})` / `.existing(id=…)` | read-only object, attributes are literals | `inventory` RPC (unowned snapshot) |
 | `@data_source` function call | literal (JSON) | `data` RPC, runs in the engine's worker |
-| `scope_resource("net", "net/vpc")` | read-only object, attributes are literals from another scope's row (same store) | `lookup` RPC, kind `scope_resource`, lock-file backed ([14](14-scope-moves.md#references-left-in-the-source-program)) |
+| `remote("net").export("vpc_id")` / `remote("net").resource("net/vpc")` | literals (sensitive ones: a `Secret` handle) from another scope of the same store | `scope_read` RPC, live, recorded in `scope_reads`, **not** lock-file backed ([16](16-remote-values.md)) |
+| `aws.lookup.ssm_parameter(name)` / `aws.lookup.cfn_export(name)` | literal | `lookup` RPC, lock-file backed — values published across stores or tools ([16 § C](16-remote-values.md#c-across-stores-and-tools)) |
 | `secret("ssm:/prod/db/password")` | `Secret` (token-like, never a value) | IR `secret` value |
 
 Literals from lookups behave like normal Python values (`if`, loops): that is
-the point of resolving them at synth and pinning them in the lock file.
+the point of resolving them at synth (and pinning external ones in the lock
+file).
+
+## Outputs and sensitive values
+
+```python
+output("vpc_id", vpc.vpc_id)                    # export definition, stored as a pointer
+nonsensitive(key.access_key_id)                 # explicit unmarking, listed in the plan
+iam.AccessKey("ci", user_name=…, sinks={"secret_access_key": "ssm:/ci/aws-secret-key"})
+```
+
+- `output(name, value)`: any Value; sensitivity is propagated, not declared
+  ([15](15-secrets.md#sensitivity)). Name: `[a-z][a-z0-9_]{0,63}`.
+- `nonsensitive(v)` removes the mark; `sinks={attr: uri}` routes a generated
+  secret to a secret store ([15 § Sinks](15-secrets.md#sinks)).
+- A `Secret` (from `secret()` or a sensitive remote read) can be passed to
+  properties and interpolated, never inspected (same rules as refs).
 
 ## Lifecycle and other node options
 

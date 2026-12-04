@@ -35,6 +35,25 @@
       "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,63}$" },
       "additionalProperties": { "$ref": "#/$defs/value" }
     },
+    "scope_reads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["scope", "value_hash"],
+        "properties": {
+          "scope": { "$ref": "#/$defs/address" },
+          "export": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+          "address": { "$ref": "#/$defs/address" },
+          "path": { "$ref": "#/$defs/path" },
+          "value_hash": { "$ref": "#/$defs/hash" }
+        },
+        "oneOf": [
+          { "required": ["export"], "not": { "required": ["address"] } },
+          { "required": ["address", "path"], "not": { "required": ["export"] } }
+        ],
+        "additionalProperties": false
+      }
+    },
     "moved_out": {
       "type": "array",
       "items": {

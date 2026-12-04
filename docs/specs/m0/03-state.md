@@ -102,6 +102,7 @@ Each table is marked **authoritative** (cannot be rebuilt from the cloud) or
 | `state_version` | Highest schema version written to this store. |
 | `created_at` | |
 | `hmac_keys` | List of `{key_id, location, status: active|retired}`. Location is an SSM parameter or a KMS-encrypted blob reference — **never the key**. |
+| `encryption` | `{mode: fields|full, keys: [{key_id, scope, wrapped, kek, status}]}` — per-scope data keys, wrapped ([15](15-secrets.md#keys)). |
 | `settings` | Store-level settings (S3 shard count, tombstone retention). |
 
 ### `resources` — cache (except `state_only` types, `private`, `applied_inputs` of write-only fields)
@@ -116,10 +117,10 @@ Primary key: `(scope, address)`. Unique: `pid` when not null.
 | `pid` | string? | Physical identity. |
 | `identifier` | object? | Primary identifier values. |
 | `status` | enum | `creating` · `live` · `partial` · `tainted` · `deleting` · `moving` · `gone` |
-| `applied_inputs` | Value map | Inputs last **successfully** sent, **as sent** (not normalized: normalization happens at diff time, [11](11-registry-format.md#normalization)), refs resolved. Secret and write-only values replaced by `{"$t":"hmac","k":key_id,"v":hex}`. |
+| `applied_inputs` | Value map | Inputs last **successfully** sent, **as sent** (not normalized: normalization happens at diff time, [11](11-registry-format.md#normalization)), refs resolved. Secret and write-only values replaced by `{"$t":"hmac","k":key_id,"v":hex,"ref"?}`; generated secrets by `{"$t":"enc",…}` ([15](15-secrets.md#storage-classes)). |
 | `applied_hash` | hash | Hash of `applied_inputs`. |
 | `applied_at`, `applied_run` | | |
-| `observed` | object? | Last observed properties **as received**, tags included. |
+| `observed` | object? | Last observed properties **as received**, tags included — except sensitive attributes, persisted as `hmac`/`enc` per [15](15-secrets.md#storage-classes). |
 | `observed_at` | timestamp? | Freshness. |
 | `observed_via` | enum | `bulk` · `event` · `read` · `apply` (response of the write call) |
 | `observed_etag` | string? | Provider version/etag if the API gives one; used as precondition on update. |
@@ -205,6 +206,25 @@ exclusive.
 | `actor` | User / CI identity, engine version, host, and the principal used per (backend, phase) from `whoami`. |
 | `started_at`, `finished_at` | |
 | `summary` | Counts per action, drift found, errors. |
+
+### `exports` — authoritative
+
+Key: `(scope, name)`. Written at apply from the IR's `outputs`
+([16](16-remote-values.md#b-exports-producer-side)).
+
+| Column | Meaning |
+|---|---|
+| `definition` | The output's IR `Value`, refs **unresolved**. Never a resolved value. |
+| `sensitive` | Propagated sensitivity ([15](15-secrets.md#sensitivity)). |
+| `origin`, `run` | Where it was declared, last apply that wrote it. |
+
+### `readers` — cache
+
+Key: `(producer_scope, target, consumer_scope)`; `target` = `export:<name>`
+or `address:<address>`. Written by each consumer apply (replacing its own
+entries), read by the producer's plan ([16](16-remote-values.md#readers)).
+Columns: `consumer_run`, `at`. Pointers only, no values. Losing it only
+loses warnings.
 
 ### `inventory` — cache, optional
 
@@ -313,6 +333,10 @@ After a rebuild, `A` is unknown: rows are `D` vs `O` only, differences shown as
   (`bdz state hmac-audit`).
 - Losing every key: all write-only fields become "unknown" (like after a
   rebuild); the next apply resends them.
+- The HMAC carries the secret's `ref` when there is one (`ssm:/…`), so other
+  scopes can resolve it ([16](16-remote-values.md#sensitive-values)).
+- Generated secrets, encryption keys, sinks, whole-state encryption,
+  redaction: [15](15-secrets.md).
 
 ## Migrations
 

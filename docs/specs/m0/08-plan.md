@@ -35,12 +35,13 @@ document.
 | `preconditions` | See below. |
 | `actions` | The DAG. |
 | `unknowns` | Every unknown value, where it comes from, what it can cause. |
-| `outputs` | Scope outputs after apply (values or unknowns). |
+| `exports` | Export definitions added, removed or changed ([16](16-remote-values.md)), with readers affected. No values. |
 | `summary` | Counts per action kind, drift findings, warnings. |
 
 Secrets are never in the artifact: secret and write-only values appear as
 HMACs (same form as `applied_inputs`), so the plan shows "changes" without
-showing the value.
+showing the value. Plain Terraform providers' sensitive prior/planned
+attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persists)).
 
 ### Preconditions
 
@@ -57,7 +58,8 @@ showing the value.
   not only the changed ones: a noop decision depends on a row as much as an
   update does.
 - `foreign_rows`: rows of other scopes the plan read — sources of moves
-  between scopes ([14](14-scope-moves.md#plan)). Same staleness rule.
+  between scopes ([14](14-scope-moves.md#plan)) and every row behind the IR's
+  `scope_reads` ([16](16-remote-values.md)). Same staleness rule.
 - `observed`: hash of the normalized observation each **action** was diffed
   against.
 - `secrets`: HMAC of each secret value resolved at plan time.
