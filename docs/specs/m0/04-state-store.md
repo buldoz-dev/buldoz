@@ -54,7 +54,11 @@ Errors are a closed set: `NotFound`, `Conflict`, `LeaseLost`, `Locked`,
 So that the conformance suite can drive any implementation from outside
 (the Rust engine's stores included), every engine ships `bdz internal
 store-rpc --store <url>`: the operations above as length-prefixed JSON over
-stdin/stdout. The ST-* tests use only this.
+stdin/stdout, specified in
+[packages/buldoz-store/src/buldoz_store/PROTOCOL.md](../../../packages/buldoz-store/src/buldoz_store/PROTOCOL.md)
+(Python: `python -m buldoz_store.rpc` until the CLI exists). The ST-*
+tests use only this. Journal appends require the run to exist
+(`begin_run` first).
 
 ## Leases and fencing
 
@@ -80,11 +84,13 @@ All leases of a stack live in **one lease record** per stack:
 
 ### Fences in the data
 
-- Each S3 row shard (and the SQLite `resources` table, per row) carries a
-  **fence floor** per subtree: `fence_floor: {"net": 41}`.
-- A taker that acquires a subtree whose previous lease expired (takeover)
-  first raises the floor for that subtree to its own fence in **every shard**
-  holding rows under it, then runs `recover` on the subtree.
+- Each S3 row shard carries a **fence floor** per subtree:
+  `fence_floor: {"net": 41}`. SQLite keeps the floors in a `fence_floors`
+  table, read and written in the same transaction as the rows they guard.
+- **Every exclusive acquisition** raises the floor of its subtree to its own
+  fence (on S3: in every shard holding rows under it) before the holder
+  writes anything; a takeover then runs `recover` on the subtree. Shared
+  leases raise no floor: their holders do not write.
 - A row write carrying fence `f` for address `a` is rejected (`LeaseLost`)
   if any floor whose subtree covers `a` is greater than `f`. Because the
   floor lives in the same object as the row, the check is part of the same

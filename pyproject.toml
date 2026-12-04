@@ -12,10 +12,12 @@ members = ["packages/*"]
 
 [tool.uv.sources]
 buldoz-core = { workspace = true }
+buldoz-store = { workspace = true }
 
 [dependency-groups]
 dev = [
     "buldoz-core",
+    "buldoz-store",
     "pytest>=8.3",
     "hypothesis>=6.120",
     "jsonpatch>=1.33",
@@ -30,5 +32,5 @@ target-version = "py313"
 select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
 
 [tool.pytest.ini_options]
-testpaths = ["packages/buldoz-core/tests", "conformance"]
+testpaths = ["packages/buldoz-core/tests", "packages/buldoz-store/tests", "conformance"]
 addopts = "-ra"
