@@ -1,6 +1,6 @@
 """store-rpc server: the state store driven over stdin/stdout (PROTOCOL.md).
 
-    python -m buldoz_store.rpc --store sqlite:<path> [--test-mode]
+    python -m buldoz_store.rpc --store sqlite:<path>|s3://<bucket>/<prefix>?endpoint=... [--test-mode]
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from .api import RPC_METHODS, Lease, Row, StoreError
+from .s3 import S3Store
 from .sqlite import SQLiteStore
 
 TEST_METHODS = ("_test.advance_clock", "_test.set_clock_offset", "_test.raw_put_resource")
@@ -25,19 +26,33 @@ class BadRequest(Exception):
 
 class Server:
     def __init__(self, url: str, test_mode: bool = False):
-        if not url.startswith("sqlite:"):
-            raise SystemExit(f"unsupported store url {url!r} (sqlite:<path>; S3 in build-order step 3)")
-        self.path = Path(url.removeprefix("sqlite:"))
+        if not url.startswith(("sqlite:", "s3://")):
+            raise SystemExit(f"unsupported store url {url!r} (sqlite:<path> or s3://<bucket>/<prefix>)")
+        self.url = url
         self.test_mode = test_mode
         self.clock_offset = 0.0
-        self.store: SQLiteStore | None = None
+        self.store: SQLiteStore | S3Store | None = None
 
     def clock(self) -> float:
         return time.time() + self.clock_offset
 
-    def _opened(self) -> SQLiteStore:
+    def _open(self, auto_init: bool = False) -> SQLiteStore | S3Store:
+        if self.url.startswith("s3://"):
+            return S3Store.open(
+                self.url, auto_init=auto_init, test_mode=self.test_mode, clock_offset=lambda: self.clock_offset
+            )
+        return SQLiteStore.open(Path(self.url.removeprefix("sqlite:")), auto_init=auto_init, clock=self.clock)
+
+    def _init(self, options: dict[str, Any] | None) -> SQLiteStore | S3Store:
+        if self.url.startswith("s3://"):
+            return S3Store.init(
+                self.url, options, test_mode=self.test_mode, clock_offset=lambda: self.clock_offset
+            )
+        return SQLiteStore.init(Path(self.url.removeprefix("sqlite:")), options, clock=self.clock)
+
+    def _opened(self) -> SQLiteStore | S3Store:
         if self.store is None:
-            self.store = SQLiteStore.open(self.path, clock=self.clock)
+            self.store = self._open()
         return self.store
 
     # ------------------------------------------------------------------ dispatch
@@ -54,11 +69,11 @@ class Server:
         if method == "init":
             if self.store is not None:
                 self.store.close()
-            self.store = SQLiteStore.init(self.path, params.get("options"), clock=self.clock)
+            self.store = self._init(params.get("options"))
             return {"store_id": self.store.meta()[0]["store_id"]}
         if method == "open":
             if self.store is None:
-                self.store = SQLiteStore.open(self.path, auto_init=bool(params.get("auto_init")), clock=self.clock)
+                self.store = self._open(auto_init=bool(params.get("auto_init")))
             return {"store_id": self.store.meta()[0]["store_id"]}
 
         store = self._opened()

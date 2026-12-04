@@ -1,6 +1,7 @@
 """Unit checks of the store contract helpers (behaviour is in conformance/store)."""
 
 import pytest
+
 from buldoz_store.api import JOURNAL_TERMINAL, JOURNAL_TRANSITIONS, Lease, covers, overlaps
 
 

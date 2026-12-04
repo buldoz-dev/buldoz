@@ -11,7 +11,8 @@ later `bdz internal store-rpc`. The suite reads the command from
 <cmd> --store <url> [--test-mode]
 ```
 
-- `url`: `sqlite:<path>` (S3 in step 3).
+- `url`: `sqlite:<path>` or `s3://<bucket>/<prefix>?endpoint=<url>&region=<r>` (credentials from the
+  standard AWS environment).
 - `--test-mode` enables the `_test.*` methods. Never used in production.
 - The store is opened lazily by the first call other than `init`/`open`;
   opening an uninitialized store fails with `NotFound`.
@@ -77,4 +78,9 @@ Test-only (`--test-mode`):
 | `_test.raw_put_resource` | `stack, address, data` | writes a row bypassing CAS and fences (corruption setups) |
 
 For SQLite the store clock is the clock of the process that writes the
-database, so every process of one test must apply the same offset.
+database; for S3 it is the `Date` header of the store's responses. Either
+way the offset is per process, so every process of one test must apply the
+same offset.
+
+In test mode the S3 store skips the bucket default-encryption check at
+`init` unless `options.require_bucket_encryption` is true.

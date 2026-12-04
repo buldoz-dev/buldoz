@@ -6,11 +6,12 @@ import os
 import re
 from pathlib import Path
 
-import adapter
 import pytest
-from conftest import ROOT, SPECS, load_json
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
+
+import adapter
+from conftest import ROOT, SPECS, load_json
 
 SCHEMAS = {
     name: load_json(SPECS / name)

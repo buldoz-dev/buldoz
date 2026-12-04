@@ -3,8 +3,9 @@
 import json
 import struct
 
-import adapter
 import pytest
+
+import adapter
 from conftest import FIXTURES, load_json
 
 VECTORS = load_json(FIXTURES / "jcs" / "rfc8785.json")

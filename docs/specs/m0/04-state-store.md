@@ -131,38 +131,69 @@ All leases of a stack live in **one lease record** per stack:
 
 ## S3 layout
 
-**(proposal)** Requires a bucket with versioning on (history), default
-encryption ([15](15-secrets.md#whole-state-encryption-mode-full)) and S3
-conditional writes (`If-None-Match: *` for create, `If-Match: <etag>` for
-update). No DynamoDB.
+**Decided (2026-12-04): create-only generations.** The store relies on one
+S3 primitive only, `PUT` with `If-None-Match: *` (create if absent), never on
+`If-Match` overwrites. Measured on moto, RustFS and VersityGW 1.11: all three
+make `If-None-Match` atomic under contention, none makes `If-Match` atomic
+(two winners in 30–60 % of races with 60–100 concurrent writers). Real AWS S3
+documents both as atomic, but only the create-only design can be verified
+locally and in CI, and it works on every S3-compatible store that supports
+`If-None-Match`. Requires: default encryption
+([15](15-secrets.md#whole-state-encryption-mode-full)); bucket versioning
+not needed. No DynamoDB.
 
 ```
 s3://<bucket>/<prefix>/
-  meta.json
-  stacks/<stack>/                  (a stack is a single name, never contains "/")
-    leases.json                    the lease record
-    rows/<shard>.json              resources rows + fence floors, sharded
-    journal/<run_id>/<seq>.json    one object per entry (seq zero-padded to 10)
-    runs/<run_id>.json
-    exports.json                   export definitions (16)
-    readers/<consumer-stack>.json  what that consumer read here (16)
+  meta/<gen>.json                          store meta
+  runs/<run_id>/<ver>.json                 runs (get_run takes no stack)
+  journal/<run_id>/<seq>/<ver>.json        one entry, one object per version
+  plans/<plan_hash>/<run_id>               plan_hash → run index (empty, create-only)
+  stacks/<stack>/                          (a stack is a single name, never contains "/")
+    leases/<gen>.json                      the lease record
+    shards/<shard>/<gen>.json              resource rows + fence floors
+    run-index/<run_id>                     runs with entries in this stack (empty, create-only)
+    exports/<gen>.json                     export definitions (16)
+    readers/<consumer>/<ver>.json          what that consumer read here (16)
 ```
 
+`<gen>`, `<seq>` and `<ver>` are zero-padded to 12 digits, so key order is
+numeric order.
+
+- **Compare-and-set.** An object is a chain of immutable generations. To
+  write, read the latest generation `n`, check the logical preconditions
+  (row versions, fences) on its content, and create `n + 1` with
+  `If-None-Match: *`. A `412` means another writer created `n + 1` first:
+  re-read and retry (the logical checks then decide between retrying and
+  `Conflict`/`LeaseLost`). Exactly one writer wins each generation.
+- **Reading** the latest generation is a `LIST` of the object's prefix
+  (strongly consistent on S3) followed by a `GET` of the highest key. Old
+  generations are deleted best effort, keeping the last
+  `settings.history_generations` (default 16); a reader whose `GET` races
+  that deletion re-lists. The retained generations are the history
+  (`bdz state history <address>`).
 - **Sharding.** `shard = sha256(address)[0] mod S`, `S` fixed at stack
   creation (`meta.settings.shards`, default 16). One object per row would
   make `list_resources` cost one GET per resource (the Terraform slowness we
   avoid); one object per stack would make every concurrent write contend.
-- **Group commit.** Within one process, writes to the same shard are batched
-  (short window, e.g. 20 ms) into one conditional PUT. On `412 Precondition
-  Failed`: re-read the shard, re-apply the batch's per-row CAS and fence
-  checks, retry. A row-level failure inside the batch fails only that write.
-- `row_version` lives in the row; the shard's ETag is the transport-level
-  precondition. Both are checked.
-- **Journal** objects are created with `If-None-Match: *`; updates use
-  `If-Match`. Listing `journal/` for open entries reads `runs/` first, so
-  finished runs are never listed.
-- History: S3 versioning gives every previous shard version; `bdz state
-  history <address>` reads it.
+- **Fence floors** live in every shard document (`floors: {subtree: fence}`),
+  so a row write checks them in the same generation it creates. An
+  exclusive `acquire` writes the lease record, then raises its subtree's
+  floor in **all** `S` shards (a stale writer could otherwise create a new
+  row under the subtree in a shard with no floor) before returning.
+- **Store time** is the `Date` header of the store's own responses (second
+  resolution), never the caller's clock.
+- **Journal**: `append_journal` creates `<seq>/000000000001.json`;
+  `update_journal` creates the next version. Journal writes are fenced
+  through the run (an `interrupted` run refuses appends, 04 § Fences in the
+  data). `open_journal` lists the stack's `run-index/` and only reads the
+  journals of runs that are not finished.
+- **Group commit** (batching several row writes to one shard into one
+  generation) is an optimisation for later; M0 retries each write
+  independently, with jittered backoff.
+- Exports are fenced by reading every shard's highest floor before creating
+  the next export generation; unlike row writes this check is not in the
+  same object, which is acceptable because only a whole-stack lease holder
+  writes exports.
 
 ## Postgres (later)
 

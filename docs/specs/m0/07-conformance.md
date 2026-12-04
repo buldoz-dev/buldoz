@@ -121,7 +121,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | ST-01 | `init` creates `meta` with a fresh `store_id`; `open` keeps it; `open` on an empty store fails (`NotFound`) unless the test-only `auto_init` is set; `init` on an initialized store → `Conflict`. |
 | ST-02 | `put_resource` with stale `expected_version` → `Conflict`; row unchanged. |
 | ST-03 | Create-only semantics: two concurrent creates of the same row → exactly one succeeds. |
-| ST-04 | 100 concurrent writers on distinct rows in the same S3 shard → all succeed (group commit + retry), no lost update. |
+| ST-04 | Concurrent writers on distinct rows (S3: of the same shard) → all succeed after generation retries, no lost update. |
 | ST-05 | `find_by_pid` returns every row with the pid across stacks; two live rows with one pid (written directly through the harness) → `verify` reports `Corrupt`; a `moving` row and its move destination → not reported. |
 | ST-06 | Journal: `(run_id, seq)` reuse → `Conflict`; backward status transition → `IllegalTransition`. |
 | ST-07 | `open_journal` returns only non-terminal entries, oldest run first. |
@@ -130,7 +130,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | ST-10 | Paused holder (`store:pause`, resume after takeover) cannot write a row (fence floor, even holding a pre-takeover ETag) nor append a journal entry (run marked `interrupted`). |
 | ST-11 | Durability: kill the process right after a successful `put_resource`; reopen; row present. |
 | ST-12 | A store whose `meta.state_version` is newer than the implementation supports → `open` fails `VersionTooNew`. Row-level lazy upgrade (`row_schema` older → upgraded on read, rewritten only on next write) is MG-01, step 14. |
-| ST-13 | S3 history: previous shard versions are readable through `state history`. |
+| ST-13 | S3 history: the last `history_generations` shard generations stay readable; older ones are deleted; a reader racing a deletion re-lists and succeeds. |
 | ST-14 | Tombstones are listed only with `include_gone`, and purged after retention. |
 | ST-15 | 50 concurrent `acquire` of overlapping subtrees (`""`, `net`, `net/vpc`) on S3 → never two overlapping exclusive leases granted; `fence_counter` strictly increasing; releasing never resets it. |
 | ST-16 | Fences compare across subtrees: a write at address `a` with fence `f` is rejected iff a newer exclusive acquisition covers `a`. A stale `""` holder (fence 3) whose stack later saw `net/vpc` acquired (fence 4) can still write `other/x` but gets `LeaseLost` under `net/vpc`. |

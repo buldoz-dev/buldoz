@@ -55,7 +55,7 @@ tests for JCS, the diff table, the token codec), `cel-expr-python`.
 |---|---|---|---|
 | 1 ✅ | JCS + hashing + IR shape/graph validation (done 2026-12-04: `packages/buldoz-core`, `conformance/`) | core | IR-01…10, IR-12, CF-01 (IR-11 needs the registry: step 5) |
 | 2 ✅ | Store interface + SQLite + store-rpc harness (done 2026-12-04: `packages/buldoz-store`, `conformance/store`) | store | ST-01…12, ST-14…17 (ST-12: meta version; row-level is MG-01) |
-| 3 | S3 store (MinIO in CI; lease record, fence floors, group commit) | store | ST-01…17 on S3 |
+| 3 ✅ | S3 store: create-only generations, lease record, fence floors (done 2026-12-04; VersityGW locally and in CI) | store | ST-01…17 on S3 |
 | 4 | Wire protocol: handshake, tfplugin6 client, extension proto; fake provider (both services) + control API + contract kit | plugin, fake | CF-02 on fake (both modes), WP-01, WP-08 |
 | 5 | Registry loader + hand-written fake bundle (`fake:*` types of [02](../specs/m0/02-registry.md#m0-type-set)) | core, fake | RG-01, RG-03, RG-04 |
 | 6 | Front-end (contract + Pulumi-style Python binding) + synth subprocess + RPC (`known` answered from state in step 7) + lock file + sandbox | frontend, engine | FE-01…12, FE-17…20, SY-* (FE-13…16, FE-21 close in step 7, with the planner) |
