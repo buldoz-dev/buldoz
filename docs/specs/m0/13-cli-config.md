@@ -1,0 +1,122 @@
+# 13 — CLI and project configuration
+
+The user-facing surface: `buldoz.toml` and the `bdz` commands. Behaviour
+lives in the other docs; this one only names it and fixes precedence.
+
+**(proposal)** — whole doc.
+
+## Project layout
+
+```
+myinfra/
+  buldoz.toml        project configuration (committed)
+  buldoz.lock        lookups + registry pins (committed, 06 / 11)
+  main.py              entry (configurable)
+  registry/            optional project overlay layer (11)
+  .buldoz/           local only, git-ignored: state.db (SQLite store), plans/
+```
+
+Caches (registry bundles, inventory) live in `~/.cache/buldoz/`, never in
+the project.
+
+## `buldoz.toml`
+
+```toml
+[project]
+entry = "main.py"
+scope = "demo-{stage}"            # formatted with config values; must be a valid address
+python = ">=3.12"
+
+[config]                          # defaults for config("…")
+stage = "dev"
+
+[store]
+url = "sqlite:.buldoz/state.db" # or "s3://bucket/prefix?region=eu-west-3"
+
+[registries]
+aws = "2026.12"                   # resolved to a root hash in buldoz.lock
+
+[refresh]
+max_age = "PT10M"
+[refresh.types."aws:AWS::IAM::Role"]
+max_age = "PT1H"
+
+[synth]
+timeout = "PT2M"
+
+[credentials.default]             # see 10
+source = "ambient"
+
+# Environments: overlays on everything above, selected with -e / BULDOZ_ENV
+[env.prod]
+config = { stage = "prod" }
+store = { url = "s3://acme-buldoz-state/demo?region=eu-west-3" }
+[env.prod.credentials."aws.paris".apply]
+source = "assume_role"
+role_arn = "arn:aws:iam::123456789012:role/buldoz-apply"
+base = "web_identity"
+```
+
+- Environments overlay tables key by key (same merge-point rule as registry
+  overlays: a leaf replaces, tables merge).
+- What is **not** here, on purpose: the HMAC key location and S3 shard count
+  (they belong to the store, set once by `bdz state init`, stored in `meta`,
+  [03](03-state.md#meta--authoritative-one-row-per-store)), and anything that
+  changes what the program declares (that's the program).
+
+### Precedence
+
+CLI flag > environment variable > `[env.<name>]` > top level > built-in default.
+
+| Setting | Flag | Variable |
+|---|---|---|
+| program root | `-C <dir>` | — |
+| environment | `-e <name>` | `BULDOZ_ENV` |
+| config value | `-c key=value` (repeatable) | `BULDOZ_CONFIG_<KEY>` |
+| scope | `-s <scope>` | `BULDOZ_SCOPE` |
+| store | `--store <url>` | `BULDOZ_STORE` |
+| strict lock file | `--locked` | `BULDOZ_LOCKED=1` (CI) |
+
+## Commands
+
+Global: `-C`, `-e`, `-c`, `-s`, `--store`, `--json` (JSON-lines events on
+stdout for CI), `-v`.
+
+| Command | Does | Spec |
+|---|---|---|
+| `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |
+| `bdz synth [--out f]` | Run synth, print/write the IR. | 06, 12 |
+| `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode]` | Synth + observe + plan. Writes nothing to the store. | 08, 09, 10 |
+| `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…]` | Apply a plan file, or plan+confirm+apply. | 08 |
+| `bdz show <plan>` / `bdz show <address>` | Render a plan / a resource (state + last observation + origin). | 08 |
+| `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
+| `bdz recover` | Finish or roll back interrupted journal entries. | 03 |
+| `bdz whoami` | Principal per (backend, phase), checked against backend config. | 10 |
+| `bdz state init [--hmac-key ssm:/…] [--shards n]` | Create the store's `meta`. | 03, 04 |
+| `bdz state list \| show <a> \| history <a>` | Inspect rows. | 03 |
+| `bdz state rebuild [--dry-run] [--prune]` | Rebuild rows from the cloud. | 03 |
+| `bdz state release <a>` | Remove markers and tombstone, leave the object (manual `retain_on_delete`). | 03 |
+| `bdz state forget <a>` | Drop a row without touching the cloud. Requires typing the address. | |
+| `bdz state migrate \| hmac-audit` | Eager migration; key rotation audit. | 03 |
+| `bdz lock refresh [--kind k] \| prune \| verify` | Lock file maintenance. | 06 |
+| `bdz registry upgrade <ns> [version]` | Move a registry pin. | 11 |
+| `bdz sdk stubs` | Generate `.pyi` stubs for the pinned registries. | 12 |
+
+Adoption has no command: it is declared in the program (`adopt=`), so it is
+reviewed in a plan like any other change.
+
+### `--target`
+
+- Value: address prefix(es), segment-wise (`network` covers `network/vpc`).
+- Plan considers targeted resources **and observes their dependencies**, but
+  only produces actions under the targets. An action required outside the
+  targets (a dependency needs an update first) is reported as `skipped:
+  outside target`, and any targeted action depending on it is blocked.
+- Apply takes leases on the target subtrees only; preconditions cover the
+  rows read (targets + dependencies).
+
+### Exit codes (all commands)
+
+`0` success / nothing to do · `1` error · `2` changes planned (`plan
+--detailed-exitcode`) · `3` drift under `--strict` · `4` stale plan or plan
+already applied · `5` lease held by another run.

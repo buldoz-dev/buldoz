@@ -19,6 +19,8 @@ reopen these documents.
 | [09-drift.md](09-drift.md) | Drift reverted by default, `--strict` fails on drift; refresh modes and freshness (open question 3) | planner, CI |
 | [10-credentials.md](10-credentials.md) | One identity per phase, kept out of the IR; `whoami` account check; expiry (open question 4) | engine, backends, CI |
 | [11-registry-format.md](11-registry-format.md) | Layers and overlays, content-hashed bundles loaded per type, pinning, normalizer catalog (open question 2) | registry build, engine |
+| [12-frontend.md](12-frontend.md) | Python authoring API: resource classes, addresses, refs, tokens, lookups, tags | users, front-end |
+| [13-cli-config.md](13-cli-config.md) | `buldoz.toml`, environments, precedence, `bdz` commands, `--target`, exit codes | users, CI |
 
 ## Conventions used in all M0 docs
 

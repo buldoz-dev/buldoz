@@ -59,6 +59,23 @@ Control API (test-only, not part of the backend contract):
 | SY-09 | Program exits 0 without `emit` → error; exceeding wall-clock limit → killed, error. |
 | SY-10 | `lock_hash` covers only consumed entries (adding an unrelated entry does not change it). |
 
+## B′. Front-end (`FE-`) — [12](12-frontend.md)
+
+| ID | Test |
+|---|---|
+| FE-01 | The program in 12 § "A program" synthesizes to the expected IR (golden file). |
+| FE-02 | f-string, `str()`, `.format`, `%` with a ref → `interp`; a string that is exactly one token → bare `ref`. |
+| FE-03 | `.upper()`, slicing, `encode('ascii','ignore')` on a tokenized string → mangled-token error with property path and origin. |
+| FE-04 | Token in a map key, a name, a key, a group name → error at the call. |
+| FE-05 | `bool`/`==`/`int`/`len`/iteration on a ref → `UnknownAtSynth` with origin. |
+| FE-06 | Unknown kwarg → error with suggestion; missing required → error; literal enum violation → error; tokenized string skips length checks. |
+| FE-07 | Origin points at the user's line through two levels of helper functions (`stack` filled). |
+| FE-08 | Same program with resources declared in a different order → identical IR. |
+| FE-09 | Setting a `buldoz:` tag → error; `default_tags` merged, resource tags win, final tags explicit in IR. |
+| FE-10 | Two backends of one kind and a resource without `backend=` → error. |
+| FE-11 | Importing one service module loads only that service's registry entries. |
+| FE-12 | `testing.synth` returns the IR without an engine; lock-file miss fails. |
+
 ## C. State store (`ST-`) — run against SQLite and S3 (S3 via MinIO or Floci S3)
 
 | ID | Test |
