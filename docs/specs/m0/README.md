@@ -12,7 +12,7 @@ reopen these documents.
 | [02-registry.md](02-registry.md) | Per-type metadata the engine needs (identity, ownership, composites, collections) | planner, backends, rebuild |
 | [03-state.md](03-state.md) | State tables, write protocol, recover, rebuild, migrations | engine, `state` commands |
 | [04-state-store.md](04-state-store.md) | Store interface + SQLite and S3 layouts | engine, store impls |
-| [05-backend.md](05-backend.md) | Backend operations, error taxonomy | engine, AWS/fake/TF-adapter backends |
+| [05-backend.md](05-backend.md) | Backend operations, error taxonomy, wire protocol (tfplugin6 + `buldoz.v1` extension) | engine, all providers |
 | [06-synth-rpc.md](06-synth-rpc.md) | Sandboxed synth ↔ engine channel, lock file | front-end, engine |
 | [07-conformance.md](07-conformance.md) | The test list every implementation must pass, incl. the fake backend | everyone |
 | [08-plan.md](08-plan.md) | Plan artifact, preconditions, unknowns and envelopes, apply checks (open question 1) | planner, executor, CI |
@@ -76,6 +76,11 @@ These fill gaps the design conversation left open. Each is marked
    touches two rows with single-row CAS only; recover decides roll back or
    forward from the object's markers, without calling `apply`
    ([14](14-scope-moves.md#move-protocol)).
+9. One wire protocol for every backend: tfplugin6 (OpenTofu 6.10) plus a
+   `buldoz.v1` extension service in Buldoz's own providers. One engine
+   client with per-operation fallbacks replaces the separate Terraform
+   adapter; Buldoz providers also work from OpenTofu/Terraform
+   ([05](05-backend.md#wire-protocol)).
 
 ## Open questions from the handoff
 

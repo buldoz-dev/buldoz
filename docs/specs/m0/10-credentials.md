@@ -105,12 +105,13 @@ whoami(phase) → { principal: "arn:aws:sts::123456789012:assumed-role/buldoz-ap
 
 ## Backend contract impact
 
-- Every request carries `phase`. In-process backends get a credentials
-  provider per phase at init; out-of-process backends receive short-lived
-  credentials in an `update_credentials(phase, creds, expires_at)` call before
-  use and on each refresh — never long-lived keys.
-- Terraform-provider adapter (M5): one plugin instance per (backend, phase),
-  each `ConfigureProvider`d with that phase's credentials.
+- Every request carries `phase`. Buldoz providers receive short-lived
+  credentials through `Extension.UpdateCredentials(phase, creds, expires_at)`
+  before use and on each refresh — never long-lived keys
+  ([05](05-backend.md#wire-protocol)).
+- Plain Terraform providers: one plugin instance per (backend, phase), each
+  `ConfigureProvider`d with that phase's credentials; a refresh restarts the
+  instance.
 
 ## Later
 

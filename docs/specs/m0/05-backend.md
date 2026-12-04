@@ -1,13 +1,16 @@
 # 05 — Backend contract
 
 A backend turns engine requests into provider calls for one `kind` (`aws`,
-`fake`, later `tfplugin`, `azure`, `gcp`). It has **no hidden state**: every
-piece of information it needs across calls comes back through the arguments,
-the only exception being the opaque `private` blob the engine stores for it.
+`fake`, later `azure`, `gcp`, and any Terraform provider). It has **no hidden
+state**: every piece of information it needs across calls comes back through
+the arguments, the only exception being the opaque `private` blob the engine
+stores for it.
 
-Transport: in-process in the Python prototype, a separate process with a
-versioned RPC in the Rust engine. The contract is the same; all payloads are
-JSON-serializable (bytes as base64).
+This doc defines the **semantics** (the operations below). On the wire, every
+backend is a provider process speaking the Terraform plugin protocol
+(tfplugin6), and Buldoz's own providers add an extension service; there is
+**one** client in the engine and no separate "Terraform adapter" backend
+([§ Wire protocol](#wire-protocol)).
 
 ## Operations
 
@@ -173,3 +176,87 @@ codes map to `Fatal` and are logged with the raw payload so the table grows
 
 A failed resource blocks its dependents only; independent branches of the
 DAG continue unless the run is stopped.
+
+## Wire protocol
+
+**(proposal)** One wire protocol for every backend, so the engine has one
+client and Terraform providers are not a separate kind of backend.
+
+```
+engine ──go-plugin handshake, gRPC──► provider process
+          ├─ tfplugin6.Provider        every provider (Buldoz's and Terraform's)
+          └─ buldoz.v1.Extension     Buldoz's providers only
+```
+
+- **Process model**: go-plugin conventions (magic-cookie env var, handshake
+  line on stdout, gRPC over a Unix socket, AutoMTLS). Any Terraform provider
+  binary starts unchanged.
+- **tfplugin6** is used as defined upstream (proto source:
+  [§ Proto sources](#proto-sources)). Values are cty `DynamicValue`s.
+- **`buldoz.v1.Extension`** is a second gRPC service in the same server. It
+  carries the semantic operations tfplugin6 lacks. Its values are
+  `DynamicValue` with the **JSON** encoding (no schema-typed msgpack needed).
+  It is versioned independently (`buldoz.v1`, `v2`…).
+- **Capability negotiation**: at start the engine calls
+  `Extension.Describe`; `UNIMPLEMENTED` means a plain Terraform provider. The
+  answer (or its absence) selects, per operation, the extension path or the
+  tfplugin6 fallback below.
+
+### Operation mapping
+
+| Semantic op | Extension (Buldoz providers) | tfplugin6 fallback (plain Terraform providers) | Lost in fallback |
+|---|---|---|---|
+| `describe` | `Describe` | `GetMetadata` + `GetProviderSchema` (cached by binary hash) → generated registry layer ([11](11-registry-format.md#layers)) | ownership codec → default codec of the kind's tag rules, declared in a curated overlay |
+| `whoami` | `WhoAmI` | `ReadDataSource` of a curated identity data source (`aws_caller_identity`, `google_client_config`…) | none if the overlay names one; else refused |
+| `update_credentials` | `UpdateCredentials` | one provider instance per (backend, phase), `ConfigureProvider` with that phase's credentials ([10](10-credentials.md#backend-contract-impact)) | in-place refresh: the instance is restarted on refresh |
+| `validate` | `ValidateResourceConfig` (tfplugin6) | same | — |
+| `observe` | `ObserveBatch` (by owner tag, ids, children, natural keys; streamed) | `ListResource` when the provider implements it for the type; else parallel `ReadResource` per known id | bulk by-owner discovery for types without `ListResource` → `rebuild` limited to state rows; refresh cost per resource |
+| `identify` | `Identify` | `ListResource` filtered by owner tags if available; else natural key via `ImportResourceState` + `ReadResource` | client-token recovery |
+| `plan_resource` | not needed (engine plans with the registry) | `PlanResourceChange` (requires-replace, computed values) | — |
+| `apply` | `Apply` (`step`, `client_token`, returns `Done` or `Pending{lro_token}`) | `ApplyResourceChange` (blocks until done; provider waits internally) | LRO resume after a crash (recover falls back to identify); per-step journaling of composites (the engine treats the resource as one step); `client_token` |
+| `poll` | `Poll` | never needed (apply is always `Done`) | — |
+| `import` | `Import` | `ImportResourceState` + `ReadResource` | — |
+| `events` | `Events` | none | event-driven freshness |
+| `lookup` ([06](06-synth-rpc.md)) | `ReadDataSource` (tfplugin6) | same | — |
+
+### Errors in fallback
+
+tfplugin6 returns `Diagnostic`s (severity, summary, detail, attribute path)
+with no machine code. The extension returns the taxonomy directly. For plain
+providers the engine classifies diagnostics with a **per-provider pattern
+table** (curated overlay: regexes over summary/detail → class); unmatched →
+`Fatal`. Plain providers retry internally (SDK retries), so `Throttled` and
+`Transient` are rarely seen; the executor only limits concurrency for them,
+it cannot drive rates (no AIMD).
+
+### Buldoz providers also serve Terraform
+
+A Buldoz provider implements **both** services completely. Through plain
+tfplugin6 it behaves like any Terraform provider: `ApplyResourceChange` waits
+for LROs internally, composites run all steps in one call, errors become
+diagnostics. So the native AWS provider is usable from OpenTofu/Terraform
+unchanged, and the engine never needs a second code path for it.
+
+### Proto sources
+
+`tfplugin6.proto` is taken from upstream, pinned by version, under its own
+licence, in the MPL package; `buldoz/v1/extension.proto` is ours
+(Apache-2.0).
+
+### Proto source check
+
+Checked on 2026-12-04:
+
+| Source | Version | Licence | `ListResource` | Resource identity RPCs | `Deferred` |
+|---|---|---|---|---|---|
+| `opentofu/opentofu` `docs/plugin-protocol/tfplugin6.10.proto` | 6.10 | MPL-2.0 | ✓ | ✓ | ✓ |
+| `hashicorp/terraform-plugin-go` `tfprotov6/internal/tfplugin6/tfplugin6.proto` | 6.11 | MPL-2.0 | ✓ | ✓ | ✓ |
+
+Both declare the same 38 `Provider` RPCs (including ephemeral resources,
+functions, actions and the state-store RPCs, which Buldoz does not use).
+
+- Pin **OpenTofu 6.10**, as decided in the handoff; diff against 6.11 before
+  M5 and move up only if a field we use changed.
+- `GetResourceIdentitySchemas` gives, for plain providers, the attributes
+  that identify a resource: the fallback `describe` derives the pid format
+  from it, and `ListResource` results carry identities in the same shape.

@@ -10,9 +10,11 @@ Format: **ID — given / when / then**, kept to one line where possible.
 
 ## Fake backend
 
-In-memory, deterministic, with a control API the tests use. It implements the
-full [backend contract](05-backend.md) for the types in
-[02 § M0 type set](02-registry.md#m0-type-set).
+In-memory, deterministic, with a control API the tests use. It is a provider
+process speaking the [wire protocol](05-backend.md#wire-protocol) —
+tfplugin6 **and** the `buldoz.v1` extension — for the types in
+[02 § M0 type set](02-registry.md#m0-type-set). Both engines (Python, Rust)
+test against the same fake binary.
 
 Control API (test-only, not part of the backend contract):
 
@@ -26,7 +28,15 @@ Control API (test-only, not part of the backend contract):
 | `throttle(family, rate)` | Return `Throttled` above a rate. |
 | `lro(type, polls=n)` | Make operations Pending for *n* polls. |
 | `profile(aws\|azure\|gcp)` | Tag/label rules and ownership codec of that provider (charset, length, key names, case), set per backend instance. |
+| `extension(on\|off)` | `off`: the extension service answers `UNIMPLEMENTED`, the fake behaves as a plain Terraform provider (blocking apply, diagnostics-only errors, `ListResource` per a per-type switch). |
 | `calls()` | Recorded call log (op, step, client_token, args digest), for assertions. |
+
+### Plain-provider mode
+
+The whole suite also runs with `extension(off)`. Tests then pass unchanged,
+except those listed in [WP](#wp-wire-protocol) as degraded, whose
+expected outcome in that mode is stated there. This exercises the tfplugin6
+fallback from M1, long before a real Terraform provider is plugged in.
 
 ## A. IR (`IR-`)
 
@@ -262,4 +272,19 @@ Control API (test-only, not part of the backend contract):
 | ID | Test |
 |---|---|
 | CF-01 | Every JSON payload in these docs (IR example, lock file, describe, apply request) parses against its schema. |
-| CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now, AWS in M2, `tfplugin` in M5. |
+| CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now (both modes), AWS in M2, a real Terraform provider in M5. |
+
+## WP. Wire protocol
+
+Spec: [05 § Wire protocol](05-backend.md#wire-protocol).
+
+| ID | Test |
+|---|---|
+| WP-01 | Engine starts the fake through the go-plugin handshake; a real provider binary (smallest available, e.g. `hashicorp/random`) also starts and answers `GetMetadata` (from M1; full use in M5). |
+| WP-02 | `Extension.Describe` → `UNIMPLEMENTED` selects plain mode; every operation then uses its tfplugin6 fallback (call log shows only tfplugin6 RPCs). |
+| WP-03 | Plain mode, degraded by design: crash at C3 on `fake:Slow` → no LRO resume; `recover` finds the object by `ListResource` + owner markers. EN-24/25 are replaced by this test in plain mode. |
+| WP-04 | Plain mode, degraded: composite crash between steps → next plan re-diffs and re-applies the whole resource (EN-22 expects step resume only with the extension). |
+| WP-05 | Plain mode, degraded: type without `ListResource` → refresh uses one `ReadResource` per row; `rebuild` reports the type as "not discoverable" (RB-01 coverage drops accordingly). |
+| WP-06 | Plain mode: diagnostics classified through the pattern table; an unmatched diagnostic → `Fatal`; EN-31 (AIMD) not applicable, concurrency cap respected. |
+| WP-07 | Plain mode: `whoami` through the curated identity data source; without one → run refused at the identity check. |
+| WP-08 | The fake's tfplugin6 surface alone, driven by OpenTofu with a tiny config, creates/updates/deletes a `fake:Tagged` (proves Buldoz providers also serve Terraform). |

@@ -24,8 +24,8 @@ Merged in this order, later wins:
 
 | # | Layer | Source | Licence | Content |
 |---|---|---|---|---|
-| 1 | `generated` | CloudFormation resource schemas (later: ARM specs, GCP discovery docs) | per upstream | schema, identity, create/read/write-only, tagging, handlers' permissions |
-| 2 | `curated` | Buldoz repo, hand-written | Apache-2.0 | ownership strategy, composite steps, observe selectors, `derive`, normalizers, consistency pairs, defaults the schema omits |
+| 1 | `generated` | CloudFormation resource schemas (later: ARM specs, GCP discovery docs); for plain Terraform providers, `GetProviderSchema` + `GetResourceIdentitySchemas` ([05](05-backend.md#wire-protocol)) | per upstream | schema, identity, create/read/write-only, tagging, handlers' permissions |
+| 2 | `curated` | Buldoz repo, hand-written | Apache-2.0 | ownership strategy, composite steps, observe selectors, `derive`, normalizers, consistency pairs, defaults the schema omits; for plain Terraform providers also the ownership codec, the identity data source and the diagnostic pattern table |
 | 3 | `extracted` | separate package, from Terraform providers (aws, azurerm) | MPL-2.0 | defaults and diff-suppress knowledge turned into normalizer bindings |
 | 4 | `project` | the user's repo (`registry/` next to the program) | user's | local fixes; rare |
 

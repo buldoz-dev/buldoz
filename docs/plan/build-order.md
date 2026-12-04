@@ -11,11 +11,13 @@ few architectural constraints that are expensive to change later.
    store through their own interfaces, never through Python internals of
    the engine. Otherwise the Rust engine cannot reuse it, and the suite is
    the thing that proves the rewrite is faithful.
-2. **The fake backend runs out of process**, speaking the backend RPC of
-   [05](../specs/m0/05-backend.md). Same reason: both engines must test
-   against the same fake. This forces the backend RPC transport to exist in
-   M0 (length-prefixed JSON like [06](../specs/m0/06-synth-rpc.md) is
-   enough), which the Rust engine needs anyway.
+2. **The fake backend is a provider process** speaking the
+   [wire protocol](../specs/m0/05-backend.md#wire-protocol): go-plugin
+   handshake, gRPC, tfplugin6 + `buldoz.v1` extension. Same reason: both
+   engines test against the same fake, and the fallback path for plain
+   Terraform providers is tested from M1 by switching the extension off.
+   Values in the extension and towards the fake use JSON `DynamicValue`;
+   schema-typed msgpack is only needed for real Terraform providers (M5).
 3. **Crash injection kills the real process.** The fake blocks at the
    requested point (C1–C5, X1–X5, between composite steps) and tells the
    harness, which `SIGKILL`s the engine. No simulated exceptions: they
@@ -34,8 +36,9 @@ app/
     buldoz-frontend/      the user-facing `buldoz` package (12), token codec
     buldoz-engine/        synth host, planner, executor, recover, rebuild, CLI `bdz`
     buldoz-store/         store interface + SQLite + S3
-    buldoz-backend-rpc/   backend RPC client/server + contract kit (CF-02)
-    buldoz-fake/          fake backend process + control API + fake registry bundle
+    buldoz-plugin/        go-plugin handshake, tfplugin6 client (OpenTofu 6.10 proto), buldoz.v1
+                            extension proto + server helpers, fallback layer, contract kit (CF-02)
+    buldoz-fake/          fake provider process (both services) + control API + fake registry bundle
   conformance/              the suite: pytest, black-box, parametrized over stores/profiles
   docs/
 ```
@@ -50,7 +53,7 @@ tests for JCS, the diff table, the token codec), `cel-expr-python`.
 | 1 | JCS + hashing + IR shape/graph validation | core | IR-01…12, CF-01 |
 | 2 | Store interface + SQLite | store | ST-01…12, ST-14 |
 | 3 | S3 store (MinIO in CI; group commit, fencing check) | store | ST-01…14 on S3 |
-| 4 | Backend RPC + fake backend + control API + contract kit | backend-rpc, fake | CF-02 on fake |
+| 4 | Wire protocol: handshake, tfplugin6 client, extension proto; fake provider (both services) + control API + contract kit | plugin, fake | CF-02 on fake (both modes), WP-01, WP-08 |
 | 5 | Registry loader + hand-written fake bundle (`fake:*` types of [02](../specs/m0/02-registry.md#m0-type-set)) | core, fake | RG-01, RG-03, RG-04 |
 | 6 | Front-end + synth subprocess + RPC + lock file + sandbox | frontend, engine | FE-*, SY-* |
 
@@ -69,9 +72,11 @@ ready, engine still empty.
 | 14 | Secrets HMAC, key rotation, migrations | SE-*, MG-01 |
 | 15 | Moves (within scope, then between scopes) | MV-* |
 | 16 | Registry build tool (layers, overrides, provenance), post-apply perpetual-diff check | RG-02, RG-07, RG-08 |
+| 17 | Plain-provider mode: fallback layer per operation, diagnostic pattern table | WP-02…07, whole suite with `extension(off)` |
 
 **M1 done** = every test in 07 green on SQLite and S3, all three fake
-profiles (`aws`/`azure`/`gcp`).
+profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off
+(degraded tests per WP).
 
 ## Notes on order
 
@@ -83,4 +88,8 @@ profiles (`aws`/`azure`/`gcp`).
 - Moves (15) last in M1: they reuse leases, journal, recover and plan
   preconditions, so every piece they depend on is proven first.
 - M2 (AWS on Floci) can start in parallel with step 11 once 8–10 are green:
-  the AWS backend only needs the backend RPC and the registry, not the rest.
+  the AWS provider only needs the wire protocol and the registry, not the
+  rest. It is written as a provider process serving both services.
+- Plain-provider mode (17) could move earlier if a Terraform provider is
+  needed sooner; it only depends on 8–10. M5 then shrinks to msgpack
+  `DynamicValue` encoding + curated overlays for the chosen provider.
