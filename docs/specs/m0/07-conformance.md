@@ -1,0 +1,221 @@
+# 07 — Conformance suite
+
+The list of behaviours every implementation must exhibit. Each test has an
+ID that stays stable (tests may be added, never renumbered). The Python
+prototype and the Rust engine run the same suite; store tests run against
+every store; engine tests run against the fake backend, then (M2) against AWS
+on Floci where the type mapping allows.
+
+Format: **ID — given / when / then**, kept to one line where possible.
+
+## Fake backend
+
+In-memory, deterministic, with a control API the tests use. It implements the
+full [backend contract](05-backend.md) for the types in
+[02 § M0 type set](02-registry.md#m0-type-set).
+
+Control API (test-only, not part of the backend contract):
+
+| Control | Effect |
+|---|---|
+| `mutate(pid, patch)` / `delete(pid)` / `create(type, props, tags)` | Out-of-band change (drift, other writer, foreign resources). |
+| `fail(op, type?, address?, error, times=n)` | Inject an error class from the taxonomy. |
+| `crash_at(point)` | Raise a process-kill signal at C1–C5 ([03](03-state.md#write-protocol)) or inside a composite between steps. |
+| `lose_response(op)` | Perform the call, then fail with `Transient` (C2). |
+| `lag(type, reads=n)` | Eventual consistency: the next *n* reads after a write return the old state / NotFound. |
+| `throttle(family, rate)` | Return `Throttled` above a rate. |
+| `lro(type, polls=n)` | Make operations Pending for *n* polls. |
+| `profile(aws\|azure\|gcp)` | Tag/label rules and ownership codec of that provider (charset, length, key names, case), set per backend instance. |
+| `calls()` | Recorded call log (op, step, client_token, args digest), for assertions. |
+
+## A. IR (`IR-`)
+
+| ID | Test |
+|---|---|
+| IR-01 | Every example in `01-ir.md` validates against `ir.schema.json`. |
+| IR-02 | Duplicate address → graph error naming both origins. |
+| IR-03 | Ref to a missing address → error with the property path. |
+| IR-04 | Cycle through refs, through `depends_on`, through a CEL `env` → error listing the cycle. |
+| IR-05 | A string containing the token sentinel anywhere (nested, in a map key, in an interp part) → mangled-token error. |
+| IR-06 | Address grammar: 256 chars accepted, 257 rejected; `[`, space, uppercase name, empty key rejected. No backend codec limit is applied at this layer. |
+| IR-07 | Literal map containing `$t` must be wrapped in `lit`; unwrapped → shape error. |
+| IR-08 | Semantic hash ignores `program`, `diagnostics`, `origin`, key order; changes with any property. |
+| IR-09 | Alias equal to a live address, or claimed by two nodes → error. AliasRef with `scope` → rejected (M0). |
+| IR-10 | Backend kind ≠ type namespace → error. |
+| IR-11 | Unversioned type ref is pinned at resolve; plan output shows the pinned form. |
+
+## B. Synth (`SY-`)
+
+| ID | Test |
+|---|---|
+| SY-01 | Same sources + lock + hello → byte-identical IR across 10 runs and two machines (CI). |
+| SY-02 | Network access from user code → blocked with a message naming `lookup`. |
+| SY-03 | Subprocess, `os.system`, fork → blocked. |
+| SY-04 | File write outside the run temp dir → blocked; inside → allowed. |
+| SY-05 | Lookup miss in strict mode → `LockMiss`, synth fails with the call's origin, lock file unchanged. |
+| SY-06 | Lookup miss in resolve mode → entry written, second run is a hit with no backend call. |
+| SY-07 | Secret lookup returns a handle; the value never appears in IR, lock file, logs, or state. |
+| SY-08 | User data source runs in a worker (its own network call succeeds) and its result is locked; editing its module invalidates the entry. |
+| SY-09 | Program exits 0 without `emit` → error; exceeding wall-clock limit → killed, error. |
+| SY-10 | `lock_hash` covers only consumed entries (adding an unrelated entry does not change it). |
+
+## C. State store (`ST-`) — run against SQLite and S3 (S3 via MinIO or Floci S3)
+
+| ID | Test |
+|---|---|
+| ST-01 | `open` on empty store creates `meta` with a fresh `store_id`; reopening keeps it. |
+| ST-02 | `put_resource` with stale `expected_version` → `Conflict`; row unchanged. |
+| ST-03 | Create-only semantics: two concurrent creates of the same row → exactly one succeeds. |
+| ST-04 | 100 concurrent writers on distinct rows in the same S3 shard → all succeed (group commit + retry), no lost update. |
+| ST-05 | `find_by_pid` across scopes; inserting a second row with an existing pid → `Corrupt` surfaced. |
+| ST-06 | Journal: `(run_id, seq)` reuse → `Conflict`; backward status transition → `IllegalTransition`. |
+| ST-07 | `open_journal` returns only non-terminal entries, oldest run first. |
+| ST-08 | Lease overlap: `net` vs `net/vpc` conflict; `net` vs `network` don't; two shared leases coexist; shared vs exclusive conflict. |
+| ST-09 | Lease expiry: a new holder acquires with `fence + 1`; the old holder's next write → `LeaseLost`. |
+| ST-10 | Paused holder (simulated: stop renewing, resume after takeover) cannot write a row or journal entry. |
+| ST-11 | Durability: kill the process right after a successful `put_resource`; reopen; row present. |
+| ST-12 | Row with `row_schema` older → upgraded on read, rewritten only on next write. Newer → read refused for write (`VersionTooNew`). |
+| ST-13 | S3 history: previous shard versions are readable through `state history`. |
+| ST-14 | Tombstones are listed only with `include_gone`, and purged after retention. |
+
+## D. Engine with the fake backend (`EN-`)
+
+### Plan & diff
+
+| ID | Test |
+|---|---|
+| EN-01 | Empty state + IR of each fake type → plan creates all, in dependency order. Apply → state rows `live`, ownership tags present, second plan empty. |
+| EN-02 | Each row of the three-way table in [03](03-state.md#three-way-diff) has one test (in sync, config change, drift, converged outside, change + drift, owned by others, removed from config, ignore_changes, create-only → replace, write-only). |
+| EN-03 | Derived identity: plan shows the concrete pid/ARN of a `fake:Named` and of a ref to it. |
+| EN-04 | `replace_on` value change → replace; `create_before_destroy` respected; CBD on a non-coexisting natural key → planner error. |
+| EN-05 | `protect` blocks delete and replace at plan time. |
+| EN-06 | Resource removed from IR → deleted after its dependents, using `deps` from state (IR no longer has the edges). |
+| EN-07 | `retain_on_delete` → release: ownership tags removed, tombstone `released`, object still in the fake. |
+| EN-08 | Tags: user tags not in `owned_tags` (added out of band) survive every apply. |
+
+### Ownership & collections
+
+| ID | Test |
+|---|---|
+| EN-10 | Exclusive collection: an extra `fake:Rule` added out of band under an owned `fake:Parent` → planned `delete` (reason drift) by default; `--strict` fails. |
+| EN-11 | Additive collection: extra `fake:Member` → never touched. |
+| EN-12 | Object with our scope but another `store_id` → treated as foreign; create of same natural key → `AlreadyExists` → fail with adopt hint. |
+| EN-13 | `adopt` with `if_missing: fail` / `create`; adopt of an object owned by another scope without `takeover` → error; with → journaled takeover. |
+| EN-14 | Alias move: row moved, address marker updated, no delete/create calls. |
+| EN-15 | Codec: with the fake on profile `aws`/`azure`/`gcp`, the same IR (nested addresses with `:` keys, one address > 63 chars) applies, plans empty on re-run, and markers are verbatim on `aws`/`azure`, digests on `gcp`. |
+| EN-16 | Codec: an address that fits verbatim on one profile and not on another never produces two encodings on the same backend (`encode` is deterministic per backend). |
+
+### Write protocol & crashes
+
+| ID | Test |
+|---|---|
+| EN-20 | For each crash point C1–C5 × op {create, update, delete} × identity {tag_on_create, natural_key, provider-assigned with client_token}: crash, run `recover`, then plan → **no duplicate object, no lost object, plan converges to empty after one apply**. |
+| EN-21 | C2 on `fake:TaggedLate` (create done, tag call not): recover abandons the entry and reports the untagged object as an orphan suspect; never deletes it. |
+| EN-22 | Composite: crash between steps 2 and 3 → row `partial`; next apply runs only steps 3.. (call log shows no repeat of 1–2). |
+| EN-23 | Composite: step 2 fails `Invalid` → row `partial`, step 2 `failed`, dependents of the resource blocked, independent resources applied. |
+| EN-24 | LRO: crash at C3 (token not journaled) on `fake:Slow` with `Pending.identifier` set → recover finds it by identifier; without identifier → by ownership tags. |
+| EN-25 | LRO resumed after restart from the journaled `lro_token`, no second create call. |
+| EN-26 | Lease lost mid-apply (renew failure injected) → no further backend calls after the expiry instant. |
+| EN-27 | Recover never calls `apply` (call log). |
+
+### Errors & executor
+
+| ID | Test |
+|---|---|
+| EN-30 | One test per error class, asserting the reaction in the [taxonomy table](05-backend.md#error-taxonomy), including retry count, same `client_token` on retries, and blocked-dependents behaviour. |
+| EN-31 | `Throttled` at a fixed rate → executor converges to that rate (AIMD), run completes, no call exceeds `max_inflight`. |
+| EN-32 | `lag` (eventual consistency): create then dependent's create referencing it gets `NotFound`/`Invalid` once → retried as transient only for registry-declared consistency-sensitive pairs. |
+| EN-33 | `PreconditionFailed`: out-of-band change between plan and apply → resource stopped with "changed during apply", rest of the run continues. |
+| EN-34 | `NotFound` on update (deleted outside) → resource reported, not recreated in the same run. |
+
+### Observation
+
+| ID | Test |
+|---|---|
+| EN-40 | Refresh of N resources of one type = one bulk `observe` (call count independent of N). |
+| EN-41 | Fresh rows (within threshold) are not observed; stale ones are; `events` invalidation forces a read. |
+| EN-42 | `Partial` observation (one page fails) → no resource is concluded absent from that selector. |
+
+### Plan artifact & apply ([08](08-plan.md))
+
+| ID | Test |
+|---|---|
+| PL-01 | Plan → apply from the artifact in a fresh process with no program, lock file or overlays on disk → same result as in-process apply. |
+| PL-02 | Tampered artifact (one byte) → hash mismatch, no call. `--expect-hash` mismatch → refused. |
+| PL-03 | Any row changed between plan and apply (even one the plan would not touch) → abort before the first cloud call, listing the rows. |
+| PL-04 | Out-of-band change to one resource between plan and apply → that action `stale`, dependents `blocked`, independent actions done. |
+| PL-05 | Secret value changed between plan and apply → actions using it stopped; value never logged. |
+| PL-06 | Same plan applied twice → second refused "already applied". |
+| PL-07 | Replace of a dependency with provider-assigned ID → dependent with that ID in a create-only path is planned `replace` (`certain: true`), not "may replace". |
+| PL-08 | `certain: false` unknown resolving to the same value → action narrowed to noop, reported. |
+| PL-09 | Fake provider-computed attribute resolving to a value that requires replace, envelope = update → action `exceeded`, dependents blocked, run `failed` with "re-plan needed"; no replace call made. |
+| PL-10 | Possible replace (envelope) of a `protect`ed resource → plan error. |
+| PL-11 | CBD replace: crash after `replace.create` → row has new pid + one `deposed`; next plan deletes the deposed object only. |
+| PL-12 | No secret plaintext anywhere in the artifact (grep). |
+
+### Drift & freshness ([09](09-drift.md))
+
+| ID | Test |
+|---|---|
+| DR-01 | Each "drift: yes" row of the 09 table → default plan contains the listed action; `--strict` → exit 3, drift listed, no artifact, no call. |
+| DR-02 | Each "drift: no" row → no drift reported, `--strict` passes. |
+| DR-03 | A tag added out of band (not in `owned_tags`) and a field never set by Buldoz changed out of band → untouched by revert, not reported. |
+| DR-04 | Ownership marker removed out of band → object still found by pid, markers reverted. |
+| DR-05 | `--refresh=auto`: bulk types observed every plan (call count per type, not per resource); non-bulk type read only past `max_age`; event invalidation forces a read. |
+| DR-06 | `--refresh=none` → no backend call during plan; with `--strict` → refused. |
+| DR-07 | After `rebuild`, `unverified` differences are applied as updates and do not fail `--strict`. |
+
+### Credentials ([10](10-credentials.md))
+
+| ID | Test |
+|---|---|
+| CR-01 | Fake backend configured with a different credential set per phase; call log shows each call made under its phase's identity (resolve/observe/secrets/apply). |
+| CR-02 | `whoami` reports another account than the backend config → run stops before the first call of that phase. |
+| CR-03 | `bdz plan` with store write denied and apply credentials absent → succeeds; nothing written to the store. |
+| CR-04 | `--no-secrets` plan: secret-fed paths unknown with envelope update; apply with same secret value → narrowed to no change; with a new value → update. |
+| CR-05 | Credentials expire mid-apply (fake returns expired-token) → refreshed, retried once with the same `client_token`; refresh failure → clean stop, `recover` completes. |
+| CR-06 | No credential material in state, journal, plan, lock file or logs (grep for the fake's secret key). |
+| CR-07 | Changing credential config between plan and apply does not change `plan_hash`; apply proceeds. |
+
+## D′. Registry (`RG-`) — [11](11-registry-format.md)
+
+| ID | Test |
+|---|---|
+| RG-01 | Building the same layers twice → identical root hash; changing one property of one type changes only that entry hash and the root. |
+| RG-02 | Overlay setting a field a lower layer sets, without `override` → build error; with a stale `base` → build error naming the field. |
+| RG-03 | Engine startup with a 1,300-type bundle loads only `manifest` + `index` + the entries of the types in the IR (count file reads). |
+| RG-04 | Bundle whose content does not match its root hash → refused on load. |
+| RG-05 | Every normalizer passes its test vectors in the Python prototype and the Rust engine (same file). |
+| RG-06 | Normalizer fix (new version bound) changes a plan's diff without any state migration (state stores raw values). |
+| RG-07 | Post-apply check: fake returning a value equivalent but differently spelled, with no normalizer bound → perpetual-diff suspect reported; with the normalizer → nothing reported, next plan empty. |
+| RG-08 | Registry pin change since last apply → plan banner. Strict mode with an unresolved registry version → refused. |
+
+## E. Rebuild (`RB-`)
+
+| ID | Test |
+|---|---|
+| RB-01 | Apply a scope using every fake type; delete the state store; `rebuild` → rows for every type except `fake:Opaque`; `--dry-run` coverage report matches. |
+| RB-02 | After rebuild, plan shows no changes for unchanged config except write-only fields marked "unverified". |
+| RB-03 | Two cloud objects claiming the same address → conflict reported, neither row created. |
+| RB-04 | State row whose object vanished → reported `vanished`, kept unless `--prune`. |
+| RB-05 | Rebuild ignores objects tagged with another `store_id` or scope. |
+| RB-06 | Exclusive-collection children are found through their owned parent without tags. |
+| RB-07 | Profile `gcp` (digest addresses): rebuild with the IR restores every address; rebuild without the IR (or for an object removed from the IR) creates `owned, address unknown` rows that `plan` lists and can delete. |
+| RB-08 | `address_field` declared: rebuild without the IR restores the full address from it. |
+
+## F. Secrets & migrations (`SE-`, `MG-`)
+
+| ID | Test |
+|---|---|
+| SE-01 | Secret value never present in state, journal, plan, logs (grep the store and the run output). |
+| SE-02 | Changing a secret's value → update planned (HMAC differs); same value → no change. |
+| SE-03 | Key rotation: old HMACs still compare equal; rewritten under the new key on next apply; `hmac-audit` lists rows still on the old key. |
+| SE-04 | All keys lost → write-only fields shown "unknown", next apply resends them. |
+| MG-01 | A store written by version N is read and upgraded lazily by N+1; N refuses to write a store touched by N+1. |
+
+## G. Contract fixtures
+
+| ID | Test |
+|---|---|
+| CF-01 | Every JSON payload in these docs (IR example, lock file, describe, apply request) parses against its schema. |
+| CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now, AWS in M2, `tfplugin` in M5. |

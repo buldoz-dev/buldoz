@@ -1,0 +1,225 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/ir/0.1.json",
+  "title": "Buldoz IR 0.1",
+  "description": "Shape only. Graph rules (unique addresses, ref targets, cycles, mangled tokens) are in 01-ir.md.",
+  "type": "object",
+  "required": ["ir_version", "scope", "program", "lock_hash", "registries", "backends", "resources"],
+  "properties": {
+    "ir_version": { "const": "0.1" },
+    "scope": { "$ref": "#/$defs/address" },
+    "program": {
+      "type": "object",
+      "required": ["entry", "sources_hash", "buldoz", "python"],
+      "properties": {
+        "entry": { "type": "string" },
+        "sources_hash": { "$ref": "#/$defs/hash" },
+        "buldoz": { "type": "string" },
+        "python": { "type": "string" }
+      }
+    },
+    "lock_hash": { "$ref": "#/$defs/hash" },
+    "registries": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/namespace" },
+      "additionalProperties": { "$ref": "#/$defs/hash" }
+    },
+    "backends": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_.-]{0,63}$" },
+      "additionalProperties": { "$ref": "#/$defs/backend" }
+    },
+    "resources": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+    "outputs": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+      "additionalProperties": { "$ref": "#/$defs/value" }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["level", "message"],
+        "properties": {
+          "level": { "enum": ["info", "warning"] },
+          "message": { "type": "string" },
+          "origin": { "$ref": "#/$defs/origin" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "namespace": { "type": "string", "pattern": "^[a-z][a-z0-9]{0,15}$" },
+    "address": {
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[a-z][a-z0-9_-]*(:[A-Za-z0-9_.@+=-]+)?(/[a-z][a-z0-9_-]*(:[A-Za-z0-9_.@+=-]+)?)*$"
+    },
+    "type_ref": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?$"
+    },
+    "path": {
+      "type": "array",
+      "items": { "oneOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] }
+    },
+    "duration": { "type": "string", "pattern": "^P(?!$)(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$" },
+    "origin": {
+      "type": "object",
+      "required": ["file", "line"],
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "column": { "type": "integer", "minimum": 1 },
+        "stack": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["file", "line"],
+            "properties": {
+              "file": { "type": "string" },
+              "line": { "type": "integer", "minimum": 1 },
+              "column": { "type": "integer", "minimum": 1 }
+            }
+          }
+        }
+      }
+    },
+    "backend": {
+      "type": "object",
+      "required": ["kind", "config"],
+      "properties": {
+        "kind": { "$ref": "#/$defs/namespace" },
+        "config": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "node": {
+      "type": "object",
+      "required": ["address", "type", "backend", "properties", "origin"],
+      "properties": {
+        "address": { "$ref": "#/$defs/address" },
+        "type": { "$ref": "#/$defs/type_ref" },
+        "backend": { "type": "string" },
+        "properties": { "type": "object", "additionalProperties": { "$ref": "#/$defs/value" } },
+        "lifecycle": { "$ref": "#/$defs/lifecycle" },
+        "adopt": {
+          "type": "object",
+          "required": ["identifier"],
+          "properties": {
+            "identifier": { "type": "object" },
+            "if_missing": { "enum": ["fail", "create"], "default": "fail" },
+            "takeover": { "type": "boolean", "default": false }
+          },
+          "additionalProperties": false
+        },
+        "aliases": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["address"],
+            "properties": {
+              "address": { "$ref": "#/$defs/address" },
+              "scope": { "$ref": "#/$defs/address", "description": "Reserved (moves between scopes). M0 rejects it." }
+            },
+            "additionalProperties": false
+          }
+        },
+        "origin": { "$ref": "#/$defs/origin" }
+      },
+      "additionalProperties": false
+    },
+    "lifecycle": {
+      "type": "object",
+      "properties": {
+        "protect": { "type": "boolean" },
+        "retain_on_delete": { "type": "boolean" },
+        "ignore_changes": {
+          "oneOf": [{ "const": "all" }, { "type": "array", "items": { "$ref": "#/$defs/path" } }]
+        },
+        "replace_on": { "type": "array", "items": { "$ref": "#/$defs/value" } },
+        "create_before_destroy": { "type": "boolean" },
+        "depends_on": { "type": "array", "items": { "$ref": "#/$defs/address" }, "uniqueItems": true },
+        "timeouts": {
+          "type": "object",
+          "properties": {
+            "create": { "$ref": "#/$defs/duration" },
+            "update": { "$ref": "#/$defs/duration" },
+            "delete": { "$ref": "#/$defs/duration" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "value": {
+      "oneOf": [
+        { "type": ["string", "number", "boolean", "null"] },
+        { "type": "array", "items": { "$ref": "#/$defs/value" } },
+        {
+          "type": "object",
+          "not": { "required": ["$t"] },
+          "additionalProperties": { "$ref": "#/$defs/value" }
+        },
+        { "$ref": "#/$defs/tagged" }
+      ]
+    },
+    "tagged": {
+      "type": "object",
+      "required": ["$t"],
+      "oneOf": [
+        {
+          "properties": {
+            "$t": { "const": "ref" },
+            "address": { "$ref": "#/$defs/address" },
+            "path": { "$ref": "#/$defs/path" }
+          },
+          "required": ["address", "path"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": { "const": "interp" },
+            "parts": {
+              "type": "array",
+              "minItems": 1,
+              "items": { "oneOf": [{ "type": "string" }, { "$ref": "#/$defs/tagged" }] }
+            }
+          },
+          "required": ["parts"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": { "const": "cel" },
+            "src": { "type": "string", "minLength": 1 },
+            "env": {
+              "type": "object",
+              "propertyNames": { "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" },
+              "additionalProperties": { "$ref": "#/$defs/value" }
+            }
+          },
+          "required": ["src"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": { "const": "secret" },
+            "ref": { "type": "string", "pattern": "^(ssm|secretsmanager|env):.+$" }
+          },
+          "required": ["ref"],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "$t": { "const": "lit" },
+            "v": true
+          },
+          "required": ["v"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

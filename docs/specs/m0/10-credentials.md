@@ -1,0 +1,120 @@
+# 10 — Credentials per phase
+
+Answers open question 4. **(proposal)** — whole doc.
+
+## Principles
+
+1. **Credentials are never in the program or the IR.** The program says
+   *where* (backend config: partition, account, region); the engine
+   configuration says *as whom*. Changing a role never changes an IR or plan
+   hash, and the same plan can be produced by a PR job and applied by a
+   deploy job with different identities.
+2. **One identity per phase.** Each phase gets the least privilege it needs.
+   Locally, all phases default to the same ambient credentials, so nothing
+   needs configuring to start.
+3. **Verify before use.** Before the first call of a phase, the engine asks
+   the backend who it is and refuses to continue if the identity does not
+   match the backend config (wrong account is the classic disaster).
+
+## Phases
+
+| Phase | Used by | Needs (AWS) | Typical CI holder |
+|---|---|---|---|
+| `resolve` | lookups, inventory snapshot, user data-source worker ([06](06-synth-rpc.md)) | read-only on lookup targets | PR job |
+| `observe` | plan refresh, apply's re-observation, recover, rebuild | `Describe*`/`List*`/`Get*` on managed types, tag reads | PR job + deploy job |
+| `secrets` | secret refs resolution, HMAC key read | `ssm:GetParameter` / `secretsmanager:GetSecretValue` on referenced secrets, the HMAC key | deploy job (optional for plan) |
+| `apply` | `apply`, `poll`, `import` | write on managed types | deploy job only |
+| `state_read` | every command | store read (S3 `GetObject`/`ListBucket`, SQLite file read) | PR job + deploy job |
+| `state_write` | apply, refresh, recover, rebuild, `state *` | store write (S3 `PutObject` with conditions) | deploy job only |
+
+Consequence for state: **`bdz plan` writes nothing** — no lease, no cache
+update. It reads a snapshot, and the plan's row preconditions
+([08](08-plan.md#preconditions)) catch anything that changes before apply.
+(This replaces the shared lease for plans in [03](03-state.md#locks--authoritative-while-held-disposable-after-expiry);
+`refresh` takes an exclusive lease since it writes rows.)
+
+### Plan without secrets
+
+`bdz plan --no-secrets` (for jobs that must not read secrets, e.g. PRs from
+forks): secret values are not resolved; every path fed by a secret becomes an
+unknown with `certain: false`, so its action's envelope includes an update of
+that path. At apply, the `secrets` phase resolves them and the envelope rule
+of [08](08-plan.md#envelope-rule-the-answer-to-q1) applies: same HMAC →
+narrowed to no change; different → the planned update.
+
+## Configuration
+
+Lives in the engine configuration (`buldoz.toml` next to the program, plus
+environment overrides for CI), never in the IR. Logical model:
+
+```toml
+[credentials.default]               # all phases, all backends, unless overridden
+source = "ambient"                  # SDK default chain
+
+[credentials."aws.paris".observe]   # backend instance id . phase
+source = "assume_role"
+role_arn = "arn:aws:iam::123456789012:role/buldoz-observe"
+base = "ambient"                    # or "web_identity" (CI OIDC), "profile:<name>"
+
+[credentials."aws.paris".apply]
+source = "assume_role"
+role_arn = "arn:aws:iam::123456789012:role/buldoz-apply"
+base = "web_identity"
+```
+
+Resolution order for (backend, phase): `"<backend>".<phase>` →
+`"<backend>".default` → `default.<phase>` → `default.default` → ambient.
+
+Sources (AWS): `ambient`, `profile:<name>`, `web_identity` (token file from
+CI), `assume_role` (with `base`, optional `external_id`, `session_name`
+default `buldoz-<run_id>`, `duration`). Other kinds define their own
+(Azure: managed identity, workload identity federation; GCP: ADC,
+impersonation).
+
+The engine holds credentials in memory only. It never writes them to state,
+journal, plan, logs or the lock file.
+
+## Identity check (`whoami`)
+
+New required backend operation ([05](05-backend.md)):
+
+```
+whoami(phase) → { principal: "arn:aws:sts::123456789012:assumed-role/buldoz-apply/…",
+                  account: "123456789012", partition: "aws" }
+```
+
+- Called once per (backend, phase) per run, before the first call of that
+  phase.
+- `account`/`partition` (Azure: tenant + subscription; GCP: project access)
+  MUST match the backend config, else the run stops with "credentials for
+  phase X of backend Y point to account Z, expected W".
+- Principals are recorded in `runs.actor` per phase, so every mutation is
+  attributable.
+
+## Expiry during long runs
+
+- STS sessions expire (1 h default for chained roles). The engine refreshes
+  each phase's credentials before expiry from its `base`.
+- A provider error meaning "credentials expired" (`ExpiredToken`,
+  `RequestExpired`) is mapped by the backend to `Transient` with
+  `refresh_credentials: true`: the engine refreshes, retries once with the
+  same `client_token`. If refresh fails, the run stops cleanly (journal is
+  consistent at every point, `recover` finishes later).
+- LROs survive this: `poll` uses the refreshed credentials; the `lro_token`
+  is not tied to a session.
+
+## Backend contract impact
+
+- Every request carries `phase`. In-process backends get a credentials
+  provider per phase at init; out-of-process backends receive short-lived
+  credentials in an `update_credentials(phase, creds, expires_at)` call before
+  use and on each refresh — never long-lived keys.
+- Terraform-provider adapter (M5): one plugin instance per (backend, phase),
+  each `ConfigureProvider`d with that phase's credentials.
+
+## Later
+
+`bdz iam policy --phase observe|apply --scope S` can generate least-privilege
+policies from the registry (each type declares the API calls its observe and
+apply paths use). Not M0, but the registry should record those calls from M2
+on so the generator is possible.

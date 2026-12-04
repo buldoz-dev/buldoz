@@ -1,0 +1,124 @@
+# 06 — Synth ↔ engine RPC
+
+Synth runs the user's Python program in a **subprocess** and returns an IR.
+The only way out of the subprocess is one RPC channel to the engine. Every
+answer the program can get from the outside world goes through it, which is
+what makes synth deterministic given the lock file.
+
+## Process model
+
+```
+engine ──spawn──► synth (python -I -m buldoz.synth <entry>)
+   ▲                 │  audit hook installed before user code is imported
+   └──── fd 3 ───────┘  framed JSON messages, both directions
+```
+
+- The channel is an inherited socketpair on fd 3. No other fd is writable
+  except stdout/stderr (captured as logs).
+- Environment is scrubbed to an allowlist (`BULDOZ_*`, locale, `PATH`).
+  User configuration reaches the program through the `hello` message, not
+  env vars.
+- Exit: the program ends by sending `emit` with the IR; exit code 0 without
+  `emit` is an error. Timeouts: wall-clock limit (default 120 s).
+
+## Framing
+
+4-byte big-endian length + UTF-8 JSON. Request/response correlated by `id`;
+the synth side is synchronous (one outstanding request), the engine may
+answer out of order in the future but M0 doesn't need it.
+
+```json
+{ "id": 7, "method": "lookup", "params": {…} }
+{ "id": 7, "result": {…} }
+{ "id": 7, "error": { "code": "LockMiss", "message": "…", "data": {…} } }
+```
+
+## Methods (synth → engine)
+
+| Method | Params | Result | Notes |
+|---|---|---|---|
+| `hello` | `{synth_version, ir_versions}` | `{scope, backends, mode: strict|resolve, config}` | First message. `config` = user parameters (stage, etc.). |
+| `lookup` | `{kind, backend, args}` | `{value}` | Built-in lookups (AMI by filter, AZs, account ID, caller identity…). Lock-file backed. |
+| `inventory` | `{backend, type, filter}` | `{items: [{pid, properties, tags}]}` | Existing unowned resources, from the preloaded snapshot. Lock-file backed. |
+| `data` | `{name, args}` | `{value}` | User-written Python data source, run by the engine in a worker process. Lock-file backed. |
+| `secret` | `{ref}` | `{handle: {"$t":"secret","ref":…}}` | Never returns the value. Lets the program validate that a ref exists. |
+| `log` | `{level, message, origin}` | — | Becomes an IR diagnostic or console output. |
+| `emit` | `{ir}` | `{ir_hash}` | Final. The engine validates (shape + graph) before acknowledging. |
+
+Errors: `LockMiss` (strict mode), `LookupFailed` (resolution error, with raw
+provider error), `Forbidden` (sandbox: should not reach here, see below),
+`InvalidArgs`, `Timeout`.
+
+## Lock file
+
+`buldoz.lock`, JSON, committed with the program.
+
+```json
+{
+  "lock_version": 1,
+  "entries": {
+    "sha256:<key>": {
+      "kind": "lookup:aws.ami",
+      "backend": { "kind": "aws", "partition": "aws", "account": "123456789012", "region": "eu-west-3" },
+      "args": { "owners": ["amazon"], "name": "al2023-ami-*-x86_64", "most_recent": true },
+      "value": "ami-0abc…",
+      "resolved_at": "2026-12-03T20:00:00Z"
+    }
+  }
+}
+```
+
+- `key = hash(kind, backend identity (no credentials), JCS(args))`.
+- **resolve mode** (local default): hit → answer; miss → engine resolves,
+  writes the entry, answers.
+- **strict mode** (CI, `--locked`): miss → `LockMiss`, synth fails with the
+  origin of the call. Nothing is written.
+- `bdz lock refresh [--kind K]` re-resolves entries explicitly. Entries never
+  expire on their own: a change of value is always a visible lock-file diff.
+- Unused entries are reported by `bdz lock prune`; the IR's `lock_hash`
+  covers only the entries consumed by the synth that produced it.
+- Secret values are never in the lock file (only refs exist).
+- A `registries` section pins each namespace's registry bundle by root hash
+  ([11](11-registry-format.md#pinning-and-distribution)), under the same
+  resolve/strict rules.
+
+## User data sources
+
+- Declared in the program with a decorator. The `data` call carries the
+  data source's qualified name (`module:function`); the engine imports it in
+  the worker. The lock key includes the hash of that module's source, so
+  editing a data source invalidates its entries.
+- Executed by the engine in a **separate worker process**, not in synth, with
+  network allowed and short-lived credentials of the `resolve` phase only
+  ([10](10-credentials.md)). Its result
+  must be JSON and goes into the lock file like any lookup.
+
+## Sandbox
+
+Installed with `sys.addaudithook` before user imports. Blocks (raises
+`PermissionError` with a Buldoz message pointing to the right API):
+
+- `socket.*` (connect, bind, getaddrinfo…), `urllib.Request`, `http.client.connect`
+- `subprocess.Popen`, `os.system`, `os.exec*`, `os.posix_spawn*`, `os.fork`,
+  `os.forkpty`
+- `open` with a write/append/create mode, `os.remove`, `os.rename`,
+  `os.mkdir`, `shutil.*` writes — except under a per-run temp dir
+- `ctypes.dlopen`, `ctypes.*` calls, `sys.setprofile`/`settrace` from user code
+- `import` of known escape modules is allowed but their audited actions are not
+
+**(proposal, important)** PEP 578 audit hooks are documented as *not* a
+security boundary: native extensions and ctypes tricks can bypass them. The
+sandbox exists to make synth **deterministic and side-effect free by
+accident-proofing**, not to run untrusted programs. Running untrusted code
+safely needs OS isolation (Landlock + seccomp on Linux, or a microVM) — a
+later milestone, the RPC design doesn't change.
+
+## Determinism rules (checked in conformance)
+
+- Same program sources + same lock file + same `hello` → byte-identical IR
+  (JCS). Dict ordering, `set` iteration and `random` without a seed are the
+  usual culprits; the front-end sorts what it emits.
+- `PYTHONHASHSEED=0` is set for the subprocess.
+- Time: `time.time()` and `datetime.now()` are allowed but produce a warning
+  diagnostic if their result flows into the IR (front-end taint tracking —
+  optional in M0).

@@ -1,0 +1,84 @@
+# 09 — Drift policy and freshness
+
+Answers open question 3.
+
+**Decided:** drift is **reverted by default**; `--strict` makes drift a
+failure instead. The stale-plan check of [08](08-plan.md#apply) is unaffected
+(always whole-plan).
+
+## Why reverting by default is safe here
+
+Terraform-style "revert everything" is dangerous because it cannot tell its
+own fields from other people's. The three-way diff can: only paths present in
+`applied` (fields Buldoz set) are ever reverted. Tags and fields written by
+other tools, controllers or humans on paths Buldoz never set are
+"owned by others" and never touched ([03](03-state.md#three-way-diff)).
+
+## What is drift
+
+| Situation | Drift? | Default (revert) | `--strict` |
+|---|---|---|---|
+| Path in `A`, not ignored, `O ≠ A`, `D = A` | yes | `revert` action: send `D` | fail |
+| Same, and `D ≠ A` too (change + drift) | yes | `update` (desired wins), drift reported | fail |
+| Owned object absent (deleted outside) | yes | `create`, reason `deleted outside` | fail |
+| Extra child in an `exclusive` collection | yes | `delete`, reason `drift` | fail |
+| Ownership marker removed or altered (object found by pid) | yes | `revert` of the markers | fail |
+| Owned tag (in `owned_tags`) changed or removed | yes | `revert` | fail |
+| `O = D`, `A ≠ D` (converged outside) | no | `record` | — |
+| Path not in `A` (owned by others) | no | — | — |
+| Path in `ignore_changes` | no | — | — |
+| Write-only path | no (cannot be observed) | — | — |
+| `unverified` (after rebuild, `A` unknown) | no | `update` | — (shown, not a failure) |
+| Object changed between plan and apply | no — staleness | action `stale` ([08](08-plan.md#apply)) | same |
+
+## `--strict`
+
+- Available on `bdz plan` and `bdz apply` (without a plan file).
+- The plan is computed exactly as by default; if it contains any drift row
+  from the table above, the command **fails**: drift report printed, exit
+  code 3, no plan artifact written (plan) or no cloud call made (apply).
+- Typical uses: CI gate on the main branch, scheduled drift check
+  (`bdz plan --strict` in a cron, alert on exit 3).
+- `--strict` with `--refresh=none` is refused: drift cannot be asserted from
+  cache.
+
+Exit codes for `plan` (and `apply`): `0` nothing to do, `1` error,
+`2` changes planned (plan only, when `--detailed-exitcode`), `3` drift under
+`--strict`.
+
+## Display
+
+Drift is always shown in its own section, before config changes, with
+before (applied), observed, and what will be sent. A run's `summary` counts
+drift findings and reverts separately from config changes, so a scope that
+keeps getting reverted is visible in `runs` history.
+
+## Escape hatch
+
+Something else legitimately writes a field Buldoz also sets (Lambda code
+deployed by a pipeline, an autoscaler's desired count): use
+`lifecycle.ignore_changes`. No per-resource drift policy in M0; add one only
+if a real case needs "report but don't revert" for a field that must stay
+managed.
+
+## Freshness
+
+Revert-by-default makes stale observations costlier (missed drift), so the
+default leans on bulk reads, which cost per type, not per resource.
+
+`--refresh` modes:
+
+| Mode | Behaviour |
+|---|---|
+| `auto` (default) | Types with a bulk owner selector: **always** observed at plan (one paged list per type × account × region, run in parallel). Types without one: read per resource if `observed_at` is older than `max_age` or invalidated by an event. |
+| `full` | Every resource read, ignoring the cache. |
+| `none` | Cache only. Plan marked `refresh: none`; drift detection not asserted. Refused with `--strict`. |
+
+- `max_age` default **10 minutes**, overridable per scope and per type in the
+  scope settings.
+- `events` (when a backend supports them, e.g. EventBridge/CloudTrail later)
+  only invalidate cache entries; they never replace a read.
+- Apply always re-observes the resources it touches (step 5 of
+  [08](08-plan.md#apply)), whatever the mode.
+- The plan records, per observation used, `observed_at` and `via`, so a
+  reviewer can see how old the data behind each action was.

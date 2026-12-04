@@ -1,0 +1,198 @@
+# 08 — Plan artifact and apply semantics
+
+Answers open question 1: what a plan contains, what "applying a plan" is
+allowed to do, and what happens when an unknown resolves at apply time into
+something bigger than what was planned.
+
+**(proposal)** — whole doc.
+
+## Principles
+
+1. **A plan is a contract, not a suggestion.** Apply executes the approved
+   plan or less, never more. "More" (an extra replace, a path not shown) stops
+   the resource; it never silently re-plans.
+2. **The plan is self-sufficient.** Apply never re-runs synth and never needs
+   the program, the lock file or the registry overlays: everything it needs
+   is in the artifact. (CI: plan in the PR job, apply the artifact on merge.)
+3. **Staleness is detected by preconditions, not by time.** Every state row
+   and every observation the plan relied on is pinned.
+4. **Unknowns are rare and explicit.** Partial evaluation resolves derived
+   identities and ARNs; what remains is listed, with the worst case it can
+   lead to (its *envelope*).
+
+## Artifact
+
+One JSON document (JCS), optionally zstd-compressed. File name
+`<scope>.<hash12>.bdz-plan`. Its identity is `plan_hash` = hash of the whole
+document.
+
+| Field | Meaning |
+|---|---|
+| `plan_version` | `1` |
+| `store_id`, `scope`, `subtrees` | Where it applies. Apply refuses any other store. |
+| `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, engine version, `strict`, `refresh` mode. |
+| `created_at`, `expires_at?` | `expires_at` optional (org policy); staleness does not depend on it. |
+| `preconditions` | See below. |
+| `actions` | The DAG. |
+| `unknowns` | Every unknown value, where it comes from, what it can cause. |
+| `outputs` | Scope outputs after apply (values or unknowns). |
+| `summary` | Counts per action kind, drift findings, warnings. |
+
+Secrets are never in the artifact: secret and write-only values appear as
+HMACs (same form as `applied_inputs`), so the plan shows "changes" without
+showing the value.
+
+### Preconditions
+
+```json
+"preconditions": {
+  "rows":   { "network/vpc": 12, "network/subnet:a": 7, "…": "absent" },
+  "observed": { "network/vpc": { "hash": "sha256:…", "etag": null, "at": "…" } },
+  "secrets": { "db/password": { "k": "k1", "v": "…hmac…" } }
+}
+```
+
+- `rows`: `row_version` of **every** row in the planned subtrees (or `absent`),
+  not only the changed ones: a noop decision depends on a row as much as an
+  update does.
+- `observed`: hash of the normalized observation each **action** was diffed
+  against.
+- `secrets`: HMAC of each secret value resolved at plan time.
+
+### Actions
+
+```json
+{
+  "id": "a7",
+  "address": "network/subnet:a",
+  "kind": "update",
+  "steps": ["tags"],
+  "diff": [
+    { "path": ["CidrBlock"], "class": "config", "before": "10.0.1.0/24", "after": "10.0.2.0/24" }
+  ],
+  "after": { "…": "…" },
+  "envelope": "update",
+  "after_actions": ["a3"],
+  "reason": "config change"
+}
+```
+
+| Kind | Meaning |
+|---|---|
+| `create` | New object. |
+| `update` | In-place change, limited to the paths in `diff` (composites: to `steps`). |
+| `replace` | Expanded at plan time into two actions `replace.create` and `replace.delete`, ordered by `create_before_destroy`; dependents' updates sit between them. |
+| `delete` | Remove object (ordering from state `deps`). |
+| `release` | `retain_on_delete`: remove markers, tombstone. |
+| `move` | Alias: rewrite address marker, move row. |
+| `adopt` | Import + write markers. |
+| `resume` | Composite in `partial`: run the listed unfinished steps. |
+| `record` | State-only: "converged outside", write `A := D` without any call. |
+| `revert` | Drift reverted (the default; `--strict` fails instead, [09](09-drift.md)). |
+
+`diff[].class` ∈ `config`, `drift`, `unverified` (after rebuild), `reset`
+(removed from config). `before`/`after` may be HMACs or unknowns.
+
+`after_actions` are the edges of the execution DAG (action IDs). The executor
+runs actions whose predecessors are done, under the backend's concurrency
+limits.
+
+## Unknowns
+
+A plan value can be `{"$t":"unknown","from":{"address":A,"path":P}}`
+(plan-only tag, never in IR or state). It appears only where partial
+evaluation could not compute the value: provider-assigned identifiers of
+objects created or replaced in this plan, and attributes the registry marks
+as provider-computed.
+
+Each entry of `unknowns`:
+
+```json
+{ "value": { "address": "network/vpc", "path": ["VpcId"] },
+  "flows_into": [
+    { "action": "a9", "path": ["VpcId"], "effect": "replace", "certain": true }
+  ] }
+```
+
+- `effect`: what the unknown can cause where it lands — `update` (ordinary
+  path) or `replace` (create-only path, or a `replace_on` value).
+- `certain`: the planner knows the value **will** differ (a new object always
+  gets a new provider-assigned ID) → the action is planned as that effect
+  outright. `certain: false` (a provider-computed attribute that might keep
+  its value) → the action's `envelope` is raised to the effect and the plan
+  output says "may replace — depends on network/vpc.VpcId".
+
+### Envelope rule (the answer to Q1)
+
+Order: `noop < record < update(paths) < replace`.
+
+At apply time, when an action's inputs become known, the engine re-diffs
+that one resource with concrete values ("late binding"):
+
+| Concrete result vs envelope | Behaviour |
+|---|---|
+| Smaller (noop, fewer paths) | Do the smaller thing. Report "narrowed". |
+| Equal | Proceed. |
+| **Larger** (replace not in envelope, or a path not in `diff`) | **Stop this action**, mark it `exceeded`, block its dependents, continue independent branches. The run ends `failed` with "re-plan needed". |
+
+Consequences:
+
+- A possible replace is always **visible at plan time**, so approval covers it.
+- `protect` is checked against envelopes at plan time: a *possible* replace of
+  a protected resource is a plan error, not an apply surprise.
+- The planner errs towards wide envelopes only when it must (`certain: false`);
+  registry `derive` coverage is what keeps envelopes tight.
+
+## Apply
+
+```
+bdz apply <plan> [--expect-hash sha256:…]
+```
+
+1. Verify `plan_hash` (and `--expect-hash` if given — lets a PR comment pin
+   the hash a reviewer approved). Verify `store_id`, `scope`.
+2. Refuse if a `runs` row already applied this `plan_hash` ("already applied").
+3. Acquire exclusive leases on `subtrees`; run `recover` on them.
+4. **Row check**: every `preconditions.rows` entry must match. Any mismatch
+   → abort before the first cloud call ("stale plan: N rows changed since
+   plan", listing them). Cheap: one store read.
+5. **Observation check**: bulk re-observe the resources touched by actions
+   (bulk, so cost is per type, not per resource). An action whose observation
+   hash differs is stopped (`changed since plan`), its dependents blocked; the
+   rest proceeds. Where the provider has etags, the call-time precondition
+   covers the gap between this check and the call.
+6. **Secrets check**: resolve secrets, compare HMACs; a mismatch stops the
+   actions using that secret (`secret changed since plan`).
+7. Execute the DAG with late binding and the envelope rule.
+8. Record the run with `plan_hash`, per-action outcome (`done`, `narrowed`,
+   `exceeded`, `stale`, `failed`, `blocked`).
+
+`bdz apply` without a plan file = plan, show, confirm, apply in one process,
+same artifact in memory, same checks (step 4 trivially passes).
+
+## Replace and deposed objects
+
+Replace keeps two physical objects for one address for a while (always with
+CBD, briefly without). State gets a new column on `resources`
+([03](03-state.md#resources)):
+
+| Column | Meaning |
+|---|---|
+| `deposed` | List of `{pid, identifier, private, since_run}`: old objects of a replace not yet deleted. |
+
+- `replace.create` (CBD): the new object is created with the normal markers;
+  the row's pid becomes the new one and the old one moves to `deposed` in the
+  same row write.
+- `replace.delete` deletes the deposed object and removes it from the list.
+- A crash in between leaves a `deposed` entry; the next plan contains a
+  `delete` action for it (kind `delete`, `reason: deposed`).
+- Both objects carry the same address marker. With state, that is
+  unambiguous; after a state loss, `rebuild` reports it as a conflict
+  (RB-03) and never picks one.
+
+## Plan display
+
+`bdz show <plan>` renders deterministically from the artifact: grouped by
+action kind, drift separate from config changes, unknowns with their
+envelope, `origin` file:line for every action. The renderer is not part of
+the contract; the artifact is.

@@ -1,0 +1,164 @@
+# 11 — Registry format, overlays, normalizer catalog
+
+Answers open question 2. [02](02-registry.md) defines *what* the registry
+says about a type; this doc defines how it is authored, merged, pinned,
+shipped and loaded, and how normalization is specified.
+
+**(proposal)** — whole doc.
+
+## Goals
+
+- **Startup cost proportional to the types used**, not to the provider size
+  (Terraform loads hundreds of MB of schema per command; CloudFormation has
+  ~1,300 types).
+- **Generated where possible, curated where needed, and the boundary
+  visible**: regenerating from upstream must never silently erase or
+  silently keep a hand fix.
+- **Deterministic**: a registry revision is a content hash; the same hash
+  means the same plan.
+- **Licence-clean**: every field records where it came from.
+
+## Layers
+
+Merged in this order, later wins:
+
+| # | Layer | Source | Licence | Content |
+|---|---|---|---|---|
+| 1 | `generated` | CloudFormation resource schemas (later: ARM specs, GCP discovery docs) | per upstream | schema, identity, create/read/write-only, tagging, handlers' permissions |
+| 2 | `curated` | Buldoz repo, hand-written | Apache-2.0 | ownership strategy, composite steps, observe selectors, `derive`, normalizers, consistency pairs, defaults the schema omits |
+| 3 | `extracted` | separate package, from Terraform providers (aws, azurerm) | MPL-2.0 | defaults and diff-suppress knowledge turned into normalizer bindings |
+| 4 | `project` | the user's repo (`registry/` next to the program) | user's | local fixes; rare |
+
+### Overlay files
+
+One YAML file per type per layer (`curated/aws/AWS/S3/Bucket.yaml`). Authoring
+format is YAML; everything after the build is JCS JSON.
+
+```yaml
+type: aws:AWS::S3::Bucket
+ownership: { strategy: tags, tag_property: [Tags], tag_format: list_kv, tag_on_create: true, idempotency: natural_key }
+composite: { steps: [...] }
+properties:
+  BucketPolicy:
+    normalize: [iam_policy@1]
+  VersioningConfiguration/Status:
+    default: Suspended
+    override:
+      base: "sha256:…"      # hash of the generated value this replaces
+      reason: "CFN schema has no default; API returns absent until first enabled"
+```
+
+Merge rules:
+
+- Merge points are the **top-level fields** of a type entry and **each
+  property path** under `properties`. A merge point is replaced whole; there
+  is no deep merge inside it (no ambiguity about arrays).
+- Setting a field that a lower layer **also** sets requires `override` with
+  `base` (hash of the lower layer's value at the time the override was
+  written) and a `reason`. The build fails if `base` no longer matches: the
+  upstream changed, a human must look again.
+- `null` with an `override` removes a lower layer's field.
+- Every field of the merged entry carries `provenance: layer + source file`
+  (stored in a side table of the bundle, not in the entry, so it doesn't
+  affect lookups).
+
+## Build output (bundle)
+
+`bdz-registry build <layers…>` produces a bundle for one namespace:
+
+```
+<ns>-<version>/
+  manifest.json            ns, version (2026.12.1), root hash, layer sources+hashes, engine compatibility
+  index.json               type → entry hash, sorted
+  types/<entry-hash>.json  one merged entry per type, JCS
+  normalizers/vectors.json test vectors for every normalizer referenced
+  provenance.json
+```
+
+- **Root hash** = hash of `index.json` (which lists every entry hash): a Merkle
+  root. That is the value pinned in the IR's `registries`.
+- Content-addressed entries: two revisions that share a type share its file.
+- The engine loads `manifest` + `index` at startup (tens of KB) and each type
+  entry on first use. The Rust engine may repack the bundle (mmap); only the
+  canonical content and the root hash are the contract.
+
+## Pinning and distribution
+
+- The project selects a version per namespace in `buldoz.toml`
+  (`[registries] aws = "2026.12"`). The resolved bundle's root hash is
+  recorded in `buldoz.lock` (`registries` section, same rules as lookups:
+  strict mode refuses to resolve a new one).
+- Bundles are cached in `~/.cache/buldoz/registry/<root-hash>/`, verified
+  on load against the root hash.
+- Distribution channel (PyPI package, HTTPS index, OCI) is not a contract;
+  M0 accepts a local directory.
+- Upgrading a registry is a lock-file diff. `bdz plan` prints a banner when
+  the pinned registry differs from the one used for the scope's last apply
+  (`runs.registries`), because normalizer or default changes can show up as
+  diffs.
+- A `project` layer changes the root hash (it is merged into the bundle at
+  resolve time and the merged root is what gets pinned).
+
+## Per-property metadata (additions to [02](02-registry.md))
+
+| Field | Meaning |
+|---|---|
+| `normalize` | Ordered list of normalizer refs (`name@version`, or `cel`). |
+| `default` | Provider default; absent ≡ default in comparisons. |
+| `set_key` | For lists that are sets: element identity path (`[Key]` for tags, whole element if `[]`). Order ignored. |
+| `sensitive` | Treated like a secret in display and HMAC storage even when given as a literal. |
+| `provider_computed` | Value may be set or changed by the provider on create/update → unknown with `certain: false` in plans ([08](08-plan.md#unknowns)). |
+| `consistency` | `{after: <type>, retry: Invalid|NotFound, for: PT2M}` — eventual-consistency pairs (IAM role just created → Lambda create fails). Drives EN-32. |
+| `api_calls` | Per op (`observe`, `create`, `update:<step>`, `delete`), the provider actions used. Feeds the future least-privilege policy generator ([10](10-credentials.md#later)). |
+
+## Normalization
+
+### Where
+
+- **For comparison only.** Normalizers never change what is sent: the
+  provider receives `D` as written.
+- Applied **at diff time** to all three sides. State stores `applied_inputs`
+  **as sent** and `observed` **as received** (raw), so a normalizer fix takes
+  effect on the next plan without migrating state.
+  ([03](03-state.md#resources) is updated accordingly.)
+
+### Catalog
+
+Normalizers are **built into the engine**, named and versioned. No user
+Python in normalization: the Rust engine must reproduce the prototype
+exactly, and both run the shared test vectors.
+
+| Normalizer | Equivalence |
+|---|---|
+| `json_semantic@1` | JSON given as string or object; key order; whitespace. |
+| `iam_policy@1` | `json_semantic` + `Statement`/`Action`/`Resource` single ↔ list, set order of actions/resources/principals, `Version` default. |
+| `iam_principal@1` | Account ID ↔ `arn:<partition>:iam::<id>:root` (needs context). |
+| `case_insensitive@1` | Case folding (enum values, some names). |
+| `set@1` | Unordered list; uses `set_key`. |
+| `cidr@1` | Canonical CIDR (`10.0.0.1/24` → `10.0.0.0/24`), IPv6 compression. |
+| `dns_name@1` | Trailing dot, lowercase. |
+| `arn_or_name@1` | Name ↔ ARN for the same object (needs context + target type's `derive`). |
+| `number_string@1` | `"5"` ↔ `5`. |
+| `duration@1` | Seconds ↔ ISO 8601 where an API mixes them. |
+| `trim@1` | Leading/trailing whitespace (e.g. heredoc scripts). |
+| `cel` | `{cel: "<expr over v and ctx>"}` for simple one-offs; must be pure; same vectors requirement. |
+
+Rules:
+
+- **Conservative**: a normalizer may only equate values the provider treats
+  as identical. A wrong normalizer hides a real change, which is worse than
+  a perpetual diff. Each normalizer binding in `curated`/`extracted` needs at
+  least one test vector taken from a real observation.
+- Normalizers receive a context: `{partition, account, region}` of the
+  backend instance. Nothing else (no network, no state).
+- A normalizer's semantics never change under the same version; a change is
+  `@2`, and bindings move explicitly.
+
+### Finding missing normalizers (feeds M4)
+
+After every successful apply, the engine diffs `normalize(D)` against
+`normalize(observed after apply)` on the paths it just sent. Any non-empty
+result is a **perpetual-diff suspect**: logged as a warning with type, path,
+sent and returned values, and written to a run report. The M4 nightly on real
+AWS collects these reports; each becomes a normalizer binding plus a test
+vector, or a bug.
