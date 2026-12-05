@@ -109,6 +109,43 @@ run(program_root, *, stack, store, backends, providers, registries, mode, …) -
   (`fake:Rule./ParentId` after `fake:Parent`, retry `Invalid`/`NotFound`,
   `PT1M`) for EN-32 (bundle root `sha256:844cd5a2…`).
 
+## 8c — decisions taken while building
+
+- **Observe**: adopt targets without a live row are read by their adopt
+  identifier; `observe_children` lists, for every live row whose type declares
+  collections, the children of each collection (`children_of` by parent pid),
+  in both modes; `complete` is false on a partial read and the planner then
+  deletes nothing. A `by_owner` hit whose address marker names a row with
+  another pid is not taken for that row's object (marker drift: the row reads
+  its own object by identifier and plans a `revert`).
+- **Exclusive collections**: an observed child no row tracks (by pid,
+  deposed included) and no not-yet-created node describes (same natural key)
+  is a `delete` reason `drift`, at the synthetic address
+  `<parent>/<collection>:<sha256(pid)[:12]>` (covered by the parent's subtree
+  lease; the plan schema has no identifier, the executor finds it among the
+  observed children by pid); strict finding `drift`. Only when the parent is
+  `noop`/`existing` (not created, replaced or blocked in this plan).
+- **Adopt** ([01 § Adopt](../specs/m0/01-ir.md#adopt)): unowned or already
+  ours → `adopt`; another store's markers need `takeover` (plan warning
+  `takeover`, journaled previous owner); same store, other stack → refused
+  (`plan.adopt_foreign`, or `plan.takeover_move` with `takeover`, pointing to
+  step 15); same stack, other address → refused, use `aliases`. Front end:
+  `buldoz.Adopt(identifier, if_missing=, takeover=)` as `import_`.
+- **EN-12**: no new code: `AlreadyExists` on a natural key whose object
+  carries another store's markers already fails with the adopt hint; the
+  rebuild part of foreign-store handling is step 12.
+- Tests: `conformance/engine/test_adopt.py` (fixture `adopt.py`); `adapter.run`
+  takes `strict`, `Engine.other(store_path, stack)` gives a second
+  installation on the same cloud.
+
+Not a gap (checked): after a `revert`, a dependent reading a
+`provider_computed` attribute of the reverted object (e.g. `fake:Tagged`
+`Endpoint`, which the fake recomputes on every write) gets an unknown with
+`certain: false` and an envelope, as 08 specifies; apply narrows it to no
+change when the value comes back equal (step 10). A refinement for later:
+registry metadata saying which writes (steps, paths) recompute a computed
+attribute, so a tag-only revert need not touch its readers.
+
 Left for later: recover before planning (9), plan files (10), freshness (11),
 exports written after apply (16), backends of removed rows are only known if
 passed in `backends=` (rows keep the backend id and config hash only).

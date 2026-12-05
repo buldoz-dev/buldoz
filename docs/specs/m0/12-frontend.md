@@ -156,7 +156,7 @@ Every front-end exposes the same options; Part B gives the Python names.
 | depends on | `lifecycle.depends_on` |
 | custom timeouts | `lifecycle.timeouts` |
 | aliases | `aliases` |
-| import (adopt) | `adopt` |
+| import (adopt) | `adopt`; `import_=Adopt(identifier, if_missing="create", takeover=True)` (Buldoz extension) sets `if_missing`/`takeover` ([01](01-ir.md#adopt)) |
 | parent | address prefix |
 | provider | `backend` |
 | additional sensitive outputs | marks the listed attributes sensitive ([15](15-secrets.md#sensitivity)) |

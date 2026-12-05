@@ -26,19 +26,26 @@ SECRETS = {"env:DB_PASSWORD": "s3cret-password-0123456789"}
 class Engine:
     """Runs one program against one store and one fake cloud."""
 
-    def __init__(self, program_dir: Path, store_path: Path, cloud_socket: str):
+    def __init__(self, program_dir: Path, store_path: Path, cloud_socket: str, stack: str = STACK):
         self.program_dir = program_dir
         self.store_path = str(store_path)
+        self.stack = stack
+        self.cloud_socket = cloud_socket
         self.providers = {"fake": {
             "command": [sys.executable, "-m", "buldoz_fake.provider"],
             "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY)},
         }}
 
-    def run(self, program: str, plan_only: bool = False, settings: dict | None = None, **config):
+    def other(self, store_path: Path | None = None, stack: str = STACK) -> Engine:
+        """Another installation (its own store) or another stack, same cloud."""
+        return Engine(self.program_dir, Path(store_path or self.store_path), self.cloud_socket, stack)
+
+    def run(self, program: str, plan_only: bool = False, settings: dict | None = None, strict: bool = False,
+            **config):
         return adapter.run(
-            str(self.program_dir / program), stack=STACK, store_path=self.store_path, providers=self.providers,
+            str(self.program_dir / program), stack=self.stack, store_path=self.store_path, providers=self.providers,
             registries={"fake": str(REGISTRY)}, config={**CONFIG, **config}, secrets=SECRETS,
-            answers={"secrets": list(SECRETS)}, plan_only=plan_only, settings=settings,
+            answers={"secrets": list(SECRETS)}, plan_only=plan_only, settings=settings, strict=strict,
         )
 
     def journal(self, run_id: str):
@@ -48,10 +55,10 @@ class Engine:
         return self.run(program, plan_only=True, **config)
 
     def state(self, include_gone: bool = True):
-        return adapter.state(self.store_path, STACK, include_gone)
+        return adapter.state(self.store_path, self.stack, include_gone)
 
     def info(self, run_id: str | None = None):
-        return adapter.store_info(self.store_path, STACK, run_id)
+        return adapter.store_info(self.store_path, self.stack, run_id)
 
 
 @pytest.fixture

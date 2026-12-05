@@ -26,7 +26,7 @@ from .backend import BackendClient
 from .execute import ExecutionResult, Executor, new_run_id
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
-from .observe import observe
+from .observe import observe, observe_children
 from .plan import plan as make_plan
 from .plan import plan_hash
 from .resolve import resolve
@@ -187,9 +187,12 @@ def run(
             nodes=nodes, rows=row_data, backends=all_backends, clients=clients, registries=bundles,
             codecs=settings["ownership_codecs"], store_id=store_id, stack=stack, hmac_key=hmac_key,
         )
+        children = observe_children(rows=row_data, backends=all_backends, clients=clients, registries=bundles,
+                                    hmac_key=hmac_key)
         artifact = make_plan(
             ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
-            observations=observations, open_entries=store.open_journal(stack), settings=settings,
+            observations=observations, open_entries=store.open_journal(stack), children=children,
+            settings=settings,
             secrets=secrets, strict=strict,
             providers={kind: (c.description or {}).get("contract", "") for kind, c in clients.items()},
         )
@@ -206,7 +209,7 @@ def run(
         executor = Executor(
             store=store, clients=clients, backends=all_backends, ir=resolved, registries=bundles,
             store_id=store_id, stack=stack, secrets=secrets, settings=settings, run_id=run_id,
-            lease_ttl=float(settings.get("lease_ttl", 60.0)), observations=observations,
+            lease_ttl=float(settings.get("lease_ttl", 60.0)), observations=observations, children=children,
         )
         hook = settings.get("_before_execute")
         if hook is not None:

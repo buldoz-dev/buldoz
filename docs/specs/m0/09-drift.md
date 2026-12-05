@@ -21,7 +21,7 @@ other tools, controllers or humans on paths Buldoz never set are
 | Path in `A`, not ignored, `O ≠ A`, `D = A` | yes | `revert` action: send `D` | fail |
 | Same, and `D ≠ A` too (change + drift) | yes | `update` (desired wins), drift reported | fail |
 | Owned object absent (deleted outside) | yes | `create`, reason `deleted outside` | fail |
-| Extra child in an `exclusive` collection | yes | `delete`, reason `drift` | fail |
+| Extra child in an `exclusive` collection | yes | `delete`, reason `drift`, at `<parent>/<collection>:<sha256(pid)[:12]>` (no row; the journal entry is the record) | fail |
 | Ownership marker removed or altered (object found by pid) | yes | `revert` of the markers | fail |
 | Owned tag (in `owned_tags`) changed or removed | yes | `revert` | fail |
 | `O = D`, `A ≠ D` (converged outside) | no | `record` | — |
