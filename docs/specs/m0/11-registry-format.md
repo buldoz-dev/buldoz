@@ -72,7 +72,8 @@ Merge rules:
 
 ```
 <ns>-<version>/
-  manifest.json            ns, version (2026.12.1), root hash, layer sources+hashes, engine
+  manifest.json            ns, version (2026.12.1), root hash, layer sources+hashes, engine,
+                           defaults? {"ns:Name": "ns:Name@v"} when several versions of a type exist (01 § Type ref)
                            compatibility, files: {path → hash} for vectors.json and provenance.json
   index.json               type → entry hash, sorted (stored as its JCS bytes)
   types/<hex>.json         one merged entry per type, stored as its JCS bytes; <hex> = entry hash
@@ -118,6 +119,7 @@ deterministically.
 | `normalize` | Ordered list of normalizer refs (`name@version`, or `cel`). |
 | `default` | Provider default; absent ≡ default in comparisons. |
 | `set_key` | For lists that are sets: element identity path (`[Key]` for tags, whole element if `[]`). Order ignored. |
+| `normalize_args` | Extra arguments for this property's normalizers, e.g. `{"template": <CEL>}` for `arn_or_name@1` (the ARN built from `name`, `partition`, `account`, `region`). `set_key` reaches `set@1` without being repeated here. |
 | `sensitive` | Treated like a secret in display and HMAC storage even when given as a literal. |
 | `autoname` | On the naming property: `{charset, case, max_len, suffix_len, ending?: {text, when: cel}}`; lets programs omit the name ([12 § A5](12-frontend.md#a5-autonaming)). `ending` covers fixed suffixes such as SQS FIFO's `.fifo`, counted in `max_len`. |
 | `classic_aliases` | Names other tools use for this property (Pulumi classic / Terraform: `bucket` for `bucket_name`), for "did you mean" errors only. |
@@ -144,17 +146,22 @@ exactly, and both run the shared test vectors.
 | Normalizer | Equivalence |
 |---|---|
 | `json_semantic@1` | JSON given as string or object; key order; whitespace. |
-| `iam_policy@1` | `json_semantic` + `Statement`/`Action`/`Resource` single ↔ list, set order of actions/resources/principals, `Version` default. |
+| `iam_policy@1` | `json_semantic` + `Statement`, `Action`/`NotAction`/`Resource`/`NotResource`, each `Principal` and `Condition` value single ↔ list (deduplicated, order irrelevant); missing `Version` = `2008-10-17`. |
 | `iam_principal@1` | Account ID ↔ `arn:<partition>:iam::<id>:root` (needs context). |
 | `case_insensitive@1` | Case folding (enum values, some names). |
 | `set@1` | Unordered list; uses `set_key`. |
 | `cidr@1` | Canonical CIDR (`10.0.0.1/24` → `10.0.0.0/24`), IPv6 compression. |
 | `dns_name@1` | Trailing dot, lowercase. |
 | `arn_or_name@1` | Name ↔ ARN for the same object (needs context + target type's `derive`). |
-| `number_string@1` | `"5"` ↔ `5`. |
-| `duration@1` | Seconds ↔ ISO 8601 where an API mixes them. |
+| `number_string@1` | `"5"` ↔ `5`, `"5.5"` ↔ `5.5`; non-canonical spellings (`"05"`) unchanged. |
+| `duration@1` | Seconds ↔ ISO 8601 (days, hours, minutes, seconds → integer seconds); months and years, which have no fixed length, unchanged. |
 | `trim@1` | Leading/trailing whitespace (e.g. heredoc scripts). |
 | `cel` | `{cel: "<expr over v and ctx>"}` for simple one-offs; must be pure; same vectors requirement. |
+
+Implementation: `buldoz_engine.normalize`; CEL (`cel` normalizers, `derive`,
+`autoname.ending.when`) runs on `cel-expr-python`, the official CEL runtime for
+Python. Vectors: the fake bundle's `normalizers/vectors.json` and
+`conformance/fixtures/normalizers/catalog.json`.
 
 Rules:
 

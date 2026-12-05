@@ -1,0 +1,219 @@
+{
+  "vectors_version": 1,
+  "description": "Autoname resolution vectors (12 \u00a7 A5): expected = prefix + sep + base32lower(sha256(JCS([store_id, stack, address, generation])))[:suffix_len] (+ ending when its CEL holds); sep is '-' if the charset allows it; suffix uppercased for case 'upper'. Expected values were computed independently of the engine.",
+  "cases": [
+    {
+      "id": "lower-gen0",
+      "spec": {
+        "charset": "[a-z0-9-]",
+        "case": "lower",
+        "max_len": 63,
+        "suffix_len": 7
+      },
+      "value": {
+        "$t": "autoname",
+        "prefix": "logs",
+        "suffix_len": 7
+      },
+      "store_id": "oczrucfruh4nqn5rsvcraq7e64",
+      "stack": "demo",
+      "address": "app/logs",
+      "generation": 0,
+      "props": {},
+      "ctx": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "expected": "logs-3its4ex"
+    },
+    {
+      "id": "lower-gen1-new-name",
+      "spec": {
+        "charset": "[a-z0-9-]",
+        "case": "lower",
+        "max_len": 63,
+        "suffix_len": 7
+      },
+      "value": {
+        "$t": "autoname",
+        "prefix": "logs",
+        "suffix_len": 7
+      },
+      "store_id": "oczrucfruh4nqn5rsvcraq7e64",
+      "stack": "demo",
+      "address": "app/logs",
+      "generation": 1,
+      "props": {},
+      "ctx": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "expected": "logs-vrlhd63"
+    },
+    {
+      "id": "other-stack-new-name",
+      "spec": {
+        "charset": "[a-z0-9-]",
+        "case": "lower",
+        "max_len": 63,
+        "suffix_len": 7
+      },
+      "value": {
+        "$t": "autoname",
+        "prefix": "logs",
+        "suffix_len": 7
+      },
+      "store_id": "oczrucfruh4nqn5rsvcraq7e64",
+      "stack": "prod",
+      "address": "app/logs",
+      "generation": 0,
+      "props": {},
+      "ctx": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "expected": "logs-fani6h7"
+    },
+    {
+      "id": "fifo-ending-applies",
+      "spec": {
+        "charset": "[A-Za-z0-9_-]",
+        "case": "any",
+        "max_len": 80,
+        "suffix_len": 7,
+        "ending": {
+          "text": ".fifo",
+          "when": {
+            "cel": "has(props.FifoQueue) && props.FifoQueue"
+          }
+        }
+      },
+      "value": {
+        "$t": "autoname",
+        "prefix": "orders",
+        "suffix_len": 7
+      },
+      "store_id": "oczrucfruh4nqn5rsvcraq7e64",
+      "stack": "demo",
+      "address": "queue:orders",
+      "generation": 0,
+      "props": {
+        "FifoQueue": true
+      },
+      "ctx": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "expected": "orders-7lizsdu.fifo"
+    },
+    {
+      "id": "fifo-ending-skipped",
+      "spec": {
+        "charset": "[A-Za-z0-9_-]",
+        "case": "any",
+        "max_len": 80,
+        "suffix_len": 7,
+        "ending": {
+          "text": ".fifo",
+          "when": {
+            "cel": "has(props.FifoQueue) && props.FifoQueue"
+          }
+        }
+      },
+      "value": {
+        "$t": "autoname",
+        "prefix": "orders",
+        "suffix_len": 7
+      },
+      "store_id": "oczrucfruh4nqn5rsvcraq7e64",
+      "stack": "demo",
+      "address": "queue:orders",
+      "generation": 0,
+      "props": {
+        "FifoQueue": false
+      },
+      "ctx": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "expected": "orders-7lizsdu"
+    },
+    {
+      "id": "upper-no-dash",
+      "spec": {
+        "charset": "[A-Z0-9]",
+        "case": "upper",
+        "max_len": 20,
+        "suffix_len": 6
+      },
+      "value": {
+        "$t": "autoname",
+        "prefix": "LOGS",
+        "suffix_len": 6
+      },
+      "store_id": "oczrucfruh4nqn5rsvcraq7e64",
+      "stack": "demo",
+      "address": "app/logs",
+      "generation": 0,
+      "props": {},
+      "ctx": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "expected": "LOGS3ITS4E"
+    },
+    {
+      "id": "max-len-exact",
+      "spec": {
+        "charset": "[a-z0-9-]",
+        "case": "lower",
+        "max_len": 63,
+        "suffix_len": 7
+      },
+      "value": {
+        "$t": "autoname",
+        "prefix": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "suffix_len": 7
+      },
+      "store_id": "oczrucfruh4nqn5rsvcraq7e64",
+      "stack": "demo",
+      "address": "x",
+      "generation": 0,
+      "props": {},
+      "ctx": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      },
+      "expected": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-whnzw56"
+    }
+  ],
+  "errors": [
+    {
+      "id": "too-long",
+      "spec": {
+        "charset": "[a-z0-9-]",
+        "case": "lower",
+        "max_len": 63,
+        "suffix_len": 7
+      },
+      "value": {
+        "$t": "autoname",
+        "prefix": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "suffix_len": 7
+      },
+      "store_id": "oczrucfruh4nqn5rsvcraq7e64",
+      "stack": "demo",
+      "address": "x",
+      "generation": 0,
+      "props": {},
+      "ctx": {}
+    }
+  ]
+}

@@ -123,9 +123,15 @@ When a program omits a type's naming property (`bucket_name`, `queue_name`,
   `prefix-<suffix>` plus the `ending` fits `max_len`. Room for `ending` is
   always reserved (its CEL `when` is the engine's to evaluate; a prefix one
   ending shorter is always valid). A name with nothing left is an error.
-- The **engine** resolves it at plan:
-  `prefix-` + `base32lower(sha256(store_id, stack, address, generation))[:suffix_len]`,
-  sanitized to the property's rules (truncating the prefix, never the suffix).
+- The **engine** resolves it at plan (`buldoz_engine.autoname`):
+  `prefix + sep + suffix [+ ending]` where
+  `suffix = base32(sha256(JCS([store_id, stack, address, generation])))`,
+  lowercase, no padding, first `suffix_len` characters (uppercased when the
+  property's `case` is `upper`); `sep` is `-` when the property's charset
+  allows it, else empty; `ending.text` is appended when its CEL `when` holds
+  over `{props, partition, account, region}`. The result is checked against
+  `max_len` and the charset; the front-end already truncated the prefix,
+  never the suffix. Vectors: `conformance/fixtures/autoname/vectors.json`.
 - `generation` is stored on the resource row ([03](03-state.md#resources)),
   starting at 0, incremented on every replace: the replacement gets a new
   name, so **create-before-destroy works** for autonamed resources.

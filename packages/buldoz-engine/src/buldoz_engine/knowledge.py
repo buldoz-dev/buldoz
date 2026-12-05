@@ -1,0 +1,356 @@
+"""What is known before apply (12 § A4, 08 § Unknowns).
+
+``Knowledge`` turns IR values into **plan values** (08): literals, refs
+resolved to known values, or ``{"$t": "unknown", "from": {address, path}}``
+when the value only exists after apply; secret refs become HMACs; autonames
+become names. The planner uses it to compute every action's ``after``; the
+synth host uses it (through ``KnowledgeResolver``) to answer the ``known``
+RPC, so a program's ``apply`` runs on exactly the values the plan treats as
+known.
+
+A value is known when it is:
+- a literal, or a ref to a desired property of another node that is known;
+- a registry ``derive`` attribute whose inputs are known (CEL);
+- an autoname: the applied name of an existing row, else the name for
+  generation 0 (create) or ``generation + 1`` (replace);
+- an attribute of an existing ``live`` row whose object this plan neither
+  creates nor replaces (and, for ``provider_computed`` attributes, does not
+  update).
+
+Anything else is unknown. ``certain(address, path)`` says whether an unknown
+value will certainly differ from the current one (a new object always gets a
+new provider-assigned id) or only may (``provider_computed``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac as _hmac
+import json
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from buldoz_core import canonicalize, digest
+
+from .autoname import resolve_autoname
+from .cel import CelError, evaluate
+
+__all__ = [
+    "Knowledge",
+    "KnowledgeResolver",
+    "UnresolvableRef",
+    "contains_unknown",
+    "first_unknown",
+    "hmac_value",
+    "unknown",
+]
+
+Path = tuple[str | int, ...]
+_MISSING = object()
+
+
+class UnresolvableRef(ValueError):
+    """A ref names an address or attribute the plan cannot know about."""
+
+
+def unknown(address: str, path: Path | list) -> dict[str, Any]:
+    return {"$t": "unknown", "from": {"address": address, "path": list(path)}}
+
+
+def contains_unknown(value: Any) -> bool:
+    return first_unknown(value) is not None
+
+
+def first_unknown(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, Mapping):
+        if value.get("$t") == "unknown":
+            return dict(value)
+        if value.get("$t") == "lit":
+            return None
+        for sub in value.values():
+            found = first_unknown(sub)
+            if found:
+                return found
+    elif isinstance(value, list):
+        for sub in value:
+            found = first_unknown(sub)
+            if found:
+                return found
+    return None
+
+
+def hmac_value(key_id: str, key: bytes, value: Any, ref: str | None = None) -> dict[str, Any]:
+    """15 § Storage classes: HMAC-SHA256 over the JCS bytes of the value."""
+    out = {"$t": "hmac", "k": key_id, "v": _hmac.new(key, canonicalize(value), hashlib.sha256).hexdigest()}
+    if ref:
+        out["ref"] = ref
+    return out
+
+
+def _get(value: Any, path: Path) -> Any:
+    for step in path:
+        if isinstance(value, Mapping) and isinstance(step, str) and step in value:
+            value = value[step]
+        elif isinstance(value, list) and isinstance(step, int) and 0 <= step < len(value):
+            value = value[step]
+        else:
+            return _MISSING
+    return value
+
+
+class Knowledge:
+    """Plan-time knowledge of one stack.
+
+    ``nodes``: resolved IR nodes by address. ``rows``: row data by address
+    (03 § resources). ``observations``: per address ``{"properties": …}`` or
+    ``{"absent": True}``. ``entries``: registry entry by address. ``ctx``:
+    ``{partition, account, region}`` by address (from the node's backend).
+    """
+
+    def __init__(
+        self,
+        *,
+        nodes: Mapping[str, Mapping[str, Any]],
+        entries: Mapping[str, Mapping[str, Any]],
+        ctx: Mapping[str, Mapping[str, Any]],
+        rows: Mapping[str, Mapping[str, Any]],
+        observations: Mapping[str, Mapping[str, Any]] | None,
+        store_id: str,
+        stack: str,
+        secrets: Mapping[str, Any] | None = None,
+        hmac_key: tuple[str, bytes] | None = None,
+    ):
+        self.nodes = nodes
+        self.entries = entries
+        self.ctx = ctx
+        self.rows = rows
+        self.observations = observations or {}
+        self.store_id = store_id
+        self.stack = stack
+        self.secrets = secrets
+        self.hmac_key = hmac_key or ("plan", b"buldoz-plan-hmac")
+        # Addresses whose object this plan creates or replaces: their
+        # provider-assigned attributes are unknown. Set by the planner.
+        self.replaced: set[str] = set()
+        # Addresses this plan updates: their provider_computed attributes may change.
+        self.updated: set[str] = set()
+        self._resolved: dict[str, dict[str, Any]] = {}
+        self._resolving: set[str] = set()
+        self.nonsensitive: list[dict[str, Any]] = []
+        self.secrets_used: dict[str, dict[str, Any]] = {}
+
+    # ------------------------------------------------------------------ facts
+
+    def row_live(self, address: str) -> Mapping[str, Any] | None:
+        row = self.rows.get(address)
+        if row and row.get("status") in ("live", "partial", "tainted"):
+            return row
+        return None
+
+    def existing_object(self, address: str) -> bool:
+        """An object exists for this address and the plan keeps it."""
+        return self.row_live(address) is not None and address not in self.replaced
+
+    def generation(self, address: str) -> int:
+        row = self.row_live(address)
+        base = int(row.get("generation", 0)) if row else 0
+        return base + 1 if (row and address in self.replaced) else base
+
+    def observed_props(self, address: str) -> Mapping[str, Any] | None:
+        obs = self.observations.get(address)
+        if obs is not None:
+            return None if obs.get("absent") else obs.get("properties", {})
+        row = self.rows.get(address)
+        return (row or {}).get("observed")
+
+    # ------------------------------------------------------------------ desired
+
+    def desired(self, address: str) -> dict[str, Any]:
+        """Resolved desired properties of a node (memoized)."""
+        if address in self._resolved:
+            return self._resolved[address]
+        if address in self._resolving:
+            raise UnresolvableRef(f"cycle while resolving {address}")
+        self._resolving.add(address)
+        try:
+            node = self.nodes[address]
+            out = {}
+            for prop, value in node.get("properties", {}).items():
+                out[prop] = self.resolve_value(value, address, (prop,))
+            self._resolved[address] = out
+            return out
+        finally:
+            self._resolving.discard(address)
+
+    def invalidate(self, address: str | None = None) -> None:
+        """Forget memoized resolutions (after the replaced/updated sets change)."""
+        if address is None:
+            self._resolved.clear()
+        else:
+            self._resolved.pop(address, None)
+
+    def resolve_value(self, value: Any, address: str, path: Path) -> Any:
+        if isinstance(value, list):
+            return [self.resolve_value(v, address, path + (i,)) for i, v in enumerate(value)]
+        if not isinstance(value, Mapping):
+            return value
+        tag = value.get("$t")
+        if tag is None:
+            return {k: self.resolve_value(v, address, path + (k,)) for k, v in value.items()}
+        if tag == "lit":
+            inner = value["v"]
+            return value if _has_tag(inner) else inner
+        if tag == "ref":
+            return self.attribute(value["address"], tuple(value["path"]), reader=address)
+        if tag == "interp":
+            parts = [self.resolve_value(p, address, path) for p in value["parts"]]
+            if all(not isinstance(p, Mapping) for p in parts):
+                return "".join(p if isinstance(p, str) else json.dumps(p) for p in parts)
+            flat: list[Any] = []
+            for p in parts:
+                if isinstance(p, Mapping) and p.get("$t") == "interp":
+                    flat.extend(p["parts"])
+                elif isinstance(p, Mapping) and p.get("$t") in ("unknown", "hmac"):
+                    flat.append(p)
+                elif isinstance(p, Mapping):
+                    first = first_unknown(p)
+                    flat.append(first or unknown(address, path))
+                else:
+                    flat.append(p if isinstance(p, str) else json.dumps(p))
+            return {"$t": "interp", "parts": flat}
+        if tag == "cel":
+            env = {k: self.resolve_value(v, address, path) for k, v in value.get("env", {}).items()}
+            missing = first_unknown(env)
+            if missing:
+                return missing
+            try:
+                return evaluate(value["src"], env)
+            except CelError as exc:
+                raise UnresolvableRef(f"{address} {list(path)}: cel: {exc}") from None
+        if tag == "secret":
+            ref = value["ref"]
+            if self.secrets is None or ref not in self.secrets:
+                return unknown(address, path)
+            out = hmac_value(*self.hmac_key, self.secrets[ref], ref)
+            self.secrets_used[ref] = {k: out[k] for k in ("$t", "k", "v")}
+            return out
+        if tag == "nonsensitive":
+            self.nonsensitive.append({"address": address, "path": list(path)})
+            return self.resolve_value(value["v"], address, path)
+        if tag == "autoname":
+            return self.autoname(address, path, value)
+        raise UnresolvableRef(f"{address} {list(path)}: unsupported value tag {tag!r}")
+
+    def autoname(self, address: str, path: Path, value: Mapping[str, Any]) -> str:
+        row = self.row_live(address)
+        if row and address not in self.replaced:
+            applied = _get(row.get("applied_inputs") or {}, path)
+            if isinstance(applied, str):
+                return applied
+        entry = self.entries[address]
+        spec = entry.get("properties", {}).get("/" + "/".join(str(p) for p in path), {}).get("autoname")
+        if spec is None:
+            raise UnresolvableRef(f"{address} {list(path)}: autoname on a property without autoname metadata")
+        node = self.nodes[address]
+        literal_props = {k: v for k, v in node.get("properties", {}).items() if not isinstance(v, Mapping)}
+        return resolve_autoname(
+            value, spec, store_id=self.store_id, stack=self.stack, address=address,
+            generation=self.generation(address), props=literal_props, ctx=self.ctx.get(address, {}),
+        )
+
+    # ------------------------------------------------------------------ attributes
+
+    def attribute(self, address: str, path: Path, *, reader: str | None = None) -> Any:
+        """Value of ``address``'s property or attribute at ``path`` before apply."""
+        if address not in self.nodes:
+            raise UnresolvableRef(f"ref to {address!r}, which is not in this IR")
+        if not path:
+            return unknown(address, path)  # "whole identifier": known only from rows
+        prop = path[0]
+        entry = self.entries[address]
+        node = self.nodes[address]
+        if address != reader and prop in node.get("properties", {}):
+            value = _get(self.desired(address), path)
+            return unknown(address, path) if value is _MISSING else value
+        derive = (entry.get("derive") or {}).get(prop)
+        if derive:
+            derived = self._derive(address, derive["cel"])
+            if derived is not _MISSING:
+                value = _get(derived, path[1:]) if len(path) > 1 else derived
+                return unknown(address, path) if value is _MISSING else value
+        if self.existing_object(address):
+            meta = entry.get("properties", {}).get(f"/{prop}", {})
+            if meta.get("provider_computed") and address in self.updated:
+                return unknown(address, path)
+            observed = self.observed_props(address) or {}
+            value = _get(observed, path)
+            if value is _MISSING:
+                value = _get((self.rows[address].get("applied_inputs") or {}), path)
+            return unknown(address, path) if value is _MISSING else value
+        return unknown(address, path)
+
+    def _derive(self, address: str, source: str) -> Any:
+        props = {} if address in self._resolving else self.desired(address)
+        if contains_unknown(props):
+            props = {k: v for k, v in props.items() if not contains_unknown(v)}
+        ctx = self.ctx.get(address, {})
+        env = {"props": props, **{k: ctx.get(k, "") for k in ("partition", "account", "region")}}
+        try:
+            return evaluate(source, env)
+        except CelError:
+            return _MISSING
+
+    def certain(self, address: str, path: Path) -> bool:
+        """An unknown at (address, path) will certainly differ from today's
+        value: a new object's provider-assigned attributes always do."""
+        meta = self.entries.get(address, {}).get("properties", {}).get(f"/{path[0]}" if path else "/", {})
+        if meta.get("provider_computed"):
+            return False
+        return address in self.replaced or not self.row_live(address)
+
+    # ------------------------------------------------------------------ synth `known`
+
+    def known(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Answer the synth `known` RPC (06): ``{"value": v}`` or ``{"unknown": why}``."""
+        address = params.get("address") or (params.get("node") or {}).get("address")
+        path = tuple(params.get("path") or ())
+        node = params.get("node")
+        if node and address not in self.nodes:
+            self.nodes = {**self.nodes, address: node}
+            self.invalidate(address)
+        if address not in self.nodes or address not in self.entries:
+            return {"unknown": f"{address} is not known to the planner"}
+        try:
+            value = self.attribute(address, path)
+        except UnresolvableRef as exc:
+            return {"unknown": str(exc)}
+        if contains_unknown(value):
+            return {"unknown": f"{address} {list(path)} is only known after apply"}
+        if isinstance(value, Mapping) and value.get("$t") in ("hmac", "enc"):
+            return {"unknown": "sensitive values are never answered"}
+        return {"value": value, "value_hash": digest(value)}
+
+
+class KnowledgeResolver:
+    """A synth ``Resolver`` whose ``known`` answers come from ``Knowledge``;
+    every other method is delegated to ``base``."""
+
+    def __init__(self, base: Any, knowledge: Knowledge | Callable[[], Knowledge]):
+        self._base = base
+        self._knowledge = knowledge
+
+    def known(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        knowledge = self._knowledge() if callable(self._knowledge) else self._knowledge
+        answer = knowledge.known(params)
+        return {k: v for k, v in answer.items() if k != "value_hash"}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)
+
+
+def _has_tag(value: Any) -> bool:
+    if isinstance(value, Mapping):
+        return "$t" in value or any(_has_tag(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_tag(v) for v in value)
+    return False

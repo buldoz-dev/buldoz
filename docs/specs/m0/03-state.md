@@ -139,6 +139,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `private` | bytes? | Opaque backend blob, returned to the backend unchanged. |
 | `substeps` | map name → `{status, applied_hash, at}` | Composites only. `status`: `pending` · `done` · `failed`. |
 | `owned_tags` | string[] | Tag keys Buldoz wrote. |
+| `replace_on_hash` | hash? | `digest` of the resolved `lifecycle.replace_on` values at last apply; the planner replaces when the new hash differs ([08](08-plan.md#planner-rules)). |
 | `generation` | int | Starts at 0, incremented on every replace; seeds autonames so a replacement gets a new name ([12 § A5](12-frontend.md#a5-autonaming)). |
 | `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, since_run, status: live|deleting}` ([§ Replace](#replace)). |
 | `replacing` | object? | During a replace: `{mode: cbd|dbr, generation, new_pid_expected?, run_id, seq}` ([§ Replace](#replace)). |

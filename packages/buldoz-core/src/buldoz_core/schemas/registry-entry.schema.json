@@ -390,6 +390,10 @@
             ]
           }
         },
+        "normalize_args": {
+          "type": "object",
+          "description": "Extra arguments for the normalizers of this property, e.g. {\"template\": <CEL>} for arn_or_name@1 (11 § Catalog). set_key is passed to set@1 automatically."
+        },
         "sensitive": {
           "description": "Sensitive even when given as a literal (15). Combined with read_only: a generated secret.",
           "type": "boolean"
