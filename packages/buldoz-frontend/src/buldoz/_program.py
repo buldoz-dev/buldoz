@@ -47,7 +47,12 @@ class Program:
     stack_reads: list[dict[str, Any]] = field(default_factory=list)
     known_reads: list[dict[str, Any]] = field(default_factory=list)
     registries_used: set[str] = field(default_factory=set)
-    component_stack: list[Any] = field(default_factory=list)  # 6c: ComponentResource prefixes
+    component_stack: list[Any] = field(default_factory=list)  # active `group()` scopes, innermost last
+    components: dict[str, Any] = field(default_factory=dict)  # address prefix -> ComponentResource / group
+    # Values known at plan, from the engine's `known` answers: (address, path) -> (known?, value).
+    known_cache: dict[tuple[str, tuple], tuple[bool, Any]] = field(default_factory=dict)
+    # apply() results per (function, inputs): a function runs at most once per synth.
+    apply_cache: dict[tuple[int, str], tuple[Any, Any]] = field(default_factory=dict)
     armed: bool = False
     root: str | None = None
     entry: str | None = None

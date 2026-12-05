@@ -66,3 +66,15 @@ Specs: [06 synth RPC](../specs/m0/06-synth-rpc.md), [12 front-end](../specs/m0/1
   `parent._address_prefix` (set by `ComponentResource`); `program().stack_reads`
   / `known_reads` are emitted when filled (`StackReference`, `known` RPC);
   `testing.synth(known=…)` already answers `known`.
+- **6c done (2026-12-05)**: `Output.apply` / `Output.all` (known at plan →
+  real call, `known` RPC answers recorded in `known_reads`; else traced, every
+  unknown input must reach the result intact), autoname values emitted for
+  omitted naming properties, `ComponentResource` / `group` with provider
+  propagation and `origin.components`, `StackReference` (`get_output`,
+  `get_output_details`, `resource`) recording `stack_reads`.
+- **Closes only with the planner (step 7):** FE-15 (plan error when a
+  `known_reads` value changes in the same plan), FE-16's engine half
+  (resolving autonames from store/stack/address/generation, CBD with a new
+  generation, moves keep the name), FE-21 (default replacement order and the
+  CBD + literal natural key error). The `known` answers come from
+  `StaticResolver` until then.

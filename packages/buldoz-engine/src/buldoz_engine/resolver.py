@@ -92,8 +92,16 @@ class StaticResolver:
         return copy.deepcopy(self._match("stack_read", params=dict(params))["result"])
 
     def known(self, params: Mapping[str, Any]) -> dict[str, Any]:
+        """Matched on ``address`` and ``path`` only (the ``node`` payload is the
+        program's own IR node); no matching answer → ``{"unknown": …}``, as a
+        real engine answers for values it cannot know before apply."""
         self.calls.append(("known", dict(params)))
-        return copy.deepcopy(self._match("known", params=dict(params))["result"])
+        address = params.get("address") or (params.get("node") or {}).get("address")
+        for item in self.answers.get("known", []):
+            want = item.get("params", {})
+            if want.get("address") == address and list(want.get("path", [])) == list(params.get("path", [])):
+                return copy.deepcopy(item["result"])
+        return {"unknown": "no known answer in StaticResolver"}
 
     def datasource_env(self) -> dict[str, str]:
         return {}

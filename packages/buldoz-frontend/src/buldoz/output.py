@@ -40,12 +40,13 @@ def _check(index: int) -> str:
 class Output:
     """A value from the infrastructure graph (12 § B3)."""
 
-    __slots__ = ("_value", "_known", "_sensitive")
+    __slots__ = ("_value", "_known", "_sensitive", "_inputs")
 
-    def __init__(self, value: Any, *, known: bool, sensitive: bool = False):
+    def __init__(self, value: Any, *, known: bool, sensitive: bool = False, inputs: Any = None):
         self._value = value  # an IR value (tagged dict) when unknown, a Python literal when known
         self._known = known
         self._sensitive = sensitive
+        self._inputs = inputs  # Output.all(): the combined inputs (list or dict), else None
 
     # ------------------------------------------------------------------ constructors
 
@@ -94,9 +95,20 @@ class Output:
         return Output._from_text(text)
 
     @staticmethod
-    def all(*outputs: Any) -> Output:
-        """Seam for 6c (``Output.all(a, b).apply(fn)``)."""
-        raise NotImplementedError("Output.all(...).apply(...) lands in step 6c (12 § A4); use cel() for now")
+    def all(*outputs: Any, **named: Any) -> Output:
+        """Combine values: ``Output.all(a, b).apply(lambda args: …)`` (a list) or
+        ``Output.all(a=x, b=y).apply(lambda d: …)`` (a dict), as in Pulumi."""
+        if outputs and named:
+            raise BuldozError("Output.all takes positional or keyword values, not both")
+        inputs: Any = dict(named) if named else list(outputs)
+        values = inputs.values() if isinstance(inputs, dict) else inputs
+        known = all(not isinstance(v, Output) or v._known for v in values)
+        sensitive = any(isinstance(v, Output) and v._sensitive for v in values)
+        if known:
+            plain = ({k: (v._value if isinstance(v, Output) else v) for k, v in inputs.items()}
+                     if isinstance(inputs, dict) else [v._value if isinstance(v, Output) else v for v in inputs])
+            return Output(plain, known=True, sensitive=sensitive, inputs=inputs)
+        return Output(None, known=False, sensitive=sensitive, inputs=inputs)
 
     @staticmethod
     def _from_text(text: str) -> Output:
@@ -107,12 +119,12 @@ class Output:
     # ------------------------------------------------------------------ deferred functions
 
     def apply(self, fn: Any) -> Output:
-        if self._known:
-            return Output.from_input(fn(self._value))
-        raise NotImplementedError(
-            "Output.apply on a value unknown at synth lands in step 6c (12 § A4: run on values known at plan, "
-            "traced otherwise); use cel() or Output.concat/format for now"
-        )
+        """Run ``fn`` on the value (12 § A4): for real when it is known at plan
+        (a literal, or answered by the engine's ``known``), traced with tokens
+        otherwise. See ``buldoz.apply``."""
+        from .apply import apply
+
+        return apply(self, fn)
 
     # ------------------------------------------------------------------ lifting
 
@@ -326,6 +338,8 @@ def to_ir(value: Any, path: tuple = ()) -> Any:
     from .resource import Resource
 
     if isinstance(value, Output):
+        if value._inputs is not None:
+            return to_ir(value._inputs, path)
         if value._known:
             return to_ir(value._value, path)
         return _strip_private(value._value)
