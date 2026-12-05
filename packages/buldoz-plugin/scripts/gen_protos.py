@@ -3,6 +3,7 @@
     uv run python packages/buldoz-plugin/scripts/gen_protos.py
 
 Sources (each exists exactly once in the repo):
+- packages/buldoz-plugin/proto/tfplugin5/tfplugin5.10.proto  (OpenTofu, MPL-2.0, vendored)
 - packages/buldoz-plugin/proto/tfplugin6/tfplugin6.10.proto  (OpenTofu, MPL-2.0, vendored)
 - packages/buldoz-plugin/proto/goplugin/*.proto              (go-plugin, MPL-2.0, vendored)
 - docs/specs/m0/proto/buldoz/v1/extension.proto              (the spec copy, Apache-2.0)
@@ -30,6 +31,7 @@ OUT = PACKAGE / "src" / "buldoz_plugin" / "gen"
 SOURCES: dict[str, Path] = {
     # The upstream file name contains a dot ("6.10"), which is not a valid
     # Python module name: it is staged as tfplugin6/tfplugin6.proto.
+    "tfplugin5/tfplugin5.proto": PACKAGE / "proto" / "tfplugin5" / "tfplugin5.10.proto",
     "tfplugin6/tfplugin6.proto": PACKAGE / "proto" / "tfplugin6" / "tfplugin6.10.proto",
     "goplugin/grpc_controller.proto": PACKAGE / "proto" / "goplugin" / "grpc_controller.proto",
     "goplugin/grpc_stdio.proto": PACKAGE / "proto" / "goplugin" / "grpc_stdio.proto",
@@ -39,6 +41,7 @@ SOURCES: dict[str, Path] = {
 
 # top-level python packages produced by protoc -> where they live in the wheel
 _REWRITES = {
+    "tfplugin5": "buldoz_plugin.gen.tfplugin5",
     "tfplugin6": "buldoz_plugin.gen.tfplugin6",
     "goplugin": "buldoz_plugin.gen.goplugin",
     "buldoz.v1": "buldoz_plugin.gen.buldoz.v1",

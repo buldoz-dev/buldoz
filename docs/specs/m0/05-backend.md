@@ -198,7 +198,8 @@ Message-level contract: [proto/buldoz/v1/extension.proto](proto/buldoz/v1/extens
 
 ```
 engine ──go-plugin handshake, gRPC──► provider process
-          ├─ tfplugin6.Provider        every provider (Buldoz's and Terraform's)
+          ├─ tfplugin6.Provider        Buldoz's providers; Terraform providers
+          │  (tfplugin5.Provider)      speaking protocol 5, negotiated by go-plugin
           └─ buldoz.v1.Extension     Buldoz's providers only
 ```
 
@@ -211,7 +212,18 @@ engine ──go-plugin handshake, gRPC──► provider process
   cannot negotiate. Buldoz providers use P-256 and AutoMTLS works with
   them. Plain Terraform providers are launched **without** AutoMTLS (go-plugin
   then serves plaintext) on a Unix socket inside a private `0700` directory
-  owned by the engine; to be re-checked against a real Go provider (WP-01).
+  owned by the engine. **Confirmed** on 2026-12-05 against
+  `hashicorp/random` 3.6.3: AutoMTLS fails at the TLS handshake, plaintext
+  works (WP-01; a test fails if this ever changes).
+- **Protocol 5 too.** Almost every Terraform provider still serves only
+  protocol **5** (registry.opentofu.org, 2026-12-05: aws, google, azurerm,
+  awscc, kubernetes, helm, github, random, null, time, tls, local, http; of
+  those checked only cloudflare serves 6). The engine's client therefore
+  offers `PLUGIN_PROTOCOL_VERSIONS=5,6` and speaks both (`tfplugin5.10` is
+  vendored next to `tfplugin6.10`); the fallback layer maps v5 messages to
+  the v6 shapes, which differ mainly in names (`GetSchema`,
+  `PrepareProviderConfig`, `ValidateResourceTypeConfig`…). Buldoz's own
+  providers serve 6 plus the extension. **Decided** 2026-12-05.
 - **tfplugin6** is used as defined upstream (proto source:
   [§ Proto sources](#proto-sources)). Values are cty `DynamicValue`s.
 - **`buldoz.v1.Extension`** is a second gRPC service in the same server. It

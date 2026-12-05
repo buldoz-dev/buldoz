@@ -365,7 +365,7 @@ Spec: [05 § Wire protocol](05-backend.md#wire-protocol).
 
 | ID | Test |
 |---|---|
-| WP-01 | Engine starts the fake through the go-plugin handshake; a real provider binary (smallest available, e.g. `hashicorp/random`) also starts and answers `GetMetadata` (from M1; full use in M5). |
+| WP-01 | Engine starts the fake through the go-plugin handshake; a real provider binary installed from registry.opentofu.org (`hashicorp/random` 3.6.3, protocol **5**, zip SHA-256 checked against the registry and `SHA256SUMS`) starts without AutoMTLS and answers `GetMetadata`/`GetSchema`; with AutoMTLS it fails at the TLS handshake (05 caveat). Needs network: `BULDOZ_TEST_REAL_PROVIDERS=1`. |
 | WP-02 | `Extension.Describe` → `UNIMPLEMENTED` selects plain mode; every operation then uses its tfplugin6 fallback (call log shows only tfplugin6 RPCs). |
 | WP-03 | Plain mode, degraded by design: crash at C3 on `fake:Slow` → no LRO resume; `recover` finds the object by `ListResource` + owner markers. EN-24/25 are replaced by this test in plain mode. |
 | WP-04 | Plain mode, degraded: composite crash between steps → next plan re-diffs and re-applies the whole resource (EN-22 expects step resume only with the extension). |

@@ -34,12 +34,16 @@ class FakeDriver:
 
     def samples(self) -> dict[str, Sample]:
         return {
-            "tagged": Sample("fake:Tagged", lambda s: {"Name": f"kit-{s}", "Size": 2}, update={"Size": 5}),
+            "tagged": Sample("fake:Tagged", lambda s: {"Name": f"kit-{s}", "Size": 2}, update={"Size": 5},
+                             replace={"Name": "kit-renamed"}),
             "late_tag": Sample("fake:TaggedLate", lambda s: {"Description": f"late {s}"}),
             "derived": Sample("fake:Named", lambda s: {"Name": f"kit-{s}", "Target": "t1"}),
             "lro": Sample("fake:Slow", lambda s: {"Name": f"slow-{s}", "Capacity": 1}),
             "secret": Sample("fake:Secretive", lambda s: {"Owner": f"kit-{s}", "Password": "kit-password-0123456789"},
-                             generated="Secret"),
+                             generated="Secret", write_only="Password"),
+            "composite": Sample("fake:Composite", lambda s: {"Name": f"kit-{s}", "Locked": False,
+                                                             "Versioning": "Enabled",
+                                                             "Encryption": {"Algorithm": "AES256"}}),
         }
 
     def expected_identity(self) -> dict[str, str]:
@@ -49,8 +53,27 @@ class FakeDriver:
         return ["Transient", "Throttled", "AlreadyExists", "PreconditionFailed", "DependencyViolation",
                 "OperationInProgress", "NotFound", "Invalid", "Forbidden", "QuotaExceeded", "Fatal"]
 
-    def inject(self, op: str, type_name: str, error_class: str) -> None:
-        self.control.control("fail", op=op, type=type_name, error=error_class, times=1)
+    def inject(self, op: str, type_name: str, error_class: str) -> str:
+        code = f"Injected{error_class}"
+        self.control.control("fail", op=op, type=type_name, times=1,
+                             error={"class": error_class, "code": code, "message": f"injected {error_class}"})
+        return code
+
+    # -- PlainDriver (07 § Plain-provider mode) -----------------------------------
+
+    def provider_config(self) -> dict:
+        return dict(INSTANCE)
+
+    def tf_type(self, type_name: str) -> str:
+        from buldoz_fake.plain import tf_type_name
+
+        return tf_type_name(type_name)
+
+    def tags_config(self, type_name: str, tags: dict[str, str]) -> dict:
+        return {"Tags": [{"Key": k, "Value": v} for k, v in sorted(tags.items())]}
+
+    def identity_data_source(self) -> str:
+        return "fake_caller_identity"
 
 
 @pytest.fixture
