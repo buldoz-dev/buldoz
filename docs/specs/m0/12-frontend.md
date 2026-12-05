@@ -194,12 +194,18 @@ export("orders_url", orders.queue_url)
 
 ## B2. Modules and classes
 
-- `import buldoz` (core) and one module per provider: `buldoz_aws`
-  (Buldoz's AWS provider), later `buldoz_<name>` for any provider —
-  mirroring `pulumi` / `pulumi_aws`.
-- One class per registry type, by service: `buldoz_aws.sqs.Queue` ↔
-  `aws:AWS::SQS::Queue`. ◆ Built at import from the pinned registry bundle
-  (`import buldoz_aws.sqs` loads only SQS entries); `bdz sdk stubs`
+- `import buldoz` (core) and one module per provider namespace:
+  **`buldoz.providers.<ns>`** (`from buldoz.providers import aws`), the
+  canonical path (decided in step 6b). `buldoz_<ns>` distributions
+  (`import buldoz_aws as aws`, mirroring `pulumi_aws`) will be thin shims
+  re-exporting it for real providers; `buldoz_fake` is already the fake
+  cloud daemon's package.
+- One class per registry type, by service: `aws.sqs.Queue` ↔
+  `aws:AWS::SQS::Queue` (types `ns:Org::Service::Name` get a service
+  submodule; `fake:Tagged` is `fake.Tagged`). Every namespace module has a
+  `Provider` class. ◆ Built at runtime from the bundle the engine names in
+  `hello.registries` ([06](06-synth-rpc.md#methods-synth--engine)), reading
+  only the entries of the types used (no jsonschema in synth); `bdz sdk stubs`
   generates `.pyi` stubs for IDEs and type checkers.
 - Constructor, as in Pulumi: `Type(resource_name, args=None, opts=None,
   *, key=None, **properties)`. `args` accepts a generated `TypeArgs`
@@ -316,7 +322,17 @@ exists (generated table in the registry bundle).
 - `export(name, value)` declares an export ([16](16-remote-values.md#b-exports-producer-side)):
   stored as a pointer, never a value.
 - Sensitivity propagates ([15](15-secrets.md#sensitivity));
-  `Output.unsecret()` is the explicit removal.
+  `Output.unsecret()` is the explicit removal (`{"$t": "nonsensitive"}`).
+  `Output.secret(v)` used as a property adds that property's path to the
+  node's `sensitive_paths`; secret refs carry their mark in the value itself.
+- **No explicit emit.** The first declaration (resource, provider, export)
+  arms an end-of-program hook: when the program returns, the IR is built
+  from the declarations and emitted, with `lock_hash`, `stack_reads` and
+  `known_reads` computed from the answers the program received. A program
+  may still call `buldoz.synth.emit(ir)` itself (low level); a program
+  declaring nothing and not emitting fails with `NoEmit`.
+- `buldoz.lookup(kind, args, provider=None)` is the low-level lock-backed
+  lookup provider modules wrap as `get_*` functions.
 
 ## B9. Differences from Pulumi
 
@@ -341,8 +357,10 @@ shipped with the SDK.
 - Resources are emitted sorted by address, properties as JCS; declaration
   order does not matter. `PYTHONHASHSEED=0`; a `set` into a property is
   sorted when the registry says the property is a set, an error otherwise.
-- `buldoz.testing.synth(entry, config={…}, lock=path, stack="test",
-  known={…}, stacks={"net": {"exports": {…}, "resources": {…}}})` runs synth
-  in-process (no sandbox, no engine): lookups from the lock file only, `known`
-  values and other stacks' values supplied by the test, `autoname` left
-  unresolved. Returns the IR for the user's unit tests.
+- `buldoz.testing.synth(entry, config={…}, registries={ns: bundle_dir},
+  lock=path, stack="test", project="test", known={"<address>#<dotted path>": value},
+  stacks={"net": {"exports": {…}, "resources": {…}}})` runs synth in-process
+  (no sandbox, no engine): lookups from the lock file only (a miss raises
+  `RpcError("LockMiss")`), `known` values and other stacks' values supplied
+  by the test, `autoname` left unresolved; the IR is validated (01) and
+  returned for the user's unit tests.

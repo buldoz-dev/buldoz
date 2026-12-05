@@ -1,0 +1,42 @@
+"""Small top-level functions of the API (12 § B7, § B8)."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from ._program import BuldozError, arm, program
+from .origin import node_origin
+from .output import to_ir
+
+__all__ = ["export", "lookup"]
+
+_EXPORT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+
+def export(name: str, value: Any) -> None:
+    """Declare an export (16): stored as a pointer, never a value."""
+    origin = node_origin()
+    if not isinstance(name, str) or not _EXPORT_NAME.match(name):
+        raise BuldozError(f"export name {name!r} must match [a-z][a-z0-9_]{{0,63}} (01)", origin)
+    state = program()
+    if name in state.exports:
+        first = state.export_origins[name]
+        raise BuldozError(f"export {name!r} is declared twice (first at {first['file']}:{first['line']})", origin)
+    state.exports[name] = to_ir(value, ("outputs", name))
+    state.export_origins[name] = origin
+    arm()
+
+
+def lookup(kind: str, args: Any = None, *, provider: Any = None) -> Any:
+    """Low-level lock-backed lookup (06 ``lookup``); provider modules wrap it as
+    ``get_*`` functions. The consumed entry counts in the IR's ``lock_hash``."""
+    from .resource import _default_provider
+    from .synth import runtime
+
+    origin = node_origin()
+    ns = kind.split(":", 1)[-1].split(".", 1)[0]
+    provider = provider or _default_provider(ns, origin)
+    answer = runtime.call("lookup", {"kind": kind, "backend": provider.ir(), "args": args or {}, "origin": origin})
+    program().consumed[answer["lock_key"]] = answer["value"]
+    return answer["value"]

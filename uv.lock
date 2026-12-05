@@ -641,6 +641,12 @@ wheels = [
 name = "trimaran"
 version = "0.1.0"
 source = { editable = "packages/trimaran-frontend" }
+dependencies = [
+    { name = "trimaran-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "trimaran-core", editable = "packages/trimaran-core" }]
 
 [[package]]
 name = "trimaran-core"

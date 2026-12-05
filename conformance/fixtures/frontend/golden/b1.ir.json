@@ -1,0 +1,102 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "outputs": {
+    "orders_arn": {
+      "$t": "ref",
+      "address": "orders",
+      "path": [
+        "Arn"
+      ]
+    }
+  },
+  "registries": {
+    "fake": "sha256:c34b22e2a32de03f17b918d2d6bb88579d242c2ecc3f8e510284d4ea9a8fe894"
+  },
+  "resources": [
+    {
+      "address": "orders",
+      "backend": "fake.default",
+      "origin": {
+        "file": "b1.py",
+        "line": 10
+      },
+      "properties": {
+        "Name": "dev-orders",
+        "Size": 5,
+        "Tags": [
+          {
+            "Key": "team",
+            "Value": "core"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "orders-dlq",
+      "backend": "fake.default",
+      "origin": {
+        "file": "b1.py",
+        "line": 8
+      },
+      "properties": {
+        "Name": "dev-orders-dlq"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "orders-policy",
+      "backend": "fake.default",
+      "origin": {
+        "file": "b1.py",
+        "line": 18
+      },
+      "properties": {
+        "Name": "dev-orders-policy",
+        "Policy": {
+          "Statement": [
+            {
+              "Action": "queue:Send",
+              "Effect": "Allow",
+              "Resource": {
+                "$t": "ref",
+                "address": "orders-dlq",
+                "path": [
+                  "Arn"
+                ]
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "Target": {
+          "$t": "interp",
+          "parts": [
+            "https://",
+            {
+              "$t": "ref",
+              "address": "orders",
+              "path": [
+                "Endpoint"
+              ]
+            },
+            "/hook"
+          ]
+        }
+      },
+      "type": "fake:Named"
+    }
+  ],
+  "stack": "demo"
+}

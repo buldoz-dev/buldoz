@@ -51,3 +51,18 @@ Specs: [06 synth RPC](../specs/m0/06-synth-rpc.md), [12 front-end](../specs/m0/1
   engine cross-checks the emitted `lock_hash`, `stack_reads` and
   `known_reads` against what it answered. Test programs compute those
   fields by hand today; the 6b API must do it automatically.
+- **6b done (2026-12-05)**: Pulumi-style API in `buldoz` — `Output`
+  (tokens, interp, lifting, `concat`/`format`/`json_dumps`/`secret`/`unsecret`),
+  `ResourceOptions`/`CustomTimeouts`/`Alias` → IR, `Config`, `get_stack`,
+  `get_project`, `export`, `secret_ref`, `cel`, `nonsensitive`, `lookup`,
+  providers with default provider `<ns>.default`, resource classes from the
+  bundle in `hello.registries` under `buldoz.providers.<ns>`, validation at
+  construction, origins, automatic emit at program end, `buldoz.testing`.
+  FE-01…12, FE-17, FE-18, FE-20 pass. Spec edits: 06 `hello.registries`;
+  12 § B2 module path, § B8 auto-emit / `Output.secret`, § B10 `testing.synth`.
+- Seams for 6c: `Output.apply` / `Output.all` on unknowns raise
+  `NotImplementedError` (A4); autoname-capable properties may be omitted but
+  no `autoname` value is emitted yet; `ResourceOptions(parent=…)` reads
+  `parent._address_prefix` (set by `ComponentResource`); `program().stack_reads`
+  / `known_reads` are emitted when filled (`StackReference`, `known` RPC);
+  `testing.synth(known=…)` already answers `known`.

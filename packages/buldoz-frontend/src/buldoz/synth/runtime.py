@@ -39,6 +39,7 @@ __all__ = [
     "hello",
     "log",
     "main",
+    "add_finish_hook",
 ]
 
 SYNTH_VERSION = "0.1.0"
@@ -106,7 +107,19 @@ class _Channel:
         return reply.get("result")
 
 
-_state: dict[str, Any] = {"channel": None, "hello": None, "emitted": None, "root": None}
+_state: dict[str, Any] = {"channel": None, "hello": None, "emitted": None, "root": None, "finish": []}
+
+
+def add_finish_hook(hook: Any) -> None:
+    """Run ``hook()`` when the program returns normally (before the runtime
+    exits). The front-end uses it to emit the IR automatically (12 § B1)."""
+    _state["finish"].append(hook)
+
+
+def run_finish_hooks() -> None:
+    hooks, _state["finish"] = list(_state["finish"]), []
+    for hook in hooks:
+        hook()
 
 
 def _channel() -> _Channel:
@@ -227,7 +240,7 @@ def _reexec_if_hash_randomized(argv: list[str]) -> None:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     if len(argv) != 1:
-        print("usage: python -I -m buldoz.synth <entry.py>", file=sys.stderr)
+        print("usage: python -P -s -m buldoz.synth <entry.py>", file=sys.stderr)
         return 2
     entry = os.path.abspath(argv[0])
 
@@ -260,9 +273,16 @@ def main(argv: list[str] | None = None) -> int:
     sys.argv = [entry]
     try:
         runpy.run_path(entry, run_name="__main__")
+        run_finish_hooks()
     except SystemExit as exc:
         code = exc.code
-        return code if isinstance(code, int) else (0 if code is None else 1)
+        code = code if isinstance(code, int) else (0 if code is None else 1)
+        if code == 0:
+            try:
+                run_finish_hooks()
+            except BaseException as hook_exc:  # noqa: BLE001
+                return _report(hook_exc)
+        return code
     except RpcError as exc:
         if exc.code == "ChannelClosed":
             return 3
