@@ -82,6 +82,9 @@ Merge rules:
 ```
 
 Reference fixture: [fake-registry/](fake-registry/README.md) (namespace `fake`).
+Loader: `buldoz_core.registry.Bundle` (root and entry hashes, entry schema,
+lazy per-type loading); `write_bundle` writes compiled entries
+deterministically.
 
 - **Root hash** = hash of `index.json` (which lists every entry hash): a Merkle
   root. `vectors.json` and `provenance.json` are not covered by it; the
