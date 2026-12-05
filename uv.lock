@@ -5,6 +5,7 @@ requires-python = ">=3.13"
 [manifest]
 members = [
     "trimaran-core",
+    "trimaran-store",
     "trimaran-workspace",
 ]
 
@@ -412,6 +413,17 @@ requires-dist = [
 ]
 
 [[package]]
+name = "trimaran-store"
+version = "0.1.0"
+source = { editable = "packages/trimaran-store" }
+dependencies = [
+    { name = "trimaran-core" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "trimaran-core", editable = "packages/trimaran-core" }]
+
+[[package]]
 name = "trimaran-workspace"
 version = "0"
 source = { virtual = "." }
@@ -423,6 +435,7 @@ dev = [
     { name = "jsonpatch" },
     { name = "pytest" },
     { name = "trimaran-core" },
+    { name = "trimaran-store" },
 ]
 
 [package.metadata]
@@ -434,6 +447,7 @@ dev = [
     { name = "jsonpatch", specifier = ">=1.33" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "trimaran-core", editable = "packages/trimaran-core" },
+    { name = "trimaran-store", editable = "packages/trimaran-store" },
 ]
 
 [[package]]

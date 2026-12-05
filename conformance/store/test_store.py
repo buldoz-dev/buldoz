@@ -1,0 +1,530 @@
+"""ST-* (07-conformance.md § C): the state store contract of 04-state-store.md,
+driven only through store-rpc (store_client.py)."""
+
+from __future__ import annotations
+
+import random
+import re
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from store_client import RpcError
+
+PROTOCOL = Path(__file__).resolve().parents[2] / "packages" / "buldoz-store" / "src" / "buldoz_store" / "PROTOCOL.md"
+
+STACK = "demo"
+TTL = 60.0
+
+
+def holder(run_id: str) -> dict:
+    return {"run_id": run_id, "host": "test", "pid": 1}
+
+
+def run(run_id: str, *, plan_hash: str | None = None, stack: str = STACK) -> dict:
+    out = {"run_id": run_id, "stack": stack, "kind": "apply", "status": "running"}
+    if plan_hash:
+        out["plan_hash"] = plan_hash
+    return out
+
+
+def row(pid: str = "fake/x", status: str = "live", **extra) -> dict:
+    return {"pid": pid, "status": status, **extra}
+
+
+def entry(run_id: str, seq: int, address: str, status: str = "intent", op: str = "create") -> dict:
+    return {"run_id": run_id, "seq": seq, "stack": STACK, "address": address, "op": op, "status": status}
+
+
+def code_of(call, *args, **kwargs) -> str:
+    with pytest.raises(RpcError) as info:
+        call(*args, **kwargs)
+    return info.value.code
+
+
+# --------------------------------------------------------------------------- ST-01
+
+
+def test_st01_init_open_auto_init(spawn):
+    p = spawn()
+    assert code_of(p.call, "open") == "NotFound"  # empty store, no auto_init
+    q = spawn()
+    assert code_of(q.call, "get_resource", stack=STACK, address="a") == "NotFound"  # lazy open fails too
+
+    init = spawn()
+    store_id = init.call("init")["store_id"]
+    assert re.fullmatch(r"[a-z2-7]{26}", store_id), store_id  # 03 § meta: base32 lowercase, 26 chars
+    assert code_of(init.call, "init") == "Conflict"
+
+    reopened = spawn()
+    assert reopened.call("open")["store_id"] == store_id
+    assert reopened.call("meta")["meta"]["store_id"] == store_id
+
+
+def test_st01_auto_init(spawn):
+    p = spawn()
+    store_id = p.call("open", auto_init=True)["store_id"]
+    assert spawn().call("meta")["meta"]["store_id"] == store_id
+
+
+# --------------------------------------------------------------------------- ST-02, content_version
+
+
+def test_st02_stale_cas_conflicts_and_leaves_row_unchanged(store):
+    p = store()
+    r1 = p.call("put_resource", stack=STACK, address="a", data=row(), expected_version=None, fence=0)
+    assert r1["row_version"] == 1
+    r2 = p.call("put_resource", stack=STACK, address="a", data=row(note="two"), expected_version=1, fence=0)
+    assert r2["row_version"] == 2
+    assert code_of(p.call, "put_resource", stack=STACK, address="a", data=row(note="stale"),
+                   expected_version=1, fence=0) == "Conflict"
+    assert code_of(p.call, "put_resource", stack=STACK, address="a", data=row(note="create"),
+                   expected_version=None, fence=0) == "Conflict"
+    current = p.call("get_resource", stack=STACK, address="a")
+    assert current["row_version"] == 2 and current["data"]["note"] == "two"
+
+
+def test_observation_only_writes_keep_content_version(store):
+    """03 § resources: plans pin content_version, so refresh must not bump it."""
+    p = store()
+    r = p.call("put_resource", stack=STACK, address="a", data=row(), expected_version=None, fence=0)
+    assert (r["row_version"], r["content_version"]) == (1, 1)
+    r = p.call("put_resource", stack=STACK, address="a", data=row(observed={"x": 1}),
+               expected_version=1, fence=0, observation_only=True)
+    assert (r["row_version"], r["content_version"]) == (2, 1)
+    r = p.call("put_resource", stack=STACK, address="a", data=row(note="applied"), expected_version=2, fence=0)
+    assert (r["row_version"], r["content_version"]) == (3, 2)
+
+
+# --------------------------------------------------------------------------- ST-03, ST-04
+
+
+def _concurrently(workers: list, fn) -> list:
+    barrier = threading.Barrier(len(workers))
+    results: list = [None] * len(workers)
+
+    def body(i, worker):
+        barrier.wait()
+        try:
+            results[i] = ("ok", fn(i, worker))
+        except RpcError as exc:
+            results[i] = ("error", exc.code)
+
+    threads = [threading.Thread(target=body, args=(i, w)) for i, w in enumerate(workers)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=120)
+    return results
+
+
+def test_st03_concurrent_creates_exactly_one_wins(store):
+    procs = [store() for _ in range(2)]
+    for p in procs:
+        p.call("list_stacks")  # open before the race
+    results = _concurrently(
+        procs,
+        lambda i, p: p.call("put_resource", stack=STACK, address="same", data=row(by=i),
+                            expected_version=None, fence=0),
+    )
+    assert sorted(r[0] for r in results) == ["error", "ok"]
+    assert [r[1] for r in results if r[0] == "error"] == ["Conflict"]
+
+
+def test_st04_concurrent_writers_on_distinct_rows_all_succeed(store):
+    """SQLite analogue of ST-04: 20 processes, each owning a subtree, 5 CAS
+    updates each; no lost update."""
+    procs = [store() for _ in range(20)]
+
+    def work(i, p):
+        lease = p.call("acquire", stack=STACK, subtree=f"w{i}", mode="exclusive", holder=holder(f"r{i}"))
+        version = None
+        for n in range(5):
+            version = p.call("put_resource", stack=STACK, address=f"w{i}/row", data=row(pid=f"fake/{i}", n=n),
+                             expected_version=version, fence=lease["fence"])["row_version"]
+        p.call("release", lease=lease)
+        return version
+
+    results = _concurrently(procs, work)
+    assert results == [("ok", 5)] * 20
+    rows = {r["address"]: r for r in procs[0].call("list_resources", stack=STACK)}
+    assert all(rows[f"w{i}/row"]["data"]["n"] == 4 for i in range(20))
+
+
+@pytest.mark.skip(reason="S3 store: step 3 (shard group commit, 100 writers on one shard)")
+def test_st04_s3_same_shard_group_commit():
+    pass
+
+
+# --------------------------------------------------------------------------- ST-05
+
+
+def test_st05_find_by_pid_and_verify(store):
+    p = store()
+    p.call("_test.raw_put_resource", stack="a", address="x", data=row(pid="fake/dup"))
+    p.call("_test.raw_put_resource", stack="b", address="y", data=row(pid="fake/dup"))
+    found = p.call("find_by_pid", pid="fake/dup")
+    assert sorted((r["stack"], r["address"]) for r in found) == [("a", "x"), ("b", "y")]
+    findings = p.call("verify")
+    assert {f["code"] for f in findings} == {"duplicate_pid"}  # one finding per pid or per row: both fine
+
+
+def test_st05_moving_row_and_its_destination_are_not_corrupt(store):
+    p = store()
+    p.call("begin_run", run=run("01J0000000000000000000MOVE", stack="dst"))
+    p.call("append_journal", entry={**entry("01J0000000000000000000MOVE", 1, "net/vpc", op="move"), "stack": "dst"},
+           fence=0)
+    move = {"to_stack": "dst", "to_address": "net/vpc", "run_id": "01J0000000000000000000MOVE", "seq": 1}
+    p.call("_test.raw_put_resource", stack="src", address="vpc", data=row(pid="fake/vpc", status="moving", move=move))
+    p.call("_test.raw_put_resource", stack="dst", address="net/vpc", data=row(pid="fake/vpc"))
+    assert len(p.call("find_by_pid", pid="fake/vpc")) == 2
+    assert p.call("verify") == []
+
+
+def test_tombstones_and_find_by_pid_include_gone(store):
+    p = store()
+    p.call("_test.raw_put_resource", stack="a", address="old", data=row(pid="fake/t", status="gone"))
+    p.call("_test.raw_put_resource", stack="b", address="new", data=row(pid="fake/t"))
+    assert [r["stack"] for r in p.call("find_by_pid", pid="fake/t")] == ["b"]
+    assert len(p.call("find_by_pid", pid="fake/t", include_gone=True)) == 2
+    assert p.call("verify") == []  # a tombstone and a live row may share a pid
+
+
+# --------------------------------------------------------------------------- ST-06, ST-07
+
+
+def test_st06_journal_seq_reuse_and_transitions(store):
+    p = store()
+    rid = "01J0000000000000000000RUN1"
+    p.call("begin_run", run=run(rid))
+    assert p.call("append_journal", entry=entry(rid, 1, "a"), fence=0)["version"] == 1
+    assert code_of(p.call, "append_journal", entry=entry(rid, 1, "b"), fence=0) == "Conflict"
+
+    v = p.call("update_journal", run_id=rid, seq=1, patch={"status": "pending", "lro_token": "t1"},
+               expected_version=1, fence=0)["version"]
+    v = p.call("update_journal", run_id=rid, seq=1, patch={"status": "pending", "identifier": {"id": "i"}},
+               expected_version=v, fence=0)["version"]  # pending may be re-patched
+    assert code_of(p.call, "update_journal", run_id=rid, seq=1, patch={"status": "intent"},
+                   expected_version=v, fence=0) == "IllegalTransition"
+    assert code_of(p.call, "update_journal", run_id=rid, seq=1, patch={"status": "done"},
+                   expected_version=v - 1, fence=0) == "Conflict"
+    v = p.call("update_journal", run_id=rid, seq=1, patch={"status": "done"}, expected_version=v, fence=0)["version"]
+    assert code_of(p.call, "update_journal", run_id=rid, seq=1, patch={"status": "pending"},
+                   expected_version=v, fence=0) == "IllegalTransition"
+    got = p.call("get_journal", run_id=rid, seq=1)
+    assert got["entry"]["status"] == "done" and got["entry"]["lro_token"] == "t1" and got["version"] == v
+
+
+def test_st06_append_on_interrupted_run_is_lease_lost(store):
+    p = store()
+    rid = "01J0000000000000000000RUN2"
+    p.call("begin_run", run=run(rid))
+    p.call("end_run", run_id=rid, status="interrupted", summary={})
+    assert code_of(p.call, "append_journal", entry=entry(rid, 1, "a"), fence=0) == "LeaseLost"
+
+
+def test_st07_open_journal_order_and_filter(store):
+    p = store()
+    old, new = "01J0000000000000000000AAAA", "01J0000000000000000000BBBB"
+    for rid in (new, old):  # appended out of order on purpose
+        p.call("begin_run", run=run(rid))
+    p.call("append_journal", entry=entry(new, 2, "other/c"), fence=0)
+    p.call("append_journal", entry=entry(new, 1, "net/b", status="pending"), fence=0)
+    p.call("append_journal", entry=entry(old, 2, "net/a2"), fence=0)
+    p.call("update_journal", run_id=old, seq=2, patch={"status": "done"}, expected_version=1, fence=0)
+    p.call("append_journal", entry=entry(old, 1, "net/a"), fence=0)
+
+    order = [(e["run_id"], e["seq"]) for e in p.call("open_journal", stack=STACK)]
+    assert order == [(old, 1), (new, 1), (new, 2)]
+    under_net = [(e["run_id"], e["seq"]) for e in p.call("open_journal", stack=STACK, subtree="net")]
+    assert under_net == [(old, 1), (new, 1)]
+    assert p.call("open_journal", stack=STACK, subtree="network") == []
+
+
+# --------------------------------------------------------------------------- ST-08
+
+
+def test_st08_overlap_rules(store):
+    p = store()
+    net = p.call("acquire", stack=STACK, subtree="net", mode="exclusive", holder=holder("R-net"))
+    with pytest.raises(RpcError) as info:
+        p.call("acquire", stack=STACK, subtree="net/vpc", mode="exclusive", holder=holder("R-vpc"))
+    assert info.value.code == "Locked"
+    assert info.value.details.get("holder", {}).get("run_id") == "R-net"
+    assert code_of(p.call, "acquire", stack=STACK, subtree="", mode="shared", holder=holder("R-all")) == "Locked"
+    p.call("acquire", stack=STACK, subtree="network", mode="exclusive", holder=holder("R-network"))
+    p.call("acquire", stack="other-stack", subtree="net", mode="exclusive", holder=holder("R-other"))
+    p.call("release", lease=net)
+
+    s1 = p.call("acquire", stack=STACK, subtree="net", mode="shared", holder=holder("S1"))
+    p.call("acquire", stack=STACK, subtree="net/vpc", mode="shared", holder=holder("S2"))
+    assert code_of(p.call, "acquire", stack=STACK, subtree="net/vpc", mode="exclusive",
+                   holder=holder("X")) == "Locked"
+    assert s1["mode"] == "shared"
+
+
+def test_renew_and_release(store):
+    p = store()
+    lease = p.call("acquire", stack=STACK, subtree="a", mode="exclusive", holder=holder("R"), ttl_s=TTL)
+    renewed = p.call("renew", lease=lease)
+    assert renewed["fence"] == lease["fence"] and renewed["granted_at"] >= lease["granted_at"]
+    p.call("release", lease=renewed)
+    assert code_of(p.call, "renew", lease=renewed) == "LeaseLost"
+
+
+# --------------------------------------------------------------------------- ST-09, ST-10, ST-16
+
+
+def _set_offset(procs, seconds: float) -> None:
+    for proc in procs:
+        proc.call("_test.set_clock_offset", seconds=seconds)
+
+
+def _holder_with_row(p, rid: str):
+    p.call("begin_run", run=run(rid))
+    lease = p.call("acquire", stack=STACK, subtree="net", mode="exclusive", holder=holder(rid), ttl_s=TTL)
+    r = p.call("put_resource", stack=STACK, address="net/vpc", data=row(), expected_version=None,
+               fence=lease["fence"])
+    return lease, r
+
+
+def test_st09_expiry_takeover_with_store_time(store):
+    old, new = store(), store()
+    lease, r = _holder_with_row(old, "01J0000000000000000000OLD1")
+    # Not expired yet: the new holder is refused.
+    assert code_of(new.call, "acquire", stack=STACK, subtree="net/vpc", mode="exclusive",
+                   holder=holder("NEW")) == "Locked"
+    _set_offset([old, new], TTL + 1)
+    taken = new.call("acquire", stack=STACK, subtree="net/vpc", mode="exclusive", holder=holder("NEW"))
+    assert taken["fence"] > lease["fence"]
+    assert new.call("get_run", run_id="01J0000000000000000000OLD1")["status"] == "interrupted"
+    assert code_of(old.call, "put_resource", stack=STACK, address="net/vpc", data=row(note="stale"),
+                   expected_version=r["row_version"], fence=lease["fence"]) == "LeaseLost"
+    assert code_of(old.call, "renew", lease=lease) == "LeaseLost"
+
+
+def test_st09_holder_clock_is_irrelevant(store):
+    """Only the store's clock decides: a holder whose own clock runs 10 min
+    ahead does not expire its lease early (SQLite: each process is the store
+    clock, so skew is modelled on the process that judges)."""
+    old, new = store(), store()
+    _holder_with_row(old, "01J0000000000000000000SKEW")
+    _set_offset([old], 600)  # the holder's process runs ahead; the judging process does not
+    assert code_of(new.call, "acquire", stack=STACK, subtree="net", mode="exclusive",
+                   holder=holder("NEW")) == "Locked"
+
+
+def test_st10_paused_holder_cannot_write_after_takeover(store):
+    old, new = store(), store()
+    rid = "01J0000000000000000000PAUS"
+    lease, r = _holder_with_row(old, rid)
+    old.call("append_journal", entry=entry(rid, 1, "net/vpc"), fence=lease["fence"])
+    _set_offset([old, new], TTL + 1)
+    new.call("acquire", stack=STACK, subtree="net", mode="exclusive", holder=holder("NEW"))
+    # The paused holder resumes with everything it knew before the takeover.
+    assert code_of(old.call, "put_resource", stack=STACK, address="net/vpc", data=row(note="late"),
+                   expected_version=r["row_version"], fence=lease["fence"]) == "LeaseLost"
+    assert code_of(old.call, "append_journal", entry=entry(rid, 2, "net/vpc"), fence=lease["fence"]) == "LeaseLost"
+    assert code_of(old.call, "delete_resource", stack=STACK, address="net/vpc",
+                   expected_version=r["row_version"], fence=lease["fence"]) == "LeaseLost"
+    assert new.call("get_resource", stack=STACK, address="net/vpc")["row_version"] == r["row_version"]
+
+
+def test_st16_fence_rejected_only_where_a_newer_acquisition_covers(store):
+    p, q = store(), store()
+    whole = p.call("acquire", stack=STACK, subtree="", mode="exclusive", holder=holder("ALL"))
+    stale = whole["fence"]
+    p.call("release", lease=whole)
+    vpc = q.call("acquire", stack=STACK, subtree="net/vpc", mode="exclusive", holder=holder("VPC"), ttl_s=TTL)
+    assert vpc["fence"] > stale
+    _set_offset([p, q], TTL + 1)  # net/vpc expires, nobody takes it over
+    # Outside net/vpc no newer acquisition covers the address: accepted.
+    p.call("put_resource", stack=STACK, address="other/x", data=row(), expected_version=None, fence=stale)
+    p.call("put_resource", stack=STACK, address="net/subnet", data=row(), expected_version=None, fence=stale)
+    # Under net/vpc the newer (even expired) acquisition wins.
+    assert code_of(p.call, "put_resource", stack=STACK, address="net/vpc", data=row(),
+                   expected_version=None, fence=stale) == "LeaseLost"
+    assert code_of(p.call, "put_resource", stack=STACK, address="net/vpc/y", data=row(),
+                   expected_version=None, fence=stale) == "LeaseLost"
+
+
+# --------------------------------------------------------------------------- ST-11, ST-12
+
+
+def test_st11_acknowledged_write_survives_sigkill(store):
+    p = store()
+    p.call("put_resource", stack=STACK, address="durable", data=row(note="kept"), expected_version=None, fence=0)
+    p.kill()
+    again = store()
+    assert again.call("get_resource", stack=STACK, address="durable")["data"]["note"] == "kept"
+
+
+def test_st12_newer_state_version_is_refused(store):
+    p = store()
+    current = p.call("meta")
+    meta = dict(current["meta"], state_version=current["meta"].get("state_version", 1) + 1)
+    p.call("put_meta", meta=meta, expected_version=current["version"])
+    q = store()
+    assert code_of(q.call, "list_stacks") == "VersionTooNew"
+    # Row-level lazy migration (row_schema) is engine logic: MG-01, build-order step 14.
+
+
+def test_put_meta_cas(store):
+    p = store()
+    current = p.call("meta")
+    v2 = p.call("put_meta", meta=dict(current["meta"], note="x"), expected_version=current["version"])["version"]
+    assert v2 == current["version"] + 1
+    assert code_of(p.call, "put_meta", meta=current["meta"], expected_version=current["version"]) == "Conflict"
+
+
+@pytest.mark.skip(reason="S3 store: step 3 (ST-13 history of shard versions)")
+def test_st13_s3_history():
+    pass
+
+
+# --------------------------------------------------------------------------- ST-14
+
+
+def test_st14_tombstones_listed_only_with_include_gone_and_purged(store):
+    p = store()
+    p.call("put_resource", stack=STACK, address="live", data=row(pid="fake/l"), expected_version=None, fence=0)
+    t = p.call("put_resource", stack=STACK, address="dead", data=row(pid="fake/d", status="gone",
+               tombstone={"reason": "deleted"}), expected_version=None, fence=0)
+    assert [r["address"] for r in p.call("list_resources", stack=STACK)] == ["live"]
+    assert sorted(r["address"] for r in p.call("list_resources", stack=STACK, include_gone=True)) == ["dead", "live"]
+    assert code_of(p.call, "delete_resource", stack=STACK, address="dead",
+                   expected_version=t["row_version"] + 1, fence=0) == "Conflict"
+    p.call("delete_resource", stack=STACK, address="dead", expected_version=t["row_version"], fence=0)
+    assert code_of(p.call, "get_resource", stack=STACK, address="dead") == "NotFound"
+
+
+def test_list_resources_subtree_is_segment_wise(store):
+    p = store()
+    for address in ("net", "net/vpc", "net/subnet:a", "network/x", "other"):
+        p.call("put_resource", stack=STACK, address=address, data=row(pid=f"fake/{address}"),
+               expected_version=None, fence=0)
+    under = sorted(r["address"] for r in p.call("list_resources", stack=STACK, subtree="net"))
+    assert under == ["net", "net/subnet:a", "net/vpc"]
+
+
+# --------------------------------------------------------------------------- ST-15
+
+
+def test_st15_concurrent_acquisitions_never_overlap(store):
+    procs = [store() for _ in range(20)]
+    subtrees = ["", "net", "net/vpc"]
+    lock = threading.Lock()
+    held: list[tuple[str, float, float, int]] = []  # (subtree, acquired_seen, release_sent, fence)
+
+    def work(i, p):
+        rng = random.Random(i)
+        for _ in range(3):
+            subtree = rng.choice(subtrees)
+            deadline = time.monotonic() + 60
+            while True:
+                try:
+                    lease = p.call("acquire", stack=STACK, subtree=subtree, mode="exclusive",
+                                   holder=holder(f"P{i}"))
+                    break
+                except RpcError as exc:
+                    if exc.code != "Locked" or time.monotonic() > deadline:
+                        raise
+                    time.sleep(rng.uniform(0.001, 0.01))
+            got = time.monotonic()
+            time.sleep(0.01)
+            sent = time.monotonic()
+            p.call("release", lease=lease)
+            with lock:
+                held.append((subtree, got, sent, lease["fence"]))
+        return True
+
+    results = _concurrently(procs, work)
+    assert results == [("ok", True)] * 20
+    # Observed intervals are inside the real holding intervals: if two
+    # overlapping subtrees' observed intervals intersect, the store granted both.
+    for a in range(len(held)):
+        for b in range(a + 1, len(held)):
+            sa, ga, ra, _ = held[a]
+            sb, gb, rb, _ = held[b]
+            overlapping = sa == "" or sb == "" or sa.startswith(sb) or sb.startswith(sa)
+            if overlapping:
+                assert ra <= gb or rb <= ga, (held[a], held[b])
+    fences = [h[3] for h in held]
+    assert len(set(fences)) == len(fences)  # never reused
+    after = procs[0].call("acquire", stack=STACK, subtree="", mode="exclusive", holder=holder("LAST"))
+    assert after["fence"] > max(fences)  # releases never reset the counter
+
+
+# --------------------------------------------------------------------------- ST-17
+
+
+def test_st17_every_protocol_method_is_reachable(store):
+    protocol = PROTOCOL.read_text("utf-8")
+    methods_section = protocol.split("## Methods", 1)[1]
+    documented = set(re.findall(r"^\| `([a-z_.]+)` \|", methods_section, re.M))
+    assert {"put_resource", "acquire", "_test.advance_clock"} <= documented
+    offered = set(store().call("methods"))
+    assert documented - offered == set()
+
+
+# --------------------------------------------------------------------------- runs, exports, readers, stacks
+
+
+def test_runs_begin_end_find(store):
+    p = store()
+    h = "sha256:" + "a" * 64
+    p.call("begin_run", run=run("01J0000000000000000000RUNX", plan_hash=h))
+    assert p.call("find_run", plan_hash=h)["run_id"] == "01J0000000000000000000RUNX"
+    assert p.call("find_run", plan_hash="sha256:" + "b" * 64) is None
+    p.call("end_run", run_id="01J0000000000000000000RUNX", status="finished", summary={"created": 2})
+    finished = p.call("get_run", run_id="01J0000000000000000000RUNX")
+    assert finished["status"] == "finished" and finished["summary"] == {"created": 2}
+    assert code_of(p.call, "get_run", run_id="nope") == "NotFound"
+    assert code_of(p.call, "begin_run", run=run("01J0000000000000000000RUNX")) == "Conflict"
+
+
+def test_exports_cas_and_fencing(store):
+    p, q = store(), store()
+    assert p.call("get_exports", stack=STACK)["version"] is None
+    whole = p.call("acquire", stack=STACK, subtree="", mode="exclusive", holder=holder("ALL"), ttl_s=TTL)
+    exports = {"vpc_id": {"definition": {"$t": "ref", "address": "net/vpc", "path": ["VpcId"]}, "sensitive": False}}
+    v1 = p.call("put_exports", stack=STACK, exports=exports, expected_version=None, fence=whole["fence"])["version"]
+    assert v1 == 1
+    assert code_of(p.call, "put_exports", stack=STACK, exports={}, expected_version=None,
+                   fence=whole["fence"]) == "Conflict"
+    assert p.call("get_exports", stack=STACK) == {"exports": exports, "version": 1}
+    _set_offset([p, q], TTL + 1)
+    q.call("acquire", stack=STACK, subtree="deep/sub", mode="exclusive", holder=holder("SUB"))
+    # Any newer acquisition in the stack fences the whole-stack export set.
+    assert code_of(p.call, "put_exports", stack=STACK, exports={}, expected_version=1,
+                   fence=whole["fence"]) == "LeaseLost"
+
+
+def test_readers_replace_per_consumer(store):
+    p = store()
+    e1 = {"target": "export:vpc_id", "consumer_run": "R1"}
+    e2 = {"target": "address:net/vpc", "consumer_run": "R1"}
+    p.call("put_readers", producer="net", consumer="app", entries=[e1, e2])
+    p.call("put_readers", producer="net", consumer="db", entries=[e1])
+    p.call("put_readers", producer="net", consumer="app", entries=[e2])
+    assert p.call("list_readers", producer="net") == {"app": [e2], "db": [e1]}
+    assert p.call("list_readers", producer="nobody") == {}
+
+
+def test_list_stacks(store):
+    p = store()
+    for stack in ("alpha", "beta"):
+        p.call("put_resource", stack=stack, address="x", data=row(pid=f"fake/{stack}"), expected_version=None, fence=0)
+    assert {"alpha", "beta"} <= set(p.call("list_stacks"))
+
+
+def test_unknown_method_is_bad_request(store):
+    assert code_of(store().call, "no_such_method") == "BadRequest"
+
+
+def test_test_methods_need_test_mode(spawn):
+    init = spawn()
+    init.call("init")
+    production = spawn(test_mode=False)
+    assert code_of(production.call, "_test.advance_clock", seconds=1) == "BadRequest"

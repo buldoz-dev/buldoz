@@ -129,11 +129,11 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | ST-09 | Lease expiry judged with store time: a new holder takes over with the next `fence_counter` value, raises the fence floors; the old holder's next row write → `LeaseLost`, even with a client clock skewed ±10 min. |
 | ST-10 | Paused holder (`store:pause`, resume after takeover) cannot write a row (fence floor, even holding a pre-takeover ETag) nor append a journal entry (run marked `interrupted`). |
 | ST-11 | Durability: kill the process right after a successful `put_resource`; reopen; row present. |
-| ST-12 | Row with `row_schema` older → upgraded on read, rewritten only on next write. Newer → read refused for write (`VersionTooNew`). |
+| ST-12 | A store whose `meta.state_version` is newer than the implementation supports → `open` fails `VersionTooNew`. Row-level lazy upgrade (`row_schema` older → upgraded on read, rewritten only on next write) is MG-01, step 14. |
 | ST-13 | S3 history: previous shard versions are readable through `state history`. |
 | ST-14 | Tombstones are listed only with `include_gone`, and purged after retention. |
 | ST-15 | 50 concurrent `acquire` of overlapping subtrees (`""`, `net`, `net/vpc`) on S3 → never two overlapping exclusive leases granted; `fence_counter` strictly increasing; releasing never resets it. |
-| ST-16 | Fences compare across subtrees: holder of `""` with fence 3 writes fine while an expired, never-taken-over `net/vpc` lease had fence 7 (only newer overlapping acquisitions count). |
+| ST-16 | Fences compare across subtrees: a write at address `a` with fence `f` is rejected iff a newer exclusive acquisition covers `a`. A stale `""` holder (fence 3) whose stack later saw `net/vpc` acquired (fence 4) can still write `other/x` but gets `LeaseLost` under `net/vpc`. |
 | ST-17 | Every operation of [04](04-state-store.md#operations) is reachable through `bdz internal store-rpc`; the ST-* suite uses nothing else. |
 
 ## D. Engine with the fake backend (`EN-`)

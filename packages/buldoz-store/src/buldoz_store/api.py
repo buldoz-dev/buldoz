@@ -1,0 +1,295 @@
+"""State store contract (docs/specs/m0/04-state-store.md).
+
+Every implementation (SQLite now, S3 next, Postgres later) provides
+``Store``; the engine never knows which one it talks to. The conformance
+suite drives implementations through ``store-rpc`` (rpc.py), whose method
+names and parameters are exactly the methods below.
+
+Conventions
+-----------
+- Rows, journal entries, runs, exports and readers are JSON objects the store
+  mostly treats as opaque. The store reads only: ``pid``, ``status`` and
+  ``move`` of rows; ``status`` of journal entries and runs; ``plan_hash`` of runs.
+- ``expected_version=None`` means "must not exist" (create); an int means
+  "must currently be at this version" (compare-and-set).
+- ``fence`` is the integer of the caller's lease covering what it writes.
+  A write is rejected with ``LeaseLost`` iff a *newer* exclusive acquisition
+  (higher fence) covers the written address, even if that lease has since
+  expired: the store keeps, per stack, a fence floor per subtree, raised by
+  every exclusive acquisition (04 § Leases and fencing). Shared leases raise
+  no floor; their holders do not write.
+- The store does not check that the writer currently holds a live lease:
+  engines acquire before writing and stop at their deadline; the floors only
+  stop writers that a newer acquisition superseded.
+- The store is not a policy layer: ``put_meta`` stores what it is given (e.g.
+  a ``state_version``); refusing to *read* a newer version is ``open``'s job.
+- Subtree coverage is segment-wise: ``""`` covers everything, ``net``
+  covers ``net`` and ``net/vpc`` but not ``network``.
+- Store time: lease grants and expiry use the store's clock, never the
+  caller's (04 § Time).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+__all__ = [
+    "SUPPORTED_STATE_VERSION",
+    "Conflict",
+    "Corrupt",
+    "IllegalTransition",
+    "Lease",
+    "LeaseLost",
+    "Locked",
+    "NotFound",
+    "Row",
+    "Store",
+    "StoreError",
+    "Unavailable",
+    "VersionTooNew",
+    "covers",
+    "overlaps",
+    "RPC_METHODS",
+    "ERRORS",
+    "JOURNAL_TERMINAL",
+    "JOURNAL_TRANSITIONS",
+]
+
+# Highest meta.state_version this code can read and write (03 § Migrations).
+SUPPORTED_STATE_VERSION = 1
+
+
+# --------------------------------------------------------------------------- errors
+
+
+class StoreError(Exception):
+    """Base of the closed error set (04 § Operations). ``code`` is the name
+    used on the wire by store-rpc."""
+
+    code = "StoreError"
+
+    def __init__(self, message: str = "", **details: Any):
+        super().__init__(message)
+        self.details = details
+
+
+class NotFound(StoreError):
+    code = "NotFound"
+
+
+class Conflict(StoreError):
+    code = "Conflict"
+
+
+class LeaseLost(StoreError):
+    code = "LeaseLost"
+
+
+class Locked(StoreError):
+    """Another lease conflicts; ``details['holder']`` names it."""
+
+    code = "Locked"
+
+
+class IllegalTransition(StoreError):
+    code = "IllegalTransition"
+
+
+class Unavailable(StoreError):
+    code = "Unavailable"
+
+
+class VersionTooNew(StoreError):
+    code = "VersionTooNew"
+
+
+class Corrupt(StoreError):
+    code = "Corrupt"
+
+
+ERRORS: dict[str, type[StoreError]] = {
+    cls.code: cls
+    for cls in (NotFound, Conflict, LeaseLost, Locked, IllegalTransition, Unavailable, VersionTooNew, Corrupt)
+}
+
+
+# --------------------------------------------------------------------------- types
+
+JOURNAL_TERMINAL = frozenset({"done", "failed", "abandoned"})
+# Allowed status transitions of a journal entry: only forward; a non-terminal
+# entry may be re-patched in place (e.g. to record an LRO token or identifier).
+JOURNAL_TRANSITIONS: dict[str, frozenset[str]] = {
+    "intent": frozenset({"intent", "pending", "done", "failed", "abandoned"}),
+    "pending": frozenset({"pending", "done", "failed", "abandoned"}),
+    "done": frozenset(),
+    "failed": frozenset(),
+    "abandoned": frozenset(),
+}
+
+
+@dataclass(frozen=True)
+class Row:
+    stack: str
+    address: str
+    data: dict[str, Any]
+    row_version: int
+    content_version: int
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "stack": self.stack,
+            "address": self.address,
+            "data": self.data,
+            "row_version": self.row_version,
+            "content_version": self.content_version,
+        }
+
+
+@dataclass(frozen=True)
+class Lease:
+    stack: str
+    subtree: str
+    mode: str  # "exclusive" | "shared"
+    fence: int
+    holder: dict[str, Any] = field(default_factory=dict)
+    granted_at: float = 0.0  # store time, seconds since epoch
+    ttl_s: float = 60.0
+
+    def to_wire(self) -> dict[str, Any]:
+        return {
+            "stack": self.stack,
+            "subtree": self.subtree,
+            "mode": self.mode,
+            "fence": self.fence,
+            "holder": self.holder,
+            "granted_at": self.granted_at,
+            "ttl_s": self.ttl_s,
+        }
+
+    @classmethod
+    def from_wire(cls, data: dict[str, Any]) -> Lease:
+        return cls(**data)
+
+
+def covers(subtree: str, address: str) -> bool:
+    """Segment-wise prefix: does ``subtree`` cover ``address``?"""
+    return subtree == "" or address == subtree or address.startswith(subtree + "/")
+
+
+def overlaps(a: str, b: str) -> bool:
+    return covers(a, b) or covers(b, a)
+
+
+# --------------------------------------------------------------------------- contract
+
+
+class Store(Protocol):
+    """The operations of 04 § Operations. Raises only ``StoreError`` subclasses."""
+
+    # meta
+    def meta(self) -> tuple[dict[str, Any], int]: ...
+    def put_meta(self, meta: dict[str, Any], expected_version: int) -> int: ...
+    def list_stacks(self) -> list[str]: ...
+
+    # resources
+    def list_resources(self, stack: str, subtree: str = "", include_gone: bool = False) -> list[Row]: ...
+    def get_resource(self, stack: str, address: str) -> Row: ...
+    def put_resource(
+        self,
+        stack: str,
+        address: str,
+        data: dict[str, Any],
+        expected_version: int | None,
+        fence: int,
+        observation_only: bool = False,
+    ) -> Row:
+        """CAS write. ``row_version`` always increments; ``content_version``
+        increments unless ``observation_only`` (03 § resources)."""
+        ...
+
+    def delete_resource(self, stack: str, address: str, expected_version: int, fence: int) -> None: ...
+    def find_by_pid(self, pid: str, include_gone: bool = False) -> list[Row]: ...
+    def verify(self, stack: str | None = None) -> list[dict[str, Any]]:
+        """Findings ``{code, message, stack, address?}``, one per row involved;
+        codes: ``duplicate_pid``, ``moving_without_entry``,
+        ``open_entry_of_finished_run``."""
+        ...
+
+    # journal
+    def append_journal(self, entry: dict[str, Any], fence: int) -> int:
+        """Create ``(entry.run_id, entry.seq)``; returns version 1. The run must
+        exist and not be ``interrupted`` (else ``LeaseLost``)."""
+        ...
+
+    def get_journal(self, run_id: str, seq: int) -> tuple[dict[str, Any], int]: ...
+    def update_journal(
+        self, run_id: str, seq: int, patch: dict[str, Any], expected_version: int, fence: int
+    ) -> int: ...
+    def open_journal(self, stack: str, subtree: str = "") -> list[dict[str, Any]]:
+        """Non-terminal entries under ``subtree``, oldest run first, then by seq."""
+        ...
+
+    # leases
+    def acquire(
+        self, stack: str, subtree: str, mode: str, holder: dict[str, Any], ttl_s: float = 60.0
+    ) -> Lease:
+        """Atomic check-and-insert in the stack's lease record. Expired
+        overlapping leases are taken over: removed, and their holder's run
+        (``holder.run_id``) marked ``interrupted``. Every exclusive acquisition raises
+        the fence floor of its subtree to its fence."""
+        ...
+
+    def renew(self, lease: Lease) -> Lease: ...
+    def release(self, lease: Lease) -> None: ...
+
+    # runs
+    def begin_run(self, run: dict[str, Any]) -> None: ...
+    def end_run(self, run_id: str, status: str, summary: dict[str, Any]) -> None: ...
+    def get_run(self, run_id: str) -> dict[str, Any]: ...
+    def find_run(self, plan_hash: str) -> dict[str, Any] | None: ...
+
+    # exports / readers (16)
+    def get_exports(self, stack: str) -> tuple[dict[str, Any], int | None]: ...
+    def put_exports(
+        self, stack: str, exports: dict[str, Any], expected_version: int | None, fence: int
+    ) -> int:
+        """Whole export set of a stack; fenced against every floor of the stack."""
+        ...
+
+    def put_readers(self, producer: str, consumer: str, entries: list[dict[str, Any]]) -> None: ...
+    def list_readers(self, producer: str) -> dict[str, list[dict[str, Any]]]: ...
+
+    def close(self) -> None: ...
+
+
+# Methods exposed by store-rpc (PROTOCOL.md), in the order of 04 § Operations.
+RPC_METHODS: tuple[str, ...] = (
+    "methods",
+    "init",
+    "open",
+    "meta",
+    "put_meta",
+    "list_stacks",
+    "list_resources",
+    "get_resource",
+    "put_resource",
+    "delete_resource",
+    "find_by_pid",
+    "verify",
+    "append_journal",
+    "get_journal",
+    "update_journal",
+    "open_journal",
+    "acquire",
+    "renew",
+    "release",
+    "begin_run",
+    "end_run",
+    "get_run",
+    "find_run",
+    "get_exports",
+    "put_exports",
+    "put_readers",
+    "list_readers",
+)

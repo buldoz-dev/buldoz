@@ -1,0 +1,80 @@
+# store-rpc wire protocol
+
+How the conformance suite (and any tool) drives a state store implementation
+from outside (04 § Store harness). Python: `python -m buldoz_store.rpc`;
+later `bdz internal store-rpc`. The suite reads the command from
+`BULDOZ_STORE_RPC` (default: `<python> -m buldoz_store.rpc`).
+
+## Process
+
+```
+<cmd> --store <url> [--test-mode]
+```
+
+- `url`: `sqlite:<path>` (S3 in step 3).
+- `--test-mode` enables the `_test.*` methods. Never used in production.
+- The store is opened lazily by the first call other than `init`/`open`;
+  opening an uninitialized store fails with `NotFound`.
+
+## Framing
+
+Both directions: 4-byte big-endian length, then that many bytes of UTF-8 JSON.
+
+```
+request  {"id": 1, "method": "put_resource", "params": {...}}
+response {"id": 1, "result": ...}
+       | {"id": 1, "error": {"code": "Conflict", "message": "...", "details": {...}}}
+```
+
+Error codes: `NotFound`, `Conflict`, `LeaseLost`, `Locked`, `IllegalTransition`,
+`Unavailable`, `VersionTooNew`, `Corrupt`, plus `BadRequest` (unknown method,
+bad params). One request at a time per process; EOF on stdin ends the process.
+
+## Methods
+
+Parameters are the keyword arguments of `buldoz_store.api.Store`, results
+are JSON forms:
+
+| Method | Params | Result |
+|---|---|---|
+| `methods` | — | list of supported method names |
+| `init` | `options?: {store_id?, settings?, encryption?}` | `{store_id}` (`Conflict` if initialized) |
+| `open` | `auto_init?: bool` | `{store_id}` |
+| `meta` | — | `{meta, version}` |
+| `put_meta` | `meta, expected_version` | `{version}` |
+| `list_stacks` | — | `[stack]` |
+| `list_resources` | `stack, subtree?="", include_gone?=false` | `[Row]` |
+| `get_resource` | `stack, address` | `Row` |
+| `put_resource` | `stack, address, data, expected_version (int\|null), fence, observation_only?=false` | `Row` |
+| `delete_resource` | `stack, address, expected_version, fence` | `null` |
+| `find_by_pid` | `pid, include_gone?=false` | `[Row]` |
+| `verify` | `stack?` | `[{code, message, stack, address?}]` |
+| `append_journal` | `entry, fence` | `{version}` |
+| `get_journal` | `run_id, seq` | `{entry, version}` |
+| `update_journal` | `run_id, seq, patch, expected_version, fence` | `{version}` |
+| `open_journal` | `stack, subtree?=""` | `[entry]` |
+| `acquire` | `stack, subtree, mode, holder, ttl_s?=60` | `Lease` |
+| `renew` | `lease` | `Lease` |
+| `release` | `lease` | `null` |
+| `begin_run` | `run` | `null` |
+| `end_run` | `run_id, status, summary` | `null` |
+| `get_run` | `run_id` | `run` |
+| `find_run` | `plan_hash` | `run \| null` |
+| `get_exports` | `stack` | `{exports, version}` (`version` null if none) |
+| `put_exports` | `stack, exports, expected_version (int\|null), fence` | `{version}` |
+| `put_readers` | `producer, consumer, entries` | `null` |
+| `list_readers` | `producer` | `{consumer: [entry]}` |
+
+`Row` = `{stack, address, data, row_version, content_version}`;
+`Lease` = `{stack, subtree, mode, fence, holder, granted_at, ttl_s}`.
+
+Test-only (`--test-mode`):
+
+| Method | Params | Effect |
+|---|---|---|
+| `_test.advance_clock` | `seconds` | moves this process's store clock forward (expiry tests without sleeping) |
+| `_test.set_clock_offset` | `seconds` | absolute offset of the store clock |
+| `_test.raw_put_resource` | `stack, address, data` | writes a row bypassing CAS and fences (corruption setups) |
+
+For SQLite the store clock is the clock of the process that writes the
+database, so every process of one test must apply the same offset.
