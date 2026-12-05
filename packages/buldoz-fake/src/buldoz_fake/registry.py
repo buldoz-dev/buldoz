@@ -9,12 +9,13 @@ observe capabilities all come from here, never from per-type code.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from jsonschema import Draft202012Validator
+
+from buldoz_core.registry import Bundle
 
 
 def _top(paths: list[list[Any]] | None) -> set[str]:
@@ -149,12 +150,12 @@ class TypeSpec:
 
 class FakeRegistry:
     def __init__(self, bundle_dir: str | Path):
-        root = Path(bundle_dir)
-        index = json.loads((root / "index.json").read_text("utf-8"))
-        types = index.get("types", index)
+        # The engine's loader: root hash, entry hashes and entry schema are
+        # verified, so the fake never runs on a tampered fixture.
+        self.bundle = Bundle.open(Path(bundle_dir))
         self.types: dict[str, TypeSpec] = {}
-        for name, entry_hash in types.items():
-            entry = json.loads((root / "types" / (entry_hash.split(":", 1)[1] + ".json")).read_text("utf-8"))
+        for name in self.bundle.types():
+            entry = self.bundle.entry(name)
             self.types[name] = TypeSpec(name, entry, Draft202012Validator(entry.get("schema", {})))
         # Collections declared on parents, indexed by child type: child -> [(parent, parent_property, mode)].
         self.collections: dict[str, list[tuple[str, str, str]]] = {}

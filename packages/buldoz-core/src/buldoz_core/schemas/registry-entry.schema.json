@@ -1,0 +1,814 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/registry-entry/0.1.json",
+  "title": "Buldoz registry type entry 0.1 (compiled)",
+  "description": "One merged type entry as stored in a registry bundle (types/<entry-hash>.json, JCS), after the generated/curated/extracted/project layers are merged (11-registry-format.md). Information model: 02-registry.md + 11 § Per-property metadata. Provenance is NOT in the entry: it lives in the bundle's provenance.json side table. Path conventions: (a) wherever a path is a JSON value (create_only, covers, identity.primary, set_key, ...) it is an array of segments, strings for object keys and non-negative integers for list indexes, plus the string \"*\" meaning every element of a list; (b) wherever a path is a JSON object KEY (properties, names) it is a JSON Pointer (RFC 6901) built from the same segments: \"/VersioningConfiguration/Status\", \"/Tags/*/Key\", with ~0 and ~1 escapes; \"*\" is reserved for 'every list element' (no registry property may be named \"*\"). Semantic rules a schema cannot check, enforced by the registry build (bdz-registry build fails) and by the engine on load: (1) every path refers to a property or attribute of `schema`; (2) read_only and create_only/write_only are disjoint; (3) every non-read-only top-level property is covered by exactly one composite step; (4) a collection's child type declares ownership parent_exclusive with parent.type equal to this type iff mode is exclusive; (5) identity.natural_key is required when ownership.strategy is natural_key, and ownership.idempotency natural_key needs identity.natural_key; (6) at most one property declares autoname, and it is in identity.natural_key or create_only; (7) every normalizer ref exists in the engine catalog and has test vectors in the bundle; (8) derive keys are read_only attributes; (9) names covers every property and attribute path, and no two paths under the same parent map to the same snake_case name.",
+  "type": "object",
+  "required": [
+    "entry_version",
+    "type",
+    "schema",
+    "identity",
+    "ownership",
+    "observe",
+    "names"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "entry_version": {
+      "const": "0.1"
+    },
+    "type": {
+      "$ref": "#/$defs/type_ref"
+    },
+    "description": {
+      "type": "string"
+    },
+    "schema": {
+      "description": "Property schema, a JSON Schema subset (types, enums, patterns, lengths, required, nested objects/arrays, local definitions). Read-only attributes are declared here too and listed in read_only.",
+      "$ref": "#/$defs/object_schema"
+    },
+    "create_only": {
+      "description": "Changing any of these forces a replace.",
+      "$ref": "#/$defs/path_list"
+    },
+    "read_only": {
+      "description": "Provider-assigned attributes: valid ref targets, never sent.",
+      "$ref": "#/$defs/path_list"
+    },
+    "write_only": {
+      "description": "Never returned by reads; diffed through applied only (HMAC when sensitive).",
+      "$ref": "#/$defs/path_list"
+    },
+    "derive": {
+      "description": "Attributes computable at plan time (partial evaluation). Key = attribute name (top-level read_only attribute). CEL environment: partition, account, region (from the backend instance's identity_config) and props (the desired properties, registry names).",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/prop_name"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/cel"
+      }
+    },
+    "identity": {
+      "type": "object",
+      "required": [
+        "primary",
+        "location",
+        "assigned"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "primary": {
+          "description": "Primary identifier paths, in order (CFN primaryIdentifier).",
+          "$ref": "#/$defs/path_list",
+          "minItems": 1
+        },
+        "location": {
+          "description": "Which location parts enter the pid. AWS: regional | global (region part '-'). Other kinds declare their own vocabulary (Azure: resource_group | subscription; GCP: zonal | regional | global).",
+          "type": "string",
+          "pattern": "^[a-z][a-z_]*$"
+        },
+        "assigned": {
+          "description": "provider: known only after create; derived: computable at plan from desired properties via derive (every primary path is either a desired property or a derive key).",
+          "enum": [
+            "provider",
+            "derived"
+          ]
+        },
+        "natural_key": {
+          "description": "Properties that make the object unique in its location: lets adopt/recover/AlreadyExists find it before create.",
+          "$ref": "#/$defs/path_list",
+          "minItems": 1
+        }
+      }
+    },
+    "ownership": {
+      "$ref": "#/$defs/ownership"
+    },
+    "collections": {
+      "description": "On parent types, one entry per child kind.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "child",
+          "parent_property",
+          "mode"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "child": {
+            "$ref": "#/$defs/type_ref"
+          },
+          "parent_property": {
+            "description": "Path, on the CHILD type, holding the parent's identifier.",
+            "$ref": "#/$defs/path"
+          },
+          "mode": {
+            "enum": [
+              "exclusive",
+              "additive"
+            ]
+          }
+        }
+      }
+    },
+    "composite": {
+      "type": "object",
+      "required": [
+        "steps",
+        "delete_steps"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "covers"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/step_name"
+              },
+              "op": {
+                "description": "create: runs on create only (the step that creates the object; exactly one). Absent: runs on create when a covered property is set, and on update when a covered path differs.",
+                "const": "create"
+              },
+              "covers": {
+                "$ref": "#/$defs/path_list",
+                "minItems": 1
+              },
+              "reset": {
+                "description": "Provider call used when every covered property is removed from the config (e.g. s3:DeleteBucketEncryption). Absent: the step is run with the registry defaults.",
+                "type": "string"
+              }
+            }
+          }
+        },
+        "delete_steps": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "$ref": "#/$defs/step_name"
+              },
+              "optional": {
+                "description": "Runs only when the program opts in (force-destroy-like); never by default.",
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      }
+    },
+    "observe": {
+      "type": "object",
+      "required": [
+        "bulk",
+        "selectors"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "bulk": {
+          "description": "false: no list API, per-resource reads only (freshness via max_age/events, 09).",
+          "type": "boolean"
+        },
+        "list_operation": {
+          "description": "Provider call used for bulk observation (e.g. sqs:ListQueues).",
+          "type": "string"
+        },
+        "read_operation": {
+          "type": "string"
+        },
+        "selectors": {
+          "description": "observe selectors this type supports (05 § observe).",
+          "type": "array",
+          "uniqueItems": true,
+          "minItems": 1,
+          "items": {
+            "enum": [
+              "by_ids",
+              "by_owner",
+              "children_of",
+              "by_natural_key",
+              "unowned_since",
+              "inventory"
+            ]
+          }
+        },
+        "tag_filter": {
+          "description": "server: the list call filters by tag; client: the engine filters after listing; none: by_owner unsupported.",
+          "enum": [
+            "server",
+            "client",
+            "none"
+          ]
+        },
+        "page_size": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "lro": {
+      "description": "Operations that may return Pending (poll needed).",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "create",
+          "update",
+          "delete"
+        ]
+      }
+    },
+    "properties": {
+      "description": "Per-property metadata, keyed by JSON Pointer (see top-level description).",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/pointer"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/property_meta"
+      }
+    },
+    "names": {
+      "description": "snake_case name of every property and attribute path, keyed by JSON Pointer (front-end binding, 12 § B2). '/QueueName' -> 'queue_name'. Nested paths name only their last segment.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/pointer"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$"
+      }
+    },
+    "api_calls": {
+      "description": "Provider actions used per operation: observe, read, create, update:<step>, delete, delete:<step>. Feeds the least-privilege policy generator (10 § Later).",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^(observe|read|create|delete|(update|delete):[a-z][a-z0-9_]*)$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "uniqueItems": true
+      }
+    },
+    "timeouts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "create": {
+          "$ref": "#/$defs/duration"
+        },
+        "update": {
+          "$ref": "#/$defs/duration"
+        },
+        "delete": {
+          "$ref": "#/$defs/duration"
+        }
+      }
+    },
+    "cbd_default": {
+      "description": "Default create_before_destroy; absent = the rule of 12 § A6 (true for provider-assigned/autonamed identity, false for a literal natural key).",
+      "type": "boolean"
+    }
+  },
+  "$defs": {
+    "type_ref": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?$"
+    },
+    "prop_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+    },
+    "step_name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "path": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "integer",
+            "minimum": 0
+          }
+        ]
+      }
+    },
+    "path_list": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/path"
+      },
+      "uniqueItems": true
+    },
+    "pointer": {
+      "type": "string",
+      "pattern": "^(/([^~/]|~[01])+)+$"
+    },
+    "duration": {
+      "type": "string",
+      "pattern": "^P(?!$)(\\d+D)?(T(?=\\d)(\\d+H)?(\\d+M)?(\\d+S)?)?$"
+    },
+    "cel": {
+      "type": "object",
+      "required": [
+        "cel"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cel": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "normalizer_ref": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]*@[1-9][0-9]*$"
+        },
+        {
+          "description": "One-off pure normalizer: CEL over v (the value) and ctx {partition, account, region}; needs test vectors like any normalizer.",
+          "$ref": "#/$defs/cel"
+        }
+      ]
+    },
+    "property_meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "normalize": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/normalizer_ref"
+          },
+          "description": "Ordered normalizer refs (11 § Catalog). The engine passes the property's `set_key` to `set@1` as its argument (vectors carry it in `args`)."
+        },
+        "default": {
+          "description": "Provider default: absent ≡ default in comparisons; also the value sent when a managed field is removed from the config (03 § Three-way diff). This is 02's `defaults`, per path."
+        },
+        "set_key": {
+          "description": "The list is a set: element identity path relative to the element ([] = the whole element).",
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "integer",
+                "minimum": 0
+              }
+            ]
+          }
+        },
+        "sensitive": {
+          "description": "Sensitive even when given as a literal (15). Combined with read_only: a generated secret.",
+          "type": "boolean"
+        },
+        "provider_computed": {
+          "description": "The provider may set or change it on create/update: unknown with certain:false in plans (08).",
+          "type": "boolean"
+        },
+        "consistency": {
+          "description": "Eventual-consistency pair: right after a resource of type `after` (the one this property references) is created, calls using it may fail with `retry` for up to `for`; such failures are retried as transient (EN-32).",
+          "type": "object",
+          "required": [
+            "after",
+            "retry",
+            "for"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "after": {
+              "$ref": "#/$defs/type_ref"
+            },
+            "retry": {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "Invalid",
+                  "NotFound",
+                  "DependencyViolation"
+                ]
+              }
+            },
+            "for": {
+              "$ref": "#/$defs/duration"
+            }
+          }
+        },
+        "autoname": {
+          "description": "This property is the naming property: programs may omit it (12 § A5).",
+          "type": "object",
+          "required": [
+            "charset",
+            "case",
+            "max_len"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "charset": {
+              "description": "Regex character class of allowed characters, e.g. \"[a-z0-9-]\".",
+              "type": "string",
+              "pattern": "^\\[.+\\]$"
+            },
+            "case": {
+              "enum": [
+                "lower",
+                "upper",
+                "any"
+              ]
+            },
+            "max_len": {
+              "type": "integer",
+              "minimum": 8
+            },
+            "suffix_len": {
+              "type": "integer",
+              "minimum": 4,
+              "maximum": 16,
+              "default": 7
+            },
+            "ending": {
+              "description": "Fixed ending appended after the suffix when the CEL condition over props holds (SQS FIFO queues: names end in '.fifo'). Counted in max_len.",
+              "type": "object",
+              "required": [
+                "text",
+                "when"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "when": {
+                  "$ref": "#/$defs/cel"
+                }
+              }
+            }
+          }
+        },
+        "classic_aliases": {
+          "description": "Names other tools use (Pulumi classic / Terraform), for 'did you mean' errors only.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "object_schema": {
+      "type": "object",
+      "required": [
+        "type",
+        "properties"
+      ],
+      "properties": {
+        "type": {
+          "const": "object"
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/prop_schema"
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "additionalProperties": {
+          "type": "boolean"
+        },
+        "definitions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/prop_schema"
+          }
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "prop_schema": {
+      "description": "JSON Schema subset accepted in registry entries.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "oneOf": [
+            {
+              "enum": [
+                "string",
+                "integer",
+                "number",
+                "boolean",
+                "object",
+                "array"
+              ]
+            },
+            {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "string",
+                  "integer",
+                  "number",
+                  "boolean",
+                  "object",
+                  "array"
+                ]
+              },
+              "minItems": 2,
+              "uniqueItems": true
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "minItems": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uniqueItems": {
+          "type": "boolean"
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/prop_schema"
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "additionalProperties": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/prop_schema"
+            }
+          ]
+        },
+        "items": {
+          "$ref": "#/$defs/prop_schema"
+        },
+        "$ref": {
+          "description": "Local reference only: #/definitions/<Name>.",
+          "type": "string",
+          "pattern": "^#/definitions/[A-Za-z0-9_]+$"
+        },
+        "format": {
+          "description": "Informational (json for JSON-document properties such as policies).",
+          "type": "string"
+        }
+      }
+    },
+    "tag_fields": {
+      "type": "object",
+      "properties": {
+        "tag_property": {
+          "$ref": "#/$defs/path"
+        },
+        "tag_format": {
+          "enum": [
+            "list_kv",
+            "map"
+          ]
+        },
+        "tag_on_create": {
+          "description": "The create call accepts tags atomically.",
+          "type": "boolean"
+        },
+        "tag_api": {
+          "description": "inline: tags are changed by the normal update call; separate: through dedicated tag/untag calls (or the composite's tags step).",
+          "enum": [
+            "inline",
+            "separate"
+          ]
+        },
+        "address_field": {
+          "description": "Optional free-text field where the backend also writes the full address when the codec digests it (03 § Ownership codec).",
+          "$ref": "#/$defs/path"
+        }
+      }
+    },
+    "idempotency": {
+      "description": "How a lost create response is resolved without duplicates. tag_on_create=false with idempotency=none marks a non-idempotent create (03 § Recover, orphan suspects).",
+      "enum": [
+        "client_token",
+        "natural_key",
+        "none"
+      ]
+    },
+    "ownership": {
+      "type": "object",
+      "required": [
+        "strategy"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "strategy": {
+              "const": "tags"
+            },
+            "tag_property": true,
+            "tag_format": true,
+            "tag_on_create": true,
+            "tag_api": true,
+            "address_field": true,
+            "idempotency": {
+              "$ref": "#/$defs/idempotency"
+            }
+          },
+          "allOf": [
+            {
+              "$ref": "#/$defs/tag_fields"
+            }
+          ],
+          "required": [
+            "tag_property",
+            "tag_format",
+            "tag_on_create",
+            "tag_api",
+            "idempotency"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "description": "Identity from desired properties + state row; markers written too when the type supports tags (all tag fields then required together).",
+          "properties": {
+            "strategy": {
+              "const": "natural_key"
+            },
+            "tag_property": true,
+            "tag_format": true,
+            "tag_on_create": true,
+            "tag_api": true,
+            "address_field": true,
+            "idempotency": {
+              "$ref": "#/$defs/idempotency"
+            }
+          },
+          "allOf": [
+            {
+              "$ref": "#/$defs/tag_fields"
+            },
+            {
+              "dependentRequired": {
+                "tag_property": [
+                  "tag_format",
+                  "tag_on_create",
+                  "tag_api"
+                ]
+              }
+            }
+          ],
+          "required": [
+            "idempotency"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "strategy": {
+              "const": "marker"
+            },
+            "marker_property": {
+              "$ref": "#/$defs/path"
+            },
+            "marker_template": {
+              "description": "Fixed in 0.1: the codec-encoded string bdz:<store_id>:<stack>/<address> (02).",
+              "const": "bdz:{store_id}:{stack}/{address}"
+            },
+            "idempotency": {
+              "$ref": "#/$defs/idempotency"
+            }
+          },
+          "required": [
+            "marker_property",
+            "marker_template",
+            "idempotency"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "strategy": {
+              "const": "parent_exclusive"
+            },
+            "parent": {
+              "type": "object",
+              "required": [
+                "type",
+                "ref_property"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "$ref": "#/$defs/type_ref"
+                },
+                "ref_property": {
+                  "description": "Path on this type holding the parent's identifier.",
+                  "$ref": "#/$defs/path"
+                }
+              }
+            },
+            "idempotency": {
+              "$ref": "#/$defs/idempotency"
+            }
+          },
+          "required": [
+            "parent",
+            "idempotency"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "properties": {
+            "strategy": {
+              "const": "state_only"
+            },
+            "idempotency": {
+              "$ref": "#/$defs/idempotency"
+            }
+          },
+          "required": [
+            "idempotency"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}
