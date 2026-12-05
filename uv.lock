@@ -56,6 +56,23 @@ wheels = [
 ]
 
 [[package]]
+name = "cel-expr-python"
+version = "0.1.4"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/33/81/22c789b457e69eea4ec8d58215251681919bc9a0071c7b822cf7d8cbec21/cel_expr_python-0.1.4-cp313-cp313-macosx_10_13_x86_64.whl", hash = "sha256:8b4bbe77c4ae25fb1fb2fb17e7e10499d33b08b82429dd46c11c0fe1e50d63b9", size = 15272112, upload-time = "2026-11-06T23:06:19.291Z" },
+    { url = "https://files.pythonhosted.org/packages/d6/c7/38c3b652d26091971c167f673cb8e327d1087c2b7f6dc3201a87bccab0cb/cel_expr_python-0.1.4-cp313-cp313-macosx_11_0_arm64.whl", hash = "sha256:d9af804e2e06214dce9b456118c9caaab7324528eb6c28afb973b16a61e4c477", size = 14497578, upload-time = "2026-11-06T23:06:22.77Z" },
+    { url = "https://files.pythonhosted.org/packages/d8/20/dd033fd68973a4d365e99bdd063fef912cdda78080c18c58825746e499d6/cel_expr_python-0.1.4-cp313-cp313-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:d895f3febda043afd972886ce9e61f81f14d9bc862b98c488c223568ae88767b", size = 18376017, upload-time = "2026-11-06T23:06:26.854Z" },
+    { url = "https://files.pythonhosted.org/packages/06/a4/1734e826803ae681acdf9c1b4184d1158c8b0a2674ce04c976d3e0ba672b/cel_expr_python-0.1.4-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:bc3efd336d4bc053cdc1f85379dd3f966e3596b627aed98ed91c775c26f1ccc2", size = 19469163, upload-time = "2026-11-06T23:06:31.501Z" },
+    { url = "https://files.pythonhosted.org/packages/15/44/f7ff637f6694d092e9147d6e621b960e4d8e64a508f479934c6acc6fe8a8/cel_expr_python-0.1.4-cp313-cp313-win_amd64.whl", hash = "sha256:4bb0998bcdac27170e549d52137563763acf991dd776a3a552a25bc3a9069afa", size = 9456640, upload-time = "2026-11-06T23:06:36.152Z" },
+    { url = "https://files.pythonhosted.org/packages/06/42/dcb1ab769d5704ee7573221eacbe18808e774b2797e80bc1712d92dd4fcf/cel_expr_python-0.1.4-cp314-cp314-macosx_10_15_x86_64.whl", hash = "sha256:78f23bdfece6c1583591e755bc82f8096aaf2bff390ccb4161a236b004944c68", size = 15274774, upload-time = "2026-11-06T23:06:41.694Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/48/85acf393695061bd3090aa687d5c2c6d10de4d6e2527ec9a52edfe47f3e8/cel_expr_python-0.1.4-cp314-cp314-macosx_11_0_arm64.whl", hash = "sha256:c3666c5c2527b5ae962fd84238961bc8a3e4d6000fdeb29c9c37cbb4640a9fb1", size = 14500060, upload-time = "2026-11-06T23:06:46.041Z" },
+    { url = "https://files.pythonhosted.org/packages/6e/89/b721854e74867af1907cf007be6864ff2a461ab5d2d6b9e3be6c7cd15270/cel_expr_python-0.1.4-cp314-cp314-manylinux_2_26_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:e04455483de62f9a00d9d468716a9a3754461d06c30e1845b1ce0a6cf8ee3055", size = 18379531, upload-time = "2026-11-06T23:06:50.368Z" },
+    { url = "https://files.pythonhosted.org/packages/3b/d3/7b272e2572bdd61a2c71b40fe81a0fd598cf62f525623491a9395128fc57/cel_expr_python-0.1.4-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:9140911d8fb9d8ca800ecf79738ba3552f52dd49abb70615bd4dd02c0007836d", size = 19470227, upload-time = "2026-11-06T23:06:54.281Z" },
+    { url = "https://files.pythonhosted.org/packages/eb/70/32f7b022677d70f3825ebbc69016da23346a4226f3d893d23038ebc5cbf5/cel_expr_python-0.1.4-cp314-cp314-win_amd64.whl", hash = "sha256:ecff9fadccf600276d20aa0509aecc6d754e403c5158b19786249d28ff455bc7", size = 9751217, upload-time = "2026-11-06T23:06:57.595Z" },
+]
+
+[[package]]
 name = "cffi"
 version = "2.1.1"
 source = { registry = "https://pypi.org/simple" }
@@ -668,12 +685,14 @@ name = "trimaran-engine"
 version = "0.1.0"
 source = { editable = "packages/trimaran-engine" }
 dependencies = [
+    { name = "cel-expr-python" },
     { name = "jsonschema" },
     { name = "trimaran-core" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "cel-expr-python", specifier = ">=0.1.4" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "trimaran-core", editable = "packages/trimaran-core" },
 ]

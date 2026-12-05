@@ -108,3 +108,39 @@ def synth(entry: str, *, hello: dict[str, Any], answers: dict[str, Any], lock_pa
         raise SynthFailed(exc.code, exc.message, exc.data, exc.logs, resolver.calls, exc.stderr) from exc
     return {"ir": result.ir, "ir_hash": result.ir_hash, "lock_hash": result.lock_hash, "consumed": result.consumed,
             "logs": result.logs, "resolver_calls": resolver.calls, "lock_written": result.lock_written}
+
+
+# --------------------------------------------------------------------------- planner (step 7)
+
+
+def normalize(ref: Any, value: Any, args: dict[str, Any] | None = None, ctx: dict[str, Any] | None = None) -> Any:
+    """Apply one normalizer reference (11 § Catalog)."""
+    from buldoz_engine.normalize import NormalizerError, apply
+
+    try:
+        return apply(ref, value, args, ctx)
+    except NormalizerError as exc:
+        raise Rejected(str(exc)) from exc
+
+
+def resolve_autoname(case: dict[str, Any]) -> str:
+    """Resolve an ``autoname`` IR value (12 § A5) from a vector-shaped case."""
+    from buldoz_engine.autoname import AutonameError
+    from buldoz_engine.autoname import resolve_autoname as _resolve_autoname
+
+    try:
+        return _resolve_autoname(
+            case["value"], case["spec"], store_id=case["store_id"], stack=case["stack"], address=case["address"],
+            generation=case["generation"], props=case.get("props"), ctx=case.get("ctx"),
+        )
+    except AutonameError as exc:
+        raise Rejected(str(exc)) from exc
+
+
+def resolve_ir(ir: dict[str, Any], bundles: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
+    """Registry layer + type pinning (01): (resolved IR, sorted diagnostic codes)."""
+    from buldoz_engine.resolve import resolve
+
+    registries = {ns: Bundle.open(path) for ns, path in bundles.items()}
+    resolved, diags = resolve(ir, registries)
+    return resolved, sorted({d.code for d in diags})

@@ -1,0 +1,64 @@
+{
+  "vectors_version": 1,
+  "description": "Hand-written vectors for the normalizer catalog (11 § Catalog), complementing docs/specs/m0/fake-registry/normalizers/vectors.json. normalize(input, args, ctx) == output. 'unchanged' cases document conservativeness: a value the normalizer does not recognise is returned as is.",
+  "normalizers": {
+    "json_semantic@1": [
+      {"input": "{\"a\": 1}", "output": {"a": 1}},
+      {"input": "not json", "output": "not json"}
+    ],
+    "iam_policy@1": [
+      {
+        "input": "{\"Statement\": {\"Effect\": \"Allow\", \"Action\": \"s3:GetObject\", \"Resource\": [\"arn:aws:s3:::b/*\", \"arn:aws:s3:::a/*\"]}}",
+        "output": {"Version": "2008-10-17", "Statement": [{"Effect": "Allow", "Action": ["s3:GetObject"], "Resource": ["arn:aws:s3:::a/*", "arn:aws:s3:::b/*"]}]}
+      },
+      {
+        "input": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": "lambda.amazonaws.com"}, "Action": ["sts:AssumeRole", "sts:AssumeRole"], "Condition": {"StringEquals": {"aws:SourceAccount": "123456789012"}}}]},
+        "output": {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Principal": {"Service": ["lambda.amazonaws.com"]}, "Action": ["sts:AssumeRole"], "Condition": {"StringEquals": {"aws:SourceAccount": ["123456789012"]}}}]}
+      },
+      {"input": "not a policy", "output": "not a policy"}
+    ],
+    "iam_principal@1": [
+      {"ctx": {"partition": "aws"}, "input": "123456789012", "output": "arn:aws:iam::123456789012:root"},
+      {"ctx": {"partition": "aws"}, "input": "arn:aws:iam::123456789012:root", "output": "arn:aws:iam::123456789012:root"},
+      {"ctx": {"partition": "aws"}, "input": ["123456789012", "arn:aws:iam::210987654321:role/x"], "output": ["arn:aws:iam::123456789012:root", "arn:aws:iam::210987654321:role/x"]},
+      {"ctx": {"partition": "aws"}, "input": "12345", "output": "12345"}
+    ],
+    "cidr@1": [
+      {"input": "2001:db8::1/64", "output": "2001:db8::/64"},
+      {"input": "10.0.0.1", "output": "10.0.0.1"},
+      {"input": "not-a-cidr/8", "output": "not-a-cidr/8"}
+    ],
+    "dns_name@1": [
+      {"input": "Api.Example.COM.", "output": "api.example.com"},
+      {"input": "api.example.com", "output": "api.example.com"},
+      {"input": ".", "output": "."}
+    ],
+    "arn_or_name@1": [
+      {"args": {"template": "'arn:' + partition + ':iam::' + account + ':role/' + name"}, "ctx": {"partition": "aws", "account": "123456789012", "region": "eu-west-3"}, "input": "deploy", "output": "arn:aws:iam::123456789012:role/deploy"},
+      {"args": {"template": "'arn:' + partition + ':iam::' + account + ':role/' + name"}, "ctx": {"partition": "aws", "account": "123456789012", "region": "eu-west-3"}, "input": "arn:aws:iam::123456789012:role/deploy", "output": "arn:aws:iam::123456789012:role/deploy"},
+      {"input": "deploy", "output": "deploy"}
+    ],
+    "number_string@1": [
+      {"input": "5", "output": 5},
+      {"input": "5.50", "output": 5.5},
+      {"input": "05", "output": "05"},
+      {"input": 7, "output": 7}
+    ],
+    "duration@1": [
+      {"input": "PT30M", "output": 1800},
+      {"input": "P1DT1H", "output": 90000},
+      {"input": "1800", "output": 1800},
+      {"input": 60, "output": 60},
+      {"input": "P1M", "output": "P1M"},
+      {"input": "PT", "output": "PT"}
+    ],
+    "trim@1": [
+      {"input": "  echo hi \n", "output": "echo hi"},
+      {"input": 3, "output": 3}
+    ]
+  },
+  "cel": [
+    {"ref": {"cel": "v == 'on' ? 'enabled' : v"}, "input": "on", "output": "enabled"},
+    {"ref": {"cel": "v == 'on' ? 'enabled' : v"}, "input": "off", "output": "off"}
+  ]
+}

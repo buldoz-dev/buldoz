@@ -80,6 +80,4 @@ class TestSemanticHash:
         assert adapter.semantic_hash(other) != adapter.semantic_hash(base)
 
 
-@pytest.mark.skip(reason="IR-11 needs the registry (type pinning at resolve): build-order step 5/7")
-def test_ir11_unversioned_type_pinned():
-    pass
+# IR-11 (type pinning at resolve) lives in test_resolve.py: it needs registry bundles.
