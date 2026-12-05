@@ -315,8 +315,14 @@ class Resource:
             raise BuldozError("opts must be a ResourceOptions", origin)
         opts = opts or ResourceOptions()
 
+        from .components import components_of, parent_of, providers_of
+
         segment = address_segment(resource_name, key, origin)
-        prefix = _prefix_of(opts.parent)
+        parent = parent_of(opts)
+        prefix = _prefix_of(parent)
+        chain = components_of(parent)
+        if chain:
+            origin = {**origin, "components": chain}
         address = f"{prefix}/{segment}" if prefix else segment
         if len(address) > 256:
             raise BuldozError(f"address {address!r} is longer than 256 characters", origin)
@@ -333,7 +339,9 @@ class Resource:
                                                                  if v is not None})
         given.update(props)
 
-        provider = opts.provider if opts.provider is not None else _default_provider(info.ns, origin)
+        provider = opts.provider
+        if provider is None:
+            provider = providers_of(parent).get(info.ns) or _default_provider(info.ns, origin)
         if not isinstance(provider, Provider) or provider.ns != info.ns:
             raise BuldozError(f"provider of {info.type_name} must be a {info.ns}.Provider", origin)
 
@@ -369,6 +377,10 @@ class Resource:
                 )
         elif tags is not None:
             raise BuldozError(f"{info.type_name} has no tags", origin)
+
+        for pointer, meta in info.meta.items():  # 12 § A5: omitted naming property → autoname
+            if "autoname" in meta and pointer.count("/") == 1 and pointer[1:] not in properties:
+                properties[pointer[1:]] = autoname_value(resource_name, meta["autoname"], origin)
 
         for required in info.schema.get("required", []):
             if required not in properties and f"/{required}" not in _autonamed(info):
@@ -438,6 +450,37 @@ class Resource:
 
 def _autonamed(info: _TypeInfo) -> set[str]:
     return {p for p, meta in info.meta.items() if "autoname" in meta}
+
+
+def autoname_value(name: str, spec: Mapping[str, Any], origin: Any) -> dict[str, Any]:
+    """``{"$t": "autoname", "prefix", "suffix_len"}`` (01, 12 § A5).
+
+    The prefix is the logical name sanitized to the naming property's rules:
+    case applied, characters outside ``charset`` replaced by ``-`` (or dropped
+    when ``-`` is not allowed), truncated so that ``prefix + "-" + suffix
+    [+ ending]`` fits ``max_len`` — the prefix is cut, never the suffix. Room
+    for ``ending`` (``.fifo``) is always reserved when the registry declares
+    one: its CEL ``when`` is evaluated by the engine at plan, and a prefix one
+    ending shorter than possible is always valid. The engine resolves the full
+    name (``prefix-<suffix>[ending]``) at plan."""
+    charset = re.compile(spec["charset"])
+    case = spec.get("case", "any")
+    suffix_len = int(spec.get("suffix_len", 7))
+    ending = len(spec["ending"]["text"]) if isinstance(spec.get("ending"), Mapping) else 0
+    text = name.lower() if case == "lower" else name.upper() if case == "upper" else name
+    dash = "-" if charset.fullmatch("-") else ""
+    prefix = "".join(c if charset.fullmatch(c) else dash for c in text)
+    if dash:
+        prefix = re.sub("-{2,}", "-", prefix)
+    room = int(spec["max_len"]) - suffix_len - len(dash) - ending
+    prefix = prefix[: max(room, 0)].strip("-_.")
+    if not prefix:
+        raise BuldozError(
+            f"cannot autoname from {name!r}: nothing left after sanitizing to {spec['charset']} "
+            f"(max {spec['max_len']}); set the name explicitly",
+            origin,
+        )
+    return {"$t": "autoname", "prefix": prefix, "suffix_len": suffix_len}
 
 
 def _prefix_of(parent: Any) -> str:

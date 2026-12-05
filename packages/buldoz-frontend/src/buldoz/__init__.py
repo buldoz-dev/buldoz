@@ -2,7 +2,8 @@
 
 Pulumi-style surface (12 § B): ``ResourceOptions``, ``Output``, ``Config``,
 ``export``, ``get_stack``, ``get_project``, ``secret_ref``, ``cel``,
-``nonsensitive``; resources live in ``buldoz.providers.<ns>``.
+``nonsensitive``, ``ComponentResource``, ``group``, ``StackReference``;
+resources live in ``buldoz.providers.<ns>``.
 
 Attributes load lazily (PEP 562): ``import buldoz.synth`` — what every
 synth subprocess does first — must not pay for the API, and using the API
@@ -29,6 +30,10 @@ _EXPORTS = {
     "lookup": ("api", "lookup"),
     "Resource": ("resource", "Resource"),
     "Provider": ("resource", "Provider"),
+    "ComponentResource": ("components", "ComponentResource"),
+    "group": ("components", "group"),
+    "StackReference": ("stackref", "StackReference"),
+    "StackReferenceOutputDetails": ("stackref", "StackReferenceOutputDetails"),
     "BuldozError": ("_program", "BuldozError"),
     "UnknownAtSynth": ("_program", "UnknownAtSynth"),
 }

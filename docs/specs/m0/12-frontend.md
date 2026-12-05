@@ -85,14 +85,17 @@ A program often needs a function of a value that is not a literal at synth
    autoname ([A5](#a5-autonaming)), or an attribute of an existing resource
    in state that this plan will not change. Then `fn` runs on the real value
    and its result goes into the IR as a literal. The IR records the read in
-   `known_reads` (address, path, value hash).
+   `known_reads` (address, path, value hash). A property the program itself
+   set to a literal is known without asking the engine (and is not recorded).
 2. **Not known (a resource created or replaced in this plan) → trace.** `fn`
    runs once with a token in place of the value. A result that carries the
    token intact (string building, JSON documents) becomes an `interp`. A
    result where the token was inspected (split, sliced, parsed, compared) is
    a mangled token or an exception → error with the origin and two ways out:
    `cel()` for a lazy expression, or applying once so the value becomes
-   known.
+   known. Rule applied: **every unknown input must reach the result intact**;
+   a result that does not carry one of them (e.g. `len(v) > 3`, or a function
+   that ignores the value) is treated as inspection too.
 3. **Plan check.** The planner verifies every `known_reads` entry: if the
    action planned for that resource changes the attribute read (an update of
    it, a replace), the plan fails with "apply() at main.py:42 used
@@ -114,6 +117,12 @@ When a program omits a type's naming property (`bucket_name`, `queue_name`,
 - The registry declares, per type, the naming property, its charset, case,
   maximum length and any fixed ending such as `.fifo` (`autoname` in [11](11-registry-format.md#per-property-metadata-additions-to-02));
   types without one have provider-assigned identities and need nothing.
+- The front-end's `prefix` is the logical resource name sanitized to the
+  property's rules: case applied, characters outside `charset` replaced by
+  `-` (dropped when `-` is not allowed), runs of `-` collapsed, cut so that
+  `prefix-<suffix>` plus the `ending` fits `max_len`. Room for `ending` is
+  always reserved (its CEL `when` is the engine's to evaluate; a prefix one
+  ending shorter is always valid). A name with nothing left is an error.
 - The **engine** resolves it at plan:
   `prefix-` + `base32lower(sha256(store_id, stack, address, generation))[:suffix_len]`,
   sanitized to the property's rules (truncating the prefix, never the suffix).
@@ -273,10 +282,15 @@ net = Network("prod", "10.0.0.0/16")        # address of the VPC: prod/prod-vpc
 ```
 
 - A component contributes one address segment (its name) to its children;
-  it has no IR node of its own (the type string is kept in each child's
-  origin for display).
-- `with buldoz.group("network"):` remains as sugar for an anonymous
-  component.
+  it has no IR node of its own. Its type and name are kept in each child's
+  `origin.components` (outermost first, [01 § Origin](01-ir.md#origin)) for
+  display.
+- `ResourceOptions(providers=[…])` (or `provider=`) on a component applies to
+  its children and nested components, unless a child names its own provider.
+- `with buldoz.group("network", key=None):` is sugar for an anonymous
+  component; resources and components declared inside without an explicit
+  `parent` get its prefix. A component declared twice at the same prefix is
+  an error.
 
 ## B6. Providers
 
@@ -309,9 +323,9 @@ bucket = aws.s3.Bucket("logs", opts=ResourceOptions(provider=paris))
 | `aws.ec2.get_ami(…)`, `aws.get_caller_identity()`, `aws.ssm.get_parameter(name=…)`, `aws.cloudformation.get_export(name=…)` | plain result objects (literals) | `lookup` RPC, lock-file backed ([06](06-synth-rpc.md#lock-file)) |
 | `aws.ec2.Vpc.get("legacy", "vpc-0abc")` | resource with known `Output`s | `inventory` RPC |
 | `@buldoz.data_source` function | literal (JSON) | `data` RPC, engine worker |
-| `StackReference("net").get_output("vpc_id")` | known `Output` (sensitive if the export is) | `stack_read` RPC ([16](16-remote-values.md)) |
+| `StackReference("net").get_output("vpc_id")` (Pulumi's `org/project/stack` accepted, last segment is the stack) | known `Output` (sensitive if the export is) | `stack_read` RPC ([16](16-remote-values.md)) |
 | `StackReference("net").get_output_details("vpc_id").value` / `.secret_value` | literal / sensitive `Output` | same |
-| `StackReference("net").resource("net/vpc")` | Buldoz extension: another stack's resource | same |
+| `StackReference("net").resource("net/vpc")` | Buldoz extension: another stack's resource — one `stack_read {stack, address, path: []}` returning its attribute map; attributes by registry or snake_case name; sensitive attributes are secret handles | same |
 | `buldoz.secret_ref("ssm:/prod/db/password")` | sensitive `Output` | IR `secret` value |
 
 Lookup function names follow Pulumi's names for the same provider where one
