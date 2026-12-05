@@ -688,6 +688,8 @@ dependencies = [
     { name = "cel-expr-python" },
     { name = "jsonschema" },
     { name = "trimaran-core" },
+    { name = "trimaran-plugin" },
+    { name = "trimaran-store" },
 ]
 
 [package.metadata]
@@ -695,6 +697,8 @@ requires-dist = [
     { name = "cel-expr-python", specifier = ">=0.1.4" },
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "trimaran-core", editable = "packages/trimaran-core" },
+    { name = "trimaran-plugin", editable = "packages/trimaran-plugin" },
+    { name = "trimaran-store", editable = "packages/trimaran-store" },
 ]
 
 [[package]]

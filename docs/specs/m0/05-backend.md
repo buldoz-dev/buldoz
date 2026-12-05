@@ -43,7 +43,8 @@ identity_config: [partition, account, region]   # config fields that are part of
                                   # backend "config hash" (03): changing another field never forces a replace
 types: { "aws:AWS::S3::Bucket": { registry: "sha256:…" }, … }
 capabilities: { plan_resource: false, events: false, lro: true, unowned_since: true, sink_schemes: [ssm, secretsmanager] }
-ownership_codec:                  # see 03 § Ownership codec
+ownership_codec:                  # see 03 § Ownership codec — provider-wide DEFAULT only; the codec of a
+                                  # backend instance is the one WhoAmI returns (it can depend on the account)
   keys: { managed_by: "buldoz:managed-by", stack: "buldoz:stack", address: "buldoz:address" }
   value_charset: "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]"
   value_max: 256

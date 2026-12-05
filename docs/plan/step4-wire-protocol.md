@@ -52,7 +52,8 @@ use JSON `DynamicValue` end to end.
 
 ## Follow-ups found in 4a
 
-- **Ownership codec per backend instance.** `Describe` takes no backend, so
+- ~~**Ownership codec per backend instance.**~~ Settled in step 8: `WhoAmIResponse.ownership_codec`.
+  Original note: `Describe` takes no backend, so
   a provider can report only one codec, while the fake (and EN-15) needs a
   codec per profile, i.e. per backend instance. Options: a `backend` field
   in `DescribeRequest`, or the codec in `WhoAmIResponse` (already per

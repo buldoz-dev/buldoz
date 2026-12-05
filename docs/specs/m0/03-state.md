@@ -29,8 +29,10 @@ Three logical facts are written on every owned resource whose strategy is
 ### Ownership codec (per backend)
 
 How the three facts become key/value pairs is the backend's **ownership
-codec**, declared in `describe` ([05](05-backend.md#describe--description)).
-The engine only ever compares **encoded** values, so it never needs to decode.
+codec**, returned **per backend instance** by `whoami` (the codec can depend
+on the account or profile; `describe` only carries a provider-wide default,
+[05](05-backend.md#describe--description)). Settled in step 8. The engine
+only ever compares **encoded** values, so it never needs to decode.
 
 A codec declares: the three key names, the value charset and maximum length,
 case sensitivity, and an `encode(value)` rule:

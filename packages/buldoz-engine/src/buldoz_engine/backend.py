@@ -1,0 +1,430 @@
+"""Engine-side backend client (docs/specs/m0/05-backend.md, step 8a).
+
+One ``BackendClient`` per backend *kind* (one provider process): it is
+launched through go-plugin (``buldoz_plugin.goplugin.launch``, AutoMTLS on),
+negotiates the ``buldoz.v1`` extension with ``Describe`` (a provider without
+it is a plain Terraform provider: the fallback layer is build-order step 17,
+so 8a refuses it with a clear error), checks the identity of every (backend
+instance, phase) with ``WhoAmI`` (10 § Identity check) and exposes the
+semantic operations as Python calls returning plain data.
+
+Errors from the provider raise ``ProviderError`` carrying the 05 taxonomy
+class (``Transient``, ``Throttled``, … ``Fatal``); the executor decides the
+reaction (05 § Error taxonomy).
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import shutil
+import tempfile
+import threading
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+import grpc
+from google.protobuf import timestamp_pb2
+
+from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
+from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
+from buldoz_plugin.goplugin import PluginClient, launch
+
+__all__ = [
+    "BackendClient",
+    "BackendError",
+    "IdentityMismatch",
+    "PlainProviderUnsupported",
+    "ProviderError",
+    "Pending",
+    "Done",
+]
+
+ERROR_CLASSES = {
+    pb.Error.TRANSIENT: "Transient",
+    pb.Error.THROTTLED: "Throttled",
+    pb.Error.ALREADY_EXISTS: "AlreadyExists",
+    pb.Error.PRECONDITION_FAILED: "PreconditionFailed",
+    pb.Error.DEPENDENCY_VIOLATION: "DependencyViolation",
+    pb.Error.OPERATION_IN_PROGRESS: "OperationInProgress",
+    pb.Error.NOT_FOUND: "NotFound",
+    pb.Error.INVALID: "Invalid",
+    pb.Error.FORBIDDEN: "Forbidden",
+    pb.Error.QUOTA_EXCEEDED: "QuotaExceeded",
+    pb.Error.FATAL: "Fatal",
+}
+_PHASES = {"resolve": pb.PHASE_RESOLVE, "observe": pb.PHASE_OBSERVE, "secrets": pb.PHASE_SECRETS,
+           "apply": pb.PHASE_APPLY}
+_OPS = {"create": pb.ApplyRequest.CREATE, "update": pb.ApplyRequest.UPDATE, "delete": pb.ApplyRequest.DELETE}
+
+
+class BackendError(RuntimeError):
+    """The backend cannot be used (launch, negotiation, identity)."""
+
+
+class PlainProviderUnsupported(BackendError):
+    """The provider has no buldoz.v1 extension; the fallback is step 17."""
+
+
+class IdentityMismatch(BackendError):
+    """WhoAmI names another account than the backend config (10 § Identity check)."""
+
+
+class ProviderError(Exception):
+    """A provider call failed; ``error_class`` is the 05 taxonomy class."""
+
+    def __init__(self, error_class: str, message: str, *, code: str = "", http_status: int = 0,
+                 retry_after: float | None = None, refresh_credentials: bool = False, correlation_id: str = ""):
+        super().__init__(f"{error_class}: {code + ': ' if code else ''}{message}")
+        self.error_class = error_class
+        self.code = code
+        self.message = message
+        self.http_status = http_status
+        self.retry_after = retry_after
+        self.refresh_credentials = refresh_credentials
+        self.correlation_id = correlation_id
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"class": self.error_class, "message": self.message,
+                               "raw": {"code": self.code, "message": self.message, "http_status": self.http_status}}
+        if self.correlation_id:
+            out["correlation_id"] = self.correlation_id
+        if self.retry_after is not None:
+            out["retry_after"] = self.retry_after
+        return out
+
+
+@dataclass
+class Done:
+    pid: str
+    identifier: Any
+    properties: dict[str, Any] | None
+    sensitive_paths: list[list[Any]] = field(default_factory=list)
+    private: bytes = b""
+    etag: str = ""
+
+
+@dataclass
+class Pending:
+    lro_token: str
+    identifier: Any
+    retry_after: float
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _jv(value: Any) -> pb.JsonValue:
+    return pb.JsonValue(json=json.dumps(value, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+
+
+def _from_jv(value: pb.JsonValue) -> Any:
+    return json.loads(value.json) if value.json else None
+
+
+def _path(path: pb.AttributePath) -> list[Any]:
+    out: list[Any] = []
+    for step in path.steps:
+        which = step.WhichOneof("selector")
+        out.append(getattr(step, which) if which else None)
+    return out
+
+
+def _error(err: pb.Error) -> ProviderError:
+    retry = err.retry_after.ToTimedelta().total_seconds() if err.HasField("retry_after") else None
+    return ProviderError(
+        ERROR_CLASSES.get(err.__getattribute__("class"), "Fatal"),
+        err.message or err.raw.message,
+        code=err.raw.code,
+        http_status=err.raw.http_status,
+        retry_after=retry,
+        refresh_credentials=err.refresh_credentials,
+        correlation_id=err.correlation_id,
+    )
+
+
+def _ts(when: _dt.datetime | float | None) -> timestamp_pb2.Timestamp | None:
+    if when is None:
+        return None
+    out = timestamp_pb2.Timestamp()
+    if isinstance(when, _dt.datetime):
+        out.FromDatetime(when.astimezone(_dt.UTC).replace(tzinfo=None))
+    else:
+        out.FromNanoseconds(int(when * 1e9))
+    return out
+
+
+def _backend(backend_id: str, config: Mapping[str, Any]) -> pb.BackendConfig:
+    return pb.BackendConfig(backend_id=backend_id, config=_jv(dict(config)))
+
+
+def _observation(obs: pb.Observation) -> dict[str, Any]:
+    out = {
+        "pid": obs.pid,
+        "identifier": _from_jv(obs.identifier),
+        "type": obs.type,
+        "properties": _from_jv(obs.properties.value) or {},
+        "sensitive_paths": [_path(p) for p in obs.properties.sensitive_paths],
+        "tags": dict(obs.tags),
+        "via": {pb.Observation.BULK: "bulk", pb.Observation.READ: "read"}.get(obs.via, "read"),
+    }
+    if obs.etag:
+        out["etag"] = obs.etag
+    if obs.HasField("observed_at"):
+        out["observed_at"] = obs.observed_at.ToDatetime(tzinfo=_dt.UTC)
+    return out
+
+
+def _operation(result: pb.OperationResult) -> Done | Pending:
+    which = result.WhichOneof("result")
+    if which == "error":
+        raise _error(result.error)
+    if which == "pending":
+        retry = result.pending.retry_after.ToTimedelta().total_seconds() if result.pending.HasField(
+            "retry_after") else 0.1
+        return Pending(result.pending.lro_token, _from_jv(result.pending.identifier), retry)
+    if which == "done":
+        done = result.done
+        props = _from_jv(done.properties.value) if done.HasField("properties") else None
+        return Done(done.pid, _from_jv(done.identifier), props,
+                    [_path(p) for p in done.properties.sensitive_paths], done.private, done.etag)
+    raise ProviderError("Fatal", "empty OperationResult")
+
+
+# --------------------------------------------------------------------------- client
+
+
+class BackendClient:
+    """One provider process serving one backend kind."""
+
+    def __init__(self, kind: str, command: Sequence[str], *, env: Mapping[str, str] | None = None,
+                 timeout: float = 30.0):
+        self.kind = kind
+        self._command = list(command)
+        self._env = dict(env) if env is not None else None
+        self._timeout = timeout
+        self._client: PluginClient | None = None
+        self._socket_dir: str | None = None
+        self._stub: pb_grpc.ExtensionStub | None = None
+        self.description: dict[str, Any] | None = None
+        self._identities: dict[tuple[str, str], dict[str, Any]] = {}
+        self._lock = threading.Lock()
+
+    # ------------------------------------------------------------------ lifecycle
+
+    def start(self) -> BackendClient:
+        self._socket_dir = tempfile.mkdtemp(prefix="trb-", dir="/tmp")
+        os.chmod(self._socket_dir, 0o700)
+        env = {**os.environ, **(self._env or {})}
+        self._client = launch(self._command, env=env, auto_mtls=True, socket_dir=self._socket_dir,
+                              timeout=self._timeout)
+        self._stub = pb_grpc.ExtensionStub(self._client.channel)
+        self.description = self._describe()
+        return self
+
+    def close(self) -> None:
+        if self._client is not None:
+            try:
+                self._client.shutdown()
+            finally:
+                self._client = None
+        if self._socket_dir:
+            shutil.rmtree(self._socket_dir, ignore_errors=True)
+            self._socket_dir = None
+
+    def __enter__(self) -> BackendClient:
+        return self.start()
+
+    def __exit__(self, *exc: Any) -> None:
+        self.close()
+
+    @property
+    def stub(self) -> pb_grpc.ExtensionStub:
+        if self._stub is None:
+            raise BackendError(f"backend {self.kind} is not started")
+        return self._stub
+
+    def _describe(self) -> dict[str, Any]:
+        try:
+            resp = self.stub.Describe(pb.DescribeRequest(), timeout=self._timeout)
+        except grpc.RpcError as exc:
+            if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
+                raise PlainProviderUnsupported(
+                    f"provider for {self.kind!r} has no buldoz.v1 extension (plain Terraform provider): "
+                    "the tfplugin fallback layer is build-order step 17"
+                ) from None
+            raise BackendError(f"Describe failed for {self.kind}: {exc}") from None
+        conc = resp.concurrency
+        return {
+            "kind": resp.kind,
+            "contract": resp.contract,
+            "identity_config": list(resp.identity_config),
+            "types": {k: v.registry_entry_hash for k, v in resp.types.items()},
+            "capabilities": {
+                "events": resp.capabilities.events, "lro": resp.capabilities.lro,
+                "unowned_since": resp.capabilities.unowned_since, "put_secret": resp.capabilities.put_secret,
+            },
+            "ownership_codec": _codec(resp.ownership_codec),
+            "concurrency": {
+                "max_inflight": conc.max_inflight or 8,
+                "rates_per_second": dict(conc.rates_per_second),
+            },
+        }
+
+    # ------------------------------------------------------------------ identity
+
+    def whoami(self, backend_id: str, config: Mapping[str, Any], phase: str = "apply") -> dict[str, Any]:
+        """WhoAmI for (backend instance, phase), checked against the backend config
+        (10 § Identity check); cached per (backend, phase) for the client's life."""
+        key = (backend_id, phase)
+        with self._lock:
+            if key in self._identities:
+                return self._identities[key]
+        resp = self.stub.WhoAmI(pb.WhoAmIRequest(phase=_PHASES[phase], backend=_backend(backend_id, config)),
+                                timeout=self._timeout)
+        if resp.HasField("error"):
+            raise _error(resp.error)
+        identity = dict(resp.identity)
+        mismatch = {k: (v, config.get(k)) for k, v in identity.items() if k in config and str(config[k]) != v}
+        if mismatch:
+            details = ", ".join(f"{k}={v!r} (backend config says {c!r})" for k, (v, c) in sorted(mismatch.items()))
+            raise IdentityMismatch(f"credentials for phase {phase} of backend {backend_id} point to {details}")
+        out = {"principal": resp.principal, "identity": identity,
+               "ownership_codec": _codec(resp.ownership_codec) if resp.HasField("ownership_codec")
+               else (self.description or {}).get("ownership_codec")}
+        with self._lock:
+            self._identities[key] = out
+        return out
+
+    def update_credentials(self, backend_id: str, config: Mapping[str, Any], phase: str,
+                           credentials: Mapping[str, Any]) -> None:
+        resp = self.stub.UpdateCredentials(pb.UpdateCredentialsRequest(
+            phase=_PHASES[phase], backend=_backend(backend_id, config), credentials=_jv(dict(credentials)),
+        ), timeout=self._timeout)
+        if resp.HasField("error"):
+            raise _error(resp.error)
+
+    # ------------------------------------------------------------------ observe
+
+    def observe(self, backend_id: str, config: Mapping[str, Any], requests: Sequence[Mapping[str, Any]],
+                phase: str = "observe") -> list[dict[str, Any]]:
+        """``requests``: ``{type, by_ids: [...] | by_owner: {store, stack} | children_of: {...}}``.
+        Returns one ``{observations, absent, partial: [errors], done}`` per request, in order."""
+        msgs = []
+        for i, req in enumerate(requests):
+            msg = pb.ObserveRequest(request_id=i, type=req["type"])
+            if "by_ids" in req:
+                msg.by_ids.identifiers.extend(_jv(v) for v in req["by_ids"])
+            elif "by_owner" in req:
+                msg.by_owner.encoded_store_id = req["by_owner"]["store"]
+                msg.by_owner.encoded_stack = req["by_owner"]["stack"]
+            elif "children_of" in req:
+                msg.children_of.parent_pid = req["children_of"]["parent_pid"]
+                msg.children_of.collection = req["children_of"].get("collection", "")
+            elif "by_natural_key" in req:
+                msg.by_natural_key.keys.extend(_jv(v) for v in req["by_natural_key"])
+            else:
+                raise ValueError(f"unsupported observe selector in {req!r}")
+            msgs.append(msg)
+        out = [{"observations": [], "absent": [], "partial": [], "done": False} for _ in msgs]
+        if not msgs:
+            return out
+        stream = self.stub.ObserveBatch(pb.ObserveBatchRequest(
+            phase=_PHASES[phase], backend=_backend(backend_id, config), requests=msgs), timeout=self._timeout)
+        for resp in stream:
+            slot = out[resp.request_id]
+            which = resp.WhichOneof("result")
+            if which == "observation":
+                slot["observations"].append(_observation(resp.observation))
+            elif which == "absent":
+                slot["absent"].append(_from_jv(resp.absent.identifier))
+            elif which == "partial":
+                slot["partial"].append(_error(resp.partial.error).to_dict())
+            elif which == "done":
+                slot["done"] = True
+        return out
+
+    # ------------------------------------------------------------------ mutate
+
+    def apply(self, backend_id: str, config: Mapping[str, Any], *, op: str, type_name: str,
+              desired: Mapping[str, Any] | None = None, identifier: Any = None, step: str = "",
+              prior: Mapping[str, Any] | None = None, ownership_tags: Mapping[str, str] | None = None,
+              client_token: str = "", deadline: _dt.datetime | None = None) -> Done | Pending:
+        prior = prior or {}
+        req = pb.ApplyRequest(
+            phase=pb.PHASE_APPLY, backend=_backend(backend_id, config), op=_OPS[op], step=step or "",
+            type=type_name, desired=_jv(dict(desired or {})),
+            prior=pb.Prior(applied=_jv(prior.get("applied") or {}), observed=_jv(prior.get("observed") or {}),
+                           private=prior.get("private") or b"", etag=prior.get("etag") or ""),
+            ownership_tags=dict(ownership_tags or {}), client_token=client_token,
+        )
+        if identifier is not None:
+            req.identifier.CopyFrom(_jv(identifier))
+        if deadline is not None:
+            req.deadline.CopyFrom(_ts(deadline))
+        return _operation(self.stub.Apply(req, timeout=self._timeout))
+
+    def poll(self, backend_id: str, config: Mapping[str, Any], *, type_name: str, lro_token: str,
+             deadline: _dt.datetime | None = None) -> Done | Pending:
+        req = pb.PollRequest(phase=pb.PHASE_APPLY, backend=_backend(backend_id, config), type=type_name,
+                             lro_token=lro_token)
+        if deadline is not None:
+            req.deadline.CopyFrom(_ts(deadline))
+        return _operation(self.stub.Poll(req, timeout=self._timeout))
+
+    def identify(self, backend_id: str, config: Mapping[str, Any], *, type_name: str, mode: str,
+                 desired: Mapping[str, Any] | None = None, client_token: str = "",
+                 ownership_tags: Mapping[str, str] | None = None, pid_expected: str = "",
+                 identifier_hint: Any = None, exclude_pids: Sequence[str] = ()) -> dict[str, Any]:
+        req = pb.IdentifyRequest(
+            phase=pb.PHASE_OBSERVE, backend=_backend(backend_id, config), type=type_name,
+            mode=pb.IdentifyRequest.PLAN if mode == "plan" else pb.IdentifyRequest.RECOVER,
+            desired=_jv(dict(desired or {})), client_token=client_token,
+            ownership_tags=dict(ownership_tags or {}), pid_expected=pid_expected,
+            exclude_pids=list(exclude_pids),
+        )
+        if identifier_hint is not None:
+            req.identifier_hint.CopyFrom(_jv(identifier_hint))
+        resp = self.stub.Identify(req, timeout=self._timeout)
+        which = resp.WhichOneof("result")
+        if which == "error":
+            raise _error(resp.error)
+        if which == "found":
+            return {"found": {"pid": resp.found.pid, "identifier": _from_jv(resp.found.identifier)}}
+        if which == "ambiguous":
+            return {"ambiguous": [{"pid": c.pid, "identifier": _from_jv(c.identifier)}
+                                  for c in resp.ambiguous.candidates]}
+        if which == "unknown_until_create":
+            return {"unknown_until_create": True}
+        return {"not_found": True}
+
+    def import_(self, backend_id: str, config: Mapping[str, Any], *, type_name: str,
+                identifier: Any) -> dict[str, Any]:
+        resp = self.stub.Import(pb.ImportRequest(phase=pb.PHASE_APPLY, backend=_backend(backend_id, config),
+                                                 type=type_name, identifier=_jv(identifier)), timeout=self._timeout)
+        if resp.HasField("error"):
+            raise _error(resp.error)
+        out = _observation(resp.observation)
+        out["private"] = resp.private
+        return out
+
+    def put_secret(self, backend_id: str, config: Mapping[str, Any], *, uri: str, value: str, pid: str,
+                   generation: int, ownership_tags: Mapping[str, str] | None = None) -> str:
+        resp = self.stub.PutSecret(pb.PutSecretRequest(
+            phase=pb.PHASE_APPLY, backend=_backend(backend_id, config), uri=uri, value=value.encode("utf-8"),
+            pid=pid, generation=generation, ownership_tags=dict(ownership_tags or {}),
+        ), timeout=self._timeout)
+        if resp.HasField("error"):
+            raise _error(resp.error)
+        return resp.version
+
+
+def _codec(codec: pb.OwnershipCodec) -> dict[str, Any]:
+    return {
+        "keys": {"managed_by": codec.keys.managed_by, "stack": codec.keys.stack, "address": codec.keys.address},
+        "value_charset": codec.value_charset,
+        "value_max": codec.value_max or 256,
+        "case_sensitive": codec.case_sensitive,
+    }

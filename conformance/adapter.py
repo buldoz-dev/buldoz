@@ -184,3 +184,51 @@ def known(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: 
     rowmap = {r["address"]: r["data"] for r in rows or []}
     return Knowledge(nodes=nodes, entries=entries, ctx=ctx, rows=rowmap, observations=None,
                      store_id=store_id, stack=ir["stack"]).known(params)
+
+
+# --------------------------------------------------------------------------- engine (step 8)
+
+
+def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any], registries: dict[str, str],
+        config: dict[str, Any] | None = None, secrets: dict[str, Any] | None = None,
+        answers: dict[str, Any] | None = None, plan_only: bool = False, project: str = "shop",
+        settings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """One engine run (synth → observe → plan → execute) against a SQLite
+    store at ``store_path`` (created if missing). ``providers``: kind ->
+    ``{"command": [...], "env": {...}}``. Returns plain data:
+    ``{status, plan_hash, run_id, actions, outcomes}``."""
+    from buldoz_engine.run import run as _run
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path, auto_init=True)
+    try:
+        result = _run(program, stack=stack, store=store, providers=providers, registries=registries,
+                      project=project, config=config, secrets=secrets, answers=answers, settings=settings,
+                      plan_only=plan_only)
+    finally:
+        store.close()
+    return {"status": result.status, "plan_hash": result.plan_hash, "run_id": result.run_id,
+            "actions": result.actions, "outcomes": result.outcomes, "summary": result.plan["summary"]}
+
+
+def state(store_path: str, stack: str, include_gone: bool = True) -> dict[str, dict[str, Any]]:
+    """Rows of ``stack`` by address (wire form)."""
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path)
+    try:
+        return {r.address: r.to_wire() for r in store.list_resources(stack, include_gone=include_gone)}
+    finally:
+        store.close()
+
+
+def store_info(store_path: str, stack: str, run_id: str | None = None) -> dict[str, Any]:
+    """``{store_id, open_journal, run}`` of a SQLite store."""
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path)
+    try:
+        return {"store_id": store.meta()[0]["store_id"], "open_journal": store.open_journal(stack),
+                "run": store.get_run(run_id) if run_id else None}
+    finally:
+        store.close()

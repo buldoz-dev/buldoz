@@ -35,17 +35,15 @@ from buldoz_core.registry import Bundle
 
 from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
 from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown, hmac_value
+from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
+from .markers import encode as encode_marker
 from .resolve import resolve
 
 __all__ = ["PlanError", "plan", "plan_hash", "ENGINE_VERSION"]
 
 ENGINE_VERSION = "buldoz-engine 0.1.0 (python)"
 _NON_TERMINAL = {"creating": "creating", "deleting": "deleting", "moving": "moving"}
-_DEFAULT_CODEC = {
-    "keys": {"managed_by": "buldoz:managed-by", "stack": "buldoz:stack", "address": "buldoz:address"},
-    "value_charset": r"[\w .:/=+\-@]",
-    "value_max": 256,
-}
+_DEFAULT_CODEC = dict(_MARKER_DEFAULT)
 
 
 class PlanError(ValidationFailed):
@@ -82,12 +80,7 @@ def _rows_by_address(rows: Iterable[Mapping[str, Any]] | Mapping[str, Any] | Non
 
 
 def _encode_marker(value: str, codec: Mapping[str, Any]) -> str:
-    charset = re.compile(codec.get("value_charset", _DEFAULT_CODEC["value_charset"]))
-    if len(value) <= int(codec.get("value_max", 256)) and all(charset.fullmatch(c) for c in value):
-        return value
-    import hashlib
-
-    return "h-" + base64.b32encode(hashlib.sha256(value.encode()).digest()).decode().rstrip("=").lower()[:52]
+    return encode_marker(value, codec)
 
 
 def _refs_of(value: Any) -> set[str]:
@@ -182,7 +175,12 @@ def plan(
     hmac_key = (settings.get("hmac_key_id", "plan"), settings.get("hmac_key", b"buldoz-plan-hmac"))
     if isinstance(hmac_key[1], str):
         hmac_key = (hmac_key[0], hmac_key[1].encode())
-    codec = {**_DEFAULT_CODEC, **settings.get("ownership_codec", {})}
+    default_codec = {**_DEFAULT_CODEC, **settings.get("ownership_codec", {})}
+    # 03 § Ownership codec: per backend instance (WhoAmI), else the default.
+    instance_codecs = settings.get("ownership_codecs") or {}
+
+    def codec_for(backend_id: str) -> dict[str, Any]:
+        return {**default_codec, **instance_codecs.get(backend_id, {})}
 
     blocked: list[dict[str, Any]] = []
     blocked_addresses: set[str] = set()
@@ -231,7 +229,10 @@ def plan(
                     node.get("origin"),
                 )
             moves[address] = {"stack": src_stack, "address": alias["address"]}
-            effective_rows[address] = source["data"]
+            # The move protocol rewrites the markers (14 § X3): diff against
+            # the row as it will be after the move, not as an update.
+            effective_rows[address] = _moved_row(source["data"], entries[address], codec_for(node["backend"]),
+                                                 store_id, stack, address)
             if src_stack == stack:
                 move_sources.add(alias["address"])
             else:
@@ -286,7 +287,8 @@ def plan(
         node = nodes[address]
         row = effective_rows[address]
         try:
-            desired = _with_markers(knowledge.desired(address), entries[address], codec, store_id, stack, address)
+            desired = _with_markers(knowledge.desired(address), entries[address], codec_for(node["backend"]),
+                                    store_id, stack, address)
         except UnresolvableRef as exc:
             raise PlanError.one("plan.unresolvable", str(exc), node.get("origin")) from None
         result = diff_node(
@@ -353,7 +355,8 @@ def plan(
         if decision["kind"] in ("noop", "blocked"):
             continue
         knowledge.invalidate(address)
-        after = _with_markers(knowledge.desired(address), entry, codec, store_id, stack, address)
+        after = _with_markers(knowledge.desired(address), entry, codec_for(node["backend"]), store_id, stack,
+                              address)
         after = _sendable(after, entry, knowledge)
         lifecycle = node.get("lifecycle", {})
         if decision["kind"] == "create":
@@ -527,6 +530,23 @@ def _with_markers(desired: Mapping[str, Any], entry: Mapping[str, Any], codec: M
     tags[keys["address"]] = _encode_marker(address, codec)
     out = dict(desired)
     out[tag_prop] = tags_from_map(tags, fmt)
+    return out
+
+
+def _moved_row(data: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping[str, Any],
+               store_id: str, stack: str, address: str) -> dict[str, Any]:
+    """Row data of a move source with its ownership markers (applied and
+    observed) set to the destination's."""
+    own = entry.get("ownership") or {}
+    tag_prop = (own.get("tag_property") or [None])[0]
+    out = dict(data)
+    if not tag_prop or own.get("strategy") not in ("tags", "natural_key"):
+        return out
+    for field in ("applied_inputs", "observed"):
+        props = out.get(field) or {}
+        tags = tags_to_map(props.get(tag_prop), own.get("tag_format")) if props.get(tag_prop) else None
+        if isinstance(tags, Mapping) and codec["keys"]["address"] in tags:
+            out[field] = _with_markers(props, entry, codec, store_id, stack, address)
     return out
 
 

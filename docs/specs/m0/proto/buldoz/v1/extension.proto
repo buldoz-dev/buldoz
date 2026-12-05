@@ -208,6 +208,11 @@ message WhoAmIResponse {
   // (aws: partition, account; azure: tenant, subscription; gcp: project).
   map<string, string> identity = 2;
   Error error = 3;                      // set iff the identity could not be determined
+  // Ownership codec of THIS backend instance (03 § Ownership codec per
+  // backend): it may depend on the account / profile, which Describe cannot
+  // see. Supersedes DescribeResponse.ownership_codec (a provider-wide default
+  // for tooling). Settled in step 8 (docs/plan/step8-executor.md).
+  OwnershipCodec ownership_codec = 4;
 }
 
 message UpdateCredentialsRequest {
