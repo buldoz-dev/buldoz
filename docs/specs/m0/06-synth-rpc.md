@@ -8,18 +8,27 @@ what makes synth deterministic given the lock file.
 ## Process model
 
 ```
-engine ──spawn──► synth (python -I -m buldoz.synth <entry>)
+engine ──spawn──► synth (python -P -s -m buldoz.synth <entry>)
    ▲                 │  audit hook installed before user code is imported
-   └──── fd 3 ───────┘  framed JSON messages, both directions
+   └── socketpair ───┘  framed JSON messages, both directions
 ```
 
-- The channel is an inherited socketpair on fd 3. No other fd is writable
-  except stdout/stderr (captured as logs).
-- Environment is scrubbed to an allowlist (`BULDOZ_*`, locale, `PATH`).
-  User configuration reaches the program through the `hello` message, not
-  env vars.
+- **Launch with `-P -s`, not `-I`**: `-I` implies `-E`, which ignores
+  `PYTHONHASHSEED`, so `set`/`dict` ordering would not be deterministic
+  (found in step 6a). The runtime re-execs itself once with `-P -s` if it
+  finds hash randomization on.
+- The channel is an inherited socketpair; its fd is named by
+  `BULDOZ_SYNTH_FD` (fd 3 if unset). No other fd is writable except
+  stdout/stderr (captured as logs).
+- Environment is scrubbed to an allowlist (`BULDOZ_*`, locale, `PATH`),
+  plus `PYTHONHASHSEED=0` and `BULDOZ_SYNTH_TMP` (the per-run temp dir,
+  the only writable place); no other `PYTHON*` variable. User configuration
+  reaches the program through the `hello` message, not env vars.
 - Exit: the program ends by sending `emit` with the IR; exit code 0 without
-  `emit` is an error. Timeouts: wall-clock limit (default 120 s).
+  `emit` is an error (`NoEmit`); an uncaught exception is logged and exits 1
+  (`ProgramFailed`). Timeouts: wall-clock limit (default 120 s, `Timeout`).
+- Implementation: engine side `packages/buldoz-engine` (`synth.py`),
+  program side `packages/buldoz-frontend` (`buldoz.synth`).
 
 ## Framing
 
@@ -38,22 +47,28 @@ answer out of order in the future but M0 doesn't need it.
 | Method | Params | Result | Notes |
 |---|---|---|---|
 | `hello` | `{synth_version, ir_versions}` | `{stack, project, backends, mode: strict|resolve, config}` | First message. `config` = user parameters (stage, etc.). |
-| `lookup` | `{kind, backend, args}` | `{value}` | Built-in lookups (AMI by filter, AZs, account ID, caller identity, SSM parameter, CloudFormation export…). Lock-file backed. |
+| `lookup` | `{kind, backend, args}` | `{value}` | Built-in lookups (AMI by filter, AZs, account ID, caller identity, SSM parameter, CloudFormation export…). Lock-file backed.  Result also carries `lock_key` (the front-end needs it for `lock_hash`). |
 | `known` | `{node: <IR node so far>, path}` or `{address, path}` | `{value}` or `{unknown: reason}` | Is this value known before apply (literal, derived by partial evaluation, autoname, unchanged attribute of an existing row)? Used by `apply` ([12 § A4](12-frontend.md#a4-deferred-functions-apply)); every `value` answer is recorded in the IR's `known_reads`. `state_read` phase. |
 | `stack_read` | `{stack, export}` or `{stack, address, path}` | `{value}` or `{handle}` (sensitive) | Another stack of the same store, `state_read` phase. **Not** lock-file backed: recorded in the IR's `stack_reads` ([16](16-remote-values.md)). |
-| `inventory` | `{backend, type, filter}` | `{items: [{pid, properties, tags}]}` | Existing unowned resources, from the preloaded snapshot. Lock-file backed. |
-| `data` | `{name, args}` | `{value}` | User-written Python data source, run by the engine in a worker process. Lock-file backed. |
+| `inventory` | `{backend, type, filter}` | `{items: [{pid, properties, tags}]}` | Existing unowned resources, from the preloaded snapshot. Lock-file backed.  Result also carries `lock_key`. |
+| `data` | `{name, args}` | `{value}` | User-written Python data source, run by the engine in a worker process. Lock-file backed.  Result also carries `lock_key`. |
 | `secret` | `{ref}` | `{handle: {"$t":"secret","ref":…}}` | Never returns the value. Lets the program validate that a ref exists. |
-| `log` | `{level, message, origin}` | — | Becomes an IR diagnostic or console output. |
+| `log` | `{level, message, origin}` | `null` | Becomes an IR diagnostic or console output. |
 | `emit` | `{ir}` | `{ir_hash}` | Final. The engine validates (shape + graph) before acknowledging. |
 
 Errors: `LockMiss` (strict mode), `LookupFailed` (resolution error, with raw
 provider error), `Forbidden` (sandbox: should not reach here, see below),
-`InvalidArgs`, `Timeout`.
+`InvalidArgs`, `InvalidIR` (on `emit`; data: the diagnostics, including the
+engine's cross-checks `synth.lock_hash_mismatch`, `synth.stack_reads_mismatch`,
+`synth.known_reads_mismatch`), `Timeout`; process-level outcomes `NoEmit`,
+`ProgramFailed`. Every method may carry an optional `origin`, echoed in
+`LockMiss` data.
 
 ## Lock file
 
-`buldoz.lock`, JSON, committed with the program. Shape:
+`buldoz.lock`, JSON, committed with the program; on disk deterministic
+pretty JSON (sorted keys, 2-space indent, trailing newline) so diffs stay
+readable; hashes depend only on entry contents, never on file bytes. Shape:
 [lock.schema.json](lock.schema.json); full example:
 [examples/buldoz.lock.example.json](examples/buldoz.lock.example.json).
 
