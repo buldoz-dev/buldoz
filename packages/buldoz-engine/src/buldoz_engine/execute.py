@@ -15,9 +15,15 @@ backend by ``Describe.concurrency.max_inflight``. A failed action blocks its
 dependents; independent branches continue. Late binding: ``unknown`` values
 in an action's ``after`` are filled from the results of the actions before it.
 
-Error reactions of 05 (retries, AIMD, AlreadyExists → identify, …) are step
-8b; crash injection and recover are step 9; plan-file preconditions and the
-envelope rule are step 10. Here a provider error fails the action.
+Error reactions (step 8b, 05 § Error taxonomy) live in ``_call``/``_attempts``:
+retries with the same ``client_token`` and the journal ``attempt`` counter,
+AIMD rate limiting per op family (``ratelimit``), ``AlreadyExists`` →
+identify, ``PreconditionFailed`` → re-observe and retry once if the plan's
+intent still holds, ``DependencyViolation`` retried on delete, ``NotFound``
+on delete is success and on update "deleted outside", registry consistency
+pairs retried as transient, expired credentials refreshed once. Crash
+injection and recover are step 9; plan-file preconditions and the envelope
+rule are step 10.
 """
 
 from __future__ import annotations
@@ -28,6 +34,7 @@ import dataclasses
 import datetime as _dt
 import hashlib
 import os
+import random
 import socket
 import threading
 import time
@@ -43,12 +50,15 @@ from buldoz_store.api import Lease, Row, Store, covers
 from .backend import BackendClient, Done, Pending, ProviderError
 from .knowledge import hmac_value
 from .markers import marker_tags
+from .ratelimit import FamilyLimiter, RateLimits
 
 __all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "new_run_id"]
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _DEFAULT_TIMEOUT = 1800.0
 _LIVE = ("live", "partial", "tainted")
+# 05 § Error taxonomy: classes retried with backoff (same client_token).
+_RETRIED = frozenset({"Transient", "Throttled", "OperationInProgress"})
 
 
 def new_run_id(now: float | None = None) -> str:
@@ -89,13 +99,17 @@ class ExecutionResult:
     run_id: str
     status: str  # finished | failed
     outcomes: dict[str, ActionOutcome] = field(default_factory=dict)
+    # retries, throttles, credential refreshes, peak in-flight calls per kind,
+    # final rate of each op family (05 § Error taxonomy, EN-30/31)
+    stats: dict[str, Any] = field(default_factory=dict)
 
     @property
     def summary(self) -> dict[str, Any]:
         counts: dict[str, int] = {}
         for outcome in self.outcomes.values():
             counts[outcome.status] = counts.get(outcome.status, 0) + 1
-        return {"counts": counts, "failed": [o.to_dict() for o in self.outcomes.values() if o.status == "failed"]}
+        return {"counts": counts, "failed": [o.to_dict() for o in self.outcomes.values() if o.status == "failed"],
+                "stats": self.stats}
 
 
 class Executor:
@@ -132,12 +146,23 @@ class Executor:
         # What the plan was computed from: updates send its etag (05 § apply,
         # PreconditionFailed if the object changed since) and its properties.
         self.observations = dict(observations or {})
+        # Error reactions (05): attempts per call, backoff, in-flight caps,
+        # credential refresh hook (10 § Expiry), test hook before execution.
+        self.max_attempts = int(settings.get("max_attempts", 8))
+        self.retry_base = float(settings.get("retry_base", 0.05))
+        self.retry_cap = float(settings.get("retry_cap", 2.0))
+        self.max_inflight: Mapping[str, int] = settings.get("max_inflight") or {}
+        self.refresh_credentials: Callable[..., None] | None = settings.get("refresh_credentials")
+        self.limits = RateLimits()
+        self._inflight: dict[str, _Inflight] = {}
+        self._created_at: dict[str, float] = {}  # address -> monotonic time of its create in this run
+        self._stats = {"retries": 0, "throttled": 0, "credential_refreshes": 0, "precondition_retries": 0,
+                       "identified_existing": 0}
         self._rows: dict[str, Row] = {}
         self._results: dict[str, dict[str, Any]] = {}  # address -> {"props", "sensitive"}
         self._lock = threading.Lock()
         self._seq = 0
         self._leases: list[Lease] = []
-        self._semaphores: dict[str, threading.Semaphore] = {}
         self._stop_renew = threading.Event()
         self._local = threading.local()  # open journal entries of the action this thread runs
         # HMAC value -> plaintext, for sensitive literals of the program (the
@@ -167,8 +192,12 @@ class Executor:
                     self._results[row.address] = {"props": dict(row.data.get("observed") or {}),
                                                   "sensitive": set()}
             for kind, client in self.clients.items():
-                limit = int(((client.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
-                self._semaphores[kind] = threading.Semaphore(max(1, limit))
+                concurrency = (client.description or {}).get("concurrency") or {}
+                limit = int(concurrency.get("max_inflight") or 8)
+                if kind in self.max_inflight:
+                    limit = min(limit, int(self.max_inflight[kind]))
+                self._inflight[kind] = _Inflight(max(1, limit))
+                self.limits.add_backend(kind, concurrency)
             self._run_dag(plan, result)
             if any(o.status in ("failed", "blocked") for o in result.outcomes.values()):
                 result.status = "failed"
@@ -177,6 +206,10 @@ class Executor:
             raise
         finally:
             self._release()
+            with self._lock:
+                result.stats = {**self._stats,
+                                "peak_inflight": {k: v.peak for k, v in self._inflight.items()},
+                                "rates": self.limits.stats()}
             self.store.end_run(self.run_id, result.status, result.summary)
         return result
 
@@ -395,31 +428,218 @@ class Executor:
     def _call(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, *, op: str,
               desired: Mapping[str, Any] | None = None, identifier: Any = None, step: str = "",
               prior: Mapping[str, Any] | None = None, ownership: bool = True) -> Done:
+        """One provider mutation with the 05 reactions; returns once it is Done."""
         address = action["address"]
-        client, config = self._backend(action["backend"])
-        sem = self._semaphores.get(self.backends[action["backend"]]["kind"])
+        backend_id = action["backend"]
+        client, config = self._backend(backend_id)
+        type_name = action["type"]
         token = self._client_token(address, op, step)
-        deadline_mono = self._deadline(address, op)
-        with sem if sem is not None else _nullcontext():
-            outcome.calls += 1
-            result = client.apply(
-                action["backend"], config, op=op, type_name=action["type"], desired=desired,
-                identifier=identifier, step=step, prior=prior,
-                ownership_tags=self._markers(action["backend"], address) if ownership else None,
-                client_token=token,
-            )
+        deadline = self._deadline(address, op)
+        prior = dict(prior or {})
+        markers = self._markers(backend_id, address) if ownership else None
+        precondition_retried = False
+
+        def send() -> Done | Pending:
+            return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
+                                identifier=identifier, step=step, prior=prior, ownership_tags=markers,
+                                client_token=token)
+
+        existing = None
+        if op == "create" and self._idempotency(type_name) != "client_token":
+            # A retried create is not deduplicated by the provider: look for the
+            # object of the first attempt before sending it again (03 § Recover).
+            def existing() -> Done | None:
+                return self._existing_create(action, desired, token)
+
+        while True:
+            try:
+                result = self._attempts(action, outcome, seq, op, deadline, send, step=step,
+                                        before_retry=existing)
+                break
+            except ProviderError as exc:
+                cls = exc.error_class
+                if cls == "PreconditionFailed" and op == "update" and identifier is not None:
+                    if precondition_retried:
+                        raise
+                    fresh = self._reobserve(action, identifier)
+                    if fresh is None:
+                        raise ProviderError("NotFound", f"{address}: deleted outside during apply",
+                                            code=exc.code) from None
+                    if not _intent_holds(desired, prior.get("observed"), fresh.get("properties") or {}):
+                        raise ProviderError(
+                            "PreconditionFailed",
+                            f"{address}: changed during apply (the object changed after the plan observed it; "
+                            "plan again)", code=exc.code) from None
+                    with self._lock:
+                        self._stats["precondition_retries"] += 1
+                    precondition_retried = True
+                    prior = {**prior, "observed": fresh.get("properties") or {}, "etag": fresh.get("etag", "")}
+                    continue
+                if cls == "AlreadyExists" and op == "create":
+                    found = self._existing_create(action, desired, token)
+                    if found is not None:
+                        result = found
+                        break
+                    raise ProviderError(
+                        "AlreadyExists",
+                        f"{address}: an object with this identity already exists and is not owned by this "
+                        "stack; adopt it with ResourceOptions(import_=...) or rename the resource",
+                        code=exc.code) from None
+                if cls == "NotFound" and op == "update":
+                    raise ProviderError(
+                        "NotFound", f"{address}: deleted outside (it is not recreated in this run; plan again)",
+                        code=exc.code) from None
+                if cls == "Forbidden":
+                    raise ProviderError(
+                        "Forbidden",
+                        f"{exc.message} (credentials of phase apply for backend {backend_id})",
+                        code=exc.code) from None
+                raise
         while isinstance(result, Pending):
             self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
                                                 "outcome": {"identifier": result.identifier}})
-            if time.monotonic() > deadline_mono:
+            if time.monotonic() > deadline:
                 raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
                                     code="DeadlineExceeded")
             time.sleep(min(max(result.retry_after, 0.02), 2.0))
-            with sem if sem is not None else _nullcontext():
-                outcome.calls += 1
-                result = client.poll(action["backend"], config, type_name=action["type"],
-                                     lro_token=result.lro_token)
+            token_ = result.lro_token
+            result = self._attempts(
+                action, outcome, seq, "poll", deadline,
+                lambda token_=token_: client.poll(backend_id, config, type_name=type_name, lro_token=token_))
         return result
+
+    def _attempts(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, op: str, deadline: float,
+                  fn: Callable[[], Any], *, step: str = "",
+                  before_retry: Callable[[], Done | None] | None = None) -> Any:
+        """Call ``fn`` under the in-flight cap and the op family's rate; retry the
+        classes 05 retries (same client_token, journal ``attempt``), within the
+        action deadline and ``max_attempts``; raise anything else."""
+        address = action["address"]
+        kind = self.backends[action["backend"]]["kind"]
+        limiter: FamilyLimiter | None = self.limits.family(kind, action["type"], op, step)
+        inflight = self._inflight.get(kind)
+        attempt = 0
+        refreshed = False
+        while True:
+            if limiter is not None:
+                limiter.acquire()
+            with inflight if inflight is not None else _nullcontext():
+                outcome.calls += 1
+                try:
+                    result = fn()
+                except ProviderError as exc:
+                    error = exc
+                else:
+                    if limiter is not None:
+                        limiter.on_success()
+                    return result
+            cls = error.error_class
+            if error.refresh_credentials and not refreshed:
+                # 10 § Expiry: refresh the phase's credentials, retry once.
+                refreshed = True
+                if self.refresh_credentials is not None:
+                    self.refresh_credentials(kind, action["backend"], "apply")
+                with self._lock:
+                    self._stats["credential_refreshes"] += 1
+            elif cls == "Throttled":
+                if limiter is not None:
+                    limiter.on_throttle(error.retry_after)
+                with self._lock:
+                    self._stats["throttled"] += 1
+            elif not (cls in _RETRIED or (cls == "DependencyViolation" and op == "delete")
+                      or self._consistency_retry(action, cls)):
+                raise error
+            attempt += 1
+            if attempt >= self.max_attempts:
+                raise ProviderError(cls, f"{error.message} (gave up after {attempt} attempts)", code=error.code,
+                                    retry_after=error.retry_after) from None
+            pause = error.retry_after if error.retry_after else random.uniform(
+                0, min(self.retry_cap, self.retry_base * (2 ** attempt)))
+            if cls == "Throttled" and limiter is not None:
+                pause = 0.0  # the limiter holds the family back for retry_after
+            if time.monotonic() + pause > deadline:
+                raise ProviderError(cls, f"{error.message} (deadline reached after {attempt} attempts)",
+                                    code=error.code) from None
+            with self._lock:
+                self._stats["retries"] += 1
+            try:
+                self._journal_update(address, seq, {"attempt": attempt})
+            except Exception:  # noqa: BLE001 - poll of a closed entry: the counter is informative
+                pass
+            time.sleep(pause)
+            if before_retry is not None and cls != "Throttled":
+                found = before_retry()
+                if found is not None:
+                    return found
+
+    # ------------------------------------------------------------------ reactions
+
+    def _idempotency(self, type_name: str) -> str:
+        return str((self._entry(type_name).get("ownership") or {}).get("idempotency") or "none")
+
+    def _consistency_retry(self, action: Mapping[str, Any], error_class: str) -> bool:
+        """EN-32: a property of the action declares a consistency pair with the
+        type it references, that resource was created in this run within the
+        pair's window, and the error class is one the pair retries."""
+        node = self.nodes.get(action["address"]) or {}
+        props = node.get("properties") or {}
+        meta_by_path = self._entry(action["type"]).get("properties") or {}
+        now = time.monotonic()
+        for pointer, meta in meta_by_path.items():
+            pair = (meta or {}).get("consistency")
+            if not pair or error_class not in pair.get("retry", []):
+                continue
+            name = pointer.strip("/").split("/")[0]
+            for target in _refs(props.get(name)):
+                created = self._created_at.get(target)
+                target_type = (self.nodes.get(target) or {}).get("type")
+                if created is not None and target_type == pair.get("after") \
+                        and now - created <= _iso_duration(pair.get("for", "PT1M")):
+                    return True
+        return False
+
+    def _existing_create(self, action: Mapping[str, Any], desired: Mapping[str, Any] | None,
+                         token: str) -> Done | None:
+        """After AlreadyExists or a lost create response: identify the object; if it
+        carries this stack's ownership markers it is ours (the first attempt
+        created it) and the create is done; otherwise None."""
+        backend_id = action["backend"]
+        client, config = self._backend(backend_id)
+        markers = self._markers(backend_id, action["address"])
+        try:
+            found = client.identify(backend_id, config, type_name=action["type"], mode="recover",
+                                    desired=desired, client_token=token, ownership_tags=markers)
+        except ProviderError:
+            return None
+        if "found" not in found:
+            return None
+        obs = self._observe_one(action, found["found"]["identifier"])
+        if obs is None or not self._owned(action["type"], obs, markers):
+            return None
+        with self._lock:
+            self._stats["identified_existing"] += 1
+        return Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
+                    obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
+
+    def _owned(self, type_name: str, obs: Mapping[str, Any], markers: Mapping[str, str]) -> bool:
+        entry = self._entry(type_name)
+        if not (entry.get("ownership") or {}).get("tag_property"):
+            return False  # no markers to prove it: never assume ownership
+        tags = dict(obs.get("tags") or {})
+        if not tags:
+            tag_prop = (entry["ownership"]["tag_property"] or [None])[0]
+            raw = (obs.get("properties") or {}).get(tag_prop)
+            tags = {t["Key"]: t["Value"] for t in raw} if isinstance(raw, list) else dict(raw or {})
+        return all(tags.get(k) == v for k, v in markers.items())
+
+    def _observe_one(self, action: Mapping[str, Any], identifier: Any) -> dict[str, Any] | None:
+        backend_id = action["backend"]
+        client, config = self._backend(backend_id)
+        [slot] = client.observe(backend_id, config, [{"type": action["type"], "by_ids": [identifier]}])
+        return slot["observations"][0] if slot["observations"] else None
+
+    def _reobserve(self, action: Mapping[str, Any], identifier: Any) -> dict[str, Any] | None:
+        return self._observe_one(action, identifier)
 
     def _observed(self, done: Done, previous: Mapping[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
         """(plaintext properties for late binding, properties to persist with sensitive ones HMACed)."""
@@ -520,6 +740,8 @@ class Executor:
             done = dataclasses.replace(done, etag=etag)
         sensitive = {p[0] for p in done.sensitive_paths if p}
         self._set_result(address, props, sensitive)
+        with self._lock:
+            self._created_at[address] = time.monotonic()
         data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
                               generation=generation, substeps=substeps)
         self._journal_update(address, seq, {"status": "done", "outcome": {"identifier": done.identifier}})
@@ -836,6 +1058,46 @@ def _deps(node: Mapping[str, Any]) -> set[str]:
     return out
 
 
+def _refs(value: Any) -> set[str]:
+    """Addresses referenced by an IR value."""
+    out: set[str] = set()
+    if isinstance(value, Mapping):
+        if value.get("$t") == "ref":
+            out.add(value["address"])
+        elif value.get("$t") != "lit":
+            for sub in value.values():
+                out |= _refs(sub)
+    elif isinstance(value, list):
+        for sub in value:
+            out |= _refs(sub)
+    return out
+
+
+def _tag_map(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, list) and all(isinstance(t, Mapping) and "Key" in t for t in value):
+        return {t["Key"]: t.get("Value") for t in value}
+    return dict(value) if isinstance(value, Mapping) else None
+
+
+def _intent_holds(desired: Mapping[str, Any] | None, planned: Mapping[str, Any] | None,
+                  fresh: Mapping[str, Any]) -> bool:
+    """05 § PreconditionFailed: the plan's intent still holds if nothing the
+    action sends changed since the plan's observation. Maps (tags) are compared
+    on the keys the action sends only, so a foreign tag added meanwhile does
+    not stop the action."""
+    planned = planned or {}
+    for key, want in (desired or {}).items():
+        before, now = planned.get(key), fresh.get(key)
+        want_map = _tag_map(want)
+        if want_map is not None and (_tag_map(before) is not None or _tag_map(now) is not None):
+            before_map, now_map = _tag_map(before) or {}, _tag_map(now) or {}
+            if any(before_map.get(k) != now_map.get(k) for k in want_map):
+                return False
+        elif before != now:
+            return False
+    return True
+
+
 _NOT_LITERAL = object()
 
 
@@ -882,6 +1144,28 @@ class _Serialized:
                 return method(*args, **kwargs)
 
         return call
+
+
+class _Inflight:
+    """In-flight cap per backend kind (Describe.concurrency.max_inflight, or a
+    lower engine setting), with the peak seen (EN-31)."""
+
+    def __init__(self, limit: int):
+        self._sem = threading.Semaphore(limit)
+        self._lock = threading.Lock()
+        self.current = 0
+        self.peak = 0
+
+    def __enter__(self) -> None:
+        self._sem.acquire()
+        with self._lock:
+            self.current += 1
+            self.peak = max(self.peak, self.current)
+
+    def __exit__(self, *exc: Any) -> None:
+        with self._lock:
+            self.current -= 1
+        self._sem.release()
 
 
 class _nullcontext:

@@ -190,6 +190,34 @@ codes map to `Fatal` and are logged with the raw payload so the table grows
 A failed resource blocks its dependents only; independent branches of the
 DAG continue unless the run is stopped.
 
+Executor details (settled in step 8b):
+
+- **Retry budget**: every retried class shares one budget per call: a bounded
+  number of attempts (default 8) and the action's deadline, whichever comes
+  first; then the last error is reported ("gave up after N attempts"). Each
+  retry increments the journal entry's `attempt` on the same intent and reuses
+  its `client_token`.
+- **Lost create responses on types without `client_token`**: before retrying
+  a create of a `natural_key` / `none` type the executor calls
+  `identify(recover)`; an object it owns (markers present) is the result, so
+  a retry never makes a duplicate. "Ours" requires the ownership markers:
+  a tagless type is never recognized, its `AlreadyExists` is always foreign.
+- **Consistency pairs**: an error class listed in a property's
+  `consistency.retry` is retried (same budget) only while the referenced
+  resource of type `consistency.after` was created **in this run** less than
+  `consistency.for` ago; a reference created by an earlier run gets no retry.
+- **Rate limiting**: one AIMD limiter per (backend kind, op family) from
+  `concurrency.rates_per_second`, family chosen by `op_family` (a
+  `step:<name>` entry wins over the op); success adds 5 % of the declared
+  rate (never above it), `Throttled` halves it (never below 0.5/s) and holds
+  the family back for `retry_after`. The in-flight cap per backend kind is
+  `max_inflight` (an engine setting may only lower it).
+- **`PreconditionFailed`**: "intent still holds" = every property the action
+  sends still has its prior (observed) value in the re-observation (tags
+  compared on the keys the action sends); then one retry with the new etag.
+- **`refresh_credentials`**: the engine's refresh hook for (backend kind,
+  backend id, phase) is called once per action, then one retry.
+
 ## Wire protocol
 
 **(proposal)** One wire protocol for every backend, so the engine has one

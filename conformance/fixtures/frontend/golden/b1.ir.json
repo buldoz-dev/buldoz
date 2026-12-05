@@ -21,7 +21,7 @@
     }
   },
   "registries": {
-    "fake": "sha256:c34b22e2a32de03f17b918d2d6bb88579d242c2ecc3f8e510284d4ea9a8fe894"
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
   },
   "resources": [
     {

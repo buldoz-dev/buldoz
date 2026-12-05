@@ -208,7 +208,28 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
     finally:
         store.close()
     return {"status": result.status, "plan_hash": result.plan_hash, "run_id": result.run_id,
-            "actions": result.actions, "outcomes": result.outcomes, "summary": result.plan["summary"]}
+            "actions": result.actions, "outcomes": result.outcomes, "summary": result.plan["summary"],
+            "stats": result.execution.stats if result.execution is not None else {}}
+
+
+def journal(store_path: str, run_id: str) -> list[dict[str, Any]]:
+    """Every journal entry of a run, in order."""
+    from buldoz_store.api import NotFound
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path)
+    entries = []
+    try:
+        seq = 1
+        while True:
+            try:
+                entry, _ = store.get_journal(run_id, seq)
+            except NotFound:
+                return entries
+            entries.append(entry)
+            seq += 1
+    finally:
+        store.close()
 
 
 def state(store_path: str, stack: str, include_gone: bool = True) -> dict[str, dict[str, Any]]:

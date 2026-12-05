@@ -34,12 +34,15 @@ class Engine:
             "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY)},
         }}
 
-    def run(self, program: str, plan_only: bool = False, **config):
+    def run(self, program: str, plan_only: bool = False, settings: dict | None = None, **config):
         return adapter.run(
             str(self.program_dir / program), stack=STACK, store_path=self.store_path, providers=self.providers,
             registries={"fake": str(REGISTRY)}, config={**CONFIG, **config}, secrets=SECRETS,
-            answers={"secrets": list(SECRETS)}, plan_only=plan_only,
+            answers={"secrets": list(SECRETS)}, plan_only=plan_only, settings=settings,
         )
+
+    def journal(self, run_id: str):
+        return adapter.journal(self.store_path, run_id)
 
     def plan(self, program: str, **config):
         return self.run(program, plan_only=True, **config)

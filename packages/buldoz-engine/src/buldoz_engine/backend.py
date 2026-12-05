@@ -270,6 +270,8 @@ class BackendClient:
             "concurrency": {
                 "max_inflight": conc.max_inflight or 8,
                 "rates_per_second": dict(conc.rates_per_second),
+                # type ref → op ("create"/"update"/"delete"/"observe"/"step:<name>") → family
+                "op_family": {t: dict(f.by_op) for t, f in conc.op_family.items()},
             },
         }
 

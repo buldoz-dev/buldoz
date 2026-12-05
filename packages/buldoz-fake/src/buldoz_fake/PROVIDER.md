@@ -59,6 +59,11 @@ per-phase credentials, in memory.
   write-only → `write_only`. Resource type names `fake:TaggedLate` →
   `fake_tagged_late`.
 
+- **Expired credentials** (step 8b): a daemon error whose code is `ExpiredToken`,
+  `ExpiredTokenException` or `RequestExpired` (inject it with `control.fail`)
+  carries `refresh_credentials: true`, so the engine refreshes and retries once
+  (10 § Expiry).
+
 ## Plain tfplugin6 surface (step 4b, plain.py)
 
 Served whatever the daemon's `extension` flag says: a plain Terraform tool
