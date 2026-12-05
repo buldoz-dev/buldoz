@@ -1,0 +1,71 @@
+{
+  "ir_version": "0.1",
+  "stack": "demo",
+  "program": {
+    "entry": "main.py",
+    "sources_hash": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "buldoz": "0.1.0",
+    "python": "3.13.1"
+  },
+  "lock_hash": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+  "registries": {
+    "aws": "sha256:c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+  },
+  "backends": {
+    "aws.paris": {
+      "kind": "aws",
+      "config": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      }
+    }
+  },
+  "resources": [
+    {
+      "address": "queue:orders",
+      "type": "aws:AWS::SQS::Queue",
+      "backend": "aws.paris",
+      "properties": {
+        "QueueName": "demo-orders",
+        "RedrivePolicy": {
+          "deadLetterTargetArn": {
+            "$t": "ref",
+            "address": "queue:orders-dlq",
+            "path": [
+              "Arn"
+            ]
+          },
+          "maxReceiveCount": 5
+        }
+      },
+      "lifecycle": {
+        "protect": true
+      },
+      "origin": {
+        "file": "main.py",
+        "line": 12,
+        "column": 1
+      }
+    },
+    {
+      "address": "queue:orders-dlq",
+      "type": "aws:AWS::SQS::Queue",
+      "backend": "aws.paris",
+      "properties": {
+        "QueueName": {
+          "$t": "interp",
+          "parts": [
+            "demo-orders",
+            "-dlq"
+          ]
+        }
+      },
+      "origin": {
+        "file": "main.py",
+        "line": 8,
+        "column": 1
+      }
+    }
+  ]
+}

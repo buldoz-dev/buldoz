@@ -1,0 +1,221 @@
+{
+  "ir_version": "0.1",
+  "stack": "demo",
+  "program": {
+    "entry": "main.py",
+    "sources_hash": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "buldoz": "0.1.0",
+    "python": "3.13.5"
+  },
+  "lock_hash": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+  "registries": {
+    "aws": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "backends": {
+    "aws.default": {
+      "kind": "aws",
+      "config": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      }
+    },
+    "aws.us": {
+      "kind": "aws",
+      "config": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "us-east-1"
+      }
+    }
+  },
+  "resources": [
+    {
+      "address": "app/fn",
+      "type": "aws:AWS::Lambda::Function",
+      "backend": "aws.default",
+      "properties": {
+        "Role": {
+          "$t": "ref",
+          "address": "app/role",
+          "path": [
+            "Arn"
+          ]
+        },
+        "Environment": {
+          "Variables": {
+            "DB_PASSWORD": {
+              "$t": "secret",
+              "ref": "ssm:/demo/db-password"
+            },
+            "QUEUE": {
+              "$t": "interp",
+              "parts": [
+                "https://",
+                {
+                  "$t": "ref",
+                  "address": "queue:orders",
+                  "path": [
+                    "QueueUrl"
+                  ]
+                },
+                "/x"
+              ]
+            }
+          }
+        },
+        "Code": {
+          "$t": "lit",
+          "v": {
+            "$t": "looks-tagged-but-is-literal",
+            "ZipFile": "x"
+          }
+        },
+        "MemorySize": {
+          "$t": "cel",
+          "src": "base * 2",
+          "env": {
+            "base": 256
+          }
+        }
+      },
+      "lifecycle": {
+        "depends_on": [
+          "net/vpc"
+        ],
+        "replace_on": [
+          {
+            "$t": "ref",
+            "address": "net/vpc",
+            "path": [
+              "VpcId"
+            ]
+          }
+        ],
+        "timeouts": {
+          "create": "PT30M"
+        }
+      },
+      "aliases": [
+        {
+          "address": "lambda:main"
+        },
+        {
+          "stack": "legacy",
+          "address": "fn"
+        }
+      ],
+      "origin": {
+        "file": "app.py",
+        "line": 10
+      }
+    },
+    {
+      "address": "app/key",
+      "type": "aws:AWS::IAM::AccessKey",
+      "backend": "aws.us",
+      "properties": {
+        "UserName": "ci"
+      },
+      "sinks": {
+        "SecretAccessKey": "ssm:aws.us@/ci/aws-secret-key"
+      },
+      "origin": {
+        "file": "app.py",
+        "line": 20
+      }
+    },
+    {
+      "address": "app/role",
+      "type": "aws:AWS::IAM::Role",
+      "backend": "aws.default",
+      "properties": {
+        "RoleName": {
+          "$t": "autoname",
+          "prefix": "app-role",
+          "suffix_len": 7
+        },
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": []
+        }
+      },
+      "origin": {
+        "file": "app.py",
+        "line": 5
+      }
+    },
+    {
+      "address": "net/vpc",
+      "type": "aws:AWS::EC2::VPC",
+      "backend": "aws.default",
+      "properties": {
+        "CidrBlock": "10.0.0.0/16"
+      },
+      "lifecycle": {
+        "protect": true
+      },
+      "origin": {
+        "file": "net.py",
+        "line": 3
+      }
+    },
+    {
+      "address": "queue:orders",
+      "type": "aws:AWS::SQS::Queue",
+      "backend": "aws.default",
+      "properties": {
+        "QueueName": {
+          "$t": "nonsensitive",
+          "v": "orders"
+        }
+      },
+      "sensitive_paths": [
+        [
+          "QueueUrl"
+        ]
+      ],
+      "origin": {
+        "file": "app.py",
+        "line": 30
+      }
+    }
+  ],
+  "outputs": {
+    "queue_url": {
+      "$t": "ref",
+      "address": "queue:orders",
+      "path": [
+        "QueueUrl"
+      ]
+    }
+  },
+  "stack_reads": [
+    {
+      "stack": "net",
+      "export": "vpc_id",
+      "value_hash": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+    }
+  ],
+  "known_reads": [
+    {
+      "address": "net/vpc",
+      "path": [
+        "VpcId"
+      ],
+      "value_hash": "sha256:5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  ],
+  "moved_out": [
+    {
+      "address": "old/thing",
+      "to_stack": "other"
+    }
+  ],
+  "diagnostics": [
+    {
+      "level": "warning",
+      "message": "example warning"
+    }
+  ]
+}

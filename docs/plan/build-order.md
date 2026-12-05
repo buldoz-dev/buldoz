@@ -53,7 +53,7 @@ tests for JCS, the diff table, the token codec), `cel-expr-python`.
 
 | # | Step | Packages | Closes |
 |---|---|---|---|
-| 1 | JCS + hashing + IR shape/graph validation | core | IR-01…12, CF-01 |
+| 1 ✅ | JCS + hashing + IR shape/graph validation (done 2026-12-04: `packages/buldoz-core`, `conformance/`) | core | IR-01…10, IR-12, CF-01 (IR-11 needs the registry: step 5) |
 | 2 | Store interface + SQLite + `bdz internal store-rpc` harness | store | ST-01…12, ST-14…17 |
 | 3 | S3 store (MinIO in CI; lease record, fence floors, group commit) | store | ST-01…17 on S3 |
 | 4 | Wire protocol: handshake, tfplugin6 client, extension proto; fake provider (both services) + control API + contract kit | plugin, fake | CF-02 on fake (both modes), WP-01, WP-08 |
@@ -84,6 +84,14 @@ profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off
 (degraded tests per WP).
 
 ## Notes on order
+
+- Step 1 established the test conventions every later step follows:
+  conformance tests reach the implementation only through
+  `conformance/adapter.py` (in-process for now; `bdz internal …` subprocess
+  calls once the CLI exists, which is also how the Rust engine will run the
+  suite), and their inputs are language-neutral data under
+  `conformance/fixtures/` (RFC 8785 vectors, IR base documents + JSON Patch
+  cases with expected diagnostic codes).
 
 - Step 7 before 8 on purpose: a planner that can only produce artifacts is
   testable alone, and plan correctness is where the three-way diff bugs

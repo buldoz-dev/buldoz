@@ -284,7 +284,8 @@ bucket = aws.s3.Bucket("logs", opts=ResourceOptions(provider=paris))
   `allowed_account_ids` must name exactly one account (it becomes the
   backend's `account`, part of every pid).
 - The **default provider** is configured as in Pulumi, from config keys
-  `aws:region` and (Buldoz-specific, required) `aws:account`.
+  `aws:region` and (Buldoz-specific, required) `aws:account`, and emitted
+  as the IR backend `aws.default`.
 - Credentials arguments (`profile`, `access_key`, `assume_role`…) are
   refused with a hint: credentials live in `buldoz.toml`, per phase
   ([10](10-credentials.md)).
