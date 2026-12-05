@@ -487,7 +487,12 @@ def test_st15_concurrent_acquisitions_never_overlap(store):
         rng = random.Random(i)
         for _ in range(3):
             subtree = rng.choice(subtrees)
-            deadline = time.monotonic() + 60
+            # Liveness, not safety: an unfair lease can starve a contender under
+            # this much contention (runs wait up to --lock-timeout, 5 min, 08 §
+            # Apply). Back off exponentially with jitter so 20 processes stop
+            # thrashing on a slow S3 (seen on CI: one worker starved for 60 s).
+            deadline = time.monotonic() + 240
+            backoff = 0.005
             while True:
                 try:
                     lease = p.call("acquire", stack=STACK, subtree=subtree, mode="exclusive",
@@ -496,7 +501,8 @@ def test_st15_concurrent_acquisitions_never_overlap(store):
                 except RpcError as exc:
                     if exc.code != "Locked" or time.monotonic() > deadline:
                         raise
-                    time.sleep(rng.uniform(0.001, 0.01))
+                    time.sleep(rng.uniform(0, backoff))
+                    backoff = min(backoff * 2, 0.5)
             got = time.monotonic()
             time.sleep(0.01)
             sent = time.monotonic()
