@@ -80,3 +80,31 @@ def open_bundle(path: str, expected_root: str | None = None) -> _BundleView:
 def build_bundle(out_dir: str, ns: str, version: str, entries: list[dict[str, Any]]) -> str:
     """Write a bundle of compiled entries; returns the root hash."""
     return write_bundle(out_dir, ns=ns, version=version, entries=entries)
+
+
+# ---------------------------------------------------------------------------- synth (06, SY-*)
+
+
+class SynthFailed(Exception):
+    """Synth failed; ``code`` is the 06 error code (LockMiss, Timeout, InvalidIR, NoEmit, ...)."""
+
+    def __init__(self, code: str, message: str, data: Any, logs: list, resolver_calls: list, stderr: str):
+        super().__init__(f"{code}: {message}")
+        self.code, self.data, self.logs, self.resolver_calls, self.stderr = code, data, logs, resolver_calls, stderr
+
+
+def synth(entry: str, *, hello: dict[str, Any], answers: dict[str, Any], lock_path: str,
+          mode: str = "resolve", timeout: float = 30.0) -> dict[str, Any]:
+    """Run one synth of ``entry`` with a resolver answering from ``answers``
+    (plain JSON, see buldoz_engine.resolver.StaticResolver). Returns
+    ``{ir, ir_hash, lock_hash, consumed, logs, resolver_calls, lock_written}``."""
+    from buldoz_engine import LockFile, StaticResolver, SynthError, run_synth
+
+    resolver = StaticResolver(answers=answers)
+    lock = LockFile.load(lock_path)
+    try:
+        result = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=timeout)
+    except SynthError as exc:
+        raise SynthFailed(exc.code, exc.message, exc.data, exc.logs, resolver.calls, exc.stderr) from exc
+    return {"ir": result.ir, "ir_hash": result.ir_hash, "lock_hash": result.lock_hash, "consumed": result.consumed,
+            "logs": result.logs, "resolver_calls": resolver.calls, "lock_written": result.lock_written}

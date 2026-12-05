@@ -9,7 +9,9 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "trimaran",
     "trimaran-core",
+    "trimaran-engine",
     "trimaran-fake",
     "trimaran-plugin",
     "trimaran-store",
@@ -636,6 +638,11 @@ wheels = [
 ]
 
 [[package]]
+name = "trimaran"
+version = "0.1.0"
+source = { editable = "packages/trimaran-frontend" }
+
+[[package]]
 name = "trimaran-core"
 version = "0.1.0"
 source = { editable = "packages/trimaran-core" }
@@ -648,6 +655,21 @@ dependencies = [
 requires-dist = [
     { name = "jsonschema", specifier = ">=4.23" },
     { name = "referencing", specifier = ">=0.35" },
+]
+
+[[package]]
+name = "trimaran-engine"
+version = "0.1.0"
+source = { editable = "packages/trimaran-engine" }
+dependencies = [
+    { name = "jsonschema" },
+    { name = "trimaran-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "jsonschema", specifier = ">=4.23" },
+    { name = "trimaran-core", editable = "packages/trimaran-core" },
 ]
 
 [[package]]
@@ -712,7 +734,9 @@ dev = [
     { name = "hypothesis" },
     { name = "jsonpatch" },
     { name = "pytest" },
+    { name = "trimaran" },
     { name = "trimaran-core" },
+    { name = "trimaran-engine" },
     { name = "trimaran-fake" },
     { name = "trimaran-plugin" },
     { name = "trimaran-store" },
@@ -726,7 +750,9 @@ dev = [
     { name = "hypothesis", specifier = ">=6.120" },
     { name = "jsonpatch", specifier = ">=1.33" },
     { name = "pytest", specifier = ">=8.3" },
+    { name = "trimaran", editable = "packages/trimaran-frontend" },
     { name = "trimaran-core", editable = "packages/trimaran-core" },
+    { name = "trimaran-engine", editable = "packages/trimaran-engine" },
     { name = "trimaran-fake", editable = "packages/trimaran-fake" },
     { name = "trimaran-plugin", editable = "packages/trimaran-plugin" },
     { name = "trimaran-store", editable = "packages/trimaran-store" },
