@@ -1,0 +1,85 @@
+# Fake cloud daemon protocol
+
+The fake cloud ([docs/plan/step4-wire-protocol.md](../../../../docs/plan/step4-wire-protocol.md))
+owns every fake object. The fake provider plugin calls `cloud.*`; test
+harnesses call `control.*`. Behaviour is driven by the fake registry bundle
+([docs/specs/m0/fake-registry](../../../../docs/specs/m0/fake-registry/README.md)).
+
+```
+python -m buldoz_fake.daemon --socket <path> --registry <bundle-dir>
+```
+
+Unix socket, one thread per connection, any number of connections. Framing
+as store-rpc: 4-byte big-endian length + UTF-8 JSON, both directions;
+requests are answered in order on a connection.
+
+```
+request  {"id": 1, "method": "cloud.create", "params": {...}}
+response {"id": 1, "result": ...}
+       | {"id": 1, "error": {"class": "AlreadyExists", "code": "...", "message": "...", "retry_after"?: 0.5}}
+```
+
+`class` is the 05 error taxonomy (`Transient`, `Throttled`, `AlreadyExists`,
+`PreconditionFailed`, `DependencyViolation`, `OperationInProgress`,
+`NotFound`, `Invalid`, `Forbidden`, `QuotaExceeded`, `Fatal`); `code` is the
+fake's own (`ReadOnlyProperty`, `TagsNotAccepted`, `NoListApi`, …).
+Protocol misuse: `Fatal`/`BadRequest`.
+
+## Common shapes
+
+- `instance` = `{partition?, account, region}` — the backend instance
+  (`partition` defaults to `fake`). Types whose registry `identity.location`
+  is `global` live per account (region stored as `-`).
+- `identifier` = the type's primary identifier values, e.g. `{"Id": "tagged-0000000a"}`.
+- **View** (what reads return):
+  `{pid, type, identifier, properties, etag, created_at, status}`.
+  `properties` never contain write-only properties nor generated secrets;
+  tags are in the type's tag property (`list_kv`). `pid` =
+  `fake/<partition>/<account>/<region|->/<type>/<url-encoded primary values joined by |>`.
+  `status`: `available`, or `creating`/`updating`/`deleting` while an LRO runs.
+- **Mutation result**: `{"done": View}` or `{"pending": {token, identifier, pid}}`
+  for operations the registry lists in `lro`. `create`'s `done` also carries
+  `generated: {attr: value}` — generated secrets, returned **only** there.
+
+## cloud.*
+
+| Method | Params | Result / errors |
+|---|---|---|
+| `whoami` | `credentials: {account, principal?, partition?}` | `{principal, identity: {partition, account}}`; no account → `Forbidden` |
+| `config` | `instance?` | `{extension: bool, profile}` — what the provider reads to decide its mode and tag rules |
+| `create` | `instance, type, properties, client_token?` | mutation result. `Invalid`: unknown/invalid property (registry schema), read-only given, tags on a type without `tag_on_create`, composite property outside the `create` step, unknown parent. `AlreadyExists`: natural key taken. Same `client_token` on a `client_token` type → the existing object (different parameters → `Invalid`/`IdempotentParameterMismatch`) |
+| `read` | `instance, type, identifier` | View; `NotFound` |
+| `update` | `instance, type, identifier, properties, step?, etag?` | mutation result. Patch semantics: given keys set, `null` removes (back to the registry default if any). Composites: `step` required and `properties` ⊆ the step's `covers`; an absent covered property is reset. `Invalid` on create-only change, read-only given, tags on a `tag_api: separate` non-composite type. `PreconditionFailed` on etag mismatch; `OperationInProgress` during an LRO |
+| `delete` | `instance, type, identifier, step?` | mutation result (`done: {pid, deleted}`); `step: "empty"` for composites with that optional delete step (`done: {pid, emptied}`). `DependencyViolation` while collection children exist |
+| `tag` / `untag` | `instance, type, identifier, tags` / `keys` | mutation result; tag rules of the instance's profile |
+| `list` | `instance, type, selector` | `{items: [View], absent: [identifier], done: true}`; exactly one selector among the type's `observe.selectors`: `by_ids: [identifier]`, `by_owner: {tags: {k: v}}`, `children_of: {parent_id, parent_type?}`, `by_natural_key: [{prop: value}]`, `unowned_since: {since, marker_prefixes?}` (objects without any tag key starting with `buldoz:`/`buldoz-` created at or after `since`). Types with `observe.bulk: false` → `Invalid`/`NoListApi` |
+| `poll` | `token` | `{"pending": {..., polls_left}}` until the configured number of polls is consumed, then `{"done": View}` (or `{"done": {pid, deleted}}`) — repeated polls keep answering the result |
+| `put_secret` | `uri, value, tags?` | `{version}` (sinks, 15 § Sinks) |
+| `get_secret` | `uri` | `{value, tags, version}`; `NotFound` |
+
+## control.*
+
+| Method | Params | Effect |
+|---|---|---|
+| `mutate` | `pid, patch` | out-of-band change (drift); recomputes derived/provider-computed attributes |
+| `delete` | `pid` | out-of-band delete |
+| `create` | `instance, type, properties` | out-of-band create (foreign resources): no tag-on-create restriction, not logged, no faults |
+| `fail` | `op, error, type?, address?, times?=1` | next matching calls fail with `error` (a class name or `{class, code?, message?, retry_after?}`); `address` matches the value of a tag whose key ends in `address` (the encoded address marker) on the request or the object |
+| `lose_response` | `op, type?, times?=1` | perform the call, then answer `Transient`/`ResponseLost` (C2 without a crash) |
+| `crash_at` | `point` (`C2`\|`C3`), `op?, type?, times?=1` | after the matching call is performed (`C3`: only if it returned `pending`), **hold** its response and publish an event |
+| `wait_event` | `timeout?=10` | next held-response event `{id, point, op, type, client_token, pending, done_pid}` or `null` |
+| `release` / `abandon` | `event_id` | deliver the held response / close the caller's connection without answering |
+| `lag` | `type, reads` | after each write, the next `reads` reads of that object return its previous state (`NotFound` for a create) |
+| `throttle` | `family` (`mutate`\|`read`\|`*`), `rate` (per second, `null` clears) | token bucket; over the rate → `Throttled` with `retry_after = 1/rate` |
+| `lro` | `type, polls` | polls before an LRO completes (default 2) |
+| `profile` | `instance, name` (`aws`\|`azure`\|`gcp`) | tag rules (03 § Ownership codec): count, key/value length and charset |
+| `extension` | `on, instance?` | the flag `cloud.config` reports (whole daemon or one instance) |
+| `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at}]` (out-of-band and control calls are not logged) |
+| `objects` | `type?` | every object with hidden fields (`write_only`, `all_properties`) — inspection only |
+| `reset` | — | empty cloud, rules, log; held responses are abandoned |
+| `ping` | — | `{pid}` |
+
+Crash-point protocol (backend-side C2/C3, 07 § Fault hooks): the harness sets
+`crash_at`, starts the engine, long-polls `wait_event`, `SIGKILL`s the engine
+when the event arrives, then calls `abandon` (or `release` to let a still
+living caller read the answer).
