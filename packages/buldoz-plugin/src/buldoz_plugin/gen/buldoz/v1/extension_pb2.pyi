@@ -235,7 +235,7 @@ class WhoAmIRequest(_message.Message):
     def __init__(self, phase: _Optional[_Union[Phase, str]] = ..., backend: _Optional[_Union[BackendConfig, _Mapping]] = ...) -> None: ...
 
 class WhoAmIResponse(_message.Message):
-    __slots__ = ("principal", "identity", "error")
+    __slots__ = ("principal", "identity", "error", "ownership_codec")
     class IdentityEntry(_message.Message):
         __slots__ = ("key", "value")
         KEY_FIELD_NUMBER: _ClassVar[int]
@@ -246,10 +246,12 @@ class WhoAmIResponse(_message.Message):
     PRINCIPAL_FIELD_NUMBER: _ClassVar[int]
     IDENTITY_FIELD_NUMBER: _ClassVar[int]
     ERROR_FIELD_NUMBER: _ClassVar[int]
+    OWNERSHIP_CODEC_FIELD_NUMBER: _ClassVar[int]
     principal: str
     identity: _containers.ScalarMap[str, str]
     error: Error
-    def __init__(self, principal: _Optional[str] = ..., identity: _Optional[_Mapping[str, str]] = ..., error: _Optional[_Union[Error, _Mapping]] = ...) -> None: ...
+    ownership_codec: OwnershipCodec
+    def __init__(self, principal: _Optional[str] = ..., identity: _Optional[_Mapping[str, str]] = ..., error: _Optional[_Union[Error, _Mapping]] = ..., ownership_codec: _Optional[_Union[OwnershipCodec, _Mapping]] = ...) -> None: ...
 
 class UpdateCredentialsRequest(_message.Message):
     __slots__ = ("phase", "backend", "credentials", "expires_at")

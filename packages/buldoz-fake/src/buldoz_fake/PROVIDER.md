@@ -18,11 +18,13 @@ per-phase credentials, in memory.
   gRPC `UNIMPLEMENTED` (07 § Plain-provider mode).
 - **Describe**: `kind` `fake`, `identity_config` `[partition, account,
   region]`, types → entry hashes of the bundle index, ownership codec of the
-  daemon's *default* profile (Describe carries no backend; per-instance
-  profiles are applied by the daemon's tag rules). Op families `fake:mutate`
+  daemon's *default* profile (Describe carries no backend; the codec of a
+  backend instance comes from WhoAmI). Op families `fake:mutate`
   (50/s) and `fake:read` (200/s).
 - **WhoAmI**: credentials from `UpdateCredentials` for (backend, phase), else
-  the ambient identity named by the backend config.
+  the ambient identity named by the backend config. Returns the **ownership
+  codec of that backend instance** (the daemon profile set by
+  `control.profile` for its account/region), step 8.
 - **ObserveBatch**: `by_ids`/`by_natural_key` use the daemon's `list` when the
   type has bulk observe and the selector, else one `read` per value (`via`
   READ, misses → `Absent`). `children_of` decodes the parent pid. `inventory`

@@ -12,6 +12,7 @@ import base64
 import json
 import os
 import sqlite3
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -111,9 +112,24 @@ class SQLiteStore:
     def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time):
         self.path = Path(path)
         self.clock = clock
-        self._db = sqlite3.connect(self.path, isolation_level=None, timeout=60.0)
+        # One connection per thread (the executor writes from a thread pool):
+        # SQLite serializes the writers (BEGIN IMMEDIATE + busy timeout) and a
+        # connection never sees another thread's open transaction.
+        self._local = threading.local()
+        self._connections: list[sqlite3.Connection] = []
+        self._connections_lock = threading.Lock()
         self._db.execute("PRAGMA journal_mode=WAL")
-        self._db.execute("PRAGMA synchronous=FULL")
+
+    @property
+    def _db(self) -> sqlite3.Connection:
+        db = getattr(self._local, "db", None)
+        if db is None:
+            db = sqlite3.connect(self.path, isolation_level=None, timeout=60.0, check_same_thread=False)
+            db.execute("PRAGMA synchronous=FULL")
+            self._local.db = db
+            with self._connections_lock:
+                self._connections.append(db)
+        return db
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -169,7 +185,11 @@ class SQLiteStore:
             db.close()
 
     def close(self) -> None:
-        self._db.close()
+        with self._connections_lock:
+            connections, self._connections = self._connections, []
+        for db in connections:
+            db.close()
+        self._local = threading.local()
 
     @contextmanager
     def _tx(self) -> Iterator[_Tx]:

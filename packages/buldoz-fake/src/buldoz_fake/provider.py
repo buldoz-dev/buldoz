@@ -60,7 +60,7 @@ ERROR_CLASSES = {
 # Ownership codecs of the daemon's tag profiles (03 § Ownership codec per backend).
 CODECS = {
     "aws": ("buldoz:", r"[\p{L}\p{Z}\p{N}_.:/=+\-@]", 256, True),
-    "azure": ("buldoz:", r"[^<>%&\\?/]", 256, True),
+    "azure": ("buldoz:", r"[\s\S]", 256, True),  # values: any character (names exclude <>%&\?/)
     "gcp": ("buldoz-", r"[a-z0-9_-]", 63, False),
 }
 
@@ -214,8 +214,6 @@ class Extension(pb_grpc.ExtensionServicer):
 
     def Describe(self, request, context):  # noqa: N802
         self._gate(context)
-        profile = self._cloud().cloud("config")["profile"]
-        prefix, charset, value_max, case_sensitive = CODECS[profile]
         families = pb.OpFamilies(by_op={"create": "fake:mutate", "update": "fake:mutate",
                                         "delete": "fake:mutate", "observe": "fake:read"})
         return pb.DescribeResponse(
@@ -230,11 +228,7 @@ class Extension(pb_grpc.ExtensionServicer):
             types={name: pb.TypeInfo(registry_entry_hash=h) for name, h in sorted(self._index.items())},
             capabilities=pb.Capabilities(events=False, lro=True, unowned_since=True, put_secret=True,
                                          sink_schemes=["ssm", "secretsmanager"]),
-            ownership_codec=pb.OwnershipCodec(
-                keys=pb.OwnershipCodec.Keys(managed_by=prefix + "managed-by", stack=prefix + "stack",
-                                            address=prefix + "address"),
-                value_charset=charset, value_max=value_max, case_sensitive=case_sensitive,
-            ),
+            ownership_codec=self._codec(None),  # default; per instance: WhoAmI
             pid_format="fake/<partition>/<account>/<region|->/<type>/<url-encoded primary values, keys sorted, joined by |>",
             concurrency=pb.Concurrency(max_inflight=32,
                                        rates_per_second={"fake:mutate": 50.0, "fake:read": 200.0},
@@ -258,7 +252,18 @@ class Extension(pb_grpc.ExtensionServicer):
             who = self._cloud().cloud("whoami", credentials=credentials)
         except CloudError as exc:
             return pb.WhoAmIResponse(error=error_pb(exc))
-        return pb.WhoAmIResponse(principal=who["principal"], identity=who["identity"])
+        return pb.WhoAmIResponse(principal=who["principal"], identity=who["identity"],
+                                 ownership_codec=self._codec(instance_of(request.backend)))
+
+    def _codec(self, instance: dict[str, Any] | None) -> pb.OwnershipCodec:
+        """Codec of the daemon profile of this backend instance (default profile without one)."""
+        config = self._cloud().cloud("config", **({"instance": instance} if instance else {}))
+        prefix, charset, value_max, case_sensitive = CODECS[config["profile"]]
+        return pb.OwnershipCodec(
+            keys=pb.OwnershipCodec.Keys(managed_by=prefix + "managed-by", stack=prefix + "stack",
+                                        address=prefix + "address"),
+            value_charset=charset, value_max=value_max, case_sensitive=case_sensitive,
+        )
 
     # -- observe ---------------------------------------------------------------------
 

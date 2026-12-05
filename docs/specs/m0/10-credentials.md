@@ -81,7 +81,8 @@ New required backend operation ([05](05-backend.md)):
 
 ```
 whoami(phase) → { principal: "arn:aws:sts::123456789012:assumed-role/buldoz-apply/…",
-                  identity: { partition: "aws", account: "123456789012" } }
+                  identity: { partition: "aws", account: "123456789012" },
+                  ownership_codec: {…} }   # the codec of this backend instance (03)
 ```
 
 `identity` holds the backend kind's `identity_config` fields that a
