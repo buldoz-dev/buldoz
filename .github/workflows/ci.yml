@@ -14,6 +14,7 @@ jobs:
     timeout-minutes: 20
     env:
       BULDOZ_TEST_S3_ENDPOINT: http://127.0.0.1:19200
+      BULDOZ_TEST_REAL_PROVIDERS: "1"
     steps:
       - uses: actions/checkout@v4
 

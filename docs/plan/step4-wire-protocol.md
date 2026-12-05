@@ -60,4 +60,14 @@ use JSON `DynamicValue` end to end.
 - **Recover by client token** (03 § Recover) needs a lookup by token; the
   fake daemon has none. Add `cloud.find_by_client_token` when EN-20's
   client-token row is implemented (step 9).
-- AutoMTLS P-521 caveat to confirm against a real Go provider in 4b (WP-01).
+- ~~AutoMTLS P-521 caveat to confirm against a real Go provider in 4b (WP-01).~~
+  Confirmed in 4b.
+- **4b done (2026-12-05)**: plain tfplugin6 surface of the fake (JSON
+  `DynamicValue`, unknowns as `null` + `planned_private.unknown_paths`),
+  `PlainKit` (CF-02 plain mode); **protocol 5 support** (decided after
+  finding that almost every provider is v5-only): `tfplugin5.10` vendored,
+  client offers 5,6; `buldoz_plugin.install` (registry discovery,
+  download, SHA-256 against registry and `SHA256SUMS`, cache); WP-01
+  against `hashicorp/random` 3.6.3 (v5) and the AutoMTLS caveat confirmed.
+- Open: GPG verification of `SHA256SUMS` (install.py docstring); the v5→v6
+  message adapter itself belongs to the fallback layer (build-order step 17).
