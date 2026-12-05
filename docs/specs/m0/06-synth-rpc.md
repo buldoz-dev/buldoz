@@ -46,7 +46,7 @@ answer out of order in the future but M0 doesn't need it.
 
 | Method | Params | Result | Notes |
 |---|---|---|---|
-| `hello` | `{synth_version, ir_versions}` | `{stack, project, backends, mode: strict|resolve, config}` | First message. `config` = user parameters (stage, etc.). |
+| `hello` | `{synth_version, ir_versions}` | `{stack, project, backends, mode: strict|resolve, config, registries}` | First message. `config` = user parameters (stage, etc.). `registries` = `{ns: {root, path}}`: the bundles the engine opened and verified (11), read by the front-end to build resource classes (12 § B2). |
 | `lookup` | `{kind, backend, args}` | `{value}` | Built-in lookups (AMI by filter, AZs, account ID, caller identity, SSM parameter, CloudFormation export…). Lock-file backed.  Result also carries `lock_key` (the front-end needs it for `lock_hash`). |
 | `known` | `{node: <IR node so far>, path}` or `{address, path}` | `{value}` or `{unknown: reason}` | Is this value known before apply (literal, derived by partial evaluation, autoname, unchanged attribute of an existing row)? Used by `apply` ([12 § A4](12-frontend.md#a4-deferred-functions-apply)); every `value` answer is recorded in the IR's `known_reads`. `state_read` phase. |
 | `stack_read` | `{stack, export}` or `{stack, address, path}` | `{value}` or `{handle}` (sensitive) | Another stack of the same store, `state_read` phase. **Not** lock-file backed: recorded in the IR's `stack_reads` ([16](16-remote-values.md)). |
