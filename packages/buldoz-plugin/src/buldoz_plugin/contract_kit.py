@@ -8,6 +8,11 @@ cloud daemon; an AWS driver (M2) will use real API conditions instead.
 
 Usage: ``for check in CHECKS: check(Kit(channel, driver))``; each check
 raises ``ContractViolation`` with a precise message on failure.
+
+Plain mode (05 § Operation mapping, fallback column): ``PLAIN_CHECKS`` with
+``PlainKit`` exercise the tfplugin6 surface every Terraform provider serves,
+with JSON ``DynamicValue``s, as a plain Terraform tool would use it. The
+driver then also implements ``PlainDriver``.
 """
 
 from __future__ import annotations
@@ -19,10 +24,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from .gen.tfplugin6 import tfplugin6_pb2 as tf
+from .gen.tfplugin6 import tfplugin6_pb2_grpc as tf_grpc
 from .gen.buldoz.v1 import extension_pb2 as pb
 from .gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
 
-__all__ = ["CHECKS", "ContractViolation", "Driver", "Kit", "Sample"]
+__all__ = ["CHECKS", "PLAIN_CHECKS", "ContractViolation", "Driver", "Kit", "PlainDriver", "PlainKit", "Sample"]
 
 HASH = re.compile(r"^sha256:[0-9a-f]{64}$")
 TAXONOMY = {
@@ -50,6 +57,8 @@ class Sample:
     desired: Callable[[str], dict[str, Any]]  # unique suffix → desired properties
     update: dict[str, Any] = field(default_factory=dict)  # properties an UPDATE changes
     generated: str | None = None  # attribute the provider generates (sensitive), if any
+    replace: dict[str, Any] = field(default_factory=dict)  # a create-only change (plain: requires_replace)
+    write_only: str | None = None  # a write-only attribute set by ``desired``, if any
 
 
 class Driver(Protocol):
@@ -65,7 +74,27 @@ class Driver(Protocol):
 
     def expected_identity(self) -> dict[str, str]: ...
     def injectable_classes(self) -> list[str]: ...
-    def inject(self, op: str, type_name: str, error_class: str) -> None: ...
+    def inject(self, op: str, type_name: str, error_class: str) -> str | None:
+        """Make the next ``op`` on ``type_name`` fail with ``error_class``;
+        returns the provider error code to expect, when the driver knows it."""
+        ...
+
+
+class PlainDriver(Driver, Protocol):
+    """What the plain-mode kit additionally needs from a driver."""
+
+    def provider_config(self) -> dict[str, Any]: ...
+    def tf_type(self, type_name: str) -> str:
+        """Registry type → Terraform resource type name."""
+        ...
+
+    def tags_config(self, type_name: str, tags: dict[str, str]) -> dict[str, Any]:
+        """Configuration fragment setting these tags on that type."""
+        ...
+
+    def identity_data_source(self) -> str:
+        """The curated identity data source (05 § Operation mapping: whoami fallback)."""
+        ...
 
 
 class Kit:
@@ -324,4 +353,295 @@ CHECKS: list[Callable[[Kit], None]] = [
     check_sensitive_marks,
     check_update_and_delete,
     check_error_classes,
+]
+
+
+# =========================================================================== plain mode
+
+
+def _dv(value: Any) -> tf.DynamicValue:
+    return tf.DynamicValue(json=json.dumps(value).encode("utf-8"))
+
+
+def _from_dv(value: tf.DynamicValue) -> Any:
+    return json.loads(value.json) if value.json else None
+
+
+def _errors(diagnostics: Any) -> list[Any]:
+    return [d for d in diagnostics if d.severity == tf.Diagnostic.ERROR]
+
+
+def _no_errors(diagnostics: Any, what: str) -> None:
+    errors = _errors(diagnostics)
+    require(not errors, f"{what}: " + "; ".join(f"{d.summary} ({d.detail})" for d in errors))
+
+
+class PlainKit:
+    """Drives the tfplugin6 surface like a plain Terraform tool (JSON values)."""
+
+    def __init__(self, channel: Any, driver: PlainDriver):
+        self.stub = tf_grpc.ProviderStub(channel)
+        self.driver = driver
+        self._schema: Any = None
+
+    @property
+    def schema(self) -> Any:
+        if self._schema is None:
+            self._schema = self.stub.GetProviderSchema(tf.GetProviderSchema.Request())
+        return self._schema
+
+    def attributes(self, tf_type: str) -> dict[str, Any]:
+        require(tf_type in self.schema.resource_schemas, f"no schema for {tf_type}")
+        return {a.name: a for a in self.schema.resource_schemas[tf_type].block.attributes}
+
+    def sample(self, role: str) -> Sample:
+        sample = self.driver.samples().get(role)
+        require(sample is not None, f"driver provides no {role!r} sample")
+        return sample
+
+    def configure(self) -> None:
+        _no_errors(self.stub.ConfigureProvider(tf.ConfigureProvider.Request(
+            terraform_version="buldoz-kit", config=_dv(self.driver.provider_config()))).diagnostics, "configure")
+
+    def config(self, tf_type: str, values: dict[str, Any]) -> dict[str, Any]:
+        """A full configuration object: Terraform sends every attribute, null when unset."""
+        return {name: values.get(name) for name in self.attributes(tf_type)}
+
+    def proposed(self, tf_type: str, prior: dict[str, Any] | None, config: dict[str, Any]) -> dict[str, Any]:
+        """Terraform core's proposed new state: config values, prior values for
+        computed attributes the config leaves null."""
+        out = {}
+        for name, attr in self.attributes(tf_type).items():
+            value = config.get(name)
+            if value is None and attr.computed and prior:
+                value = prior.get(name)
+            out[name] = value
+        return out
+
+    def plan(self, tf_type: str, prior: dict | None, config: dict | None) -> Any:
+        proposed = None if config is None else self.proposed(tf_type, prior, config)
+        response = self.stub.PlanResourceChange(tf.PlanResourceChange.Request(
+            type_name=tf_type, prior_state=_dv(prior), proposed_new_state=_dv(proposed), config=_dv(config)))
+        _no_errors(response.diagnostics, f"plan {tf_type}")
+        return response
+
+    def apply(self, tf_type: str, prior: dict | None, plan: Any, config: dict | None) -> Any:
+        return self.stub.ApplyResourceChange(tf.ApplyResourceChange.Request(
+            type_name=tf_type, prior_state=_dv(prior), planned_state=plan.planned_state,
+            config=_dv(config), planned_private=plan.planned_private))
+
+    def create(self, role: str, stack: str, address: str) -> tuple[Sample, str, dict, dict]:
+        """Plan + apply a create; returns (sample, tf_type, config, new_state)."""
+        sample = self.sample(role)
+        tf_type = self.driver.tf_type(sample.type)
+        markers = {"buldoz:managed-by": self.driver.store_id, "buldoz:stack": stack, "buldoz:address": address}
+        config = self.config(tf_type, {**sample.desired(uuid.uuid4().hex[:8]),
+                                       **self.driver.tags_config(sample.type, markers)})
+        _no_errors(self.stub.ValidateResourceConfig(tf.ValidateResourceConfig.Request(
+            type_name=tf_type, config=_dv(config))).diagnostics, f"validate {tf_type}")
+        plan = self.plan(tf_type, None, config)
+        applied = self.apply(tf_type, None, plan, config)
+        _no_errors(applied.diagnostics, f"apply create {tf_type}")
+        state = _from_dv(applied.new_state)
+        require(isinstance(state, dict), f"apply create {tf_type}: no new state")
+        return sample, tf_type, config, state
+
+    def read(self, tf_type: str, state: dict) -> Any:
+        response = self.stub.ReadResource(tf.ReadResource.Request(type_name=tf_type, current_state=_dv(state)))
+        _no_errors(response.diagnostics, f"read {tf_type}")
+        return _from_dv(response.new_state)
+
+    def delete(self, tf_type: str, state: dict) -> None:
+        plan = self.plan(tf_type, state, None)
+        require(_from_dv(plan.planned_state) is None, f"plan destroy {tf_type}: planned state must be null")
+        applied = self.apply(tf_type, state, plan, None)
+        _no_errors(applied.diagnostics, f"apply delete {tf_type}")
+        require(_from_dv(applied.new_state) is None, f"apply delete {tf_type}: new state must be null")
+
+
+def _identity_of(response_identity: Any) -> Any:
+    return _from_dv(response_identity.identity_data) if response_identity.identity_data.json else None
+
+
+def plain_check_schema(kit: PlainKit) -> None:
+    metadata = kit.stub.GetMetadata(tf.GetMetadata.Request())
+    _no_errors(metadata.diagnostics, "metadata")
+    schema = kit.schema
+    resources = [r.type_name for r in metadata.resources]
+    require(resources, "metadata: no resources")
+    for name in resources:
+        require(name in schema.resource_schemas, f"metadata lists {name} without a schema")
+    identities = kit.stub.GetResourceIdentitySchemas(tf.GetResourceIdentitySchemas.Request()).identity_schemas
+    for name in resources:
+        require(name in identities and identities[name].identity_attributes, f"{name}: no identity schema")
+    for listed in metadata.list_resources:
+        require(listed.type_name in schema.list_resource_schemas, f"list resource {listed.type_name} has no schema")
+    data_sources = [d.type_name for d in metadata.data_sources]
+    require(kit.driver.identity_data_source() in data_sources, "the curated identity data source is not served")
+
+
+def plain_check_configure(kit: PlainKit) -> None:
+    good = kit.driver.provider_config()
+    _no_errors(kit.stub.ValidateProviderConfig(tf.ValidateProviderConfig.Request(config=_dv(good))).diagnostics,
+               "validate provider config")
+    bad = kit.stub.ValidateProviderConfig(tf.ValidateProviderConfig.Request(config=_dv({"nonsense": 1})))
+    require(_errors(bad.diagnostics), "an invalid provider config must be refused")
+    kit.configure()
+
+
+def plain_check_lifecycle(kit: PlainKit) -> None:
+    """create → read → no-op plan → update → replace plan → import → list → delete."""
+    kit.configure()
+    stack = "plain-" + uuid.uuid4().hex[:6]
+    sample, tf_type, config, state = kit.create("tagged", stack, "life")
+    attributes = kit.attributes(tf_type)
+    identity_keys = [a.name for a in kit.stub.GetResourceIdentitySchemas(
+        tf.GetResourceIdentitySchemas.Request()).identity_schemas[tf_type].identity_attributes]
+    require(all(state.get(k) is not None for k in identity_keys), f"create: identity {identity_keys} not in state")
+    read = kit.read(tf_type, state)
+    require(read == state, f"read after create differs: {read} != {state}")
+
+    noop = kit.plan(tf_type, state, config)
+    require(_from_dv(noop.planned_state) == state, "no-op plan must equal the prior state")
+    require(not noop.requires_replace, "no-op plan must not require replace")
+
+    require(sample.update, "tagged sample must define an update")
+    updated_config = kit.config(tf_type, {**config, **sample.update})
+    plan = kit.plan(tf_type, state, updated_config)
+    require(not plan.requires_replace, f"update plan must not replace: {plan.requires_replace}")
+    applied = kit.apply(tf_type, state, plan, updated_config)
+    _no_errors(applied.diagnostics, "apply update")
+    state = _from_dv(applied.new_state)
+    for key, value in sample.update.items():
+        require(state.get(key) == value, f"update: {key} = {state.get(key)!r}, want {value!r}")
+    planned = _from_dv(plan.planned_state)
+    unknown = json.loads(plan.planned_private or b"{}").get("unknown_paths", [])
+    for name, value in planned.items():  # apply honours the plan except where it planned unknowns
+        if [name] not in unknown and name in attributes and not attributes[name].write_only:
+            require(state.get(name) == value, f"apply changed {name}: planned {value!r}, got {state.get(name)!r}")
+
+    if sample.replace:
+        replace_plan = kit.plan(tf_type, state, kit.config(tf_type, {**updated_config, **sample.replace}))
+        paths = {p.steps[0].attribute_name for p in replace_plan.requires_replace}
+        require(set(sample.replace) <= paths, f"create-only change must require replace: {paths}")
+
+    identity = {k: state[k] for k in identity_keys}
+    imported = kit.stub.ImportResourceState(tf.ImportResourceState.Request(
+        type_name=tf_type, identity=tf.ResourceIdentityData(identity_data=_dv(identity))))
+    _no_errors(imported.diagnostics, "import")
+    require(len(imported.imported_resources) == 1, "import must return one resource")
+    imported_state = _from_dv(imported.imported_resources[0].state)
+    for name, value in state.items():
+        if not attributes[name].sensitive:
+            require(imported_state.get(name) == value, f"import: {name} = {imported_state.get(name)!r}, want {value!r}")
+
+    if tf_type in kit.schema.list_resource_schemas:
+        events = list(kit.stub.ListResource(tf.ListResource.Request(
+            type_name=tf_type, config=_dv({"tags": {"buldoz:stack": stack}}), include_resource_object=True)))
+        for event in events:
+            _no_errors(event.diagnostic, "list")
+        found = [_identity_of(e.identity) for e in events]
+        require(found == [identity], f"list by owner tag: {found}, want [{identity}]")
+
+    kit.delete(tf_type, state)
+    require(kit.read(tf_type, state) is None, "read after delete must return a null state")
+
+
+def plain_check_unknowns(kit: PlainKit) -> None:
+    """JSON has no cty unknown: unknowns are null in planned_state and listed in planned_private."""
+    kit.configure()
+    sample = kit.sample("tagged")
+    tf_type = kit.driver.tf_type(sample.type)
+    config = kit.config(tf_type, sample.desired("unk"))
+    plan = kit.plan(tf_type, None, config)
+    unknown = json.loads(plan.planned_private or b"{}").get("unknown_paths", [])
+    planned = _from_dv(plan.planned_state)
+    computed_only = [n for n, a in kit.attributes(tf_type).items() if a.computed and not a.optional]
+    for name in computed_only:
+        require([name] in unknown and planned.get(name) is None, f"create plan: {name} must be unknown")
+
+
+def plain_check_tag_after_create(kit: PlainKit) -> None:
+    kit.configure()
+    _, tf_type, _, state = kit.create("late_tag", "plain-late", "late")
+    require(kit.read(tf_type, state) == state, "late-tag type: read differs from the applied state")
+    tags_attr = next(iter(kit.driver.tags_config(kit.sample("late_tag").type, {"k": "v"})))
+    require(state.get(tags_attr), "tags must be set by the same ApplyResourceChange")
+    kit.delete(tf_type, state)
+
+
+def plain_check_composite(kit: PlainKit) -> None:
+    """Every step of a composite runs within one ApplyResourceChange."""
+    if "composite" not in kit.driver.samples():
+        return
+    kit.configure()
+    sample, tf_type, config, state = kit.create("composite", "plain-comp", "comp")
+    for name, value in config.items():
+        if value is not None and not kit.attributes(tf_type)[name].write_only:
+            require(state.get(name) == value, f"composite create: {name} = {state.get(name)!r}, want {value!r}")
+    kit.delete(tf_type, state)
+
+
+def plain_check_lro(kit: PlainKit) -> None:
+    """Long-running operations complete within one blocking ApplyResourceChange."""
+    kit.configure()
+    _, tf_type, _, state = kit.create("lro", "plain-lro", "slow")
+    require(kit.read(tf_type, state) is not None, "LRO create must have completed when apply returns")
+    kit.delete(tf_type, state)
+    require(kit.read(tf_type, state) is None, "LRO delete must have completed when apply returns")
+
+
+def plain_check_secrets(kit: PlainKit) -> None:
+    kit.configure()
+    sample, tf_type, _, state = kit.create("secret", "plain-sec", "sec")
+    attributes = kit.attributes(tf_type)
+    if sample.generated:
+        require(attributes[sample.generated].sensitive, f"{sample.generated} must be sensitive in the schema")
+        require(state.get(sample.generated), "the generated secret must be in the state returned by create")
+        require(kit.read(tf_type, state).get(sample.generated) == state[sample.generated],
+                "read must keep the generated secret it cannot fetch again")
+    if sample.write_only:
+        require(attributes[sample.write_only].write_only, f"{sample.write_only} must be write_only")
+        require(state.get(sample.write_only) is None, "write-only values are never in state")
+    kit.delete(tf_type, state)
+
+
+def plain_check_fault_diagnostics(kit: PlainKit) -> None:
+    """Failures are error diagnostics whose summary carries the provider code (05 § Errors in fallback)."""
+    kit.configure()
+    sample = kit.sample("tagged")
+    tf_type = kit.driver.tf_type(sample.type)
+    for name in kit.driver.injectable_classes():
+        code = kit.driver.inject("create", sample.type, name)
+        config = kit.config(tf_type, sample.desired("fault"))
+        plan = kit.plan(tf_type, None, config)
+        applied = kit.apply(tf_type, None, plan, config)
+        errors = _errors(applied.diagnostics)
+        require(errors, f"{name}: injected failure not reported as an error diagnostic")
+        require(errors[0].summary, f"{name}: empty diagnostic summary")
+        if code:
+            require(code in errors[0].summary, f"{name}: code {code!r} not in summary {errors[0].summary!r}")
+        require(_from_dv(applied.new_state) is None, f"{name}: a failed create must leave no state")
+
+
+def plain_check_identity_data_source(kit: PlainKit) -> None:
+    kit.configure()
+    response = kit.stub.ReadDataSource(tf.ReadDataSource.Request(type_name=kit.driver.identity_data_source()))
+    _no_errors(response.diagnostics, "identity data source")
+    state = _from_dv(response.state) or {}
+    for key, value in kit.driver.expected_identity().items():
+        require(state.get(key) == value, f"identity data source: {key} = {state.get(key)!r}, want {value!r}")
+
+
+PLAIN_CHECKS: list[Callable[[PlainKit], None]] = [
+    plain_check_schema,
+    plain_check_configure,
+    plain_check_lifecycle,
+    plain_check_unknowns,
+    plain_check_tag_after_create,
+    plain_check_composite,
+    plain_check_lro,
+    plain_check_secrets,
+    plain_check_fault_diagnostics,
+    plain_check_identity_data_source,
 ]

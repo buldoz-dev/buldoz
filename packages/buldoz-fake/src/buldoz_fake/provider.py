@@ -10,7 +10,8 @@ the wire as JSON (``JsonValue``); see PROVIDER.md for the mapping choices.
 
 When the daemon's ``extension`` flag is off, every Extension RPC answers gRPC
 ``UNIMPLEMENTED``: the provider then looks like a plain Terraform provider
-(07 § Plain-provider mode).
+(07 § Plain-provider mode). The plain tfplugin6 surface (plain.py) always
+works, whatever the flag says.
 """
 
 from __future__ import annotations
@@ -28,12 +29,13 @@ from urllib.parse import quote, unquote
 import grpc
 from google.protobuf import duration_pb2, timestamp_pb2
 
-from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2, tfplugin6_pb2_grpc
+from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2_grpc
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
 from buldoz_plugin.goplugin import serve
 
 from .client import CloudError, FakeCloudClient
+from .plain import Provider, tf_schema, tf_type_name  # noqa: F401 - plain tfplugin6 surface (4b)
 from .registry import FakeRegistry, TypeSpec
 
 SOCKET_ENV = "BULDOZ_FAKE_SOCKET"
@@ -505,64 +507,6 @@ class Extension(pb_grpc.ExtensionServicer):
         return pb.PutSecretResponse(version=str(out["version"]))
 
 
-# --------------------------------------------------------------------------- tfplugin6
-
-
-def tf_type_name(type_name: str) -> str:
-    """fake:TaggedLate → fake_tagged_late (Terraform resource type naming)."""
-    _, name = type_name.split(":", 1)
-    snake = "".join("_" + c.lower() if c.isupper() else c for c in name).lstrip("_")
-    return f"fake_{snake}"
-
-
-_CTY = {"string": b'"string"', "integer": b'"number"', "number": b'"number"', "boolean": b'"bool"'}
-
-
-def tf_schema(spec: TypeSpec) -> tfplugin6_pb2.Schema:
-    """One attribute per registry property. Scalars map to cty primitives,
-    arrays/objects to DynamicPseudoType; read-only → computed, sensitive →
-    sensitive, write-only → write_only."""
-    required = set(spec.entry.get("schema", {}).get("required", []))
-    attributes = []
-    for name, prop in sorted(spec.entry.get("schema", {}).get("properties", {}).items()):
-        read_only = name in spec.read_only
-        attributes.append(tfplugin6_pb2.Schema.Attribute(
-            name=name,
-            type=_CTY.get(prop.get("type", ""), b'"dynamic"'),
-            required=name in required and not read_only,
-            optional=name not in required and not read_only,
-            computed=read_only or bool(spec.meta(name).get("provider_computed")),
-            sensitive=bool(spec.meta(name).get("sensitive")),
-            write_only=name in spec.write_only,
-        ))
-    return tfplugin6_pb2.Schema(version=1, block=tfplugin6_pb2.Schema.Block(attributes=attributes))
-
-
-class Provider(tfplugin6_pb2_grpc.ProviderServicer):
-    """tfplugin6 surface: metadata and schemas only in step 4a (plain mode is 4b)."""
-
-    def __init__(self, registry: FakeRegistry):
-        self._registry = registry
-
-    def GetMetadata(self, request, context):  # noqa: N802
-        return tfplugin6_pb2.GetMetadata.Response(
-            server_capabilities=tfplugin6_pb2.ServerCapabilities(get_provider_schema_optional=True),
-            resources=[tfplugin6_pb2.GetMetadata.ResourceMetadata(type_name=tf_type_name(n))
-                       for n in sorted(self._registry.types)],
-        )
-
-    def GetProviderSchema(self, request, context):  # noqa: N802
-        provider = tfplugin6_pb2.Schema(version=1, block=tfplugin6_pb2.Schema.Block(attributes=[
-            tfplugin6_pb2.Schema.Attribute(name=n, type=b'"string"', optional=n == "partition", required=n != "partition")
-            for n in ("partition", "account", "region")
-        ]))
-        return tfplugin6_pb2.GetProviderSchema.Response(
-            provider=provider,
-            resource_schemas={tf_type_name(n): tf_schema(s) for n, s in sorted(self._registry.types.items())},
-            server_capabilities=tfplugin6_pb2.ServerCapabilities(get_provider_schema_optional=True),
-        )
-
-
 # --------------------------------------------------------------------------- main
 
 
@@ -578,7 +522,7 @@ def main() -> int:
 
     def register(server: grpc.Server) -> None:
         pb_grpc.add_ExtensionServicer_to_server(Extension(socket_path, registry, index), server)
-        tfplugin6_pb2_grpc.add_ProviderServicer_to_server(Provider(registry), server)
+        tfplugin6_pb2_grpc.add_ProviderServicer_to_server(Provider(registry, socket_path), server)
 
     return serve(register)
 
