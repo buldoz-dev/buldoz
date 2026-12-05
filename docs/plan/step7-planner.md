@@ -51,3 +51,13 @@ is known before apply.
   ~2 ms import), `.autoname` (exact encoding in 12 § A5). IR-11, RG-05,
   RG-06, FE-16 (engine half) pass. Registry schema gained
   `properties.<path>.normalize_args` (`arn_or_name@1` template).
+- **7b + 7c done (2026-12-05)**: `buldoz_engine.knowledge`
+  (`Knowledge`, `KnowledgeResolver` for the synth `known` RPC),
+  `.diff` (three-way diff), `.plan` (`plan()` → artifact, `plan_hash()`).
+  EN-01 (plan half), EN-02 (every row of the 03 table), EN-03, EN-04,
+  EN-05, PL-07, PL-10, FE-15, FE-21, DR planner side, moves basics; every
+  plan validated against `plan.schema.json`.
+- Not yet: extra children of exclusive collections (needs the observe
+  `children_of` input, step 11), drift of ownership markers on objects found
+  only by pid (step 11), adopt of an object observed under another owner
+  (`takeover`, with the executor).

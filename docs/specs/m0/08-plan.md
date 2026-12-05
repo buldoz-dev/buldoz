@@ -123,6 +123,31 @@ the kind itself is the action. Drift diff entries also carry `observed`
 runs actions whose predecessors are done, under the backend's concurrency
 limits.
 
+## Planner rules
+
+Implementation: `buldoz_engine.plan` (a pure function of IR, rows,
+observations and registries), `.diff`, `.knowledge`. Clarifications the
+implementation settled:
+
+- **Diff granularity**: leaf paths. Maps are walked (tags compared per key,
+  so foreign tags are left alone); lists are leaves (after their
+  normalizers). Defaults stand in for absent top-level values on all three
+  sides.
+- **Removed from config without a default** → a `record` action (stop
+  managing: the next applied state no longer holds the path); with a
+  default → `update` with class `reset`.
+- **Drift on a create-only path** → replace (reverting needs a new object).
+- **`after`** holds plan values only: refs resolved or `unknown`, autonames
+  resolved, secrets and literal values of sensitive/write-only properties
+  as HMACs. Ownership markers are part of the desired tags.
+- **`observed` precondition hash** = `digest({properties, absent})` of the
+  observation the action was diffed against.
+- Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
+  `plan.unresolvable`, `plan.protected`, `plan.cbd_natural_key`,
+  `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
+  `plan.adopt_missing`, `plan.strict_findings` (the artifact is attached for
+  display, never written).
+
 ## Unknowns
 
 A plan value can be `{"$t":"unknown","from":{"address":A,"path":P}}`

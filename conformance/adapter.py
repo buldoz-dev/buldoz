@@ -144,3 +144,43 @@ def resolve_ir(ir: dict[str, Any], bundles: dict[str, str]) -> tuple[dict[str, A
     registries = {ns: Bundle.open(path) for ns, path in bundles.items()}
     resolved, diags = resolve(ir, registries)
     return resolved, sorted({d.code for d in diags})
+
+
+# --------------------------------------------------------------------------- planner (step 7)
+
+
+class PlanRejected(Rejected):
+    """The planner refused; ``codes`` are plan.* diagnostic codes."""
+
+    def __init__(self, codes: list[str], message: str, artifact: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.codes = codes
+        self.artifact = artifact
+
+
+def plan(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: dict[str, str],
+         store_id: str, **kwargs: Any) -> dict[str, Any]:
+    """Pure planner: IR + rows (store wire form) + bundles (ns -> path) → artifact."""
+    from buldoz_engine.plan import PlanError
+    from buldoz_engine.plan import plan as _plan
+
+    bundles = {ns: Bundle.open(path) for ns, path in registries.items()}
+    try:
+        return _plan(ir, rows=rows or [], registries=bundles, store_id=store_id, **kwargs)
+    except PlanError as exc:
+        raise PlanRejected([d.code for d in exc.diagnostics], str(exc), exc.artifact) from exc
+
+
+def known(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: dict[str, str],
+          store_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    """The planner's answer to a synth `known` request."""
+    from buldoz_engine.knowledge import Knowledge
+
+    bundles = {ns: Bundle.open(path) for ns, path in registries.items()}
+    nodes = {n["address"]: n for n in ir["resources"]}
+    entries = {a: bundles[n["type"].split(":", 1)[0]].entry(n["type"]) for a, n in nodes.items()}
+    ctx = {a: {k: ir["backends"][n["backend"]]["config"].get(k, "") for k in ("partition", "account", "region")}
+           for a, n in nodes.items()}
+    rowmap = {r["address"]: r["data"] for r in rows or []}
+    return Knowledge(nodes=nodes, entries=entries, ctx=ctx, rows=rowmap, observations=None,
+                     store_id=store_id, stack=ir["stack"]).known(params)

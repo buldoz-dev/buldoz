@@ -1,0 +1,771 @@
+"""The planner (docs/plan/step7-planner.md; specs 03, 08, 09, 12 § A4–A6, 14,
+15, 16). A pure function: IR + state rows + observations + registries →
+plan artifact (plan.schema.json). No cloud call, no store write.
+
+Planner errors raise ``PlanError`` with stable codes:
+
+==========================  ===================================================
+plan.invalid_ir             the IR fails shape/graph validation (01)
+plan.registry               the Registry layer refused the IR (resolve.py codes)
+plan.unresolvable           a value cannot be resolved (bad ref, CEL error)
+plan.protected              delete, replace or possible replace of a protected
+                            resource (PL-10)
+plan.cbd_natural_key        create_before_destroy with a literal natural key (FE-21)
+plan.known_read_changed     a value an `apply` used is changed by this plan (FE-15)
+plan.move_conflict          a row at the address and a live alias source (14)
+plan.moved_away             the program declares a resource moved to another stack
+plan.adopt_missing          adopt with if_missing=fail and nothing observed
+plan.strict_findings        --strict and the plan has strict findings (09)
+==========================  ===================================================
+"""
+
+from __future__ import annotations
+
+import base64
+import copy
+import datetime as _dt
+import os
+import re
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from buldoz_core import Diagnostic, ValidationFailed, digest
+from buldoz_core.ir import semantic_hash, validate_ir
+from buldoz_core.registry import Bundle
+
+from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
+from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown, hmac_value
+from .resolve import resolve
+
+__all__ = ["PlanError", "plan", "plan_hash", "ENGINE_VERSION"]
+
+ENGINE_VERSION = "buldoz-engine 0.1.0 (python)"
+_NON_TERMINAL = {"creating": "creating", "deleting": "deleting", "moving": "moving"}
+_DEFAULT_CODEC = {
+    "keys": {"managed_by": "buldoz:managed-by", "stack": "buldoz:stack", "address": "buldoz:address"},
+    "value_charset": r"[\w .:/=+\-@]",
+    "value_max": 256,
+}
+
+
+class PlanError(ValidationFailed):
+    """The planner refused to produce a plan; carries diagnostics."""
+
+    def __init__(self, diagnostics: list[Diagnostic], artifact: dict[str, Any] | None = None):
+        super().__init__(diagnostics)
+        self.artifact = artifact
+
+    @classmethod
+    def one(cls, code: str, message: str, origin: Mapping[str, Any] | None = None) -> PlanError:
+        return cls([Diagnostic(code, message, (), dict(origin) if origin else None)])
+
+
+def plan_hash(artifact: Mapping[str, Any]) -> str:
+    """08 § Artifact: the hash of the whole JCS document."""
+    return digest(artifact)
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _rows_by_address(rows: Iterable[Mapping[str, Any]] | Mapping[str, Any] | None) -> dict[str, dict[str, Any]]:
+    out: dict[str, dict[str, Any]] = {}
+    if rows is None:
+        return out
+    items = rows.values() if isinstance(rows, Mapping) else rows
+    for row in items:
+        out[row["address"]] = {
+            "data": dict(row.get("data", {})),
+            "content_version": int(row.get("content_version", row.get("row_version", 0))),
+        }
+    return out
+
+
+def _encode_marker(value: str, codec: Mapping[str, Any]) -> str:
+    charset = re.compile(codec.get("value_charset", _DEFAULT_CODEC["value_charset"]))
+    if len(value) <= int(codec.get("value_max", 256)) and all(charset.fullmatch(c) for c in value):
+        return value
+    import hashlib
+
+    return "h-" + base64.b32encode(hashlib.sha256(value.encode()).digest()).decode().rstrip("=").lower()[:52]
+
+
+def _refs_of(value: Any) -> set[str]:
+    out: set[str] = set()
+    if isinstance(value, Mapping):
+        if value.get("$t") == "ref":
+            out.add(value["address"])
+        elif value.get("$t") != "lit":
+            for sub in value.values():
+                out |= _refs_of(sub)
+    elif isinstance(value, list):
+        for sub in value:
+            out |= _refs_of(sub)
+    return out
+
+
+def _deps_of(node: Mapping[str, Any]) -> set[str]:
+    lifecycle = node.get("lifecycle", {})
+    deps = _refs_of(node.get("properties", {})) | _refs_of(lifecycle.get("replace_on", []))
+    deps |= set(lifecycle.get("depends_on", []))
+    deps.discard(node["address"])
+    return deps
+
+
+def _topo(nodes: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    deps = {a: {d for d in _deps_of(n) if d in nodes} for a, n in nodes.items()}
+    order: list[str] = []
+    ready = sorted(a for a, d in deps.items() if not d)
+    remaining = {a: set(d) for a, d in deps.items()}
+    while ready:
+        a = ready.pop(0)
+        order.append(a)
+        for b in sorted(remaining):
+            if a in remaining[b]:
+                remaining[b].discard(a)
+                if not remaining[b] and b not in order and b not in ready:
+                    ready.append(b)
+        ready.sort()
+    return order + sorted(a for a in nodes if a not in order)
+
+
+def _iso(now: _dt.datetime) -> str:
+    return now.astimezone(_dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+# --------------------------------------------------------------------------- planner
+
+
+def plan(
+    ir: Mapping[str, Any],
+    *,
+    rows: Iterable[Mapping[str, Any]] | Mapping[str, Any] | None,
+    registries: Mapping[str, Bundle],
+    store_id: str,
+    stack: str | None = None,
+    observations: Mapping[str, Mapping[str, Any]] | None = None,
+    foreign_rows: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
+    foreign_exports: Mapping[str, int] | None = None,
+    exports_current: Mapping[str, Any] | None = None,
+    readers: Mapping[str, list[Mapping[str, Any]]] | None = None,
+    open_entries: Iterable[Mapping[str, Any]] | None = None,
+    settings: Mapping[str, Any] | None = None,
+    secrets: Mapping[str, Any] | None = None,
+    strict: bool = False,
+    refresh: str = "auto",
+    providers: Mapping[str, str] | None = None,
+    subtrees: list[str] | None = None,
+    now: _dt.datetime | None = None,
+    nonce: str | None = None,
+) -> dict[str, Any]:
+    settings = dict(settings or {})
+    stack = stack or ir["stack"]
+    diags = validate_ir(ir)
+    if diags:
+        raise PlanError([Diagnostic("plan.invalid_ir", str(d), d.path, d.origin) for d in diags])
+    resolved, rdiags = resolve(ir, registries)
+    if rdiags:
+        raise PlanError([Diagnostic("plan.registry", f"{d.code}: {d.message}", d.path, d.origin) for d in rdiags])
+
+    nodes = {n["address"]: n for n in resolved["resources"]}
+    entries: dict[str, dict[str, Any]] = {}
+    ctx: dict[str, dict[str, Any]] = {}
+    for address, node in nodes.items():
+        ns = node["type"].split(":", 1)[0]
+        entries[address] = registries[ns].entry(node["type"])
+        config = resolved["backends"][node["backend"]].get("config", {})
+        ctx[address] = {k: config.get(k, "") for k in ("partition", "account", "region")}
+
+    state = _rows_by_address(rows)
+    foreign = {s: _rows_by_address(r) for s, r in (foreign_rows or {}).items()}
+    observations = dict(observations or {})
+    hmac_key = (settings.get("hmac_key_id", "plan"), settings.get("hmac_key", b"buldoz-plan-hmac"))
+    if isinstance(hmac_key[1], str):
+        hmac_key = (hmac_key[0], hmac_key[1].encode())
+    codec = {**_DEFAULT_CODEC, **settings.get("ownership_codec", {})}
+
+    blocked: list[dict[str, Any]] = []
+    blocked_addresses: set[str] = set()
+    for address, row in state.items():
+        status = row["data"].get("status")
+        cause = _NON_TERMINAL.get(status) or ("replacing" if row["data"].get("replacing") else None)
+        if cause:
+            blocked.append({"address": address, "cause": cause,
+                            "message": f"{address} is {cause}: run `bdz recover` (or apply, which recovers first)"})
+            blocked_addresses.add(address)
+    for entry in open_entries or []:
+        address = entry.get("address")
+        if address and address not in blocked_addresses:
+            item = {"address": address, "cause": "open_journal_entry",
+                    "message": f"open journal entry {entry.get('run_id')}#{entry.get('seq')} on {address}"}
+            if entry.get("run_id") and re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", entry["run_id"]):
+                item["run"] = entry["run_id"]
+            blocked.append(item)
+            blocked_addresses.add(address)
+
+    # ---- moves (14): a live alias source becomes the node's row
+    moves: dict[str, dict[str, Any]] = {}
+    move_sources: set[str] = set()
+    effective_rows: dict[str, dict[str, Any]] = {a: r["data"] for a, r in state.items()}
+    read_foreign: dict[str, dict[str, Any]] = {}
+    for address, node in nodes.items():
+        own = state.get(address)
+        own_live = own and own["data"].get("status") in ("live", "partial", "tainted")
+        if own and own["data"].get("status") == "gone" and (own["data"].get("tombstone") or {}).get("reason") == "moved":
+            to = own["data"]["tombstone"].get("to", {})
+            raise PlanError.one(
+                "plan.moved_away",
+                f"{address} was moved to stack {to.get('stack')} ({to.get('address')}); remove it from this "
+                "program, or replace it by moved_out",
+                node.get("origin"),
+            )
+        for alias in node.get("aliases", []):
+            src_stack = alias.get("stack", stack)
+            source = state.get(alias["address"]) if src_stack == stack else foreign.get(src_stack, {}).get(alias["address"])
+            if not source or source["data"].get("status") not in ("live", "partial", "tainted"):
+                continue
+            if own_live:
+                raise PlanError.one(
+                    "plan.move_conflict",
+                    f"{address} exists and its alias source {src_stack}/{alias['address']} is live: choose one",
+                    node.get("origin"),
+                )
+            moves[address] = {"stack": src_stack, "address": alias["address"]}
+            effective_rows[address] = source["data"]
+            if src_stack == stack:
+                move_sources.add(alias["address"])
+            else:
+                read_foreign.setdefault(src_stack, {})[alias["address"]] = source["content_version"]
+            break
+
+    knowledge = Knowledge(
+        nodes=nodes, entries=entries, ctx=ctx, rows=effective_rows, observations=observations,
+        store_id=store_id, stack=stack, secrets=secrets, hmac_key=hmac_key,
+    )
+
+    order = _topo(nodes)
+    decisions: dict[str, dict[str, Any]] = {}
+    strict_findings: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+
+    # ---- pass 1: creates, adoptions, deleted-outside, tainted
+    for address in order:
+        node = nodes[address]
+        if address in blocked_addresses:
+            decisions[address] = {"kind": "blocked"}
+            continue
+        row = knowledge.row_live(address)
+        obs = observations.get(address)
+        if row is None:
+            if node.get("adopt"):
+                found = obs and not obs.get("absent")
+                if found:
+                    decisions[address] = {"kind": "adopt"}
+                elif node["adopt"].get("if_missing", "fail") == "create":
+                    decisions[address] = {"kind": "create", "reason": "adopt target missing: create"}
+                    knowledge.replaced.add(address)
+                else:
+                    raise PlanError.one("plan.adopt_missing", f"{address}: nothing to adopt", node.get("origin"))
+            else:
+                decisions[address] = {"kind": "create", "reason": "new resource"}
+                knowledge.replaced.add(address)
+        elif obs is not None and obs.get("absent"):
+            decisions[address] = {"kind": "create", "reason": "deleted outside", "drift": True}
+            knowledge.replaced.add(address)
+            strict_findings.append({"kind": "drift", "address": address, "message": f"{address} was deleted outside"})
+        elif row.get("status") == "tainted":
+            decisions[address] = {"kind": "replace", "reasons": ["tainted"]}
+            knowledge.replaced.add(address)
+    knowledge.invalidate()
+
+    # ---- pass 2: diff existing objects, in dependency order
+    diffs: dict[str, NodeDiff] = {}
+    for address in order:
+        if address in decisions and decisions[address]["kind"] != "replace":
+            continue
+        node = nodes[address]
+        row = effective_rows[address]
+        try:
+            desired = _with_markers(knowledge.desired(address), entries[address], codec, store_id, stack, address)
+        except UnresolvableRef as exc:
+            raise PlanError.one("plan.unresolvable", str(exc), node.get("origin")) from None
+        result = diff_node(
+            address=address, desired=desired, applied=row.get("applied_inputs") or {},
+            observed=knowledge.observed_props(address), entry=entries[address],
+            lifecycle=node.get("lifecycle", {}), ctx=ctx[address], knowledge=knowledge,
+            applied_unknown=bool(row.get("applied_unknown")),
+        )
+        if _replace_on_changed(node, row, knowledge):
+            result.replace_reasons.append("replace_on value changed")
+        diffs[address] = result
+        if address in decisions:  # tainted
+            continue
+        if result.replace:
+            decisions[address] = {"kind": "replace", "reasons": result.replace_reasons}
+            knowledge.replaced.add(address)
+            knowledge.invalidate()
+        elif result.entries or result.record or result.stop_managing or row.get("status") == "partial":
+            decisions[address] = {"kind": "existing"}
+            if result.config or result.drift:
+                knowledge.updated.add(address)
+                knowledge.invalidate()
+        else:
+            decisions[address] = {"kind": "noop"}
+        if result.drift:
+            strict_findings.append({"kind": "drift", "address": address, "message": f"{address} drifted"})
+
+    # ---- known reads (FE-15)
+    for read in resolved.get("known_reads", []):
+        try:
+            value = knowledge.attribute(read["address"], tuple(read["path"]))
+        except UnresolvableRef:
+            value = None
+        if value is None or contains_unknown(value) or digest(value) != read["value_hash"]:
+            raise PlanError.one(
+                "plan.known_read_changed",
+                f"apply() used {read['address']}.{'.'.join(map(str, read['path']))}, which this plan changes; "
+                "split the change over two applies or use cel()",
+                nodes.get(read["address"], {}).get("origin"),
+            )
+
+    # ---- build actions
+    actions: list[dict[str, Any]] = []
+    by_node: dict[str, dict[str, str]] = {}  # address -> role -> action id
+
+    def add(action: dict[str, Any], role: str) -> dict[str, Any]:
+        action["id"] = f"a{len(actions) + 1}"
+        action.setdefault("after_actions", [])
+        actions.append(action)
+        by_node.setdefault(action["address"], {})[role] = action["id"]
+        return action
+
+    for address in order:
+        decision = decisions[address]
+        if decision["kind"] in ("blocked", "noop") and address not in moves:
+            continue
+        node = nodes[address]
+        entry = entries[address]
+        base = {"address": address, "type": node["type"], "backend": node["backend"],
+                "origin": dict(node["origin"])}
+        if address in moves:
+            add({**base, "kind": "move", "from": dict(moves[address]),
+                 "reason": f"alias of {moves[address]['stack']}/{moves[address]['address']}"}, "move")
+        if decision["kind"] in ("noop", "blocked"):
+            continue
+        knowledge.invalidate(address)
+        after = _with_markers(knowledge.desired(address), entry, codec, store_id, stack, address)
+        after = _sendable(after, entry, knowledge)
+        lifecycle = node.get("lifecycle", {})
+        if decision["kind"] == "create":
+            add({**base, "kind": "create", "after": after, "reason": decision["reason"]}, "main")
+        elif decision["kind"] == "adopt":
+            add({**base, "kind": "adopt", "after": after, "reason": "adopt existing object"}, "main")
+        elif decision["kind"] == "replace":
+            row = effective_rows[address]
+            if lifecycle.get("protect"):
+                raise PlanError.one("plan.protected", f"{address} is protected and this plan replaces it "
+                                    f"({'; '.join(decision['reasons'])})", node.get("origin"))
+            mode = _replace_mode(node, entry, knowledge)
+            generation = int(row.get("generation", 0)) + 1
+            old_pid = row.get("pid") or f"unknown:{address}"
+            replace = {"mode": mode, "generation": generation, "old_pid": old_pid}
+            reason = "; ".join(decision["reasons"])
+            add({**base, "kind": "replace.create", "after": after, "replace": replace, "reason": reason}, "create")
+            add({**base, "kind": "replace.delete", "replace": replace, "pid": old_pid, "reason": reason}, "delete")
+        else:
+            result = diffs[address]
+            row = effective_rows[address]
+            if result.uncertain_replace and lifecycle.get("protect"):
+                raise PlanError.one("plan.protected", f"{address} is protected and may be replaced "
+                                    f"(depends on {result.uncertain_replace[0]['from']['address']})",
+                                    node.get("origin"))
+            steps = _steps(entry, result.changed_props, row)
+            config_like = result.config or result.unknown_paths
+            if config_like or (result.drift and result.config):
+                kind, reason = "update", "config change" + (" (and drift)" if result.drift else "")
+            elif result.drift:
+                kind, reason = "revert", "drift"
+            elif result.entries:
+                kind, reason = "update", "change"
+            elif row.get("status") == "partial" and not (result.record or result.stop_managing):
+                pending = [n for n, s in (row.get("substeps") or {}).items() if s.get("status") != "done"]
+                add({**base, "kind": "resume", "steps": pending or steps or ["create"], "after": after,
+                     "reason": "unfinished composite steps"}, "main")
+                continue
+            else:
+                kind, reason = "record", "converged outside" if result.record else "stop managing removed properties"
+            action = {**base, "kind": kind, "after": after, "reason": reason, "diff": result.entries or [
+                {"path": list(p), "class": "config"} for p in (result.record + result.stop_managing)
+            ]}
+            action["envelope"] = (
+                "record" if kind == "record" else "replace" if result.uncertain_replace else "update"
+            )
+            if steps and kind != "record":
+                action["steps"] = steps
+            add(action, "main")
+
+    # ---- removed resources, deposed objects, moved_out
+    moved_out = {m["address"]: m["to_stack"] for m in resolved.get("moved_out", [])}
+    for address in sorted(state):
+        if address in nodes or address in move_sources or address in blocked_addresses:
+            continue
+        data = state[address]["data"]
+        if data.get("status") not in ("live", "partial", "tainted"):
+            continue
+        base = {"address": address, "type": data.get("type", "unknown:Unknown"),
+                "backend": _backend_id(data), "origin": dict(data.get("origin") or {"file": "<state>", "line": 1})}
+        if address in moved_out:
+            add({**base, "kind": "await_move", "to_stack": moved_out[address],
+                 "reason": f"moving to stack {moved_out[address]}"}, "main")
+            continue
+        life = data.get("lifecycle") or {}
+        if life.get("protect"):
+            raise PlanError.one("plan.protected", f"{address} is protected and was removed from the program",
+                                data.get("origin"))
+        if life.get("retain_on_delete"):
+            add({**base, "kind": "release", "reason": "removed from the program, retain_on_delete"}, "main")
+        else:
+            add({**base, "kind": "delete", "pid": data["pid"], "reason": "removed from the program"}
+                if data.get("pid") else {**base, "kind": "delete", "reason": "removed from the program"}, "main")
+    for address in sorted(state):
+        data = state[address]["data"]
+        for i, old in enumerate(data.get("deposed") or []):
+            add({"address": address, "type": data.get("type", "unknown:Unknown"), "backend": _backend_id(data),
+                 "origin": dict(data.get("origin") or {"file": "<state>", "line": 1}),
+                 "kind": "delete", "pid": old["pid"], "reason": "deposed"}, f"deposed{i}")
+
+    _wire_dag(actions, by_node, nodes, state, effective_rows, decisions)
+
+    # ---- unknowns
+    unknowns = _unknowns(actions, diffs, knowledge, by_node, nodes, entries)
+
+    # ---- exports and readers (16)
+    exports = _export_changes(resolved.get("outputs", {}), exports_current or {}, readers or {})
+    for change in exports:
+        if change["readers"] and change["change"] in ("removed", "changed"):
+            strict_findings.append({"kind": "reader_break", "export": change["name"], "readers": change["readers"],
+                                    "message": f"export {change['name']} is read by other stacks"})
+    read_addresses = _readers_by_address(readers or {})
+    for action in actions:
+        if action["kind"] in ("delete", "replace.delete", "move") and action["address"] in read_addresses:
+            strict_findings.append({"kind": "reader_break", "action": action["id"], "address": action["address"],
+                                    "readers": read_addresses[action["address"]],
+                                    "message": f"{action['address']} is read by other stacks"})
+    for item in blocked:
+        strict_findings.append({"kind": "blocked", "address": item["address"], "message": item["message"]})
+
+    counts: dict[str, int] = {}
+    for action in actions:
+        counts[action["kind"]] = counts.get(action["kind"], 0) + 1
+
+    preconditions = _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_exports or {},
+                                   observations, actions, knowledge)
+    registry = _embed_registry(actions, state, registries)
+    now = now or _dt.datetime.now(_dt.UTC)
+    artifact = {
+        "plan_version": 1,
+        "nonce": nonce or base64.b32encode(os.urandom(16)).decode().rstrip("=").lower(),
+        "store_id": store_id,
+        "stack": stack,
+        "subtrees": subtrees or [""],
+        "inputs": {
+            "ir_hash": semantic_hash(ir),
+            "lock_hash": ir["lock_hash"],
+            "registries": dict(ir["registries"]),
+            "providers": dict(providers or {}),
+            "engine": ENGINE_VERSION,
+            "strict": strict,
+            "refresh": refresh,
+            "no_secrets": secrets is None,
+        },
+        "created_at": _iso(now),
+        "preconditions": preconditions,
+        "registry": registry,
+        "actions": actions,
+        "unknowns": unknowns,
+        "exports": exports,
+        "summary": {
+            "counts": counts,
+            "strict_findings": strict_findings,
+            "warnings": warnings,
+            "nonsensitive": [
+                {**n, "origin": dict(nodes[n["address"]]["origin"])} for n in knowledge.nonsensitive
+            ],
+            "blocked": blocked,
+        },
+    }
+    if strict and strict_findings:
+        raise PlanError(
+            [Diagnostic("plan.strict_findings", f"{f['kind']}: {f['message']}") for f in strict_findings], artifact
+        )
+    return artifact
+
+
+# --------------------------------------------------------------------------- pieces
+
+
+def _backend_id(data: Mapping[str, Any]) -> str:
+    backend = data.get("backend", "unknown.backend")
+    return backend if isinstance(backend, str) else backend.get("id", "unknown.backend")
+
+
+def _with_markers(desired: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping[str, Any],
+                  store_id: str, stack: str, address: str) -> dict[str, Any]:
+    """Ownership markers in the desired tags (03 § Ownership markers)."""
+    own = entry.get("ownership") or {}
+    tag_prop = (own.get("tag_property") or [None])[0]
+    if not tag_prop or own.get("strategy") not in ("tags", "natural_key"):
+        return dict(desired)
+    fmt = own.get("tag_format")
+    tags = tags_to_map(desired.get(tag_prop) or ([] if fmt == "list_kv" else {}), fmt) or {}
+    if not isinstance(tags, Mapping) or tags.get("$t") is not None:
+        return dict(desired)
+    keys = codec["keys"]
+    tags = dict(tags)
+    tags[keys["managed_by"]] = _encode_marker(store_id, codec)
+    tags[keys["stack"]] = _encode_marker(stack, codec)
+    tags[keys["address"]] = _encode_marker(address, codec)
+    out = dict(desired)
+    out[tag_prop] = tags_from_map(tags, fmt)
+    return out
+
+
+def _sendable(after: Mapping[str, Any], entry: Mapping[str, Any], knowledge: Knowledge) -> dict[str, Any]:
+    """Plan values only (08, 15): literal values of sensitive or write-only
+    properties become HMACs, so no plaintext secret reaches the artifact."""
+    sensitive = {k[1:] for k, m in entry.get("properties", {}).items() if m.get("sensitive")}
+    sensitive |= {p[0] for p in entry.get("write_only") or []}
+    out = {}
+    for key, value in after.items():
+        if key in sensitive and not contains_unknown(value) and not (
+            isinstance(value, Mapping) and value.get("$t") in ("hmac", "enc")
+        ):
+            value = hmac_value(*knowledge.hmac_key, value)
+        out[key] = value
+    return out
+
+
+def _replace_on_changed(node: Mapping[str, Any], row: Mapping[str, Any], knowledge: Knowledge) -> bool:
+    values = node.get("lifecycle", {}).get("replace_on")
+    if not values:
+        return False
+    resolved = [knowledge.resolve_value(v, node["address"], ("lifecycle", "replace_on", i))
+                for i, v in enumerate(values)]
+    unk = first_unknown(resolved)
+    if unk:
+        return knowledge.certain(unk["from"]["address"], tuple(unk["from"]["path"]))
+    previous = row.get("replace_on_hash")
+    return previous is not None and previous != digest(resolved)
+
+
+def _replace_mode(node: Mapping[str, Any], entry: Mapping[str, Any], knowledge: Knowledge) -> str:
+    """12 § A6 default; FE-21: CBD with a literal natural key is an error."""
+    natural = [p[0] for p in (entry.get("identity") or {}).get("natural_key") or []]
+    props = node.get("properties", {})
+    literal_key = bool(natural) and all(
+        p in props and not (isinstance(props[p], Mapping) and props[p].get("$t") == "autoname") for p in natural
+    )
+    explicit = node.get("lifecycle", {}).get("create_before_destroy")
+    if explicit is True and literal_key:
+        raise PlanError.one(
+            "plan.cbd_natural_key",
+            f"{node['address']}: create_before_destroy with a literal natural key ({', '.join(natural)}): "
+            "two objects cannot share the name; use an autoname or delete_before_replace",
+            node.get("origin"),
+        )
+    if explicit is not None:
+        return "cbd" if explicit else "dbr"
+    if entry.get("cbd_default") is not None:
+        return "cbd" if entry["cbd_default"] and not literal_key else "dbr"
+    return "dbr" if literal_key else "cbd"
+
+
+def _steps(entry: Mapping[str, Any], changed: set[str], row: Mapping[str, Any]) -> list[str]:
+    composite = entry.get("composite")
+    if not composite:
+        return []
+    steps = []
+    for step in composite.get("steps", []):
+        if step.get("op") == "create":
+            continue
+        covers = {c[0] if isinstance(c, list) else str(c).strip("/").split("/")[0] for c in step.get("covers", [])}
+        pending = (row.get("substeps") or {}).get(step["name"], {}).get("status") not in (None, "done")
+        if covers & changed or pending:
+            steps.append(step["name"])
+    return steps
+
+
+def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None:
+    ids = {a["id"]: a for a in actions}
+
+    def after(action_id: str, dep_id: str | None) -> None:
+        if dep_id and dep_id != action_id and dep_id not in ids[action_id]["after_actions"]:
+            ids[action_id]["after_actions"].append(dep_id)
+
+    def ready_id(address: str) -> str | None:
+        """The action after which ``address``'s object is ready for dependents."""
+        roles = by_node.get(address, {})
+        return roles.get("main") or roles.get("create") or roles.get("move")
+
+    dependents: dict[str, set[str]] = {}
+    for address, node in nodes.items():
+        for dep in _deps_of(node):
+            dependents.setdefault(dep, set()).add(address)
+
+    for address, node in nodes.items():
+        roles = by_node.get(address, {})
+        first = roles.get("move")
+        for role in ("main", "create"):
+            if role in roles and first:
+                after(roles[role], first)
+        for dep in _deps_of(node):
+            dep_ready = ready_id(dep)
+            for role in ("main", "create", "move"):
+                if role in roles:
+                    after(roles[role], dep_ready)
+        if "create" in roles and "delete" in roles:
+            replace_mode = ids[roles["create"]]["replace"]["mode"]
+            if replace_mode == "cbd":
+                after(roles["delete"], roles["create"])
+                for dependent in dependents.get(address, ()):
+                    after(roles["delete"], ready_id(dependent))
+            else:
+                after(roles["create"], roles["delete"])
+                for dependent in dependents.get(address, ()):
+                    after(roles["delete"], by_node.get(dependent, {}).get("delete"))
+    # deletes of removed rows after the actions of what depended on them
+    for address, roles in by_node.items():
+        if address in nodes:
+            continue
+        main = roles.get("main")
+        if not main or ids[main]["kind"] not in ("delete", "release"):
+            continue
+        for other, data in state.items():
+            if address in (data["data"].get("deps") or []):
+                after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
+    for roles in by_node.values():
+        for role, action_id in roles.items():
+            if role.startswith("deposed"):
+                after(action_id, roles.get("create") or roles.get("main"))
+
+
+def _unknowns(actions, diffs, knowledge, by_node, nodes, entries) -> list[dict[str, Any]]:
+    flows: dict[tuple[str, str], dict[str, Any]] = {}
+    for action in actions:
+        after = action.get("after")
+        if not after:
+            continue
+        entry = entries.get(action["address"], {})
+        create_only = {p[0] for p in entry.get("create_only") or []}
+        for prop, value in after.items():
+            for unk in _all_unknowns(value):
+                src = unk["from"]
+                key = (src["address"], repr(src["path"]))
+                item = flows.setdefault(key, {"value": {"address": src["address"], "path": list(src["path"])},
+                                              "flows_into": []})
+                effect = "replace" if prop in create_only and action["kind"] not in ("create", "replace.create") else "update"
+                item["flows_into"].append({
+                    "action": action["id"], "path": [prop], "effect": effect,
+                    "certain": knowledge.certain(src["address"], tuple(src["path"])),
+                })
+    return [flows[k] for k in sorted(flows)]
+
+
+def _all_unknowns(value: Any) -> list[dict[str, Any]]:
+    out = []
+    if isinstance(value, Mapping):
+        if value.get("$t") == "unknown":
+            return [value]
+        for sub in value.values():
+            out += _all_unknowns(sub)
+    elif isinstance(value, list):
+        for sub in value:
+            out += _all_unknowns(sub)
+    return out
+
+
+def _export_changes(outputs: Mapping[str, Any], current: Mapping[str, Any],
+                    readers: Mapping[str, list[Mapping[str, Any]]]) -> list[dict[str, Any]]:
+    out = []
+    by_export: dict[str, list[dict[str, Any]]] = {}
+    for consumer, entries in readers.items():
+        for entry in entries:
+            target = entry.get("target", "")
+            if target.startswith("export:"):
+                item = {"stack": consumer}
+                if entry.get("run"):
+                    item["run"] = entry["run"]
+                by_export.setdefault(target[len("export:"):], []).append(item)
+    for name in sorted(set(outputs) | set(current)):
+        new = outputs.get(name)
+        old = current.get(name)
+        old_def = old.get("definition") if isinstance(old, Mapping) and "definition" in old else old
+        if old is None:
+            change = {"name": name, "change": "added", "after": new}
+        elif new is None:
+            change = {"name": name, "change": "removed", "before": old_def}
+        elif digest(new) != digest(old_def):
+            change = {"name": name, "change": "changed", "before": old_def, "after": new}
+        else:
+            continue
+        change["sensitive"] = bool(isinstance(old, Mapping) and old.get("sensitive"))
+        change["readers"] = by_export.get(name, [])
+        out.append(change)
+    return out
+
+
+def _readers_by_address(readers: Mapping[str, list[Mapping[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for consumer, entries in readers.items():
+        for entry in entries:
+            target = entry.get("target", "")
+            if target.startswith("address:"):
+                item = {"stack": consumer}
+                if entry.get("run"):
+                    item["run"] = entry["run"]
+                out.setdefault(target[len("address:"):], []).append(item)
+    return out
+
+
+def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_exports, observations,
+                   actions, knowledge) -> dict[str, Any]:
+    rows: dict[str, Any] = {a: r["content_version"] for a, r in state.items()}
+    for address in nodes:
+        rows.setdefault(address, "absent")
+    foreign_rows: dict[str, dict[str, Any]] = {s: dict(v) for s, v in read_foreign.items()}
+    for read in resolved.get("stack_reads", []):
+        if "address" in read:
+            row = foreign.get(read["stack"], {}).get(read["address"])
+            foreign_rows.setdefault(read["stack"], {})[read["address"]] = row["content_version"] if row else "absent"
+    observed: dict[str, Any] = {}
+    acted = {a["address"] for a in actions}
+    for address in sorted(acted):
+        obs = observations.get(address)
+        if obs is None:
+            continue
+        item = {"hash": digest({k: v for k, v in obs.items() if k in ("properties", "absent")}),
+                "at": obs.get("at", "1970-01-01T00:00:00Z"), "via": obs.get("via", "bulk")}
+        if "etag" in obs:
+            item["etag"] = obs["etag"]
+        observed[address] = item
+    out = {
+        "rows": rows,
+        "foreign_rows": foreign_rows,
+        "observed": observed,
+        "secrets": dict(sorted(knowledge.secrets_used.items())),
+    }
+    if foreign_exports:
+        out["foreign_exports"] = dict(foreign_exports)
+    return out
+
+
+def _embed_registry(actions, state, registries) -> dict[str, Any]:
+    types = {a["type"] for a in actions} | {r["data"].get("type") for r in state.values() if r["data"].get("type")}
+    out: dict[str, Any] = {}
+    for type_ref in sorted(t for t in types if t):
+        ns = type_ref.split(":", 1)[0]
+        bundle = registries.get(ns)
+        if bundle is None or type_ref not in bundle:
+            continue
+        out[type_ref] = {"entry_hash": bundle.index[type_ref], "entry": copy.deepcopy(bundle.entry(type_ref))}
+    return out

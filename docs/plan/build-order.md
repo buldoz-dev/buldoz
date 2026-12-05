@@ -65,7 +65,7 @@ ready, engine still empty.
 
 | # | Step | Closes |
 |---|---|---|
-| 7 | Planner: three-way diff, normalization at diff time, actions DAG, plan artifact (no apply yet) | EN-01 (plan half), EN-02…05, PL-07, PL-10, RG-05, RG-06 |
+| 7 ✅ | Planner: resolve, normalizers, CEL, autonames, three-way diff, knowledge (`known` RPC), actions DAG, plan artifact (done 2026-12-05; plan: [step7-planner.md](step7-planner.md)) | EN-01 (plan half), EN-02…05, PL-07, PL-10, RG-05, RG-06, IR-11, FE-15, FE-16, FE-21 |
 | 8 | Executor + write protocol + journal, no crashes yet | EN-01, EN-06…13, EN-15, EN-16, EN-30…34 |
 | 9 | Fault hooks + crash injection + `recover`, replace protocol | EN-20…29, EN-35, PL-11 |
 | 10 | Apply from artifact: preconditions, embedded registry, provider pins, observation/secret checks, envelope rule | PL-01…06, PL-08, PL-09, PL-12…15 |
