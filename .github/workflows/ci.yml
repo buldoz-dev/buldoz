@@ -1,0 +1,37 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BULDOZ_TEST_S3_ENDPOINT: http://127.0.0.1:19200
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      # S3 with atomic If-None-Match for the S3 store tests (04 § S3 layout).
+      # Service containers cannot pass the backend argument, hence docker run.
+      - name: Start VersityGW (S3)
+        run: |
+          docker run -d --name s3 -p 19200:7070 \
+            -e ROOT_ACCESS_KEY=buldoz -e ROOT_SECRET_KEY=buldoz-secret \
+            docker.io/versity/versitygw@sha256:5da5e2cd887eec7ae6ab1cd6f5099207c754964358ab6351da2a9d6b80507e4e \
+            posix /tmp
+          for i in $(seq 1 30); do curl -s -o /dev/null localhost:19200 && break; sleep 1; done
+
+      - run: uv sync --locked
+      - run: uvx ruff check packages conformance
+      - run: uv run pytest

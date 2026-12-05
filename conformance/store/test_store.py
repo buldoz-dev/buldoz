@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+
 from store_client import RpcError
 
 PROTOCOL = Path(__file__).resolve().parents[2] / "packages" / "buldoz-store" / "src" / "buldoz_store" / "PROTOCOL.md"
@@ -152,9 +153,41 @@ def test_st04_concurrent_writers_on_distinct_rows_all_succeed(store):
     assert all(rows[f"w{i}/row"]["data"]["n"] == 4 for i in range(20))
 
 
-@pytest.mark.skip(reason="S3 store: step 3 (shard group commit, 100 writers on one shard)")
-def test_st04_s3_same_shard_group_commit():
-    pass
+def _same_shard_addresses(prefix: str, count: int, shards: int = 16) -> list[str]:
+    """Addresses that the S3 layout puts in one shard (sha256(address)[0] mod S, 04 § S3 layout)."""
+    import hashlib
+
+    out, n = [], 0
+    while len(out) < count:
+        address = f"{prefix}{n}"
+        if hashlib.sha256(address.encode()).digest()[0] % shards == 0:
+            out.append(address)
+        n += 1
+    return out
+
+
+def test_st04_s3_same_shard_writers_all_succeed(store, store_kind):
+    """ST-04 (S3): concurrent writers on distinct rows of the *same* shard all
+    succeed through generation retries; no lost update."""
+    if store_kind != "s3":
+        pytest.skip("S3 layout only")
+    procs = [store() for _ in range(12)]
+    plan = {i: _same_shard_addresses(f"w{i}/k", 3) for i in range(len(procs))}
+
+    def work(i, p):
+        lease = p.call("acquire", stack=STACK, subtree=f"w{i}", mode="exclusive", holder=holder(f"r{i}"))
+        for address in plan[i]:
+            version = None
+            for n in range(3):
+                version = p.call("put_resource", stack=STACK, address=address, data=row(n=n),
+                                 expected_version=version, fence=lease["fence"])["row_version"]
+        return "ok"
+
+    assert all(r == ("ok", "ok") for r in _concurrently(procs, work))
+    rows = {r["address"]: r for r in procs[0].call("list_resources", stack=STACK)}
+    for addresses in plan.values():
+        for address in addresses:
+            assert rows[address]["row_version"] == 3 and rows[address]["data"]["n"] == 2
 
 
 # --------------------------------------------------------------------------- ST-05
@@ -378,9 +411,42 @@ def test_put_meta_cas(store):
     assert code_of(p.call, "put_meta", meta=current["meta"], expected_version=current["version"]) == "Conflict"
 
 
-@pytest.mark.skip(reason="S3 store: step 3 (ST-13 history of shard versions)")
-def test_st13_s3_history():
-    pass
+def test_st13_reads_survive_generation_garbage_collection(store, store_kind):
+    """ST-13 (S3): with old generations deleted behind them (history_generations
+    = 16), concurrent readers never fail and never see a version going back.
+    Reading the retained history needs `bdz state history` (CLI, later step)."""
+    if store_kind != "s3":
+        pytest.skip("S3 layout only")
+    writer, *readers = [store() for _ in range(4)]
+    lease = writer.call("acquire", stack=STACK, subtree="", mode="exclusive", holder=holder("w"))
+    stop = threading.Event()
+    errors: list[str] = []
+
+    def read_loop(p):
+        last = 0
+        while not stop.is_set():
+            try:
+                rows = p.call("list_resources", stack=STACK)
+            except Exception as exc:  # noqa: BLE001 - any failure is a finding
+                errors.append(repr(exc))
+                return
+            for r in rows:
+                if r["row_version"] < last:
+                    errors.append(f"went back: {r['row_version']} < {last}")
+                last = max(last, r["row_version"])
+
+    threads = [threading.Thread(target=read_loop, args=(p,)) for p in readers]
+    for t in threads:
+        t.start()
+    version = None
+    for n in range(40):
+        version = writer.call("put_resource", stack=STACK, address="hot", data=row(n=n),
+                              expected_version=version, fence=lease["fence"])["row_version"]
+    stop.set()
+    for t in threads:
+        t.join()
+    assert errors == []
+    assert version == 40
 
 
 # --------------------------------------------------------------------------- ST-14

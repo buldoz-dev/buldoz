@@ -5,6 +5,7 @@ import math
 
 from hypothesis import given
 from hypothesis import strategies as st
+
 from buldoz_core import canonicalize, digest
 
 # I-JSON values: no lone surrogates, finite doubles, safe integers.

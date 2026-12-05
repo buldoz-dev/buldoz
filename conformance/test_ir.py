@@ -4,9 +4,10 @@ import copy
 import json
 import re
 
-import adapter
 import jsonpatch
 import pytest
+
+import adapter
 from conftest import FIXTURES, SPECS, load_json
 
 CASES = load_json(FIXTURES / "ir" / "cases.json")["cases"]
