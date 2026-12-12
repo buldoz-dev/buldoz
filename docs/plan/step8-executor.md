@@ -88,6 +88,27 @@ run(program_root, *, stack, store, backends, providers, registries, mode, …) -
   tag-*name* charset; values accept any character (03 table), so azure
   markers are verbatim as EN-15 expects.
 
+## 8b — decisions taken while building
+
+- **Executor reactions**: spelled out in
+  [05 § Error taxonomy](../specs/m0/05-backend.md) "Executor details" (retry
+  budget, identify before re-creating a non-`client_token` type, consistency
+  window counted from a creation in this run, AIMD constants, intent check of
+  `PreconditionFailed`, refresh hook).
+- **Modules**: `ratelimit` (per-family AIMD token buckets); `execute._call`
+  maps a class to its reaction, `_attempts` is the shared retry loop.
+  `Describe.concurrency` now carries `op_family` through the backend client.
+- **Engine settings** (`run(settings=…)`): `max_attempts`, `retry_base`,
+  `retry_cap`, `max_inflight` (per kind, may only lower Describe's),
+  `refresh_credentials(kind, backend, phase)`; `_before_execute(plan)` is a
+  test-only seam (EN-33 changes an object between observation and call).
+  `ExecutionResult.stats` (retries, throttles, identified objects, peak
+  in-flight, family rates) goes into the run summary.
+- **Fake provider**: expired-credential codes (`ExpiredToken`, …) set
+  `refresh_credentials`; the fake registry declares one consistency pair
+  (`fake:Rule./ParentId` after `fake:Parent`, retry `Invalid`/`NotFound`,
+  `PT1M`) for EN-32 (bundle root `sha256:844cd5a2…`).
+
 Left for later: recover before planning (9), plan files (10), freshness (11),
 exports written after apply (16), backends of removed rows are only known if
 passed in `backends=` (rows keep the backend id and config hash only).

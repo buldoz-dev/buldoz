@@ -208,6 +208,11 @@ def run(
             store_id=store_id, stack=stack, secrets=secrets, settings=settings, run_id=run_id,
             lease_ttl=float(settings.get("lease_ttl", 60.0)), observations=observations,
         )
+        hook = settings.get("_before_execute")
+        if hook is not None:
+            # Test-only seam (EN-33): something changes in the cloud after the
+            # observation the plan used and before the executor's calls.
+            hook(artifact)
         result = executor.execute(artifact, plan_hash=digest_)
         return RunResult(result.status, artifact, digest_, ir, observations, result, run_id)
     finally:

@@ -177,7 +177,7 @@ Shape of a compiled entry: [registry-entry.schema.json](registry-entry.schema.js
 | `fake:TaggedLate` (create then tag, idempotency none) | create-then-tag APIs |
 | `fake:Named` (natural key, derived identity + `derive` Arn, create-only `Target`) | IAM Role |
 | `fake:Composite` (4 steps: create, tags, versioning, encryption with reset; optional `empty` on delete) | S3 Bucket |
-| `fake:Parent` + `fake:Rule` (exclusive collection; tagless parent_exclusive child, `cidr@1`) | SecurityGroup + SecurityGroupIngress |
+| `fake:Parent` + `fake:Rule` (exclusive collection; tagless parent_exclusive child, `cidr@1`, consistency pair on `ParentId`) | SecurityGroup + SecurityGroupIngress |
 | `fake:Additive` + `fake:Member` (additive collection; tagless natural-key member) | additive attachments |
 | `fake:Opaque` (state_only, client-token idempotency) | worst case |
 | `fake:Single` (tags, no bulk observe, natural key) | types without a list API (EN-41, DR-05) |

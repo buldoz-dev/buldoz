@@ -95,7 +95,14 @@ def error_pb(exc: CloudError) -> pb.Error:
     if exc.retry_after:
         err.retry_after.CopyFrom(duration_pb2.Duration(nanos=int((exc.retry_after % 1) * 1e9),
                                                        seconds=int(exc.retry_after)))
+    # Expired credentials: the engine refreshes the phase's credentials and
+    # retries once (10 § Expiry, 05 § Error taxonomy).
+    if (exc.code or "") in EXPIRED_CREDENTIAL_CODES:
+        err.refresh_credentials = True
     return err
+
+
+EXPIRED_CREDENTIAL_CODES = frozenset({"ExpiredToken", "ExpiredTokenException", "RequestExpired"})
 
 
 def instance_of(backend: pb.BackendConfig) -> dict[str, Any]:
