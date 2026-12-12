@@ -19,3 +19,11 @@ def test_packaged_registry_entry_schema_matches_the_spec():
     assert packaged == spec.read_bytes(), (
         "copy docs/specs/m0/registry-entry.schema.json to packages/buldoz-core/src/buldoz_core/schemas/"
     )
+
+
+def test_packaged_plan_schema_matches_the_spec():
+    spec = SPEC_COPY.parent / "plan.schema.json"
+    packaged = resources.files("buldoz_core").joinpath("schemas/plan.schema.json").read_bytes()
+    assert packaged == spec.read_bytes(), (
+        "copy docs/specs/m0/plan.schema.json to packages/buldoz-core/src/buldoz_core/schemas/"
+    )

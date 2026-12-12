@@ -123,6 +123,7 @@ class FakeCloud:
         self.profiles: dict[Instance, str] = {}
         self.extension: bool = True
         self.extension_by_instance: dict[Instance, bool] = {}
+        self.stable_computed: set[str] = set()  # types whose provider-computed values ignore writes
         return {}
 
     def _spec(self, type_name: str) -> TypeSpec:
@@ -227,7 +228,8 @@ class FakeCloud:
             # Provider-computed: recomputed on every write (generation), so an
             # update may change it (PL-09).
             ident = "-".join(str(obj.identifier[k]) for k in spec.primary)
-            obj.props[attr] = f"{ident}.g{obj.generation}.{spec.short}.fake.internal"
+            generation = "" if spec.name in self.stable_computed else f".g{obj.generation}"
+            obj.props[attr] = f"{ident}{generation}.{spec.short}.fake.internal"
 
     # ================================================================ faults
 
@@ -705,6 +707,12 @@ class FakeCloud:
             self.extension_by_instance[_instance(instance)] = bool(on)
         else:
             self.extension = bool(on)
+        return {}
+
+    def control_stable_computed(self, type: str, on: bool = True) -> dict[str, Any]:
+        """Provider-computed attributes of ``type`` keep their value across
+        writes (PL-08: a may-change value that does not)."""
+        (self.stable_computed.add if on else self.stable_computed.discard)(type)
         return {}
 
     def control_reset(self) -> dict[str, Any]:

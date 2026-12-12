@@ -22,3 +22,6 @@ if case in ("parent", "rule-only"):  # EN-32 counter-case: the parent comes from
 if case == "many":
     for i in range(int(config.get("count") or "12")):
         fake.Tagged("many", key=str(i), name=f"many-{i}")
+
+if case == "late":  # step 10 carry-over: a create whose every attempt failed retryably
+    fake.TaggedLate("late", description="late-1")

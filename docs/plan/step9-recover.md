@@ -135,4 +135,5 @@ EN-35 (plan lists blocked resources) was already covered in 7c.
   undoes its `creating` row and closes the entry `failed`. If one of those
   attempts did create the object and identify cannot find it (no markers,
   no token, no natural key), it is not reported as an orphan suspect. Leaving
-  the entry open for recover instead is a candidate for step 10.
+  the entry open for recover instead is a candidate for step 10. **Done in step 10** (idempotency `none`:
+  the entry stays open; [step10-planfile.md](step10-planfile.md)).

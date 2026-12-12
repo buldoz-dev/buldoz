@@ -230,3 +230,35 @@ def test_en34_not_found_on_update_is_reported_and_not_recreated(engine, control)
     assert indep["status"] == "failed" and indep["error"]["class"] == "NotFound"
     assert "deleted outside" in indep["error"]["message"]
     assert calls_since(control, seq, "create", "fake:Tagged") == []
+
+
+# --------------------------------------------------------------------------- step 9 carry-over
+
+
+def test_create_failing_retryably_on_a_non_idempotent_type_stays_open_for_recover(engine, control):
+    """Every create attempt failed with a retryable class on a type with no
+    idempotency (no token, no natural key): one attempt may have created the
+    object, so the entry and the `creating` row stay for recover, which looks
+    again; then the next apply creates it."""
+    control.control("fail", op="create", type="fake:TaggedLate", error="Transient", times=3)
+    result = engine.run(PROGRAM, case="late", settings={"max_attempts": 3, "retry_base": 0.01})
+    late = by_address(result)["late"]
+    assert late["status"] == "failed" and "stays open" in late["error"]["message"]
+    [entry] = engine.info()["open_journal"]
+    assert (entry["address"], entry["op"], entry["status"]) == ("late", "create", "intent")
+    assert engine.state()["late"]["data"]["status"] == "creating"
+    result = engine.run(PROGRAM, case="late")  # recovers first, then creates
+    assert result["recovery"]["entries"][0]["resolution"] == "abandoned"
+    assert_done(result)
+    assert engine.info()["open_journal"] == []
+    assert len(objects(control, "fake:TaggedLate", Description="late-1")) == 1
+
+
+def test_create_failing_retryably_on_a_client_token_type_is_closed(engine, control):
+    """Same failure on a client-token type: a retry with the token would have
+    returned the object, so nothing can exist; the entry is closed failed."""
+    control.control("fail", op="create", type="fake:Opaque", error="Transient", times=3)
+    result = engine.run(PROGRAM, settings={"max_attempts": 3, "retry_base": 0.01})
+    assert by_address(result)["op"]["status"] == "failed"
+    assert engine.info()["open_journal"] == []
+    assert "op" not in engine.state()
