@@ -30,7 +30,7 @@ from .registry import FakeRegistry
 
 CLOUD_METHODS = {
     "whoami", "config", "create", "read", "update", "delete", "tag", "untag", "list", "poll",
-    "put_secret", "get_secret",
+    "put_secret", "get_secret", "secret_meta", "find_by_token",
 }
 CONTROL_METHODS = {
     "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "throttle", "lro",

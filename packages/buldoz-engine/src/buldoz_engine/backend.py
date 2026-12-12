@@ -312,7 +312,8 @@ class BackendClient:
 
     def observe(self, backend_id: str, config: Mapping[str, Any], requests: Sequence[Mapping[str, Any]],
                 phase: str = "observe") -> list[dict[str, Any]]:
-        """``requests``: ``{type, by_ids: [...] | by_owner: {store, stack} | children_of: {...}}``.
+        """``requests``: ``{type, by_ids: [...] | by_owner: {store, stack} | children_of: {...} |
+        by_natural_key: [...] | unowned_since: {since: epoch seconds}}``.
         Returns one ``{observations, absent, partial: [errors], done}`` per request, in order."""
         msgs = []
         for i, req in enumerate(requests):
@@ -327,6 +328,8 @@ class BackendClient:
                 msg.children_of.collection = req["children_of"].get("collection", "")
             elif "by_natural_key" in req:
                 msg.by_natural_key.keys.extend(_jv(v) for v in req["by_natural_key"])
+            elif "unowned_since" in req:  # orphan suspects (03 § Recover)
+                msg.unowned_since.since.FromNanoseconds(int(float(req["unowned_since"]["since"]) * 1e9))
             else:
                 raise ValueError(f"unsupported observe selector in {req!r}")
             msgs.append(msg)
@@ -421,6 +424,16 @@ class BackendClient:
         if resp.HasField("error"):
             raise _error(resp.error)
         return resp.version
+
+    def secret_meta(self, backend_id: str, config: Mapping[str, Any], *, uri: str) -> dict[str, Any] | None:
+        """Tags of the secret at a sink URI: ``{pid, generation, version}``, None if absent."""
+        resp = self.stub.SecretMeta(pb.SecretMetaRequest(phase=pb.PHASE_OBSERVE, backend=_backend(backend_id, config),
+                                                         uri=uri), timeout=self._timeout)
+        if resp.HasField("error"):
+            raise _error(resp.error)
+        if not resp.exists:
+            return None
+        return {"pid": resp.pid, "generation": int(resp.generation), "version": resp.version}
 
 
 def _codec(codec: pb.OwnershipCodec) -> dict[str, Any]:

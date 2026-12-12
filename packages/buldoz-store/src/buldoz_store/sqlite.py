@@ -406,7 +406,8 @@ class SQLiteStore:
         return json.loads(row[0]), row[1]
 
     def update_journal(
-        self, run_id: str, seq: int, patch: dict[str, Any], expected_version: int, fence: int
+        self, run_id: str, seq: int, patch: dict[str, Any], expected_version: int, fence: int,
+        writer_run: str | None = None,
     ) -> int:
         with self._tx() as db:
             row = db.execute(
@@ -420,7 +421,7 @@ class SQLiteStore:
             new_status = patch.get("status", status)
             if new_status not in JOURNAL_TRANSITIONS.get(status, frozenset()):
                 raise IllegalTransition(f"journal entry {run_id}#{seq}: {status} -> {new_status} is not allowed")
-            db.check_run_alive(run_id)
+            db.check_run_alive(writer_run or run_id)
             db.check_fence(data["stack"], data["address"], fence)
             data.update(patch)
             data["status"] = new_status

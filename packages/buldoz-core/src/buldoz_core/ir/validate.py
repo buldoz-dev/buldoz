@@ -24,7 +24,7 @@ ir.alias_is_live_address       alias equal to a live address of this IR
 ir.alias_claimed_twice         the same (stack, address) alias on two nodes
 ir.moved_out_is_node           a moved_out address is also a node
 ir.moved_out_same_stack        moved_out.to_stack equals the IR's stack
-ir.secret_backend_unknown      store secret ref names a backend that is absent / not aws
+ir.secret_backend_unknown      store secret ref names a backend that is absent
 ir.secret_backend_missing      store secret ref without backend and no aws backend
 ir.secret_backend_ambiguous    store secret ref without backend, several aws
                                backends and no ``aws.default``
@@ -565,9 +565,11 @@ def _moved_out(doc, index, stack) -> list[Diagnostic]:
 
 
 def _secret_refs(doc, backends) -> list[Diagnostic]:
-    """Store secret refs (``ssm:``/``secretsmanager:``) must resolve to one aws
-    backend: the one named before ``@``, else the only aws backend, else
-    ``aws.default`` (01-ir.md, "Secret refs")."""
+    """Store secret refs (``ssm:``/``secretsmanager:``) must resolve to one
+    backend: the one named before ``@`` (any backend of this IR: whether its
+    provider serves the scheme is its ``Describe.capabilities.sink_schemes``,
+    checked at apply), else the only aws backend, else ``aws.default``
+    (01-ir.md, "Secret refs")."""
     aws = sorted(b for b, spec in backends.items() if spec["kind"] == "aws")
     diags = []
     for path, ref in _secret_strings(doc):
@@ -576,11 +578,11 @@ def _secret_refs(doc, backends) -> list[Diagnostic]:
             continue
         named = match[2]
         if named is not None:
-            if named not in aws:
+            if named not in backends:
                 diags.append(
                     Diagnostic(
                         "ir.secret_backend_unknown",
-                        f"secret ref names backend {named!r}, which is not an aws backend of this IR",
+                        f"secret ref names backend {named!r}, which is not a backend of this IR",
                         path,
                     )
                 )

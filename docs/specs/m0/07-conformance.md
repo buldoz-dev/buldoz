@@ -49,6 +49,22 @@ BULDOZ_FAULT=<point>[@<n>][,<point>[@<n>]…]
 The engine kills itself with `SIGKILL` (no `finally`, no flush), exactly like
 a real crash. Production builds ignore the variable.
 
+Where each point fires (the Python engine: `buldoz_engine/faults.py`):
+`C1` after the intent and the transitional row, before the call; `C4` after
+the provider answered, before the row write; `C5` after the row write, before
+the entry is closed — for every journaled mutation (create, update, each
+composite step, delete, a sink's intent for `C1`); `Rk`/`Dk`/`Xk` right after
+step k of [03 § Replace](03-state.md#replace) / [14 § Move protocol](14-stack-moves.md#move-protocol),
+with `R3`, `R7`, `D3` between their row write and the journal close and
+`R4`, `D4`, `X6` after it; `step:<name>` once step `<name>` is complete (row
+written, entry closed). `@n` counts hits of that point in the run.
+
+The crash tests run the engine as its own process (`python -m
+buldoz_engine run|recover --job <job.json>`, `conformance/adapter.py`
+`engine_process`), give each crashed run a short lease TTL so recover takes
+it over quickly, and synchronize only on process exit or the fake's
+held-response events.
+
 ### Plain-provider mode
 
 The whole suite also runs with `extension(off)`. Tests then pass unchanged,
@@ -123,7 +139,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | ST-03 | Create-only semantics: two concurrent creates of the same row → exactly one succeeds. |
 | ST-04 | Concurrent writers on distinct rows (S3: of the same shard) → all succeed after generation retries, no lost update. |
 | ST-05 | `find_by_pid` returns every row with the pid across stacks; two live rows with one pid (written directly through the harness) → `verify` reports `Corrupt`; a `moving` row and its move destination → not reported. |
-| ST-06 | Journal: `(run_id, seq)` reuse → `Conflict`; backward status transition → `IllegalTransition`. |
+| ST-06 | Journal: `(run_id, seq)` reuse → `Conflict`; backward status transition → `IllegalTransition`; append or update on an `interrupted` run → `LeaseLost`, unless `update_journal` names a live `writer_run` (recover closing the entries of the run it interrupted). |
 | ST-07 | `open_journal` returns only non-terminal entries, oldest run first. |
 | ST-08 | Lease overlap: `net` vs `net/vpc` conflict; `net` vs `network` don't; two shared leases coexist; shared vs exclusive conflict. |
 | ST-09 | Lease expiry judged with store time: a new holder takes over with the next `fence_counter` value, raises the fence floors; the old holder's next row write → `LeaseLost`, even with a client clock skewed ±10 min. |
@@ -167,10 +183,10 @@ fallback from M1, long before a real Terraform provider is plugged in.
 
 | ID | Test |
 |---|---|
-| EN-20 | For each crash point C1–C5 × op {create, update, delete} × identity {tag on create: `fake:Tagged`, natural key: `fake:Named`, client token: `fake:Opaque`, no idempotency: `fake:TaggedLate`}: crash, run `recover`, then plan → **no duplicate object, no lost object, plan converges to empty after one apply**. |
+| EN-20 | For each crash point C1–C5 × op {create, update, delete} × identity {tag on create: `fake:Tagged`, natural key: `fake:Named`, client token: `fake:Opaque`, no idempotency: `fake:TaggedLate`}: crash, run `recover`, then plan → **no duplicate object, no lost object, plan converges to empty after one apply**. Not meaningful, with the test that covers them: C3 on types that answer `Done` (EN-24/25 on `fake:Slow`); C2 on the create of `fake:TaggedLate` (no idempotency, no markers yet: EN-21). |
 | EN-21 | C2 on `fake:TaggedLate` (create done, tag call not): recover abandons the entry and reports the untagged object as an orphan suspect; never deletes it. |
 | EN-22 | Composite: crash between steps 2 and 3 → row `partial`; next apply runs only steps 3.. (call log shows no repeat of 1–2). |
-| EN-23 | Composite: step 2 fails `Invalid` → row `partial`, step 2 `failed`, dependents of the resource blocked, independent resources applied. |
+| EN-23 | Composite: step 2 fails `Invalid` → row `partial`, step 2 `failed`, dependents of the resource blocked, independent resources applied. Also when the failing call is the tag call a create-then-tag provider makes inside `create`: the object is kept in the row (`partial`, step `tags` `failed`), never leaked. |
 | EN-24 | LRO: crash at C3 (token not journaled) on `fake:Slow` with `Pending.identifier` set → recover finds it by identifier; without identifier → by ownership tags. |
 | EN-25 | LRO resumed after restart from the journaled `lro_token`, no second create call. |
 | EN-26 | Lease lost mid-apply (renew failure injected) → no further backend calls after the expiry instant. |

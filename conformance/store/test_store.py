@@ -257,6 +257,21 @@ def test_st06_append_on_interrupted_run_is_lease_lost(store):
     assert code_of(p.call, "append_journal", entry=entry(rid, 1, "a"), fence=0) == "LeaseLost"
 
 
+def test_st06_recover_closes_entries_of_an_interrupted_run(store):
+    # 04 § Fences in the data: update_journal is fenced through the writer's run.
+    p = store()
+    old, rec = "01J0000000000000000000RUN3", "01J0000000000000000000RUN4"
+    p.call("begin_run", run=run(old))
+    v = p.call("append_journal", entry=entry(old, 1, "a"), fence=0)["version"]
+    p.call("end_run", run_id=old, status="interrupted", summary={})
+    assert code_of(p.call, "update_journal", run_id=old, seq=1, patch={"status": "done"},
+                   expected_version=v, fence=0) == "LeaseLost"
+    p.call("begin_run", run=run(rec))
+    p.call("update_journal", run_id=old, seq=1, patch={"status": "abandoned"}, expected_version=v, fence=0,
+           writer_run=rec)
+    assert p.call("get_journal", run_id=old, seq=1)["entry"]["status"] == "abandoned"
+
+
 def test_st07_open_journal_order_and_filter(store):
     p = store()
     old, new = "01J0000000000000000000AAAA", "01J0000000000000000000BBBB"

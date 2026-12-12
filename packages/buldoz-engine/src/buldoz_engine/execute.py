@@ -21,16 +21,20 @@ AIMD rate limiting per op family (``ratelimit``), ``AlreadyExists`` →
 identify, ``PreconditionFailed`` → re-observe and retry once if the plan's
 intent still holds, ``DependencyViolation`` retried on delete, ``NotFound``
 on delete is success and on update "deleted outside", registry consistency
-pairs retried as transient, expired credentials refreshed once. Crash
-injection and recover are step 9; plan-file preconditions and the envelope
-rule are step 10.
+pairs retried as transient, expired credentials refreshed once.
+
+Step 9: crash points (``faults``) at every step of the write protocol, the
+lease stop rule (04 § Time: no cloud call after ``deadline − margin``,
+counted on ``CLOCK_BOOTTIME`` from before the acquire/renew), composite steps
+written to the row one by one (``substeps``, status ``partial`` until the
+last), sinks (15 § Sinks). Plan-file preconditions and the envelope rule are
+step 10.
 """
 
 from __future__ import annotations
 
 import base64
 import copy
-import dataclasses
 import datetime as _dt
 import hashlib
 import os
@@ -45,14 +49,16 @@ from typing import Any
 
 from buldoz_core import digest
 from buldoz_core.registry import Bundle
-from buldoz_store.api import Lease, Row, Store, covers
+from buldoz_store.api import Lease, Row, Store, StoreError, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
+from .faults import FaultyStore, faults
 from .knowledge import hmac_value
 from .markers import marker_tags
 from .ratelimit import FamilyLimiter, RateLimits
 
-__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "new_run_id"]
+__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "boottime",
+           "new_run_id"]
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _DEFAULT_TIMEOUT = 1800.0
@@ -75,6 +81,19 @@ def _iso(when: float | None = None) -> str:
 
 class ExecutionError(RuntimeError):
     """The executor cannot run an action (a bug or an inconsistent plan)."""
+
+
+class LeaseExpired(ExecutionError):
+    """04 § Time: the lease deadline (minus the margin) has passed; no further
+    cloud call is issued by this run."""
+
+
+def boottime() -> float:
+    """A clock that keeps running during suspend (04 § Time)."""
+    try:
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    except (AttributeError, OSError):  # not Linux: monotonic is the best available
+        return time.monotonic()
 
 
 @dataclass
@@ -130,7 +149,8 @@ class Executor:
         observations: Mapping[str, Mapping[str, Any]] | None = None,
         children: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     ):
-        self.store = _Serialized(store)
+        self.store = _Serialized(FaultyStore(store, faults) if faults.store_faults else store)
+        self.faults = faults
         self.clients = clients
         self.backends = backends
         self.nodes = {n["address"]: n for n in ir.get("resources", [])}
@@ -144,6 +164,9 @@ class Executor:
         self.codecs: Mapping[str, Mapping[str, Any]] = settings.get("ownership_codecs") or {}
         self.run_id = run_id or new_run_id()
         self.lease_ttl = lease_ttl
+        # 04 § Time: stop cloud calls at deadline − margin (margin ≤ TTL/4 so short test TTLs work).
+        self.lease_margin = min(float(settings.get("lease_margin", 10.0)), lease_ttl / 4)
+        self._lease_deadline = float("inf")
         # What the plan was computed from: updates send its etag (05 § apply,
         # PreconditionFailed if the object changed since) and its properties.
         self.observations = dict(observations or {})
@@ -170,6 +193,7 @@ class Executor:
         self._seq = 0
         self._leases: list[Lease] = []
         self._stop_renew = threading.Event()
+        self._abort = threading.Event()  # set on LeaseExpired / store consistency error
         self._local = threading.local()  # open journal entries of the action this thread runs
         # HMAC value -> plaintext, for sensitive literals of the program (the
         # plan replaced them by HMACs, 15) and sensitive results of this run.
@@ -223,22 +247,34 @@ class Executor:
 
     def _acquire(self, subtrees: list[str]) -> None:
         holder = {"run_id": self.run_id, "host": socket.gethostname(), "pid": os.getpid()}
+        started = boottime()  # 04 § Time: counted from before the acquire was sent
         for subtree in sorted(set(subtrees)):
             self._leases.append(self.store.acquire(self.stack, subtree, "exclusive", holder, self.lease_ttl))
+        self._lease_deadline = started + self.lease_ttl
         threading.Thread(target=self._renew_loop, name="buldoz-lease-renew", daemon=True).start()
 
     def _renew_loop(self) -> None:
         while not self._stop_renew.wait(self.lease_ttl / 3):
             with self._lock:
                 leases = list(self._leases)
-            renewed = []
+            sent = boottime()
+            renewed, lost = [], False
             for lease in leases:
                 try:
                     renewed.append(self.store.renew(lease))
-                except Exception:  # noqa: BLE001 - lost lease: writes will fail with LeaseLost
+                except Exception:  # noqa: BLE001 - not renewed: the deadline stays, calls stop at it
                     renewed.append(lease)
+                    lost = True
             with self._lock:
                 self._leases = renewed
+                if not lost:
+                    self._lease_deadline = sent + self.lease_ttl
+
+    def _check_lease(self) -> None:
+        """Called before every cloud call (04 § Time, EN-26)."""
+        if self._leases and boottime() >= self._lease_deadline - self.lease_margin:
+            raise LeaseExpired(f"run {self.run_id}: lease not renewed in time, no further cloud call "
+                               "(run `bdz recover`)")
 
     def _release(self) -> None:
         self._stop_renew.set()
@@ -273,6 +309,11 @@ class Executor:
                     if outcome.status != "pending" or action_id in running.values():
                         continue
                     deps = action.get("after_actions", [])
+                    if self._abort.is_set():
+                        outcome.status = "blocked"
+                        outcome.error = {"message": "run aborted (lease or store consistency error)"}
+                        done.add(action_id)
+                        continue
                     if any(result.outcomes[d].status in ("failed", "blocked") for d in deps):
                         outcome.status = "blocked"
                         outcome.error = {"message": "a dependency failed"}
@@ -302,6 +343,15 @@ class Executor:
         except ProviderError as exc:
             outcome.status = "failed"
             outcome.error = exc.to_dict()
+        except (LeaseExpired, StoreError) as exc:
+            # Lease gone, or a conditional write failed despite the lease (03 §
+            # Write protocol: a store consistency error): abort the run. Entries
+            # stay open for recover, which reconciles from the cloud.
+            self._abort.set()
+            outcome.status = "failed"
+            code = "LeaseExpired" if isinstance(exc, LeaseExpired) else f"Store{exc.code}"
+            outcome.error = {"class": "Fatal", "code": code, "message": f"{exc} (run aborted; run `bdz recover`)"}
+            return
         except Exception as exc:  # noqa: BLE001 - recorded on the action, the run goes on
             outcome.status = "failed"
             outcome.error = {"class": "Fatal", "message": f"{type(exc).__name__}: {exc}"}
@@ -530,6 +580,7 @@ class Executor:
             if limiter is not None:
                 limiter.acquire()
             with inflight if inflight is not None else _nullcontext():
+                self._check_lease()
                 outcome.calls += 1
                 try:
                     result = fn()
@@ -612,6 +663,7 @@ class Executor:
         backend_id = action["backend"]
         client, config = self._backend(backend_id)
         markers = self._markers(backend_id, action["address"])
+        self._check_lease()
         try:
             found = client.identify(backend_id, config, type_name=action["type"], mode="recover",
                                     desired=desired, client_token=token, ownership_tags=markers)
@@ -641,6 +693,7 @@ class Executor:
     def _observe_one(self, action: Mapping[str, Any], identifier: Any) -> dict[str, Any] | None:
         backend_id = action["backend"]
         client, config = self._backend(backend_id)
+        self._check_lease()
         [slot] = client.observe(backend_id, config, [{"type": action["type"], "by_ids": [identifier]}])
         return slot["observations"][0] if slot["observations"] else None
 
@@ -718,40 +771,201 @@ class Executor:
                 steps.append(step["name"])
         return steps
 
+    def _pid_expected(self, action: Mapping[str, Any], send: Mapping[str, Any]) -> str:
+        """Derived identity, known before the call (05 § identify, plan mode):
+        journaled so recover can read the object directly."""
+        client, config = self._backend(action["backend"])
+        try:
+            found = client.identify(action["backend"], config, type_name=action["type"], mode="plan", desired=send)
+        except ProviderError:
+            return ""
+        return str((found.get("found") or {}).get("pid") or "")
+
+    def _write_sinks(self, action: Mapping[str, Any], outcome: ActionOutcome, done: Done,
+                     props: Mapping[str, Any], generation: int) -> dict[str, str]:
+        """15 § Sinks: each generated attribute with a sink is written to its
+        secret store (pid + generation as tags) before the row write, as its
+        own journal entry (`op: sink`). Returns attribute -> sink URI."""
+        address = action["address"]
+        written: dict[str, str] = {}
+        for attr, uri in sorted(((self.nodes.get(address) or {}).get("sinks") or {}).items()):
+            name = attr.split(".")[0]
+            if props.get(name) is None:
+                continue
+            backend_id, target = _sink_target(uri, action["backend"])
+            client, config = self._backend(backend_id)
+            seq = self._journal(address, "sink", "", {"uri": uri, "pid": done.pid, "generation": generation})
+            self.faults.hit("C1")
+            self._check_lease()
+            outcome.calls += 1
+            client.put_secret(backend_id, config, uri=target, value=str(props[name]), pid=done.pid,
+                              generation=generation, ownership_tags=self._markers(action["backend"], address))
+            self._journal_update(address, seq, {"status": "done"})
+            written[name] = uri
+        return written
+
     def _create(self, action: Mapping[str, Any], outcome: ActionOutcome, *, base: Mapping[str, Any] | None,
-                generation: int) -> tuple[Done, dict[str, Any]]:
-        """Create an object (and its composite steps); returns (done, row data)."""
+                generation: int, transitional: Callable[[int, dict[str, Any]], None],
+                undo: Callable[[], None], finalize: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+                points: tuple[str, str, str] = ("C1", "C4", "C5")) -> Done:
+        """Create an object, then its composite steps (03 § Write protocol):
+
+        journal intent → ``transitional`` row → call → sinks → row (``partial``
+        while composite steps remain) → journal done → each step.
+
+        ``undo`` runs when the create call itself fails (nothing was created).
+        ``points``: the crash points of the intent/call/row positions (C1/C4/C5,
+        or R1/R2/R3 for a create-before-destroy replace)."""
         address = action["address"]
         entry = self._entry(action["type"])
         send, applied = self._prepare(action)
-        seq = self._journal(address, "create", "create" if entry.get("composite") else "", {
-            "inputs_hash": digest(applied), "client_token": self._client_token(address, "create"),
-            **({"replace": dict(action["replace"])} if action.get("replace") else {}),
-        })
-        done = self._call(action, outcome, seq, op="create", desired=send)
+        token = self._client_token(address, "create")
+        intent: dict[str, Any] = {"inputs_hash": digest(applied), "inputs": applied, "client_token": token,
+                                  "generation": generation}
+        pid_expected = self._pid_expected(action, send)
+        if pid_expected:
+            intent["pid_expected"] = pid_expected
+        if action.get("replace"):
+            intent["replace"] = dict(action["replace"])
+        steps = self._composite_steps(entry, send) if entry.get("composite") else []
+        seq = self._journal(address, "create", "create" if entry.get("composite") else "", intent)
+        transitional(seq, {"pid_expected": pid_expected} if pid_expected else {})
+        self.faults.hit(points[0])
+        try:
+            done = self._call(action, outcome, seq, op="create", desired=send)
+        except ProviderError as exc:
+            # 05 § apply: a create-then-tag type may fail *after* the object was
+            # created (the tag call failed). Then the row keeps the object.
+            kept = self._created_before_failure(action, outcome, seq, exc, send=send, applied=applied,
+                                                base=base, generation=generation, finalize=finalize)
+            if not kept:
+                undo()
+            raise
         props, stored = self._observed(done, None)
-        substeps = None
-        if entry.get("composite"):
-            substeps = {"create": {"status": "done", "at": _iso()}}
-            etag = done.etag
-            for step in self._composite_steps(entry, send):
-                step_seq = self._journal(address, "step", step, {"inputs_hash": digest(applied)})
-                step_done = self._call(action, outcome, step_seq, op="update", desired=send,
-                                       identifier=done.identifier, step=step,
-                                       prior={"applied": applied, "observed": stored, "etag": etag})
-                props, stored = self._observed(step_done, props)
-                etag = step_done.etag or etag
-                substeps[step] = {"status": "done", "at": _iso()}
-                self._journal_update(address, step_seq, {"status": "done"})
-            done = dataclasses.replace(done, etag=etag)
+        for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
+            stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)
         sensitive = {p[0] for p in done.sensitive_paths if p}
         self._set_result(address, props, sensitive)
         with self._lock:
             self._created_at[address] = time.monotonic()
+        self.faults.hit(points[1])
+        substeps = None
+        if entry.get("composite"):
+            substeps = {"create": {"status": "done", "at": _iso()},
+                        **{name: {"status": "pending", "at": _iso()} for name in steps}}
         data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
                               generation=generation, substeps=substeps)
+        if steps:
+            data["status"] = "partial"
+        if finalize is not None:
+            data = finalize(data)
+        self._put(address, data)
+        self.faults.hit(points[2])
         self._journal_update(address, seq, {"status": "done", "outcome": {"identifier": done.identifier}})
-        return done, data
+        if steps:
+            done = self._run_steps(action, outcome, steps, send=send, applied=applied, done=done)
+        return done
+
+    def _created_before_failure(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int,
+                                exc: ProviderError, *, send: Mapping[str, Any], applied: Mapping[str, Any],
+                                base: Mapping[str, Any] | None, generation: int,
+                                finalize: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:
+        """The create call failed: for a type exposed to the create-then-tag gap
+        (no ``tag_on_create``), look for the object the call may have created
+        (client token, natural key, derived identity: markers cannot help, the
+        tag call is what failed). Found and carrying no other owner's markers →
+        it is ours: the row records it with the tags not applied (composite:
+        ``partial``, step ``tags`` failed; otherwise ``live`` and the next plan
+        reverts the missing markers as drift). ``AlreadyExists`` means the
+        object predates the call: never claimed."""
+        entry = self._entry(action["type"])
+        ownership = entry.get("ownership") or {}
+        if ownership.get("tag_on_create") or not ownership.get("tag_property") or \
+                exc.error_class == "AlreadyExists":
+            return False
+        backend_id = action["backend"]
+        client, config = self._backend(backend_id)
+        token = self._client_token(action["address"], "create")
+        try:
+            self._check_lease()
+            found = client.identify(backend_id, config, type_name=action["type"], mode="recover", desired=send,
+                                    client_token=token, pid_expected=self._pid_expected(action, send))
+        except ProviderError:
+            return False
+        if "found" not in found:
+            return False
+        obs = self._observe_one(action, found["found"]["identifier"])
+        if obs is None:
+            return False
+        tags = _tag_map((obs.get("properties") or {}).get(ownership["tag_property"][0])) or {}
+        markers = self._markers(backend_id, action["address"])
+        if any(k in tags and tags[k] != v for k, v in markers.items()):
+            return False  # someone else's object
+        done = Done(obs["pid"], obs["identifier"], obs.get("properties") or {}, obs.get("sensitive_paths") or [],
+                    b"", obs.get("etag", ""))
+        _, stored = self._observed(done, None)
+        substeps = None
+        if entry.get("composite"):
+            steps = self._composite_steps(entry, send)
+            substeps = {"create": {"status": "done", "at": _iso()}, "tags": {"status": "failed", "at": _iso()},
+                        **{name: {"status": "pending", "at": _iso()} for name in steps}}
+        data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
+                              generation=generation, substeps=substeps)
+        if substeps is not None:
+            data["status"] = "partial"
+        if finalize is not None:
+            data = finalize(data)
+        self._put(action["address"], data)
+        self._journal_update(action["address"], seq, {"status": "done", "outcome": {
+            "identifier": done.identifier, "error": exc.to_dict()}})
+        return True
+
+    def _run_steps(self, action: Mapping[str, Any], outcome: ActionOutcome, steps: list[str], *,
+                   send: Mapping[str, Any], applied: Mapping[str, Any], done: Done | None) -> Done | None:
+        """Composite steps one by one, each with the full protocol; the row records
+        each finished step (``substeps``) and stays ``partial`` until the last.
+        A failed step leaves the row ``partial`` with that step ``failed`` (EN-23)."""
+        address = action["address"]
+        row = self._row(address)
+        observed_now, etag = self._now(row)
+        props = dict(observed_now)
+        stored = dict(observed_now)
+        prior = {"applied": row.data.get("applied_inputs") or {}, "observed": observed_now, "etag": etag}
+        for i, step in enumerate(steps):
+            row = self._row(address)
+            seq = self._journal(address, "step", step, {"inputs_hash": digest(applied), "inputs": applied,
+                                                        "prior_row_version": row.row_version})
+            self.faults.hit("C1")
+            try:
+                done = self._call(action, outcome, seq, op="update", desired=send,
+                                  identifier=row.data.get("identifier"), step=step, prior=prior)
+            except ProviderError:
+                failed = dict(row.data)
+                failed["substeps"] = {**(failed.get("substeps") or {}), step: {"status": "failed", "at": _iso()}}
+                failed["status"] = "partial"
+                self._put(address, failed)
+                raise
+            props, stored = self._observed(done, props)
+            prior = {**prior, "observed": stored, "etag": done.etag or prior["etag"]}
+            self.faults.hit("C4")
+            data = dict(self._row(address).data)
+            data["substeps"] = {**(data.get("substeps") or {}),
+                                **{s: {"status": "pending", "at": _iso()} for s in steps[i + 1:]},
+                                step: {"status": "done", "at": _iso()}}
+            finished = all(v.get("status") == "done" for v in data["substeps"].values())
+            data.update({"observed": dict(stored), "observed_at": _iso(), "observed_via": "apply",
+                         "status": "live" if finished else "partial"})
+            if done.etag:
+                data["observed_etag"] = done.etag
+            if finished:  # the last step: the inputs are now applied (lifecycle, deps… with them)
+                data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=data,
+                                      generation=int(data.get("generation", 0)), substeps=data["substeps"])
+            self._put(address, data)
+            self.faults.hit("C5")
+            self._journal_update(address, seq, {"status": "done"})
+            self.faults.hit(f"step:{step}")
+        self._set_result(address, props, {p[0] for p in done.sensitive_paths if p} if done else set())
+        return done
 
     # ------------------------------------------------------------------ action kinds
 
@@ -760,19 +974,20 @@ class Executor:
         existing = self._row(address)
         if existing is not None and existing.data.get("status") in _LIVE:
             raise ExecutionError(f"create of {address}, which already has a live row")
-        self._put(address, {"type": action["type"], "backend": action["backend"], "status": "creating",
-                            "origin": dict(action.get("origin") or {}), "generation": 0,
-                            **({"aliases": existing.data.get("aliases", [])} if existing else {})})
-        try:
-            _, data = self._create(action, outcome, base=None, generation=0)
-        except ProviderError:
+
+        def transitional(seq: int, extra: dict[str, Any]) -> None:
+            self._put(address, {"type": action["type"], "backend": action["backend"], "status": "creating",
+                                "origin": dict(action.get("origin") or {}), "generation": 0,
+                                **({"aliases": existing.data.get("aliases", [])} if existing else {})})
+
+        def undo() -> None:
             row = self._row(address)
             if row is not None and row.data.get("status") == "creating":
                 self.store.delete_resource(self.stack, address, row.row_version, self._fence(address))
                 with self._lock:
                     self._rows.pop(address, None)
-            raise
-        self._put(address, data)
+
+        self._create(action, outcome, base=None, generation=0, transitional=transitional, undo=undo)
 
     def _update(self, action: Mapping[str, Any], outcome: ActionOutcome, op_name: str) -> None:
         address = action["address"]
@@ -781,29 +996,33 @@ class Executor:
             raise ExecutionError(f"{op_name} of {address}, which has no row")
         entry = self._entry(action["type"])
         send, applied = self._prepare(action)
+        if entry.get("composite"):
+            steps = list(action.get("steps") or [])
+            if steps:
+                self._run_steps(action, outcome, steps, send=send, applied=applied, done=None)
+                return
+            # nothing to run: state only
+            data = self._row_data(action, done=Done(row.data.get("pid", ""), row.data.get("identifier"), None),
+                                  applied=applied, stored_observed=row.data.get("observed") or {}, base=row.data,
+                                  generation=int(row.data.get("generation", 0)),
+                                  substeps=row.data.get("substeps") or {})
+            self._put(address, data)
+            return
         observed_now, etag_now = self._now(row)
         prior = {"applied": row.data.get("applied_inputs") or {}, "observed": observed_now, "etag": etag_now}
-        steps = list(action.get("steps") or []) if entry.get("composite") else [""]
-        props = dict(observed_now)
-        stored = dict(props)
-        done: Done | None = None
-        substeps = dict(row.data.get("substeps") or {}) if entry.get("composite") else None
-        for step in steps:
-            seq = self._journal(address, "step" if step else "update", step,
-                                {"inputs_hash": digest(applied), "prior_row_version": row.row_version})
-            done = self._call(action, outcome, seq, op="update", desired=send, identifier=row.data.get("identifier"),
-                              step=step, prior=prior)
-            props, stored = self._observed(done, props)
-            prior = {**prior, "observed": stored, "etag": done.etag or prior["etag"]}
-            if substeps is not None and step:
-                substeps[step] = {"status": "done", "at": _iso()}
-            self._journal_update(address, seq, {"status": "done"})
-        if done is None:  # composite with nothing to run: state only
-            done = Done(row.data.get("pid", ""), row.data.get("identifier"), None)
+        seq = self._journal(address, "update", "", {"inputs_hash": digest(applied), "inputs": applied,
+                                                    "prior_row_version": row.row_version})
+        self.faults.hit("C1")
+        done = self._call(action, outcome, seq, op="update", desired=send, identifier=row.data.get("identifier"),
+                          prior=prior)
+        props, stored = self._observed(done, observed_now)
+        self.faults.hit("C4")
         self._set_result(address, props, {p[0] for p in done.sensitive_paths if p})
         data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=row.data,
-                              generation=int(row.data.get("generation", 0)), substeps=substeps)
+                              generation=int(row.data.get("generation", 0)))
         self._put(address, data)
+        self.faults.hit("C5")
+        self._journal_update(address, seq, {"status": "done"})
 
     def _do_update(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         self._update(action, outcome, "update")
@@ -851,7 +1070,9 @@ class Executor:
             # Undeclared child of an exclusive collection (09): no row to
             # tombstone, the journal entry is the record.
             child = self.children[action["pid"]]
-            seq = self._journal(address, "delete", "", {"pid_expected": action["pid"], "drift_child": True})
+            seq = self._journal(address, "delete", "", {"pid_expected": action["pid"], "drift_child": True,
+                                                         "identifier": child["identifier"], "type": action["type"],
+                                                         "backend": action["backend"]})
             self._delete_object(action, outcome, seq, child["identifier"])
             self._journal_update(address, seq, {"status": "done"})
             return
@@ -861,25 +1082,44 @@ class Executor:
             deposed = [d for d in row.data.get("deposed") or [] if d.get("pid") == action.get("pid")]
             if not deposed:
                 return  # already gone
-            seq = self._journal(address, "delete", "", {"pid_expected": action.get("pid"), "deposed": True})
-            self._delete_object(action, outcome, seq, deposed[0].get("identifier"))
-            data = dict(self._row(address).data)
-            data["deposed"] = [d for d in data.get("deposed") or [] if d.get("pid") != action.get("pid")]
-            self._put(address, data)
+            seq = self._journal(address, "delete", "", {"pid_expected": action.get("pid"), "deposed": True,
+                                                         "identifier": deposed[0].get("identifier")})
+            self._set_deposed(address, action.get("pid"), "deleting")
+            self.faults.hit("C1")
+            try:
+                self._delete_object(action, outcome, seq, deposed[0].get("identifier"))
+            except ProviderError:
+                self._set_deposed(address, action.get("pid"), "live")
+                raise
+            self.faults.hit("C4")
+            self._set_deposed(address, action.get("pid"), None)
+            self.faults.hit("C5")
             self._journal_update(address, seq, {"status": "done"})
             return
         seq = self._journal(address, "delete", "", {"pid_expected": row.data.get("pid"),
+                                                     "identifier": row.data.get("identifier"),
                                                      "prior_row_version": row.row_version})
         self._put(address, {**row.data, "status": "deleting"})
+        self.faults.hit("C1")
         try:
             self._delete_object(action, outcome, seq, row.data.get("identifier"))
         except ProviderError:
             self._put(address, {**self._row(address).data, "status": "live"})
             raise
+        self.faults.hit("C4")
         self._tombstone(address, "deleted")
+        self.faults.hit("C5")
         self._journal_update(address, seq, {"status": "done"})
         with self._lock:
             self._results.pop(address, None)
+
+    def _set_deposed(self, address: str, pid: str | None, status: str | None) -> None:
+        """Set the status of one deposed object, or drop it (``status=None``)."""
+        data = dict(self._row(address).data)
+        deposed = data.get("deposed") or []
+        data["deposed"] = ([{**d, "status": status} if d.get("pid") == pid else d for d in deposed]
+                           if status else [d for d in deposed if d.get("pid") != pid])
+        self._put(address, data)
 
     def _tags_only_update(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, row: Row,
                           tags: dict[str, str]) -> Done:
@@ -931,54 +1171,96 @@ class Executor:
         self._journal_update(address, seq, {"status": "done"})
 
     def _do_replace_create(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
+        """03 § Replace: CBD R1–R4 (the row tracks the old object until R3), or
+        the create half of DBR (the normal create protocol after D4)."""
         address = action["address"]
         replace = action["replace"]
         row = self._row(address)
         if replace["mode"] == "cbd":
             base = dict(row.data)
-            self._put(address, {**base, "replacing": {"mode": "cbd", "generation": replace["generation"],
-                                                       "run_id": self.run_id}})
-            done, data = self._create(action, outcome, base=self._row(address).data, generation=replace["generation"])
-            old = {"pid": base.get("pid"), "identifier": base.get("identifier"), "since_run": self.run_id,
-                   "status": "live"}
-            if base.get("private"):
-                old["private"] = base["private"]
-            data["deposed"] = [*(base.get("deposed") or []), old]
-            self._put(address, data)
-        else:  # dbr: the old object is already deleted (replace.delete ran first)
-            _, data = self._create(action, outcome, base=row.data if row else None,
-                                   generation=replace["generation"])
-            self._put(address, data)
+
+            def transitional(seq: int, extra: dict[str, Any]) -> None:  # R1 (row stays live)
+                replacing = {"mode": "cbd", "generation": replace["generation"], "run_id": self.run_id, "seq": seq}
+                if extra.get("pid_expected"):
+                    replacing["new_pid_expected"] = extra["pid_expected"]
+                self._put(address, {**base, "replacing": replacing})
+
+            def undo() -> None:
+                current = self._row(address)
+                self._put(address, {k: v for k, v in current.data.items() if k != "replacing"})
+
+            def finalize(data: dict[str, Any]) -> dict[str, Any]:  # R3
+                old = {"pid": base.get("pid"), "identifier": base.get("identifier"), "since_run": self.run_id,
+                       "status": "live"}
+                if base.get("private"):
+                    old["private"] = base["private"]
+                data["deposed"] = [*(base.get("deposed") or []), old]
+                return data
+
+            self._create(action, outcome, base=base, generation=replace["generation"], transitional=transitional,
+                         undo=undo, finalize=finalize, points=("R1", "R2", "R3"))
+            self.faults.hit("R4")
+        else:  # dbr: the old object is already deleted (replace.delete ran first, D1–D4)
+            def transitional(seq: int, extra: dict[str, Any]) -> None:
+                current = self._row(address)
+                if current is None or current.data.get("status") != "creating":
+                    self._put(address, {**(current.data if current else {}), "type": action["type"],
+                                        "backend": action["backend"], "status": "creating", "pid": None,
+                                        "generation": replace["generation"]})
+
+            def undo() -> None:
+                current = self._row(address)
+                if current is not None and current.data.get("status") == "creating":
+                    self.store.delete_resource(self.stack, address, current.row_version, self._fence(address))
+                    with self._lock:
+                        self._rows.pop(address, None)
+
+            self._create(action, outcome, base=row.data if row else None, generation=replace["generation"],
+                         transitional=transitional, undo=undo)
 
     def _do_replace_delete(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         address = action["address"]
         replace = action["replace"]
         row = self._row(address)
-        if replace["mode"] == "cbd":
+        if replace["mode"] == "cbd":  # R5–R7: the old object is in `deposed`
             old = [d for d in row.data.get("deposed") or [] if d.get("pid") == replace["old_pid"]]
             if not old:
                 return
             seq = self._journal(address, "delete", "", {"pid_expected": replace["old_pid"],
+                                                         "identifier": old[0].get("identifier"),
                                                          "replace": dict(replace)})
-            data = dict(row.data)
-            data["deposed"] = [{**d, "status": "deleting"} if d.get("pid") == replace["old_pid"] else d
-                               for d in data.get("deposed") or []]
-            self._put(address, data)
-            self._delete_object(action, outcome, seq, old[0].get("identifier"))
-            data = dict(self._row(address).data)
-            data["deposed"] = [d for d in data.get("deposed") or [] if d.get("pid") != replace["old_pid"]]
-            self._put(address, data)
+            self._set_deposed(address, replace["old_pid"], "deleting")
+            self.faults.hit("R5")
+            try:
+                self._delete_object(action, outcome, seq, old[0].get("identifier"))
+            except ProviderError:
+                self._set_deposed(address, replace["old_pid"], "live")
+                raise
+            self.faults.hit("R6")
+            self._set_deposed(address, replace["old_pid"], None)
+            self.faults.hit("R7")
             self._journal_update(address, seq, {"status": "done"})
-        else:
+        else:  # D1–D4
             seq = self._journal(address, "delete", "", {"pid_expected": replace["old_pid"],
+                                                         "identifier": row.data.get("identifier"),
                                                          "replace": dict(replace)})
             self._put(address, {**row.data, "replacing": {"mode": "dbr", "generation": replace["generation"],
                                                            "run_id": self.run_id, "seq": seq}})
-            self._delete_object(action, outcome, seq, row.data.get("identifier"))
-            data = dict(self._row(address).data)
-            data.update({"pid": None, "status": "creating", "generation": replace["generation"]})
+            self.faults.hit("D1")
+            try:
+                self._delete_object(action, outcome, seq, row.data.get("identifier"))
+            except ProviderError:
+                current = self._row(address)
+                self._put(address, {k: v for k, v in current.data.items() if k != "replacing"})
+                raise
+            self.faults.hit("D2")
+            data = {k: v for k, v in self._row(address).data.items() if k != "replacing"}
+            data.update({"pid": None, "identifier": None, "status": "creating",
+                         "generation": replace["generation"]})
             self._put(address, data)
+            self.faults.hit("D3")
             self._journal_update(address, seq, {"status": "done"})
+            self.faults.hit("D4")
 
     def _do_move(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         """Move within the stack (14 § Move protocol X1–X6)."""
@@ -997,9 +1279,11 @@ class Executor:
             "to": {"stack": self.stack, "address": dest}, "pid": source.data.get("pid"),
             "markers_before": before, "markers_after": after_markers,
         })  # X1
+        self.faults.hit("X1")
         self._put(src["address"], {**source.data, "status": "moving",
                                    "move": {"to_stack": self.stack, "to_address": dest,
                                             "run_id": self.run_id, "seq": seq}})  # X2
+        self.faults.hit("X2")
         source = self._row(src["address"])
         entry = self._entry(source.data["type"])
         applied = dict(source.data.get("applied_inputs") or {})
@@ -1012,6 +1296,7 @@ class Executor:
             if isinstance(applied_tags, list):
                 kept = [t for t in applied_tags if t["Key"] not in before]
                 applied[tag_prop] = kept + [{"Key": k, "Value": v} for k, v in sorted(after_markers.items())]
+            self.faults.hit("X3")
         else:
             stored = dict(source.data.get("observed") or {})
             props = stored
@@ -1023,9 +1308,12 @@ class Executor:
         if existing is not None and existing.data.get("status") != "gone":
             raise ExecutionError(f"move destination {dest} already has a live row")
         self._put(dest, dest_data)  # X4
+        self.faults.hit("X4")
         self._set_result(dest, props, set())
         self._tombstone(src["address"], "moved", {"to": {"stack": self.stack, "address": dest}})  # X5
+        self.faults.hit("X5")
         self._journal_update(dest, seq, {"status": "done"})  # X6
+        self.faults.hit("X6")
 
     def _do_await_move(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         return None  # 14: no call, never a delete
@@ -1045,6 +1333,7 @@ class Executor:
         if previous:
             intent["takeover"] = {"previous_owner": previous}
         seq = self._journal(address, "adopt", "", intent)
+        self._check_lease()
         outcome.calls += 1
         imported = client.import_(action["backend"], config, type_name=action["type"], identifier=identifier)
         send, applied = self._prepare(action)
@@ -1073,6 +1362,15 @@ class Executor:
         if not found or found == ours:
             return None
         return found
+
+
+def _sink_target(uri: str, default_backend: str) -> tuple[str, str]:
+    """``ssm:[backend@]/path`` (01 § store-ref) -> (backend id, URI without the backend)."""
+    scheme, _, rest = uri.partition(":")
+    backend, at, path = rest.partition("@")
+    if not at:
+        return default_backend, uri
+    return backend, f"{scheme}:{path}"
 
 
 def _deps(node: Mapping[str, Any]) -> set[str]:

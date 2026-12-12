@@ -6,9 +6,15 @@ phases of 10 apart: ``whoami`` per (backend, phase) before any other call
 (identity check, ownership codec of the backend instance), observe with the
 observe phase, the executor with the apply phase.
 
-Not here yet: recover of open journal entries before planning (step 9), plan
-files and their apply-time checks (step 10), refresh modes and freshness
-(step 11), exports (16) and cross-stack moves (15).
+Apply recovers the stack first (03 § Recover, step 9): open journal entries
+and transitional rows left by a crashed run are resolved before planning
+(synth runs again when recover changed rows, so autonames and ``known``
+answers see the recovered state); ``recover_only`` stops there (``bdz
+recover``). ``plan_only`` never recovers: it writes nothing and plans the
+resources concerned as blocked.
+
+Not here yet: plan files and their apply-time checks (step 10), refresh
+modes and freshness (step 11), exports (16) and cross-stack moves (15).
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ from .lock import LockFile
 from .observe import observe, observe_children
 from .plan import plan as make_plan
 from .plan import plan_hash
+from .recover import RecoverReport, recover
 from .resolve import resolve
 from .resolver import StaticResolver
 from .synth import run_synth
@@ -47,6 +54,7 @@ class RunResult:
     observations: dict[str, Any] = field(default_factory=dict)
     execution: ExecutionResult | None = None
     run_id: str | None = None
+    recovery: RecoverReport | None = None
 
     @property
     def actions(self) -> list[dict[str, Any]]:
@@ -129,6 +137,7 @@ def run(
     strict: bool = False,
     lock_path: str | Path | None = None,
     synth_timeout: float = 120.0,
+    recover_only: bool = False,
 ) -> RunResult:
     """Run ``program`` (a file, or a directory with ``main.py``/``__main__.py``)
     against ``stack``. ``registries``: ns -> bundle directory. ``backends``:
@@ -145,20 +154,24 @@ def run(
     settings.setdefault("hmac_key", hmac_key[1])
     settings.setdefault("hmac_key_id", hmac_key[0])
 
-    # ---- synth (06): `known` answered from the current rows
-    rows = store.list_resources(stack, include_gone=True)
-    row_data = {r.address: r.data for r in rows}
     hello = {
         "stack": stack, "project": project, "backends": {}, "config": dict(config or {}),
         "registries": {ns: {"root": json.loads((Path(p) / "manifest.json").read_text())["root"], "path": str(p)}
                        for ns, p in registries.items()},
     }
-    knowledge = _SynthKnowledge(bundles, rows=row_data, store_id=store_id, stack=stack, secrets=secrets,
-                                hmac_key=hmac_key)
-    resolver = KnowledgeResolver(StaticResolver(answers=dict(answers or {})), knowledge)
-    lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
-    synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
-    ir = synth.ir
+
+    def do_synth() -> tuple[list[Any], dict[str, Any], dict[str, Any]]:
+        """synth (06): `known` answered from the current rows."""
+        rows = store.list_resources(stack, include_gone=True)
+        row_data = {r.address: r.data for r in rows}
+        knowledge = _SynthKnowledge(bundles, rows=row_data, store_id=store_id, stack=stack, secrets=secrets,
+                                    hmac_key=hmac_key)
+        resolver = KnowledgeResolver(StaticResolver(answers=dict(answers or {})), knowledge)
+        lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
+        synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
+        return rows, row_data, synth.ir
+
+    rows, row_data, ir = do_synth()
 
     clients, started = _clients(providers)
     try:
@@ -180,6 +193,21 @@ def run(
             codecs[backend_id] = who["ownership_codec"]
         settings["ownership_codecs"] = {**codecs, **settings.get("ownership_codecs", {})}
 
+        # ---- recover (03 § Recover): before planning, never for a plan
+        recovery = None
+        if not plan_only:
+            recovery = recover(store=store, stack=stack, clients=clients, backends=all_backends,
+                               registries=bundles, store_id=store_id, codecs=settings["ownership_codecs"],
+                               hmac_key=hmac_key, settings=settings)
+            if recover_only:
+                return RunResult(recovery.status, {"actions": [], "summary": {}}, "", ir, {}, None,
+                                 recovery.run_id, recovery)
+            if recovery.status != "finished":
+                raise RuntimeError(f"recover is blocked (ambiguous objects: "
+                                   f"{', '.join(a['address'] for a in recovery.ambiguous)}); resolve with `bdz state`")
+            if recovery.entries or recovery.rows:
+                rows, row_data, ir = do_synth()
+
         # ---- observe → plan
         resolved, _ = resolve(ir, bundles)
         nodes = {n["address"]: n for n in resolved.get("resources", [])}
@@ -200,7 +228,7 @@ def run(
         if plan_only:
             return RunResult("planned", artifact, digest_, ir, observations)
         if not artifact["actions"]:
-            return RunResult("finished", artifact, digest_, ir, observations)
+            return RunResult("finished", artifact, digest_, ir, observations, recovery=recovery)
 
         for backend_id in sorted(used):
             spec = all_backends[backend_id]
@@ -217,7 +245,7 @@ def run(
             # observation the plan used and before the executor's calls.
             hook(artifact)
         result = executor.execute(artifact, plan_hash=digest_)
-        return RunResult(result.status, artifact, digest_, ir, observations, result, run_id)
+        return RunResult(result.status, artifact, digest_, ir, observations, result, run_id, recovery)
     finally:
         for client in started:
             client.close()

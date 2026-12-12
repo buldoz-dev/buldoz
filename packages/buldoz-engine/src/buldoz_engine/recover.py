@@ -1,0 +1,695 @@
+"""Recover (03 § Recover, 14 § Recover; docs/plan/step9-recover.md).
+
+``recover(store=…, stack=…, …)`` takes exclusive leases on the subtrees,
+then resolves every open journal entry under them, oldest first, and every
+row left in a transitional state without an open entry:
+
+- create: find the object (LRO token, ``pid_expected``, journaled
+  identifier, ownership markers, ``client_token``, natural key — the
+  backend's ``identify`` in recover mode). Found → the row is written from an
+  observation (``live``; ``partial`` for a composite with steps left;
+  ``tainted`` when a generated secret was lost: no sink holds this pid and
+  generation). Not found → ``abandoned``, the transitional row is undone, and
+  for non-idempotent creates the orphan suspects (``unowned_since``) are
+  reported, never deleted. A replace's create excludes the old pid;
+  ``Ambiguous`` → nothing is changed and the stack stays blocked.
+- update / step: observed matches the journaled inputs on the paths the call
+  covers → done (row updated); otherwise ``abandoned`` (the next plan redoes
+  it; steps are idempotent).
+- delete: absent → done (tombstone, deposed entry dropped, DBR row undone);
+  present → ``abandoned``, the row (or deposed object) back to ``live``.
+- sink: the secret's tags carry this pid and generation → done; otherwise
+  the value is lost → the row is ``tainted``.
+- move (same stack): the object's markers decide roll back / roll forward.
+
+Recover **never calls apply** (EN-27): it observes, polls, identifies and
+fixes state. Runs whose entries it closed are marked ``interrupted``.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as _dt
+import os
+import socket
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from buldoz_core import digest
+from buldoz_core.registry import Bundle
+from buldoz_store.api import JOURNAL_TERMINAL, Lease, Locked, NotFound, Row, Store, covers
+
+from .backend import BackendClient, Done, Pending, ProviderError
+from .execute import _iso, new_run_id
+from .knowledge import hmac_value
+from .markers import marker_tags
+
+__all__ = ["RecoverBlocked", "RecoverReport", "recover"]
+
+
+class RecoverBlocked(RuntimeError):
+    """Recover found something it must not guess (``Ambiguous``): the stack stays blocked."""
+
+
+@dataclass
+class RecoverReport:
+    run_id: str
+    status: str = "finished"  # finished | blocked
+    entries: list[dict[str, Any]] = field(default_factory=list)  # {run_id, seq, address, op, resolution, detail}
+    rows: list[dict[str, Any]] = field(default_factory=list)  # transitional rows fixed without an entry
+    orphan_suspects: list[dict[str, Any]] = field(default_factory=list)
+    ambiguous: list[dict[str, Any]] = field(default_factory=list)
+    interrupted_runs: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"run_id": self.run_id, "status": self.status, "entries": self.entries, "rows": self.rows,
+                "orphan_suspects": self.orphan_suspects, "ambiguous": self.ambiguous,
+                "interrupted_runs": self.interrupted_runs}
+
+
+def recover(
+    *,
+    store: Store,
+    stack: str,
+    clients: Mapping[str, BackendClient],
+    backends: Mapping[str, Mapping[str, Any]],
+    registries: Mapping[str, Bundle],
+    store_id: str,
+    codecs: Mapping[str, Mapping[str, Any]] | None = None,
+    hmac_key: tuple[str, bytes] = ("plan", b"buldoz-plan-hmac"),
+    subtrees: Sequence[str] = ("",),
+    settings: Mapping[str, Any] | None = None,
+) -> RecoverReport:
+    return _Recover(store=store, stack=stack, clients=clients, backends=backends, registries=registries,
+                    store_id=store_id, codecs=codecs or {}, hmac_key=hmac_key, settings=dict(settings or {})
+                    ).run(list(subtrees))
+
+
+class _Recover:
+    def __init__(self, *, store: Store, stack: str, clients: Mapping[str, BackendClient],
+                 backends: Mapping[str, Mapping[str, Any]], registries: Mapping[str, Bundle], store_id: str,
+                 codecs: Mapping[str, Mapping[str, Any]], hmac_key: tuple[str, bytes], settings: dict[str, Any]):
+        self.store = store
+        self.stack = stack
+        self.clients = clients
+        self.backends = backends
+        self.registries = registries
+        self.store_id = store_id
+        self.codecs = codecs
+        self.hmac_key = hmac_key
+        self.lease_ttl = float(settings.get("lease_ttl", 60.0))
+        self.lock_timeout = float(settings.get("lock_timeout", 300.0))
+        self.poll_timeout = float(settings.get("recover_poll_timeout", 300.0))
+        self.orphan_slack = float(settings.get("orphan_window_slack", 5.0))
+        self.run_id = new_run_id()
+        self.report = RecoverReport(self.run_id)
+        self.leases: list[Lease] = []
+        self._rows: dict[str, Row] = {}
+
+    # ------------------------------------------------------------------ driver
+
+    def run(self, subtrees: list[str]) -> RecoverReport:
+        self.store.begin_run({
+            "run_id": self.run_id, "stack": self.stack, "kind": "recover", "status": "running",
+            "plan_hash": "", "subtrees": sorted(set(subtrees)), "started_at": _iso(),
+            "actor": {"host": socket.gethostname(), "pid": os.getpid(), "engine": "buldoz-engine (python)"},
+        })
+        status = "failed"
+        try:
+            self._acquire(sorted(set(subtrees)))
+            for row in self.store.list_resources(self.stack, include_gone=True):
+                self._rows[row.address] = row
+            seen: set[tuple[str, int]] = set()
+            entries = []
+            for subtree in sorted(set(subtrees)):
+                for entry in self.store.open_journal(self.stack, subtree):
+                    key = (entry["run_id"], entry["seq"])
+                    if key not in seen:
+                        seen.add(key)
+                        entries.append(entry)
+            entries.sort(key=lambda e: (e["run_id"], e["seq"]))
+            runs: set[str] = set()
+            for entry in entries:
+                if entry["run_id"] == self.run_id:
+                    continue
+                runs.add(entry["run_id"])
+                current, _ = self.store.get_journal(entry["run_id"], entry["seq"])
+                if current.get("status") in JOURNAL_TERMINAL:
+                    continue  # closed along with an earlier entry (a create's sinks)
+                self._entry(current)
+            touched = {e["address"] for e in entries}
+            for address, row in sorted(self._rows.items()):
+                if address in touched or not any(covers(s, address) for s in subtrees):
+                    continue
+                self._orphan_row(row)
+            for run_id in sorted(runs):
+                try:
+                    run = self.store.get_run(run_id)
+                except NotFound:
+                    continue
+                if run.get("status") in ("running", "interrupted"):
+                    if run.get("status") == "running":
+                        self.store.end_run(run_id, "interrupted", {"recovered_by": self.run_id})
+                    self.report.interrupted_runs.append(run_id)
+            status = "blocked" if self.report.ambiguous else "finished"
+            self.report.status = status
+            return self.report
+        finally:
+            for lease in self.leases:
+                try:
+                    self.store.release(lease)
+                except Exception:  # noqa: BLE001 - expired: nothing to release
+                    pass
+            try:
+                self.store.end_run(self.run_id, status, {"report": self.report.to_dict()})
+            except Exception:  # noqa: BLE001 - audit only
+                pass
+
+    def _acquire(self, subtrees: list[str]) -> None:
+        """Exclusive leases, retried while another holder's lease is live (a
+        crashed run's lease is taken over once expired, 04 § Leases)."""
+        holder = {"run_id": self.run_id, "host": socket.gethostname(), "pid": os.getpid()}
+        deadline = time.monotonic() + self.lock_timeout
+        pause = 0.02
+        for subtree in subtrees:
+            while True:
+                try:
+                    self.leases.append(self.store.acquire(self.stack, subtree, "exclusive", holder, self.lease_ttl))
+                    break
+                except Locked:
+                    if time.monotonic() + pause > deadline:
+                        raise
+                    time.sleep(pause)
+                    pause = min(pause * 1.5, 0.5)
+
+    # ------------------------------------------------------------------ helpers
+
+    def _fence(self, address: str) -> int:
+        return max((lease for lease in self.leases if covers(lease.subtree, address)),
+                   key=lambda lease: len(lease.subtree)).fence
+
+    def _put(self, address: str, data: dict[str, Any]) -> None:
+        current = self._rows.get(address)
+        self._rows[address] = self.store.put_resource(
+            self.stack, address, data, current.row_version if current else None, self._fence(address))
+
+    def _drop(self, address: str) -> None:
+        current = self._rows.pop(address, None)
+        if current is not None:
+            self.store.delete_resource(self.stack, address, current.row_version, self._fence(address))
+
+    def _close(self, entry: Mapping[str, Any], resolution: str, detail: str = "", **patch: Any) -> None:
+        _, version = self.store.get_journal(entry["run_id"], entry["seq"])
+        self.store.update_journal(entry["run_id"], entry["seq"],
+                                  {"status": resolution, "updated_at": _iso(), "recovered_by": self.run_id,
+                                   **patch}, version, self._fence(entry["address"]), writer_run=self.run_id)
+        self.report.entries.append({"run_id": entry["run_id"], "seq": entry["seq"], "address": entry["address"],
+                                    "op": entry["op"], "step": entry.get("step", ""), "resolution": resolution,
+                                    "detail": detail})
+
+    def _type_entry(self, type_name: str) -> Mapping[str, Any]:
+        return self.registries[type_name.split(":", 1)[0]].entry(type_name)
+
+    def _client(self, backend_id: str) -> tuple[BackendClient, Mapping[str, Any], str]:
+        spec = self.backends.get(backend_id)
+        if spec is None:
+            raise RecoverBlocked(f"backend {backend_id} is not configured (needed to recover its resources)")
+        return self.clients[spec["kind"]], spec.get("config", {}), backend_id
+
+    def _markers(self, backend_id: str, address: str) -> dict[str, str]:
+        return marker_tags(self.codecs.get(backend_id), self.store_id, self.stack, address)
+
+    def _observe(self, type_name: str, backend_id: str, identifier: Any) -> dict[str, Any] | None:
+        if identifier is None:
+            return None
+        client, config, _ = self._client(backend_id)
+        [slot] = client.observe(backend_id, config, [{"type": type_name, "by_ids": [identifier]}])
+        return slot["observations"][0] if slot["observations"] else None
+
+    def _stored(self, obs: Mapping[str, Any]) -> dict[str, Any]:
+        props = dict(obs.get("properties") or {})
+        for path in obs.get("sensitive_paths") or []:
+            if path and props.get(path[0]) is not None:
+                props[path[0]] = hmac_value(*self.hmac_key, props[path[0]])
+        return props
+
+    def _poll(self, entry: Mapping[str, Any], type_name: str, backend_id: str) -> Done | None:
+        """``pending`` entry: poll the journaled LRO token until it finishes.
+        None when the token is rejected (fall back to the intent rules)."""
+        token = entry.get("lro_token")
+        if not token:
+            return None
+        client, config, _ = self._client(backend_id)
+        deadline = time.monotonic() + self.poll_timeout
+        while True:
+            try:
+                result = client.poll(backend_id, config, type_name=type_name, lro_token=token)
+            except ProviderError:
+                return None
+            if isinstance(result, Done):
+                return result
+            assert isinstance(result, Pending)
+            if time.monotonic() > deadline:
+                return None
+            time.sleep(min(max(result.retry_after, 0.02), 1.0))
+
+    # ------------------------------------------------------------------ entries
+
+    def _entry(self, entry: Mapping[str, Any]) -> None:
+        op = entry["op"]
+        if op == "create":
+            self._create(entry)
+        elif op in ("update", "step"):
+            self._update(entry)
+        elif op == "delete":
+            self._delete(entry)
+        elif op == "sink":
+            self._sink_alone(entry)
+        elif op == "move":
+            self._move(entry)
+        elif op == "release":
+            self._release(entry)
+        else:  # adopt, tag/untag: re-planned from the cloud's state
+            self._close(entry, "abandoned", f"{op}: the next plan redoes it")
+
+    def _create(self, entry: Mapping[str, Any]) -> None:
+        address = entry["address"]
+        intent = entry.get("intent") or {}
+        replace = intent.get("replace") or {}
+        row = self._rows.get(address)
+        if row is None or (row.data.get("status") != "creating" and not row.data.get("replacing")):
+            # The transitional row is written before the call: without it nothing was sent.
+            self._close(entry, "abandoned", "no transitional row: nothing was sent")
+            return
+        type_name, backend_id = row.data["type"], row.data["backend"]
+        type_entry = self._type_entry(type_name)
+        markers = self._markers(backend_id, address) if (type_entry.get("ownership") or {}).get("tag_property") \
+            else {}
+        identifier = None
+        done = self._poll(entry, type_name, backend_id) if entry.get("status") == "pending" else None
+        if done is not None:
+            identifier = done.identifier
+        else:
+            client, config, _ = self._client(backend_id)
+            hint = (entry.get("outcome") or {}).get("identifier")
+            exclude = [replace["old_pid"]] if replace.get("old_pid") else []
+            found = client.identify(backend_id, config, type_name=type_name, mode="recover",
+                                    desired=intent.get("inputs") or {}, client_token=intent.get("client_token", ""),
+                                    ownership_tags=markers, pid_expected=intent.get("pid_expected", ""),
+                                    identifier_hint=hint, exclude_pids=exclude)
+            if "ambiguous" in found:
+                self.report.ambiguous.append({"address": address, "run_id": entry["run_id"], "seq": entry["seq"],
+                                              "candidates": found["ambiguous"]})
+                return  # never guessed: the entry stays open, the stack blocked
+            if "found" in found:
+                identifier = found["found"]["identifier"]
+        obs = self._observe(type_name, backend_id, identifier) if identifier is not None else None
+        if obs is None:
+            self._create_not_found(entry, row, type_entry, type_name, backend_id)
+            return
+        self._create_found(entry, row, type_entry, obs)
+
+    def _create_not_found(self, entry: Mapping[str, Any], row: Row, type_entry: Mapping[str, Any],
+                          type_name: str, backend_id: str) -> None:
+        address = entry["address"]
+        if row.data.get("status") == "creating":
+            self._drop(address)
+        else:  # CBD: the row still tracks the old object
+            self._put(address, {k: v for k, v in row.data.items() if k != "replacing"})
+        idempotency = (type_entry.get("ownership") or {}).get("idempotency") or "none"
+        if idempotency == "none":
+            self._orphans(entry, type_name, backend_id)
+        self._close(entry, "abandoned", "object not found")
+        for sink in self._sinks_of(entry):
+            if sink["status"] not in JOURNAL_TERMINAL:
+                self._close(sink, "abandoned", "create abandoned")
+
+    def _orphans(self, entry: Mapping[str, Any], type_name: str, backend_id: str) -> None:
+        """03 § Recover: unowned objects of the type created in the entry's
+        window are reported, never deleted."""
+        client, config, _ = self._client(backend_id)
+        if not ((client.description or {}).get("capabilities") or {}).get("unowned_since"):
+            return
+        since = _epoch(entry.get("started_at")) - self.orphan_slack
+        try:
+            [slot] = client.observe(backend_id, config, [{"type": type_name, "unowned_since": {"since": since}}])
+        except ProviderError:
+            return
+        if slot["observations"]:
+            self.report.orphan_suspects.append({
+                "address": entry["address"], "type": type_name, "backend": backend_id,
+                "run_id": entry["run_id"], "seq": entry["seq"],
+                "candidates": [{"pid": o["pid"], "identifier": o["identifier"]} for o in slot["observations"]],
+            })
+
+    def _sinks_of(self, entry: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """Sink entries written by the same run for the same address after the create."""
+        out, seq = [], entry["seq"] + 1
+        while True:
+            try:
+                other, _ = self.store.get_journal(entry["run_id"], seq)
+            except NotFound:
+                return out
+            if other.get("address") == entry["address"]:
+                if other.get("op") == "sink":
+                    out.append(other)
+                elif other.get("op") == "create":
+                    return out
+            seq += 1
+
+    def _sink_fresh(self, sink: Mapping[str, Any], backend_id: str, pid: str, generation: int) -> bool:
+        from .execute import _sink_target
+
+        intent = sink.get("intent") or {}
+        target_backend, uri = _sink_target(intent.get("uri", ""), backend_id)
+        client, config, _ = self._client(target_backend)
+        meta = client.secret_meta(target_backend, config, uri=uri)
+        return bool(meta) and meta["pid"] == pid and int(meta["generation"]) == int(generation)
+
+    def _create_found(self, entry: Mapping[str, Any], row: Row, type_entry: Mapping[str, Any],
+                      obs: Mapping[str, Any]) -> None:
+        address = entry["address"]
+        intent = entry.get("intent") or {}
+        generation = int(intent.get("generation", row.data.get("generation", 0)))
+        inputs = dict(intent.get("inputs") or {})
+        base = dict(row.data)
+        data = {k: v for k, v in base.items() if k not in ("replacing", "tombstone")}
+        if base.get("replacing"):  # CBD: finish R3, the old object becomes deposed
+            old = {"pid": base.get("pid"), "identifier": base.get("identifier"), "since_run": entry["run_id"],
+                   "status": "live"}
+            if base.get("private"):
+                old["private"] = base["private"]
+            data["deposed"] = [*(base.get("deposed") or []), old]
+        stored = self._stored(obs)
+        status = "live"
+        # 15 § Sinks: a generated secret cannot be read back; without a fresh sink it is lost.
+        generated = _generated_secrets(type_entry)
+        if generated:
+            fresh = 0
+            for sink in self._sinks_of(entry):
+                ok = self._sink_fresh(sink, base["backend"], obs["pid"], generation)
+                fresh += ok
+                if sink["status"] not in JOURNAL_TERMINAL:
+                    self._close(sink, "done" if ok else "abandoned",
+                                "sink holds this generation" if ok else "sink missing or older")
+            if fresh < len(generated):  # each generated secret needs a sink holding this pid + generation
+                status = "tainted"
+            for name in generated:
+                stored.pop(name, None)
+        substeps = None
+        if type_entry.get("composite"):
+            steps = [s["name"] for s in type_entry["composite"].get("steps", [])
+                     if s.get("op") != "create" and s["name"] != "tags"
+                     and any(inputs.get(c[0] if isinstance(c, list) else str(c).strip("/").split("/")[0]) is not None
+                             for c in s.get("covers", []))]
+            substeps = {"create": {"status": "done", "at": _iso()},
+                        **{name: {"status": "pending", "at": _iso()} for name in steps}}
+            if steps and status == "live":
+                status = "partial"
+        tag_prop = ((type_entry.get("ownership") or {}).get("tag_property") or [None])[0]
+        owned = set()
+        if tag_prop and isinstance(inputs.get(tag_prop), list):
+            owned = {t["Key"] for t in inputs[tag_prop]}
+        elif tag_prop and isinstance(inputs.get(tag_prop), dict):
+            owned = set(inputs[tag_prop])
+        data.update({
+            "pid": obs["pid"], "identifier": obs["identifier"], "status": status,
+            "applied_inputs": inputs, "applied_hash": digest(inputs), "applied_at": _iso(),
+            "applied_run": entry["run_id"], "observed": stored, "observed_at": _iso(), "observed_via": "read",
+            "generation": generation, "owned_tags": sorted(owned | set(data.get("owned_tags") or [])),
+            "row_schema": 1,
+        })
+        data.setdefault("origin", {"file": "<state>", "line": 1})
+        if obs.get("etag"):
+            data["observed_etag"] = obs["etag"]
+        if substeps is not None:
+            data["substeps"] = substeps
+        if obs.get("private"):
+            data["private"] = base64.b64encode(obs["private"]).decode() if isinstance(obs["private"], bytes) \
+                else obs["private"]
+        self._put(address, data)
+        self._close(entry, "done", f"found {obs['pid']}" + (" (tainted: generated secret lost)"
+                                                             if status == "tainted" else ""),
+                    outcome={"identifier": obs["identifier"]})
+
+    def _update(self, entry: Mapping[str, Any]) -> None:
+        address = entry["address"]
+        intent = entry.get("intent") or {}
+        row = self._rows.get(address)
+        if row is None or row.data.get("status") == "gone":
+            self._close(entry, "abandoned", "no row")
+            return
+        type_name, backend_id = row.data["type"], row.data["backend"]
+        if entry.get("status") == "pending":
+            self._poll(entry, type_name, backend_id)
+        obs = self._observe(type_name, backend_id, row.data.get("identifier"))
+        if obs is None:
+            self._close(entry, "abandoned", "object absent: the next plan sees it deleted outside")
+            return
+        type_entry = self._type_entry(type_name)
+        inputs = dict(intent.get("inputs") or {})
+        step = entry.get("step") or ""
+        if "inputs" not in intent:
+            self._close(entry, "abandoned", "no journaled inputs")
+            return
+        covered = _covered(type_entry, step, inputs) if step else set(inputs)
+        if not _matches(type_entry, inputs, obs.get("properties") or {}, covered):
+            self._close(entry, "abandoned", "observed does not match the intent: the next plan redoes it")
+            return
+        data = dict(row.data)
+        data.update({"observed": self._stored(obs), "observed_at": _iso(), "observed_via": "read"})
+        if obs.get("etag"):
+            data["observed_etag"] = obs["etag"]
+        if step:
+            data["substeps"] = {**(data.get("substeps") or {}), step: {"status": "done", "at": _iso()}}
+            if all(v.get("status") == "done" for v in data["substeps"].values()):
+                data["status"] = "live"
+                data.update({"applied_inputs": inputs, "applied_hash": digest(inputs), "applied_at": _iso(),
+                             "applied_run": entry["run_id"]})
+        else:
+            data.update({"applied_inputs": inputs, "applied_hash": digest(inputs), "applied_at": _iso(),
+                         "applied_run": entry["run_id"]})
+        self._put(address, data)
+        self._close(entry, "done", "observed matches the intent")
+
+    def _delete(self, entry: Mapping[str, Any]) -> None:
+        address = entry["address"]
+        intent = entry.get("intent") or {}
+        replace = intent.get("replace") or {}
+        row = self._rows.get(address)
+        old_pid = intent.get("pid_expected")
+        type_name = row.data["type"] if row else intent.get("type")
+        backend_id = row.data["backend"] if row else intent.get("backend")
+        if not type_name or not backend_id:
+            self._close(entry, "abandoned", "no row: the next plan sees what remains")
+            return
+        if entry.get("status") == "pending":
+            self._poll(entry, type_name, backend_id)
+        identifier = intent.get("identifier")
+        if identifier is None and row is not None:
+            identifier = row.data.get("identifier")
+        obs = self._observe(type_name, backend_id, identifier)
+        present = obs is not None and (not old_pid or obs.get("pid") == old_pid)
+        deposed = intent.get("deposed") or replace.get("mode") == "cbd"
+        if row is None:
+            self._close(entry, "abandoned" if present else "done", "drift child")
+            return
+        data = dict(row.data)
+        if deposed:
+            if present:
+                data["deposed"] = [{**d, "status": "live"} if d.get("pid") == old_pid else d
+                                   for d in data.get("deposed") or []]
+            else:
+                data["deposed"] = [d for d in data.get("deposed") or [] if d.get("pid") != old_pid]
+            self._put(address, data)
+        elif replace.get("mode") == "dbr":
+            if present:  # D1: the old object is still there
+                self._put(address, {k: v for k, v in data.items() if k != "replacing"})
+            elif data.get("pid") == old_pid or data.get("status") == "creating":
+                # D2/D3: old object gone, the new one not created yet: no object, no row.
+                self._drop(address)
+        elif present:
+            data["status"] = "live"
+            self._put(address, data)
+        elif data.get("status") != "gone":
+            data["status"] = "gone"
+            data["tombstone"] = {"at": _iso(), "run": entry["run_id"], "reason": "deleted"}
+            data.pop("replacing", None)
+            self._put(address, data)
+        self._close(entry, "abandoned" if present else "done",
+                    "object still present" if present else "object absent")
+
+    def _sink_alone(self, entry: Mapping[str, Any]) -> None:
+        """A sink entry whose create entry is already closed."""
+        address = entry["address"]
+        intent = entry.get("intent") or {}
+        row = self._rows.get(address)
+        if row is None or row.data.get("pid") != intent.get("pid"):
+            self._close(entry, "abandoned", "no row for this object")
+            return
+        if self._sink_fresh(entry, row.data["backend"], intent.get("pid", ""), int(intent.get("generation", 0))):
+            self._close(entry, "done", "sink holds this generation")
+            return
+        self._put(address, {**row.data, "status": "tainted"})
+        self._close(entry, "abandoned", "sink missing or older: generated secret lost (tainted)")
+
+    def _release(self, entry: Mapping[str, Any]) -> None:
+        self._close(entry, "abandoned", "release: the next plan redoes it")
+
+    def _move(self, entry: Mapping[str, Any]) -> None:
+        """14 § Recover (moves within the stack; between stacks: step 15)."""
+        intent = entry.get("intent") or {}
+        src, dest = intent["from"], intent["to"]
+        if src.get("stack") != self.stack or dest.get("stack") != self.stack:
+            self._close(entry, "abandoned", "moves between stacks are recovered by step 15")
+            return
+        source = self._rows.get(src["address"])
+        target = self._rows.get(dest["address"])
+        if source is None:
+            self._close(entry, "abandoned", "no source row")
+            return
+        if source.data.get("status") == "gone":  # X5 done
+            self._close(entry, "done", "source already tombstoned")
+            return
+        if target is not None and target.data.get("status") in ("live", "partial", "tainted") \
+                and source.data.get("status") == "moving":  # X4 done
+            self._tombstone_moved(source, dest)
+            self._close(entry, "done", "destination row present: source tombstoned")
+            return
+        if source.data.get("status") != "moving":  # X1: nothing changed
+            self._close(entry, "abandoned", "source not marked moving")
+            return
+        type_entry = self._type_entry(source.data["type"])
+        obs = self._observe(source.data["type"], source.data["backend"], source.data.get("identifier"))
+        has_markers = bool((type_entry.get("ownership") or {}).get("tag_property"))
+        before, after = intent.get("markers_before") or {}, intent.get("markers_after") or {}
+        if obs is None:
+            self._unmove(source)
+            self._close(entry, "abandoned", "object absent: rolled back")
+            return
+        tags = _tags_of(type_entry, obs)
+        if not has_markers or all(tags.get(k) == v for k, v in after.items()):
+            applied = dict(source.data.get("applied_inputs") or {})
+            tag_prop = ((type_entry.get("ownership") or {}).get("tag_property") or [None])[0]
+            if tag_prop and isinstance(applied.get(tag_prop), list):
+                kept = [t for t in applied[tag_prop] if t["Key"] not in before]
+                applied[tag_prop] = kept + [{"Key": k, "Value": v} for k, v in sorted(after.items())]
+            dest_data = {k: v for k, v in source.data.items() if k != "move"}
+            dest_data.update({"status": "live", "applied_inputs": applied, "applied_hash": digest(applied),
+                              "observed": self._stored(obs), "observed_at": _iso(), "observed_via": "read",
+                              "aliases": [*(source.data.get("aliases") or []), f"{self.stack}//{src['address']}"]})
+            self._put(dest["address"], dest_data)  # X4
+            self._tombstone_moved(self._rows[src["address"]], dest)  # X5
+            self._close(entry, "done", "markers rewritten: rolled forward")
+            return
+        self._unmove(source)  # markers_before, or a partial rewrite: the next plan reverts it as drift
+        self._close(entry, "abandoned", "markers not rewritten: rolled back")
+
+    def _unmove(self, source: Row) -> None:
+        self._put(source.address, {**{k: v for k, v in source.data.items() if k != "move"}, "status": "live"})
+
+    def _tombstone_moved(self, source: Row, dest: Mapping[str, Any]) -> None:
+        data = {k: v for k, v in source.data.items() if k not in ("move", "replacing")}
+        data["status"] = "gone"
+        data["tombstone"] = {"at": _iso(), "run": self.run_id, "reason": "moved",
+                             "to": {"stack": dest["stack"], "address": dest["address"]}}
+        self._put(source.address, data)
+
+    # ------------------------------------------------------------------ rows without an entry
+
+    def _orphan_row(self, row: Row) -> None:
+        """A transitional row whose entry is closed (e.g. a crash at D4: the old
+        object deleted, the new one not created yet)."""
+        data = row.data
+        status = data.get("status")
+        if status == "creating":
+            self._drop(row.address)
+            self.report.rows.append({"address": row.address, "was": "creating", "now": "absent"})
+        elif data.get("replacing"):
+            self._put(row.address, {k: v for k, v in data.items() if k != "replacing"})
+            self.report.rows.append({"address": row.address, "was": "replacing", "now": status})
+        elif status == "deleting":
+            obs = self._observe(data["type"], data["backend"], data.get("identifier"))
+            if obs is None:
+                self._put(row.address, {**data, "status": "gone",
+                                        "tombstone": {"at": _iso(), "run": self.run_id, "reason": "deleted"}})
+            else:
+                self._put(row.address, {**data, "status": "live"})
+            self.report.rows.append({"address": row.address, "was": "deleting",
+                                     "now": "gone" if obs is None else "live"})
+        elif any(d.get("status") == "deleting" for d in data.get("deposed") or []):
+            deposed = []
+            for d in data.get("deposed") or []:
+                if d.get("status") == "deleting":
+                    if self._observe(data["type"], data["backend"], d.get("identifier")) is None:
+                        continue
+                    d = {**d, "status": "live"}
+                deposed.append(d)
+            self._put(row.address, {**data, "deposed": deposed})
+            self.report.rows.append({"address": row.address, "was": "deposed deleting", "now": "fixed"})
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _epoch(iso: str | None) -> float:
+    if not iso:
+        return 0.0
+    return _dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def _generated_secrets(type_entry: Mapping[str, Any]) -> set[str]:
+    """Read-only and sensitive: returned only by create (15 § Storage classes)."""
+    props = type_entry.get("properties") or {}
+    read_only = {p[0] if isinstance(p, list) else str(p).strip("/").split("/")[0]
+                 for p in type_entry.get("read_only") or []}
+    return {name for name in read_only if (props.get("/" + name) or {}).get("sensitive")}
+
+
+def _top(path: Any) -> str:
+    return path[0] if isinstance(path, list) else str(path).strip("/").split("/")[0]
+
+
+def _covered(type_entry: Mapping[str, Any], step: str, inputs: Mapping[str, Any]) -> set[str]:
+    for s in (type_entry.get("composite") or {}).get("steps", []):
+        if s["name"] == step:
+            return {_top(c) for c in s.get("covers", [])}
+    return set(inputs)
+
+
+def _tags_of(type_entry: Mapping[str, Any], obs: Mapping[str, Any]) -> dict[str, str]:
+    tags = dict(obs.get("tags") or {})
+    if tags:
+        return tags
+    tag_prop = ((type_entry.get("ownership") or {}).get("tag_property") or [None])[0]
+    raw = (obs.get("properties") or {}).get(tag_prop) if tag_prop else None
+    if isinstance(raw, list):
+        return {t["Key"]: t["Value"] for t in raw}
+    return dict(raw or {})
+
+
+def _matches(type_entry: Mapping[str, Any], inputs: Mapping[str, Any], observed: Mapping[str, Any],
+             covered: set[str]) -> bool:
+    """Do the observed properties carry the journaled inputs on ``covered``?
+    Secret (HMAC) and write-only values cannot be compared and are skipped;
+    tag lists compare as sets. A mismatch only means "redo it"."""
+    write_only = {_top(p) for p in type_entry.get("write_only") or []}
+    for name in covered:
+        if name not in inputs or name in write_only:
+            continue
+        want = inputs[name]
+        if isinstance(want, Mapping) and want.get("$t") in ("hmac", "enc"):
+            continue
+        have = observed.get(name)
+        if want is None and have is None:
+            continue
+        if want is None or have is None:
+            return False
+        if isinstance(want, list) and isinstance(have, list):
+            if sorted(map(digest, want)) != sorted(map(digest, have)):
+                return False
+        elif digest(want) != digest(have):
+            return False
+    return True
