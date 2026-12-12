@@ -38,7 +38,7 @@ every implementation.
 | `verify(stack?)` → findings | Full scan: duplicate live pids, rows `moving` without an open move entry, orphan journal entries. The only operation that reports `Corrupt`. | |
 | `append_journal(entry, fence)` | Create-only on `(run_id, seq)`. | `Conflict`, `LeaseLost` |
 | `get_journal(run_id, seq)` | | `NotFound` |
-| `update_journal(run_id, seq, patch, expected_version, fence)` | Status transitions only forward (`intent → pending → done/failed/abandoned`). | `Conflict`, `IllegalTransition`, `LeaseLost` |
+| `update_journal(run_id, seq, patch, expected_version, fence, writer_run?)` | Status transitions only forward (`intent → pending → done/failed/abandoned`). Fenced through `writer_run` (default: the entry's own run): recover closes the entries of an interrupted run as its own run. | `Conflict`, `IllegalTransition`, `LeaseLost` |
 | `open_journal(stack, subtree)` | Entries not in a terminal status, oldest run first. | |
 | `acquire(stack, subtree, mode, holder)` → lease | Atomic check-and-insert in the stack's lease record ([§ Leases](#leases-and-fencing)). | `Locked(holder)` |
 | `renew(lease)` / `release(lease)` | | `LeaseLost` |
@@ -98,8 +98,10 @@ All leases of a stack live in **one lease record** per stack:
   fails on the ETag the taker changed.
 - Journal entries are fenced through the run: on takeover, the taker marks
   the previous run `interrupted` (CAS on `runs/<run_id>`); `append_journal`
-  and `update_journal` read the run object and fail with `LeaseLost` on an
-  `interrupted` run. A stale writer can at most append to a run that recover
+  and `update_journal` read the run object of the **writer** and fail with
+  `LeaseLost` on an `interrupted` run (`update_journal` names the writer's
+  run in `writer_run` when it is not the entry's: recover closing the
+  entries of the run it interrupted). A stale writer can at most append to a run that recover
   then treats as interrupted.
 
 ### Time

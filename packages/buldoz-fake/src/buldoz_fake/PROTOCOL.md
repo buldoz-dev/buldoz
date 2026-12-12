@@ -56,6 +56,8 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `poll` | `token` | `{"pending": {..., polls_left}}` until the configured number of polls is consumed, then `{"done": View}` (or `{"done": {pid, deleted}}`) — repeated polls keep answering the result |
 | `put_secret` | `uri, value, tags?` | `{version}` (sinks, 15 § Sinks) |
 | `get_secret` | `uri` | `{value, tags, version}`; `NotFound` |
+| `secret_meta` | `uri` | `{exists, tags?, version?}`, never the value (recover of a `sink` entry) |
+| `find_by_token` | `instance, type, client_token` | `{items}`: objects created with that idempotency token (client-token types; EC2's `client-token` filter) |
 
 ## control.*
 
@@ -64,7 +66,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `mutate` | `pid, patch` | out-of-band change (drift); recomputes derived/provider-computed attributes |
 | `delete` | `pid` | out-of-band delete |
 | `create` | `instance, type, properties` | out-of-band create (foreign resources): no tag-on-create restriction, not logged, no faults |
-| `fail` | `op, error, type?, address?, times?=1` | next matching calls fail with `error` (a class name or `{class, code?, message?, retry_after?}`); `address` matches the value of a tag whose key ends in `address` (the encoded address marker) on the request or the object |
+| `fail` | `op, error, type?, address?, times?=1, step?` | next matching calls fail with `error` (a class name or `{class, code?, message?, retry_after?}`); `address` matches the value of a tag whose key ends in `address` (the encoded address marker) on the request or the object; `step` matches an update's composite step |
 | `lose_response` | `op, type?, times?=1` | perform the call, then answer `Transient`/`ResponseLost` (C2 without a crash) |
 | `crash_at` | `point` (`C2`\|`C3`), `op?, type?, times?=1` | after the matching call is performed (`C3`: only if it returned `pending`), **hold** its response and publish an event |
 | `wait_event` | `timeout?=10` | next held-response event `{id, point, op, type, client_token, pending, done_pid}` or `null` |

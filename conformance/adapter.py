@@ -9,6 +9,8 @@ not change — which is also how the Rust engine will run this suite.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 from buldoz_core import canonicalize as _canonicalize
@@ -192,7 +194,7 @@ def known(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: 
 def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any], registries: dict[str, str],
         config: dict[str, Any] | None = None, secrets: dict[str, Any] | None = None,
         answers: dict[str, Any] | None = None, plan_only: bool = False, project: str = "shop",
-        settings: dict[str, Any] | None = None, strict: bool = False) -> dict[str, Any]:
+        settings: dict[str, Any] | None = None, strict: bool = False, recover_only: bool = False) -> dict[str, Any]:
     """One engine run (synth → observe → plan → execute) against a SQLite
     store at ``store_path`` (created if missing). ``providers``: kind ->
     ``{"command": [...], "env": {...}}``. Returns plain data:
@@ -204,12 +206,33 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
     try:
         result = _run(program, stack=stack, store=store, providers=providers, registries=registries,
                       project=project, config=config, secrets=secrets, answers=answers, settings=settings,
-                      plan_only=plan_only, strict=strict)
+                      plan_only=plan_only, strict=strict, recover_only=recover_only)
     finally:
         store.close()
     return {"status": result.status, "plan_hash": result.plan_hash, "run_id": result.run_id,
             "actions": result.actions, "outcomes": result.outcomes, "summary": result.plan["summary"],
-            "stats": result.execution.stats if result.execution is not None else {}}
+            "stats": result.execution.stats if result.execution is not None else {},
+            "recovery": result.recovery.to_dict() if result.recovery is not None else None}
+
+
+def engine_process(command: str, job: dict[str, Any], job_path: str, fault: str | None = None,
+                   env: dict[str, str] | None = None):
+    """Start the engine as its own process (step 9: crash tests SIGKILL it):
+    ``command`` is ``run`` or ``recover``; ``job`` is written to ``job_path``.
+    ``fault`` sets ``BULDOZ_FAULT`` (07 § Fault hooks). The process leads its
+    own process group, so killing the group also kills the providers it
+    started (a whole-host crash). Returns the ``subprocess.Popen``."""
+    import os
+    import subprocess
+    import sys
+
+    Path(job_path).write_text(json.dumps(job), "utf-8")
+    full_env = {**os.environ, **(env or {}), "BULDOZ_TEST_FAULTS": "1"}
+    full_env.pop("BULDOZ_FAULT", None)
+    if fault:
+        full_env["BULDOZ_FAULT"] = fault
+    return subprocess.Popen([sys.executable, "-m", "buldoz_engine", command, "--job", job_path], env=full_env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
 
 def journal(store_path: str, run_id: str) -> list[dict[str, Any]]:

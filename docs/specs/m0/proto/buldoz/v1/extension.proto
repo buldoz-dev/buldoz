@@ -60,6 +60,10 @@ service Extension {
   // 15 § Sinks. Write a generated secret to a secret store owned by this
   // provider (ssm:, secretsmanager:), `apply` phase, before the row write.
   rpc PutSecret(PutSecretRequest) returns (PutSecretResponse);
+
+  // 03 § Recover, `sink` row: the tags of the secret at a sink URI (pid,
+  // generation), never its value. `observe` phase.
+  rpc SecretMeta(SecretMetaRequest) returns (SecretMetaResponse);
 }
 
 // ───────────────────────────── common ─────────────────────────────
@@ -437,4 +441,18 @@ message PutSecretRequest {
 message PutSecretResponse {
   string version = 1;              // provider version id of the written secret
   Error error = 2;
+}
+
+message SecretMetaRequest {
+  Phase phase = 1;                 // PHASE_OBSERVE
+  BackendConfig backend = 2;
+  string uri = 3;
+}
+
+message SecretMetaResponse {
+  bool exists = 1;
+  string pid = 2;                  // tags written by PutSecret
+  uint64 generation = 3;
+  string version = 4;
+  Error error = 5;
 }

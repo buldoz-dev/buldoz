@@ -224,8 +224,13 @@ class Store(Protocol):
 
     def get_journal(self, run_id: str, seq: int) -> tuple[dict[str, Any], int]: ...
     def update_journal(
-        self, run_id: str, seq: int, patch: dict[str, Any], expected_version: int, fence: int
-    ) -> int: ...
+        self, run_id: str, seq: int, patch: dict[str, Any], expected_version: int, fence: int,
+        writer_run: str | None = None,
+    ) -> int:
+        """Fenced through ``writer_run`` (default: the entry's run): ``LeaseLost``
+        if that run is ``interrupted``. Recover closes the entries of an
+        interrupted run as its own run (03 § Recover)."""
+        ...
     def open_journal(self, stack: str, subtree: str = "") -> list[dict[str, Any]]:
         """Non-terminal entries under ``subtree``, oldest run first, then by seq."""
         ...

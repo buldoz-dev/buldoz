@@ -67,7 +67,7 @@ key = iam.AccessKey("ci", user_name=ci_user.user_name,
   the row write, and stores only `{"$t":"hmac", …, "ref": "<sink>"}`.
 - Dependents then use it as an ordinary given secret.
 - Crash between the sink write and the row write: recover finds the object
-  (tags) and checks the sink's tags: same pid and generation → fine; older
+  (tags) and checks the sink's tags (`Extension.SecretMeta`, never the value): same pid and generation → fine; older
   or absent → the value is lost, the row is marked `tainted` (replace needed:
   a new access key). See [03 § Recover](03-state.md#recover).
 - Recommended for long-lived credentials: the secret then lives in one

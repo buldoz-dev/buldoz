@@ -35,4 +35,20 @@ jobs:
 
       - run: uv sync --locked
       - run: uvx ruff check packages conformance
-      - run: uv run pytest
+      - run: uv run pytest --ignore=conformance/crash
+
+  # Crash safety (step 9): real SIGKILLs at every crash point; ~5 min, run in
+  # parallel with the main job.
+  crash:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+
+      - run: uv sync --locked
+      - run: uv run pytest conformance/crash

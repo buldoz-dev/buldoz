@@ -231,17 +231,19 @@ class FakeCloud:
 
     # ================================================================ faults
 
-    def _rule_matches(self, rule: dict[str, Any], op: str, type_name: str | None, address: str | None) -> bool:
+    def _rule_matches(self, rule: dict[str, Any], op: str, type_name: str | None, address: str | None,
+                      step: str | None = None) -> bool:
         return (
             rule.get("op") in (None, "*", op)
+            and rule.get("step") in (None, step)
             and rule.get("type") in (None, type_name)
             and rule.get("address") in (None, address)
             and rule.get("times", 1) > 0
         )
 
-    def _faults(self, op: str, type_name: str | None, address: str | None) -> None:
+    def _faults(self, op: str, type_name: str | None, address: str | None, step: str | None = None) -> None:
         for rule in self.fail_rules:
-            if self._rule_matches(rule, op, type_name, address):
+            if self._rule_matches(rule, op, type_name, address, step):
                 rule["times"] -= 1
                 err = rule["error"]
                 raise FakeError(err["class"], err.get("code", "Injected" + err["class"]),
@@ -426,7 +428,7 @@ class FakeCloud:
         spec, inst = self._spec(type), _instance(instance)
         obj = self._find(spec, inst, identifier)
         self._log("update", {"type": type, "identifier": identifier, "properties": properties, "step": step})
-        self._faults("update", type, self._obj_address(obj))
+        self._faults("update", type, self._obj_address(obj), step)
         if obj.status != "available":
             raise FakeError("OperationInProgress", "ResourceBusy", f"{type} {identifier} is {obj.status}")
         if etag is not None and etag != f'"{obj.version}"':
@@ -592,6 +594,16 @@ class FakeCloud:
                 absent.append(dict(obj.identifier))
         return {"items": items, "absent": absent, "done": True}
 
+    def find_by_token(self, instance: dict[str, Any], type: str, client_token: str) -> dict[str, Any]:
+        """Objects created with this idempotency token (EC2 `client-token` filter)."""
+        spec, inst = self._spec(type), _instance(instance)
+        self._log("find_by_token", {"type": type, "client_token": client_token})
+        scope = self._scope(spec, inst)
+        items = [v for o in sorted(self.objects.values(), key=lambda o: o.pid)
+                 if o.type == type and o.instance == scope and o.client_token == client_token
+                 and (v := self._visible(o)) is not None]
+        return {"items": items}
+
     def put_secret(self, uri: str, value: str, tags: dict[str, str] | None = None) -> dict[str, Any]:
         self._log("put_secret", {"uri": uri})
         self._faults("put_secret", None, None)
@@ -599,6 +611,14 @@ class FakeCloud:
         self.secrets[uri] = {"value": value, "tags": dict(tags or {}),
                              "version": (current["version"] + 1) if current else 1}
         return {"version": self.secrets[uri]["version"]}
+
+    def secret_meta(self, uri: str) -> dict[str, Any]:
+        """Tags and version of a secret, never its value (03 § Recover, sink)."""
+        self._log("secret_meta", {"uri": uri})
+        current = self.secrets.get(uri)
+        if current is None:
+            return {"exists": False}
+        return {"exists": True, "tags": dict(current["tags"]), "version": current["version"]}
 
     def get_secret(self, uri: str) -> dict[str, Any]:
         self._log("get_secret", {"uri": uri})
@@ -637,11 +657,12 @@ class FakeCloud:
         return self.create(instance, type, properties, out_of_band=True)["done"]
 
     def control_fail(self, op: str, error: str | dict[str, Any], type: str | None = None,
-                     address: str | None = None, times: int = 1) -> dict[str, Any]:
+                     address: str | None = None, times: int = 1, step: str | None = None) -> dict[str, Any]:
         err = {"class": error} if isinstance(error, str) else dict(error)
         if err.get("class") not in ERROR_CLASSES:
             raise FakeError("Invalid", "BadErrorClass", f"unknown error class {err.get('class')!r}")
-        self.fail_rules.append({"op": op, "type": type, "address": address, "times": int(times), "error": err})
+        self.fail_rules.append({"op": op, "type": type, "address": address, "times": int(times), "error": err,
+                                "step": step})
         return {"rules": len(self.fail_rules)}
 
     def control_lose_response(self, op: str, type: str | None = None, times: int = 1) -> dict[str, Any]:

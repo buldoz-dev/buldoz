@@ -84,6 +84,11 @@ class ExtensionStub:
                 request_serializer=trimaran_dot_v1_dot_extension__pb2.PutSecretRequest.SerializeToString,
                 response_deserializer=trimaran_dot_v1_dot_extension__pb2.PutSecretResponse.FromString,
                 _registered_method=True)
+        self.SecretMeta = channel.unary_unary(
+                '/trimaran.v1.Extension/SecretMeta',
+                request_serializer=trimaran_dot_v1_dot_extension__pb2.SecretMetaRequest.SerializeToString,
+                response_deserializer=trimaran_dot_v1_dot_extension__pb2.SecretMetaResponse.FromString,
+                _registered_method=True)
 
 
 class ExtensionServicer:
@@ -167,6 +172,14 @@ class ExtensionServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def SecretMeta(self, request, context):
+        """03 § Recover, `sink` row: the tags of the secret at a sink URI (pid,
+        generation), never its value. `observe` phase.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ExtensionServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -219,6 +232,11 @@ def add_ExtensionServicer_to_server(servicer, server):
                     servicer.PutSecret,
                     request_deserializer=trimaran_dot_v1_dot_extension__pb2.PutSecretRequest.FromString,
                     response_serializer=trimaran_dot_v1_dot_extension__pb2.PutSecretResponse.SerializeToString,
+            ),
+            'SecretMeta': grpc.unary_unary_rpc_method_handler(
+                    servicer.SecretMeta,
+                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.SecretMetaRequest.FromString,
+                    response_serializer=trimaran_dot_v1_dot_extension__pb2.SecretMetaResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -491,6 +509,33 @@ class Extension:
             '/trimaran.v1.Extension/PutSecret',
             trimaran_dot_v1_dot_extension__pb2.PutSecretRequest.SerializeToString,
             trimaran_dot_v1_dot_extension__pb2.PutSecretResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SecretMeta(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/trimaran.v1.Extension/SecretMeta',
+            trimaran_dot_v1_dot_extension__pb2.SecretMetaRequest.SerializeToString,
+            trimaran_dot_v1_dot_extension__pb2.SecretMetaResponse.FromString,
             options,
             channel_credentials,
             insecure,

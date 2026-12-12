@@ -179,7 +179,7 @@ Key: `(run_id, seq)`; `seq` is dense per run starting at 1.
 | `stack`, `address` | |
 | `op` | `create` · `update` · `delete` · `step` · `tag` · `untag` · `adopt` · `release` · `move` · `sink` |
 | `step` | Sub-step name when `op = step` (also set on `create` of a composite = `create`). |
-| `intent` | `{inputs_hash, call_digest, client_token?, pid_expected?, prior_row_version, replace?: {mode, old_pid, generation}}`; for `sink`: `{uri, pid, generation}`; for `move`: `{from: {stack, address, row_version}, to: {stack, address}, pid, markers_before, markers_after}` (entry lives in the destination run, [14](14-stack-moves.md#move-protocol)). |
+| `intent` | `{inputs_hash, inputs, call_digest, client_token?, pid_expected?, generation?, identifier?, prior_row_version, replace?: {mode, old_pid, generation}}` — `inputs`: the values sent, in `applied_inputs` form (secrets as HMAC), so recover can write the row of a found object and compare an update's outcome; `identifier`: the object a delete targets; for `sink`: `{uri, pid, generation}`; for `move`: `{from: {stack, address, row_version}, to: {stack, address}, pid, markers_before, markers_after}` (entry lives in the destination run, [14](14-stack-moves.md#move-protocol)). |
 | `status` | `intent` → `pending` → `done` / `failed` / `abandoned` |
 | `lro_token` | Set on `pending`. |
 | `outcome` | `{identifier?, error?: {class, path, raw, correlation_id}}` |
@@ -267,7 +267,7 @@ injects a crash at each numbered point.
 
 ```
 1. journal.append(intent)                  status=intent
-   resources.put(status=creating|deleting…, If-Match)   (only for create/delete)
+   resources.put(status=creating|deleting…, If-Match)   (only for create/delete; after the intent)
 2. backend.apply(…)                        ── crash point C2: call sent, no answer
 3a. Done  → go to 4
 3b. Pending(lro) → journal.update(pending, lro_token)
@@ -281,6 +281,26 @@ injects a crash at each numbered point.
 
 C1 is between 1 and 2 (intent recorded, nothing sent).
 
+- **Order is the guarantee** (fixed in step 9): the intent is journaled
+  *before* the transitional row, and the row is written *before* the entry is
+  closed. A crash between intent and row leaves an entry without a row:
+  nothing was sent. A closed entry never leaves a `creating` row tracking an
+  object; the only `creating` row without an open entry is DBR's D3/D4 (no
+  object), which recover removes.
+- **Composites** run each step with the whole protocol (own entry `op: step`,
+  C1/C4/C5) and write the row after each: `substeps[step] = done`, status
+  `partial` until the last step; a failed step leaves `partial` with that
+  step `failed`. A crash between steps resumes only the remaining ones.
+- **Create-then-tag** types (no `tag_on_create`, [05](05-backend.md#applyrequest--done--pending--error)):
+  a failed create call may have created the object before its tag call
+  failed. Unless the error is `AlreadyExists`, the engine looks the object
+  up (client token, natural key, derived identity) and, when found with no
+  other owner's markers, keeps it in the row (`partial` with step `tags`
+  `failed`, or `live` with the markers missing: the next plan reverts them).
+- **Store consistency errors** (a conditional write fails despite the lease)
+  and an expired lease ([04 § Time](04-state-store.md#time)) abort the run
+  without closing its open entries: recover reconciles them from the cloud.
+
 - An `If-Match` failure at step 4 means another writer touched the row
   despite the lease: abort the run (fencing should have prevented it; report
   as a store consistency error).
@@ -290,7 +310,7 @@ C1 is between 1 and 2 (intent recorded, nothing sent).
   (`update_journal(pending, lro_token, identifier)`), so recover can find the
   object by identifier even when the LRO token is useless.
 - A sink write ([15 § Sinks](15-secrets.md#sinks)) is its own journal entry
-  (`op: sink`) between steps 3 and 4. The written secret carries the pid and
+  (`op: sink`, C1 after its intent) between steps 3 and 4. The written secret carries the pid and
   generation (SSM/Secrets Manager tags), so recover can tell a fresh value
   from an older one at the same path.
 
@@ -346,12 +366,16 @@ processes journal entries not in a terminal status, oldest first:
 | `intent`, op `update`/`step` | Observe; if observed matches the intent's inputs on the covered paths → done; else `abandoned` (the next plan redoes it — steps are idempotent). |
 | `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live`. |
 | `pending` | `poll(lro_token)` and continue the normal protocol; if the token is rejected, fall back to the `intent` rules using the journaled `identifier`. |
-| op `sink` | Read the sink's tags: same pid and generation → done; older or absent → the value is lost: row `tainted`. |
+| op `sink` | Read the sink's tags (`Extension.SecretMeta`, never the value): same pid and generation → done; older or absent → the value is lost: row `tainted`. |
+| Transitional row, no open entry | `creating` (DBR after D3/D4: the old object deleted, the new one not created) → row removed, the next plan creates; `replacing` set → cleared; `deleting` or a `deposed` object `deleting` → observed: absent → gone, present → `live`. |
 | op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-stack-moves.md#recover). Takes the leases of both stacks (ordered). |
 | Non-idempotent create not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
 
-Recover never calls `apply`: it only observes, polls, and fixes state. It
-marks the interrupted run `interrupted`. It runs with the `observe`,
+Recover never calls `apply`: it only observes, polls, identifies, reads
+sink tags and fixes state. It is a run of its own (`kind: recover`): it
+closes the entries of the runs it recovers as that run (`update_journal(…,
+writer_run)`, [04](04-state-store.md#operations)) and marks them
+`interrupted`. It runs with the `observe`,
 `state_write` **and** `secrets` phases ([10](10-credentials.md)): sink checks
 and re-encryption when finishing a move need them.
 

@@ -32,6 +32,7 @@ the backend uses that phase's credentials ([10](10-credentials.md)).
 | `events` | | Change feed for freshness. |
 | `lookup` | | Data sources for synth lookups ([06](06-synth-rpc.md)). |
 | `put_secret` | | Write a generated secret to a sink ([15 § Sinks](15-secrets.md#sinks)). |
+| `secret_meta` | with `put_secret` | The pid and generation tags of the secret at a sink URI, never its value (recover of a `sink` entry, [03 § Recover](03-state.md#recover)). |
 
 ### `describe() → Description`
 
@@ -69,7 +70,10 @@ and never sleep-retry internally.
   journaled `identifier` as a hint, ownership tags, time window, and
   `exclude_pids` — the old object during a replace, [03 § Replace](03-state.md#replace)),
   find the object if it exists → `Found(identifier) | NotFound |
-  Ambiguous([identifier…])`.
+  Ambiguous([identifier…])`. Every clue the provider can use counts (the
+  candidates are the union): a provider whose API can filter by idempotency
+  token (EC2's `client-token` filter, Cloud Control request status) uses the
+  `client_token`; the fake does, for its client-token types.
 
 ### `validate(type, properties, backend_config) → Diagnostic[]`
 
@@ -281,6 +285,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 | `events` | `Events` | none | event-driven freshness |
 | `lookup` ([06](06-synth-rpc.md)) | `ReadDataSource` (tfplugin6) | same | — |
 | `put_secret` (sinks, [15](15-secrets.md#sinks)) | `PutSecret` | none | sinks need a Buldoz provider for the sink's URI (any account's `aws` provider serves `ssm:`/`secretsmanager:`) |
+| `secret_meta` (recover of sinks) | `SecretMeta` | none | with `put_secret` |
 
 Sensitivity crosses the wire as marks: the extension flags sensitive
 attributes in every value it returns; for plain providers the schema's

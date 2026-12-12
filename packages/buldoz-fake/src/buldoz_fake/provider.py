@@ -391,8 +391,11 @@ class Extension(pb_grpc.ExtensionServicer):
                 out.update({v["pid"]: v for v in found["items"]})
             elif set(spec.natural_key) == set(spec.primary):
                 read(key)
-        # client_token: the fake cloud only honours tokens on create (AWS-like);
-        # there is no lookup by token, so it is not a recover clue here.
+        # client_token: like EC2's `client-token` filter, objects created with an
+        # idempotency token can be found by it (client-token types only).
+        if request.client_token and spec.idempotency == "client_token":
+            found = cloud.cloud("find_by_token", instance=instance, type=spec.name, client_token=request.client_token)
+            out.update({v["pid"]: v for v in found["items"]})
         return out
 
     def Import(self, request, context):  # noqa: N802
@@ -517,6 +520,19 @@ class Extension(pb_grpc.ExtensionServicer):
         except CloudError as exc:
             return pb.PutSecretResponse(error=error_pb(exc))
         return pb.PutSecretResponse(version=str(out["version"]))
+
+    def SecretMeta(self, request, context):  # noqa: N802
+        self._gate(context, request.backend)
+        try:
+            out = self._cloud().cloud("secret_meta", uri=request.uri)
+        except CloudError as exc:
+            return pb.SecretMetaResponse(error=error_pb(exc))
+        if not out.get("exists"):
+            return pb.SecretMetaResponse(exists=False)
+        tags = out.get("tags") or {}
+        return pb.SecretMetaResponse(exists=True, pid=tags.get("buldoz:pid", ""),
+                                     generation=int(tags.get("buldoz:generation") or 0),
+                                     version=str(out.get("version", "")))
 
 
 # --------------------------------------------------------------------------- main

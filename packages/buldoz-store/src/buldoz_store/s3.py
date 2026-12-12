@@ -499,7 +499,8 @@ class S3Store:
         return entry, version
 
     def update_journal(
-        self, run_id: str, seq: int, patch: dict[str, Any], expected_version: int, fence: int
+        self, run_id: str, seq: int, patch: dict[str, Any], expected_version: int, fence: int,
+        writer_run: str | None = None,
     ) -> int:
         prefix = self._entry_prefix(run_id, seq)
         version, entry, keys = self._latest(prefix)
@@ -511,7 +512,7 @@ class S3Store:
         new_status = patch.get("status", status)
         if new_status not in JOURNAL_TRANSITIONS.get(status, frozenset()):
             raise IllegalTransition(f"journal entry {run_id}#{seq}: {status} -> {new_status} is not allowed")
-        self._check_run_alive(run_id)
+        self._check_run_alive(writer_run or run_id)
         entry.update(patch)
         entry["status"] = new_status
         try:
