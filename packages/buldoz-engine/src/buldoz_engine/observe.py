@@ -16,8 +16,17 @@ Sensitive attributes (``sensitive_paths``) are replaced by HMACs before the
 planner sees them, so plaintext never leaves this module and the diff compares
 like with like (15).
 
+3. nodes that declare ``adopt`` and have no live row → ``by_ids`` with the
+   adopt identifier (01 § Adopt), so the planner can check the object exists
+   and whose ownership markers it carries.
+
 Result: ``{address: {"properties", "pid", "identifier", "tags", "at", "via",
 "etag"?} | {"absent": True}}`` — the ``observations`` input of ``plan()``.
+
+``observe_children`` (step 8c) reads, for every owned parent whose type
+declares collections (02 § Collections), its children through the
+``children_of`` selector; the planner decides (exclusive → extra children are
+drift, additive → ignored).
 """
 
 from __future__ import annotations
@@ -32,7 +41,9 @@ from .backend import BackendClient
 from .knowledge import hmac_value
 from .markers import encode
 
-__all__ = ["observe"]
+__all__ = ["observe", "observe_children"]
+
+_LIVE = ("live", "partial", "tainted")
 
 
 def _iso(value: Any) -> str:
@@ -106,17 +117,30 @@ def observe(
             }])
             for obs in result["observations"]:
                 address = by_marker.get(obs.get("tags", {}).get(keys.get("address", "")))
-                if address is not None:
+                # An object whose address marker was edited to name another
+                # row's address is not that row's object (marker drift, 09):
+                # its own row finds it by identifier below.
+                known_pid = (rows.get(address) or {}).get("pid") if address is not None else None
+                if address is not None and (known_pid is None or known_pid == obs["pid"]
+                                            or rows[address].get("status") not in _LIVE):
                     record(address, obs)
 
-        # rows not seen through their markers: read by identifier
+        # rows not seen through their markers: read by identifier; adopt
+        # targets without a live row: read by their adopt identifier (01).
         missing = {a: rows[a]["identifier"] for a in addresses
                    if a not in found and a in rows and rows[a].get("identifier") is not None
-                   and rows[a].get("status") in ("live", "partial", "tainted")}
+                   and rows[a].get("status") in _LIVE}
+        for a in addresses:
+            adopt = (nodes.get(a) or {}).get("adopt")
+            if adopt and a not in found and a not in missing and (rows.get(a) or {}).get("status") not in _LIVE:
+                missing[a] = adopt["identifier"]
         if missing:
-            ids = list(missing.values())
+            ids = []
+            for identifier in missing.values():
+                if identifier not in ids:
+                    ids.append(identifier)
             [result] = client.observe(backend_id, config, [{"type": type_name, "by_ids": ids}])
-            by_pid = {rows[a].get("pid"): a for a in missing}
+            by_pid = {rows[a].get("pid"): a for a in missing if (rows.get(a) or {}).get("pid")}
             for obs in result["observations"]:
                 address = by_pid.get(obs["pid"])
                 if address is None:
@@ -129,3 +153,53 @@ def observe(
                         if identifier == absent and address not in found:
                             observations[address] = {"absent": True, "at": _iso(None), "via": "read"}
     return observations
+
+
+def observe_children(
+    *,
+    rows: Mapping[str, Mapping[str, Any]],
+    backends: Mapping[str, Mapping[str, Any]],
+    clients: Mapping[str, BackendClient],
+    registries: Mapping[str, Bundle],
+    hmac_key: tuple[str, bytes],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    """Children of every live owned parent whose type declares collections.
+
+    Returns ``{parent address: {collection: {"child_type", "mode", "complete",
+    "items": [observation…]}}}``. ``complete`` is false when the read was
+    partial (05): the planner then concludes nothing about extra children."""
+    out: dict[str, dict[str, dict[str, Any]]] = {}
+    for address, data in sorted(rows.items()):
+        if data.get("status") not in _LIVE or not data.get("pid") or not data.get("type"):
+            continue
+        type_name = data["type"]
+        entry = registries[type_name.split(":", 1)[0]].entry(type_name)
+        collections = entry.get("collections") or {}
+        if not collections:
+            continue
+        backend_id = data["backend"] if isinstance(data.get("backend"), str) else data.get("backend", {}).get("id")
+        spec = backends.get(backend_id)
+        if spec is None or spec["kind"] not in clients:
+            continue
+        client = clients[spec["kind"]]
+        for name, collection in sorted(collections.items()):
+            child_type = collection["child"]
+            child_entry = registries[child_type.split(":", 1)[0]].entry(child_type)
+            if "children_of" not in ((child_entry.get("observe") or {}).get("selectors") or []):
+                continue
+            [result] = client.observe(backend_id, spec.get("config", {}), [{
+                "type": child_type, "children_of": {"parent_pid": data["pid"], "collection": name},
+            }])
+            items = []
+            for obs in result["observations"]:
+                items.append({
+                    "properties": _scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key),
+                    "pid": obs["pid"], "identifier": obs["identifier"], "tags": dict(obs.get("tags", {})),
+                    "at": _iso(obs.get("observed_at")), "via": obs.get("via", "bulk"),
+                })
+            out.setdefault(address, {})[name] = {
+                "child_type": child_type, "mode": collection.get("mode", "additive"),
+                "parent_property": list(collection.get("parent_property") or []),
+                "complete": bool(result["done"]) and not result["partial"], "items": items,
+            }
+    return out

@@ -15,6 +15,10 @@ plan.known_read_changed     a value an `apply` used is changed by this plan (FE-
 plan.move_conflict          a row at the address and a live alias source (14)
 plan.moved_away             the program declares a resource moved to another stack
 plan.adopt_missing          adopt with if_missing=fail and nothing observed
+plan.adopt_foreign          adopt of an object carrying another owner's markers
+                            without takeover (or owned by this stack elsewhere)
+plan.takeover_move          takeover from another stack of the same store: that
+                            is a move between stacks (14), not available yet
 plan.strict_findings        --strict and the plan has strict findings (09)
 ==========================  ===================================================
 """
@@ -24,6 +28,7 @@ from __future__ import annotations
 import base64
 import copy
 import datetime as _dt
+import hashlib
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -142,6 +147,7 @@ def plan(
     exports_current: Mapping[str, Any] | None = None,
     readers: Mapping[str, list[Mapping[str, Any]]] | None = None,
     open_entries: Iterable[Mapping[str, Any]] | None = None,
+    children: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     settings: Mapping[str, Any] | None = None,
     secrets: Mapping[str, Any] | None = None,
     strict: bool = False,
@@ -261,7 +267,8 @@ def plan(
             if node.get("adopt"):
                 found = obs and not obs.get("absent")
                 if found:
-                    decisions[address] = {"kind": "adopt"}
+                    decisions[address] = _adopt_decision(
+                        node, obs, entries[address], codec_for(node["backend"]), store_id, stack, warnings)
                 elif node["adopt"].get("if_missing", "fail") == "create":
                     decisions[address] = {"kind": "create", "reason": "adopt target missing: create"}
                     knowledge.replaced.add(address)
@@ -362,7 +369,10 @@ def plan(
         if decision["kind"] == "create":
             add({**base, "kind": "create", "after": after, "reason": decision["reason"]}, "main")
         elif decision["kind"] == "adopt":
-            add({**base, "kind": "adopt", "after": after, "reason": "adopt existing object"}, "main")
+            reason = "adopt existing object"
+            if decision.get("takeover"):
+                reason += f" (takeover from store {decision['takeover'].get('managed_by')})"
+            add({**base, "kind": "adopt", "after": after, "reason": reason}, "main")
         elif decision["kind"] == "replace":
             row = effective_rows[address]
             if lifecycle.get("protect"):
@@ -430,6 +440,25 @@ def plan(
         else:
             add({**base, "kind": "delete", "pid": data["pid"], "reason": "removed from the program"}
                 if data.get("pid") else {**base, "kind": "delete", "reason": "removed from the program"}, "main")
+    # ---- exclusive collections (02, 09): undeclared children of owned parents are drift
+    for parent, collections in sorted((children or {}).items()):
+        if parent not in nodes or decisions.get(parent, {}).get("kind") not in ("noop", "existing"):
+            continue
+        for name, found in sorted(collections.items()):
+            if found.get("mode") != "exclusive" or not found.get("complete"):
+                continue
+            child_type = found["child_type"]
+            child_entry = registries[child_type.split(":", 1)[0]].entry(child_type)
+            for item in _extra_children(found, child_entry, state, nodes, knowledge):
+                # Drift children have no address: a stable synthetic one under
+                # the parent, covered by the parent's subtree lease (05).
+                synthetic = f"{parent}/{name}:{hashlib.sha256(item['pid'].encode()).hexdigest()[:12]}"
+                add({"address": synthetic, "type": child_type, "backend": nodes[parent]["backend"],
+                     "origin": dict(nodes[parent]["origin"]), "kind": "delete", "pid": item["pid"],
+                     "reason": f"drift: not declared in exclusive collection {name} of {parent}"}, "main")
+                strict_findings.append({"kind": "drift", "address": synthetic,
+                                        "message": f"{found['child_type']} {item['pid']} is not declared in "
+                                                   f"exclusive collection {name} of {parent}"})
     for address in sorted(state):
         data = state[address]["data"]
         for i, old in enumerate(data.get("deposed") or []):
@@ -510,6 +539,97 @@ def plan(
 def _backend_id(data: Mapping[str, Any]) -> str:
     backend = data.get("backend", "unknown.backend")
     return backend if isinstance(backend, str) else backend.get("id", "unknown.backend")
+
+
+def _markers_of(obs: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping[str, Any]) -> dict[str, str] | None:
+    """The ownership markers an observed object carries (encoded values), or
+    None when it carries none (03 § Ownership markers)."""
+    own = entry.get("ownership") or {}
+    tag_prop = (own.get("tag_property") or [None])[0]
+    if not tag_prop:
+        return None
+    tags = dict(obs.get("tags") or {})
+    if not tags:
+        raw = (obs.get("properties") or {}).get(tag_prop)
+        mapped = tags_to_map(raw, own.get("tag_format")) if raw else None
+        tags = dict(mapped) if isinstance(mapped, Mapping) else {}
+    keys = codec["keys"]
+    found = {role: tags[key] for role, key in keys.items() if key in tags}
+    return found or None
+
+
+def _adopt_decision(node: Mapping[str, Any], obs: Mapping[str, Any], entry: Mapping[str, Any],
+                    codec: Mapping[str, Any], store_id: str, stack: str,
+                    warnings: list[dict[str, Any]]) -> dict[str, Any]:
+    """01 § Adopt: an unowned object (or one already carrying this address's
+    markers) is adopted; another store's markers need ``takeover`` (journaled
+    with the previous owner); another stack of this store is a move (14)."""
+    address = node["address"]
+    adopt = node["adopt"]
+    owner = _markers_of(obs, entry, codec)
+    ours = {"managed_by": _encode_marker(store_id, codec), "stack": _encode_marker(stack, codec),
+            "address": _encode_marker(address, codec)}
+    if owner is None or owner == ours:
+        return {"kind": "adopt"}
+    if owner.get("managed_by") == ours["managed_by"]:
+        if owner.get("stack") == ours["stack"]:
+            raise PlanError.one(
+                "plan.adopt_foreign",
+                f"{address}: the object is already owned by this stack at {owner.get('address')}: "
+                "use aliases (14) instead of adopt", node.get("origin"))
+        if not adopt.get("takeover"):
+            raise PlanError.one(
+                "plan.adopt_foreign",
+                f"{address}: the object is owned by stack {owner.get('stack')} of this store; move it with an "
+                "alias from that stack (14), or adopt with takeover", node.get("origin"))
+        raise PlanError.one(
+            "plan.takeover_move",
+            f"{address}: a takeover from stack {owner.get('stack')} of this store executes as a move between "
+            "stacks (01 § Adopt, 14), which is not available before build-order step 15", node.get("origin"))
+    if not adopt.get("takeover"):
+        raise PlanError.one(
+            "plan.adopt_foreign",
+            f"{address}: the object carries another store's ownership markers (managed-by "
+            f"{owner.get('managed_by')}); adopt it with takeover=True to take it over", node.get("origin"))
+    warnings.append({"kind": "takeover", "address": address,
+                     "message": f"{address} is taken over from store {owner.get('managed_by')} "
+                                f"(stack {owner.get('stack')}, address {owner.get('address')})"})
+    return {"kind": "adopt", "takeover": owner}
+
+
+def _extra_children(found: Mapping[str, Any], child_entry: Mapping[str, Any], state: Mapping[str, Any],
+                    nodes: Mapping[str, Any], knowledge: Knowledge) -> list[dict[str, Any]]:
+    """Observed children of an exclusive collection that no state row tracks
+    and no undeclared-yet node of the program describes (same natural key):
+    those are drift (09)."""
+    child_type = found["child_type"]
+    tracked = set()
+    for data in (r["data"] for r in state.values()):
+        if data.get("type") == child_type and data.get("pid") and data.get("status") != "gone":
+            tracked.add(data["pid"])
+        for old in data.get("deposed") or []:
+            tracked.add(old.get("pid"))
+    natural = [p if isinstance(p, str) else p[0]
+               for p in (child_entry.get("identity") or {}).get("natural_key") or []]
+    desired_keys = []
+    for address, node in nodes.items():
+        if node["type"] != child_type or (state.get(address) or {}).get("data", {}).get("pid"):
+            continue
+        try:
+            desired = knowledge.desired(address)
+        except UnresolvableRef:
+            continue
+        if natural and not any(contains_unknown(desired.get(p)) for p in natural):
+            desired_keys.append({p: desired.get(p) for p in natural})
+    out = []
+    for item in found.get("items", []):
+        if item["pid"] in tracked:
+            continue
+        props = item.get("properties") or {}
+        if natural and {p: props.get(p) for p in natural} in desired_keys:
+            continue  # the program is about to declare it: the create will meet it (AlreadyExists)
+        out.append(item)
+    return out
 
 
 def _with_markers(desired: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping[str, Any],

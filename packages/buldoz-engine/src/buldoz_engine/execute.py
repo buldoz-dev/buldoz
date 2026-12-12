@@ -128,6 +128,7 @@ class Executor:
         run_id: str | None = None,
         lease_ttl: float = 60.0,
         observations: Mapping[str, Mapping[str, Any]] | None = None,
+        children: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     ):
         self.store = _Serialized(store)
         self.clients = clients
@@ -146,6 +147,11 @@ class Executor:
         # What the plan was computed from: updates send its etag (05 § apply,
         # PreconditionFailed if the object changed since) and its properties.
         self.observations = dict(observations or {})
+        # Children observed under owned parents (09): a drift child has no
+        # row, its delete action names it by pid only.
+        self.children: dict[str, dict[str, Any]] = {
+            item["pid"]: item for collections in (children or {}).values()
+            for found in collections.values() for item in found.get("items", [])}
         # Error reactions (05): attempts per call, backoff, in-flight caps,
         # credential refresh hook (10 § Expiry), test hook before execution.
         self.max_attempts = int(settings.get("max_attempts", 8))
@@ -841,6 +847,14 @@ class Executor:
     def _do_delete(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         address = action["address"]
         row = self._row(address)
+        if row is None and action.get("pid") in self.children:
+            # Undeclared child of an exclusive collection (09): no row to
+            # tombstone, the journal entry is the record.
+            child = self.children[action["pid"]]
+            seq = self._journal(address, "delete", "", {"pid_expected": action["pid"], "drift_child": True})
+            self._delete_object(action, outcome, seq, child["identifier"])
+            self._journal_update(address, seq, {"status": "done"})
+            return
         if row is None:
             raise ExecutionError(f"delete of {address}, which has no row")
         if action.get("reason") == "deposed":
@@ -1017,12 +1031,20 @@ class Executor:
         return None  # 14: no call, never a delete
 
     def _do_adopt(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
-        """Import the object, then apply the desired state and the markers (basic; 8c adds takeover)."""
+        """01 § Adopt: import the object, then one update sends the desired
+        state with this stack's markers (overwriting a previous owner's: the
+        planner allowed it only with ``takeover``). ``applied_inputs`` is what
+        that update sent, as for a create: properties the program leaves out
+        are not managed."""
         address = action["address"]
         node = self.nodes[address]
         client, config = self._backend(action["backend"])
         identifier = (node.get("adopt") or {}).get("identifier")
-        seq = self._journal(address, "adopt", "", {"identifier": identifier})
+        intent: dict[str, Any] = {"identifier": identifier}
+        previous = self._previous_owner(action)
+        if previous:
+            intent["takeover"] = {"previous_owner": previous}
+        seq = self._journal(address, "adopt", "", intent)
         outcome.calls += 1
         imported = client.import_(action["backend"], config, type_name=action["type"], identifier=identifier)
         send, applied = self._prepare(action)
@@ -1035,6 +1057,22 @@ class Executor:
         data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=None, generation=0)
         self._put(address, data)
         self._journal_update(address, seq, {"status": "done"})
+
+    def _previous_owner(self, action: Mapping[str, Any]) -> dict[str, str] | None:
+        """The other owner's markers the adopted object carried when observed
+        (decoded keys → encoded values), None when unowned or already ours."""
+        obs = self.observations.get(action["address"]) or {}
+        entry = self._entry(action["type"])
+        own = entry.get("ownership") or {}
+        tag_prop = (own.get("tag_property") or [None])[0]
+        if not tag_prop:
+            return None
+        tags = dict(obs.get("tags") or {}) or (_tag_map((obs.get("properties") or {}).get(tag_prop)) or {})
+        ours = self._markers(action["backend"], action["address"])
+        found = {k: tags[k] for k in ours if k in tags}
+        if not found or found == ours:
+            return None
+        return found
 
 
 def _deps(node: Mapping[str, Any]) -> set[str]:

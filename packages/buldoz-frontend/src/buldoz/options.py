@@ -111,6 +111,19 @@ class Alias:
     key: str | None = None
 
 
+@dataclass
+class Adopt:
+    """Buldoz extension accepted as ``ResourceOptions(import_=Adopt(...))``
+    (01 § Adopt): ``identifier`` as for ``import_``; ``if_missing``: ``"fail"``
+    (default) or ``"create"``; ``takeover``: adopt an object carrying another
+    store's ownership markers (journaled with its previous owner). Pulumi's
+    plain ``import_=<id>`` is ``Adopt(<id>)``."""
+
+    identifier: Any
+    if_missing: str = "fail"
+    takeover: bool = False
+
+
 _GO_UNIT = {"h": 3600, "m": 60, "s": 1, "ms": 0.001, "us": 1e-6, "µs": 1e-6, "ns": 1e-9}
 _GO_PART = re.compile(r"(\d+(?:\.\d+)?)(h|ms|us|µs|ns|m|s)")
 
