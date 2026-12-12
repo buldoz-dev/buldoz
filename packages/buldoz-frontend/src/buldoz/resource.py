@@ -561,6 +561,17 @@ def _aliases(aliases: list[Any], name: str, key: str | None, prefix: str, origin
 
 
 def _adopt(info: _TypeInfo, import_: Any, origin: Any) -> dict[str, Any]:
+    from .options import Adopt
+
+    extra: dict[str, Any] = {}
+    if isinstance(import_, Adopt):
+        if import_.if_missing not in ("fail", "create"):
+            raise BuldozError(f"Adopt(if_missing={import_.if_missing!r}): use 'fail' or 'create'", origin)
+        if import_.if_missing != "fail":
+            extra["if_missing"] = import_.if_missing
+        if import_.takeover:
+            extra["takeover"] = True
+        import_ = import_.identifier
     if isinstance(import_, Mapping):
         identifier = {info.top.get(k, k): v for k, v in import_.items()}
     elif len(info.primary) == 1:
@@ -570,7 +581,7 @@ def _adopt(info: _TypeInfo, import_: Any, origin: Any) -> dict[str, Any]:
             f"{info.type_name} has a composite identifier {info.primary}: pass import_ as a dict", origin
         )
     _check_no_token(identifier, "import_", origin)
-    return {"identifier": identifier}
+    return {"identifier": identifier, **extra}
 
 
 def resource_class(type_name: str, entry: dict[str, Any]) -> type[Resource]:

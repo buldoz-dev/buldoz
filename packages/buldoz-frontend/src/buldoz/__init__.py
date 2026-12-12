@@ -22,6 +22,7 @@ _EXPORTS = {
     "ResourceOptions": ("options", "ResourceOptions"),
     "CustomTimeouts": ("options", "CustomTimeouts"),
     "Alias": ("options", "Alias"),
+    "Adopt": ("options", "Adopt"),
     "Config": ("config", "Config"),
     "ConfigMissingError": ("config", "ConfigMissingError"),
     "get_stack": ("config", "get_stack"),

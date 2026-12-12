@@ -192,7 +192,7 @@ def known(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: 
 def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any], registries: dict[str, str],
         config: dict[str, Any] | None = None, secrets: dict[str, Any] | None = None,
         answers: dict[str, Any] | None = None, plan_only: bool = False, project: str = "shop",
-        settings: dict[str, Any] | None = None) -> dict[str, Any]:
+        settings: dict[str, Any] | None = None, strict: bool = False) -> dict[str, Any]:
     """One engine run (synth → observe → plan → execute) against a SQLite
     store at ``store_path`` (created if missing). ``providers``: kind ->
     ``{"command": [...], "env": {...}}``. Returns plain data:
@@ -204,7 +204,7 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
     try:
         result = _run(program, stack=stack, store=store, providers=providers, registries=registries,
                       project=project, config=config, secrets=secrets, answers=answers, settings=settings,
-                      plan_only=plan_only)
+                      plan_only=plan_only, strict=strict)
     finally:
         store.close()
     return {"status": result.status, "plan_hash": result.plan_hash, "run_id": result.run_id,
