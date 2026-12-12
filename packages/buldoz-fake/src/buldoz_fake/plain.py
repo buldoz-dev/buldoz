@@ -1,14 +1,21 @@
 """The fake provider's plain tfplugin6 surface (step 4b): what any Terraform
 tool sees, independent of the daemon's ``extension`` flag.
 
-Values are JSON ``DynamicValue``s (``DynamicValue.json``); cty msgpack comes
-in step 4c. A resource's state is a JSON object with **every** schema
-attribute (``null`` when unset), as Terraform expects.
+Values travel in either encoding of ``DynamicValue`` (step 4c), and each
+response uses the encoding of the request's values:
 
-JSON has no cty "unknown". Where Terraform would plan an unknown, this
-provider plans ``null`` and lists the attribute in ``planned_private``:
-``{"unknown_paths": [["Id"], ["Arn"]]}`` (step 4c replaces this with real cty
-unknowns in msgpack). ``ApplyResourceChange`` then fills them in.
+- **msgpack** (what Terraform and OpenTofu send): real cty values against
+  each schema's implied type (``buldoz_plugin.cty``), real cty unknowns,
+  dynamic attributes typed as Terraform types literals (lists → tuples).
+  A request without values (``UpgradeResourceState`` carries only the stored
+  JSON) answers in msgpack once any msgpack request has been seen.
+- **JSON** (the contract kit's dialect, kept from step 4b): plain JSON, dynamic
+  attributes without cty's ``{"value", "type"}`` wrapper. JSON has no cty
+  "unknown": where Terraform would plan one, this provider plans ``null`` and
+  lists the attribute in ``planned_private``: ``{"unknown_paths": [["Id"]]}``.
+
+A resource's state always carries **every** schema attribute (``null`` when
+unset), as Terraform expects. ``ApplyResourceChange`` fills planned unknowns in.
 
 Unlike the Extension service, ApplyResourceChange **blocks until done**: it
 polls the daemon's LROs itself, creates then tags in one call for types
@@ -25,8 +32,10 @@ import json
 import threading
 import time
 from collections.abc import Iterator
+from decimal import Decimal
 from typing import Any
 
+from buldoz_plugin import cty
 from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2 as tf
 from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2_grpc as tf_grpc
 
@@ -95,17 +104,44 @@ def _data_source_schema() -> tf.Schema:
     ]))
 
 
+def _provider_schema() -> tf.Schema:
+    return tf.Schema(version=1, block=tf.Schema.Block(attributes=[
+        tf.Schema.Attribute(name=n, type=b'"string"', optional=n == "partition", required=n != "partition")
+        for n in ("partition", "account", "region")
+    ]))
+
+
 # --------------------------------------------------------------------------- values
 
 
+MSGPACK, JSON = "msgpack", "json"
+
+
 def dv(value: Any) -> tf.DynamicValue:
+    """A JSON DynamicValue in the contract kit's dialect."""
     return tf.DynamicValue(json=json.dumps(value, ensure_ascii=False).encode("utf-8"))
 
 
-def from_dv(value: tf.DynamicValue) -> Any:
-    if value.msgpack and not value.json:
-        raise ValueError("msgpack DynamicValue is not supported yet (step 4c); send JSON")
+def from_dv(value: tf.DynamicValue, t: cty.Type | None = None) -> Any:
+    """Decode either encoding: msgpack against ``t`` (cty), JSON as plain JSON."""
+    if value.msgpack:
+        if t is None:
+            raise ValueError("a msgpack DynamicValue needs its schema type")
+        return cty.decode_msgpack(value.msgpack, t)
     return json.loads(value.json) if value.json else None
+
+
+def _jsonable(value: Any) -> Any:
+    """What the daemon (JSON) can take: unknowns → null, Decimals → int/float."""
+    if isinstance(value, cty.Unknown):
+        return None
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, dict):
+        return {k: _jsonable(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_jsonable(v) for v in value]
+    return value
 
 
 def _diag(summary: str, detail: str = "", attribute: str | None = None) -> tf.Diagnostic:
@@ -120,17 +156,29 @@ def _cloud_diag(exc: CloudError) -> tf.Diagnostic:
 
 
 class _Unknown:
-    """Collects the attributes planned as unknown (null + planned_private)."""
+    """Collects the attributes planned as unknown: a real cty unknown in msgpack;
+    null + planned_private in JSON."""
 
-    def __init__(self) -> None:
+    def __init__(self, wire: str) -> None:
+        self.wire = wire
         self.paths: list[list[str]] = []
 
     def mark(self, state: dict[str, Any], name: str) -> None:
+        if self.wire == MSGPACK:
+            state[name] = cty.UNKNOWN
+            return
         state[name] = None
         self.paths.append([name])
 
     def private(self) -> bytes:
         return json.dumps({"unknown_paths": sorted(self.paths)}).encode() if self.paths else b""
+
+
+def _known(value: Any) -> Any:
+    """Unknowns → null (an object keeps every attribute)."""
+    if isinstance(value, dict):
+        return {k: None if cty.is_unknown(v) else v for k, v in value.items()}
+    return value
 
 
 # --------------------------------------------------------------------------- servicer
@@ -143,6 +191,13 @@ class Provider(tf_grpc.ProviderServicer):
         self._local = threading.local()
         self._instance: dict[str, Any] | None = None  # set by ConfigureProvider
         self._by_tf = {tf_type_name(n): s for n, s in registry.types.items()}
+        self._seen_msgpack = False  # sticky: answers value-less requests in msgpack
+        # Implied (wire) types of every schema, for msgpack.
+        self._resource_types = {n: cty.block_type(tf_schema(s).block) for n, s in self._by_tf.items()}
+        self._identity_types = {n: cty.object_type({k: cty.STRING for k in s.primary}) for n, s in self._by_tf.items()}
+        self._provider_type = cty.block_type(_provider_schema().block)
+        self._data_type = cty.block_type(_data_source_schema().block)
+        self._list_type = cty.block_type(_list_schema().block)
 
     # -- plumbing ----------------------------------------------------------------
 
@@ -153,7 +208,26 @@ class Provider(tf_grpc.ProviderServicer):
         return client
 
     def _call(self, op: str, /, **params: Any) -> Any:
-        return self._cloud().cloud(op, **{k: v for k, v in params.items() if v is not None})
+        return self._cloud().cloud(op, **{k: _jsonable(v) for k, v in params.items() if v is not None})
+
+    # -- value encoding (step 4c) ------------------------------------------------
+
+    def _wire(self, *values: tf.DynamicValue) -> str:
+        """The encoding to answer in: the request's, else msgpack once seen."""
+        for value in values:
+            if value.msgpack:
+                self._seen_msgpack = True
+                return MSGPACK
+        for value in values:
+            if value.json:
+                return JSON
+        return MSGPACK if self._seen_msgpack else JSON
+
+    @staticmethod
+    def _out(value: Any, t: cty.Type, wire: str) -> tf.DynamicValue:
+        if wire == MSGPACK:
+            return tf.DynamicValue(msgpack=cty.encode_msgpack(value, t))
+        return dv(_jsonable(value))
 
     def _spec(self, tf_name: str) -> TypeSpec | None:
         return self._by_tf.get(tf_name)
@@ -178,11 +252,11 @@ class Provider(tf_grpc.ProviderServicer):
             state[name] = None
         return state
 
-    @staticmethod
-    def _identity(spec: TypeSpec, state: dict[str, Any] | None) -> tf.ResourceIdentityData | None:
-        if not state or any(state.get(k) is None for k in spec.primary):
+    def _identity(self, spec: TypeSpec, state: dict[str, Any] | None, wire: str) -> tf.ResourceIdentityData | None:
+        if not state or any(state.get(k) is None or cty.is_unknown(state.get(k)) for k in spec.primary):
             return None
-        return tf.ResourceIdentityData(identity_data=dv({k: state[k] for k in spec.primary}))
+        return tf.ResourceIdentityData(identity_data=self._out(
+            {k: state[k] for k in spec.primary}, self._identity_types[tf_type_name(spec.name)], wire))
 
     # -- metadata / schema ---------------------------------------------------------
 
@@ -196,10 +270,7 @@ class Provider(tf_grpc.ProviderServicer):
         )
 
     def GetProviderSchema(self, request, context):  # noqa: N802
-        provider = tf.Schema(version=1, block=tf.Schema.Block(attributes=[
-            tf.Schema.Attribute(name=n, type=b'"string"', optional=n == "partition", required=n != "partition")
-            for n in ("partition", "account", "region")
-        ]))
+        provider = _provider_schema()
         listable = [n for n, s in self._by_tf.items() if s.bulk and "by_owner" in s.selectors]
         return tf.GetProviderSchema.Response(
             provider=provider,
@@ -223,13 +294,18 @@ class Provider(tf_grpc.ProviderServicer):
                  if not config.get(k)]
         diags += [_diag("Invalid: UnknownAttribute", f"unknown attribute {k}", k) for k in config
                   if k not in ("partition", "account", "region")]
+        diags += [_diag("Invalid: UnknownValue", f"{k} must be known when the provider is configured", k)
+                  for k in config if cty.is_unknown(config[k])]
         return diags
 
     def ValidateProviderConfig(self, request, context):  # noqa: N802
-        return tf.ValidateProviderConfig.Response(diagnostics=self._provider_config_diags(from_dv(request.config)))
+        self._wire(request.config)
+        return tf.ValidateProviderConfig.Response(diagnostics=self._provider_config_diags(
+            from_dv(request.config, self._provider_type)))
 
     def ConfigureProvider(self, request, context):  # noqa: N802
-        config = from_dv(request.config)
+        self._wire(request.config)
+        config = from_dv(request.config, self._provider_type)
         diags = self._provider_config_diags(config)
         if not diags:
             self._instance = {"partition": config.get("partition") or "fake",
@@ -256,12 +332,26 @@ class Provider(tf_grpc.ProviderServicer):
         return diags
 
     def ValidateResourceConfig(self, request, context):  # noqa: N802
-        return tf.ValidateResourceConfig.Response(diagnostics=self._config_diags(
-            self._spec(request.type_name), request.type_name, from_dv(request.config)))
+        spec = self._spec(request.type_name)
+        self._wire(request.config)
+        config = from_dv(request.config, self._resource_types.get(request.type_name)) if spec else None
+        return tf.ValidateResourceConfig.Response(diagnostics=self._config_diags(spec, request.type_name, config))
 
     def UpgradeResourceState(self, request, context):  # noqa: N802
-        state = json.loads(request.raw_state.json) if request.raw_state.json else None
-        return tf.UpgradeResourceState.Response(upgraded_state=dv(state))
+        """Schema version 1 is the only one: the stored state is returned as is.
+        Terraform stores state as cty JSON (dynamic attributes wrapped in
+        ``{"value", "type"}``); the contract kit stores its own JSON dialect."""
+        t = self._resource_types.get(request.type_name)
+        if t is None:
+            return tf.UpgradeResourceState.Response(diagnostics=[
+                _diag("Invalid: UnknownResourceType", request.type_name)])
+        wire = self._wire()
+        raw = request.raw_state.json
+        try:
+            state = (cty.decode_json(raw, t) if wire == MSGPACK else json.loads(raw)) if raw else None
+        except (ValueError, cty.CtyError) as exc:
+            return tf.UpgradeResourceState.Response(diagnostics=[_diag("Invalid: StoredState", str(exc))])
+        return tf.UpgradeResourceState.Response(upgraded_state=self._out(state, t, wire))
 
     # -- read ------------------------------------------------------------------------------
 
@@ -271,19 +361,21 @@ class Provider(tf_grpc.ProviderServicer):
         if spec is None or instance is None:
             return tf.ReadResource.Response(diagnostics=[
                 self._not_configured() if spec else _diag("Invalid: UnknownResourceType", request.type_name)])
-        current = from_dv(request.current_state)
+        t = self._resource_types[request.type_name]
+        wire = self._wire(request.current_state)
+        current = from_dv(request.current_state, t)
         if not current:
-            return tf.ReadResource.Response(new_state=dv(None))
+            return tf.ReadResource.Response(new_state=self._out(None, t, wire))
         identifier = {k: current.get(k) for k in spec.primary}
         try:
             view = self._call("read", instance=instance, type=spec.name, identifier=identifier)
         except CloudError as exc:
             if exc.error_class == "NotFound":  # gone: Terraform removes it from state
-                return tf.ReadResource.Response(new_state=dv(None))
+                return tf.ReadResource.Response(new_state=self._out(None, t, wire))
             return tf.ReadResource.Response(new_state=request.current_state, diagnostics=[_cloud_diag(exc)])
         state = self._state(spec, view, carry=current)
-        response = tf.ReadResource.Response(new_state=dv(state), private=request.private)
-        identity = self._identity(spec, state)
+        response = tf.ReadResource.Response(new_state=self._out(state, t, wire), private=request.private)
+        identity = self._identity(spec, state, wire)
         if identity is not None:
             response.new_identity.CopyFrom(identity)
         return response
@@ -294,17 +386,19 @@ class Provider(tf_grpc.ProviderServicer):
         spec = self._spec(request.type_name)
         if spec is None:
             return tf.PlanResourceChange.Response(diagnostics=[_diag("Invalid: UnknownResourceType", request.type_name)])
-        prior = from_dv(request.prior_state)
-        proposed = from_dv(request.proposed_new_state)
-        config = from_dv(request.config) or {}
+        t = self._resource_types[request.type_name]
+        wire = self._wire(request.config, request.proposed_new_state, request.prior_state)
+        prior = from_dv(request.prior_state, t)
+        proposed = from_dv(request.proposed_new_state, t)
+        config = from_dv(request.config, t) or {}
         diags = self._config_diags(spec, request.type_name, config)
         if diags:
             return tf.PlanResourceChange.Response(diagnostics=diags)
         if proposed is None:  # destroy
-            return tf.PlanResourceChange.Response(planned_state=dv(None))
+            return tf.PlanResourceChange.Response(planned_state=self._out(None, t, wire))
         names = list(spec.entry.get("schema", {}).get("properties", {}))
         planned = {n: proposed.get(n) for n in names}
-        unknown = _Unknown()
+        unknown = _Unknown(wire)
         defaults = spec.defaults
         for name in names:  # Optional+Computed defaults are known at plan time
             if name in defaults and name not in spec.read_only and config.get(name) is None:
@@ -336,9 +430,9 @@ class Provider(tf_grpc.ProviderServicer):
                 planned = {n: prior.get(n) for n in names}  # no-op: exactly the prior state
                 for name in spec.write_only:
                     planned[name] = None
-        response.planned_state.CopyFrom(dv(planned))
+        response.planned_state.CopyFrom(self._out(planned, t, wire))
         response.planned_private = unknown.private()
-        identity = self._identity(spec, planned)
+        identity = self._identity(spec, planned, wire)
         if identity is not None:
             response.planned_identity.CopyFrom(identity)
         return response
@@ -351,16 +445,18 @@ class Provider(tf_grpc.ProviderServicer):
         if spec is None or instance is None:
             return tf.ApplyResourceChange.Response(diagnostics=[
                 self._not_configured() if spec else _diag("Invalid: UnknownResourceType", request.type_name)])
-        prior = from_dv(request.prior_state)
-        planned = from_dv(request.planned_state)
-        config = from_dv(request.config) or {}
+        t = self._resource_types[request.type_name]
+        wire = self._wire(request.planned_state, request.config, request.prior_state)
+        prior = from_dv(request.prior_state, t)
+        planned = _known(from_dv(request.planned_state, t))  # planned unknowns are what apply fills in
+        config = from_dv(request.config, t) or {}
         try:
             if planned is None:
                 self._delete(spec, instance, prior)
-                return tf.ApplyResourceChange.Response(new_state=dv(None))
+                return tf.ApplyResourceChange.Response(new_state=self._out(None, t, wire))
             if not prior:
-                return self._create(spec, instance, planned, config)
-            return self._update(spec, instance, prior, planned, config)
+                return self._create(spec, instance, planned, config, wire)
+            return self._update(spec, instance, prior, planned, config, wire)
         except CloudError as exc:
             return tf.ApplyResourceChange.Response(new_state=request.prior_state, diagnostics=[_cloud_diag(exc)])
 
@@ -374,16 +470,17 @@ class Provider(tf_grpc.ProviderServicer):
                 out.pop(name, None)
         return out
 
-    def _respond(self, spec: TypeSpec, view: dict[str, Any], carry: dict[str, Any] | None,
+    def _respond(self, spec: TypeSpec, view: dict[str, Any], carry: dict[str, Any] | None, wire: str,
                  diags: list[tf.Diagnostic] | None = None) -> tf.ApplyResourceChange.Response:
         state = self._state(spec, view, carry)
-        response = tf.ApplyResourceChange.Response(new_state=dv(state), diagnostics=diags or [])
-        identity = self._identity(spec, state)
+        t = self._resource_types[tf_type_name(spec.name)]
+        response = tf.ApplyResourceChange.Response(new_state=self._out(state, t, wire), diagnostics=diags or [])
+        identity = self._identity(spec, state, wire)
         if identity is not None:
             response.new_identity.CopyFrom(identity)
         return response
 
-    def _create(self, spec, instance, planned, config) -> tf.ApplyResourceChange.Response:
+    def _create(self, spec, instance, planned, config, wire) -> tf.ApplyResourceChange.Response:
         props = self._writable(spec, planned, config)
         tags = props.pop(spec.tag_property, None) if spec.tag_property else None
         steps = [s for s in spec.steps if s["name"] not in ("create", "tags")]
@@ -412,11 +509,11 @@ class Provider(tf_grpc.ProviderServicer):
                                             properties={k: props.get(k) for k in covers}, step=step["name"]))
         except CloudError as exc:
             view = self._call("read", instance=instance, type=spec.name, identifier=identifier)
-            return self._respond(spec, view, generated, [_cloud_diag(exc)])
+            return self._respond(spec, view, generated, wire, [_cloud_diag(exc)])
         view = self._call("read", instance=instance, type=spec.name, identifier=identifier)
-        return self._respond(spec, view, generated)
+        return self._respond(spec, view, generated, wire)
 
-    def _update(self, spec, instance, prior, planned, config) -> tf.ApplyResourceChange.Response:
+    def _update(self, spec, instance, prior, planned, config, wire) -> tf.ApplyResourceChange.Response:
         identifier = {k: prior.get(k) for k in spec.primary}
         names = list(spec.entry.get("schema", {}).get("properties", {}))
         changed = {n for n in names if n not in spec.read_only and prior.get(n) != planned.get(n)}
@@ -450,7 +547,7 @@ class Provider(tf_grpc.ProviderServicer):
                     self._settle(self._call("tag", instance=instance, type=spec.name, identifier=identifier,
                                             tags=changed_tags))
         view = self._call("read", instance=instance, type=spec.name, identifier=identifier)
-        return self._respond(spec, view, prior)
+        return self._respond(spec, view, prior, wire)
 
     def _delete(self, spec, instance, prior) -> None:
         if not prior:
@@ -470,8 +567,10 @@ class Provider(tf_grpc.ProviderServicer):
         if spec is None or instance is None:
             return tf.ImportResourceState.Response(diagnostics=[
                 self._not_configured() if spec else _diag("Invalid: UnknownResourceType", request.type_name)])
-        if request.identity.identity_data.json:
-            identifier = from_dv(request.identity.identity_data)
+        identity_data = request.identity.identity_data
+        wire = self._wire(identity_data)
+        if identity_data.json or identity_data.msgpack:
+            identifier = from_dv(identity_data, self._identity_types[request.type_name])
         elif len(spec.primary) == 1:
             identifier = {spec.primary[0]: request.id}
         else:
@@ -485,8 +584,9 @@ class Provider(tf_grpc.ProviderServicer):
         except CloudError as exc:
             return tf.ImportResourceState.Response(diagnostics=[_cloud_diag(exc)])
         state = self._state(spec, view)
-        imported = tf.ImportResourceState.ImportedResource(type_name=request.type_name, state=dv(state))
-        identity = self._identity(spec, state)
+        imported = tf.ImportResourceState.ImportedResource(
+            type_name=request.type_name, state=self._out(state, self._resource_types[request.type_name], wire))
+        identity = self._identity(spec, state, wire)
         if identity is not None:
             imported.identity.CopyFrom(identity)
         return tf.ImportResourceState.Response(imported_resources=[imported])
@@ -496,7 +596,8 @@ class Provider(tf_grpc.ProviderServicer):
         if spec is None or not (spec.bulk and "by_owner" in spec.selectors):
             return tf.ValidateListResourceConfig.Response(diagnostics=[
                 _diag("Invalid: NotListable", f"{request.type_name} cannot be listed")])
-        config = from_dv(request.config) or {}
+        self._wire(request.config)
+        config = from_dv(request.config, self._list_type) or {}
         diags = [_diag("Invalid: UnknownAttribute", f"unknown attribute {k}", k) for k in config if k != "tags"]
         return tf.ValidateListResourceConfig.Response(diagnostics=diags)
 
@@ -508,7 +609,8 @@ class Provider(tf_grpc.ProviderServicer):
                 self._not_configured() if spec and instance is None
                 else _diag("Invalid: NotListable", f"{request.type_name} cannot be listed")])
             return
-        config = from_dv(request.config) or {}
+        wire = self._wire(request.config)
+        config = from_dv(request.config, self._list_type) or {}
         try:
             found = self._call("list", instance=instance, type=spec.name,
                                selector={"by_owner": {"tags": config.get("tags") or {}}})
@@ -520,11 +622,11 @@ class Provider(tf_grpc.ProviderServicer):
                 return
             state = self._state(spec, view)
             event = tf.ListResource.Event(display_name=view["pid"])
-            identity = self._identity(spec, state)
+            identity = self._identity(spec, state, wire)
             if identity is not None:
                 event.identity.CopyFrom(identity)
             if request.include_resource_object:
-                event.resource_object.CopyFrom(dv(state))
+                event.resource_object.CopyFrom(self._out(state, self._resource_types[request.type_name], wire))
             yield event
 
     # -- data source -------------------------------------------------------------------------
@@ -537,6 +639,7 @@ class Provider(tf_grpc.ProviderServicer):
     def ReadDataSource(self, request, context):  # noqa: N802
         if request.type_name != IDENTITY_DATA_SOURCE:
             return tf.ReadDataSource.Response(diagnostics=[_diag("Invalid: UnknownDataSource", request.type_name)])
+        wire = self._wire(request.config)
         if self._instance is None:
             return tf.ReadDataSource.Response(diagnostics=[self._not_configured()])
         try:
@@ -544,7 +647,7 @@ class Provider(tf_grpc.ProviderServicer):
                                                     "partition": self._instance["partition"]})
         except CloudError as exc:
             return tf.ReadDataSource.Response(diagnostics=[_cloud_diag(exc)])
-        return tf.ReadDataSource.Response(state=dv({
+        return tf.ReadDataSource.Response(state=self._out({
             "account": who["identity"]["account"], "partition": who["identity"]["partition"],
             "principal": who["principal"],
-        }))
+        }, self._data_type, wire))

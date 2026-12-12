@@ -11,8 +11,10 @@ raises ``ContractViolation`` with a precise message on failure.
 
 Plain mode (05 § Operation mapping, fallback column): ``PLAIN_CHECKS`` with
 ``PlainKit`` exercise the tfplugin6 surface every Terraform provider serves,
-with JSON ``DynamicValue``s, as a plain Terraform tool would use it. The
-driver then also implements ``PlainDriver``.
+as a plain Terraform tool would use it. The driver then also implements
+``PlainDriver``. ``PlainKit(..., encoding="msgpack")`` sends cty msgpack
+values like Terraform does (real cty unknowns in plans); the default
+``"json"`` uses plain JSON values (unknowns listed in ``planned_private``).
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from . import cty
 from .gen.tfplugin6 import tfplugin6_pb2 as tf
 from .gen.tfplugin6 import tfplugin6_pb2_grpc as tf_grpc
 from .gen.buldoz.v1 import extension_pb2 as pb
@@ -359,12 +362,8 @@ CHECKS: list[Callable[[Kit], None]] = [
 # =========================================================================== plain mode
 
 
-def _dv(value: Any) -> tf.DynamicValue:
-    return tf.DynamicValue(json=json.dumps(value).encode("utf-8"))
-
-
-def _from_dv(value: tf.DynamicValue) -> Any:
-    return json.loads(value.json) if value.json else None
+def _set(value: tf.DynamicValue) -> bool:
+    return bool(value.json or value.msgpack)
 
 
 def _errors(diagnostics: Any) -> list[Any]:
@@ -377,12 +376,56 @@ def _no_errors(diagnostics: Any, what: str) -> None:
 
 
 class PlainKit:
-    """Drives the tfplugin6 surface like a plain Terraform tool (JSON values)."""
+    """Drives the tfplugin6 surface like a plain Terraform tool, in JSON or
+    msgpack ``DynamicValue``s."""
 
-    def __init__(self, channel: Any, driver: PlainDriver):
+    def __init__(self, channel: Any, driver: PlainDriver, encoding: str = "json"):
+        if encoding not in ("json", "msgpack"):
+            raise ValueError(f"encoding must be json or msgpack, not {encoding!r}")
         self.stub = tf_grpc.ProviderStub(channel)
         self.driver = driver
+        self.encoding = encoding
         self._schema: Any = None
+        self._identity_schemas: Any = None
+
+    # -- values ------------------------------------------------------------------
+
+    def type_of(self, kind: str, name: str = "") -> cty.Type:
+        """Wire type of a schema: provider, resource, identity, list or data."""
+        schema = self.schema
+        if kind == "provider":
+            return cty.block_type(schema.provider.block)
+        if kind == "resource":
+            return cty.block_type(schema.resource_schemas[name].block)
+        if kind == "list":
+            return cty.block_type(schema.list_resource_schemas[name].block)
+        if kind == "data":
+            return cty.block_type(schema.data_source_schemas[name].block)
+        if kind == "identity":
+            if self._identity_schemas is None:
+                self._identity_schemas = self.stub.GetResourceIdentitySchemas(
+                    tf.GetResourceIdentitySchemas.Request()).identity_schemas
+            return cty.object_type({a.name: cty.parse_type(a.type)
+                                    for a in self._identity_schemas[name].identity_attributes})
+        raise ValueError(f"unknown schema kind {kind!r}")
+
+    def dv(self, value: Any, kind: str, name: str = "") -> tf.DynamicValue:
+        if self.encoding == "msgpack":
+            return tf.DynamicValue(msgpack=cty.encode_msgpack(value, self.type_of(kind, name)))
+        return tf.DynamicValue(json=json.dumps(value).encode("utf-8"))
+
+    def value(self, dynamic_value: tf.DynamicValue, kind: str, name: str = "") -> Any:
+        if dynamic_value.msgpack:
+            return cty.decode_msgpack(dynamic_value.msgpack, self.type_of(kind, name))
+        return json.loads(dynamic_value.json) if dynamic_value.json else None
+
+    def unknown_names(self, plan: Any, tf_type: str) -> set[str]:
+        """Attributes a plan left unknown: cty unknowns, or JSON's planned_private list."""
+        if plan.planned_state.msgpack:
+            planned = self.value(plan.planned_state, "resource", tf_type) or {}
+            return {n for n, v in planned.items() if cty.is_unknown(v)}
+        paths = json.loads(plan.planned_private or b"{}").get("unknown_paths", [])
+        return {p[0] for p in paths if len(p) == 1}
 
     @property
     def schema(self) -> Any:
@@ -401,7 +444,8 @@ class PlainKit:
 
     def configure(self) -> None:
         _no_errors(self.stub.ConfigureProvider(tf.ConfigureProvider.Request(
-            terraform_version="buldoz-kit", config=_dv(self.driver.provider_config()))).diagnostics, "configure")
+            terraform_version="buldoz-kit", config=self.dv(self.driver.provider_config(), "provider"))).diagnostics,
+            "configure")
 
     def config(self, tf_type: str, values: dict[str, Any]) -> dict[str, Any]:
         """A full configuration object: Terraform sends every attribute, null when unset."""
@@ -420,15 +464,17 @@ class PlainKit:
 
     def plan(self, tf_type: str, prior: dict | None, config: dict | None) -> Any:
         proposed = None if config is None else self.proposed(tf_type, prior, config)
+        dv = self.dv
         response = self.stub.PlanResourceChange(tf.PlanResourceChange.Request(
-            type_name=tf_type, prior_state=_dv(prior), proposed_new_state=_dv(proposed), config=_dv(config)))
+            type_name=tf_type, prior_state=dv(prior, "resource", tf_type),
+            proposed_new_state=dv(proposed, "resource", tf_type), config=dv(config, "resource", tf_type)))
         _no_errors(response.diagnostics, f"plan {tf_type}")
         return response
 
     def apply(self, tf_type: str, prior: dict | None, plan: Any, config: dict | None) -> Any:
         return self.stub.ApplyResourceChange(tf.ApplyResourceChange.Request(
-            type_name=tf_type, prior_state=_dv(prior), planned_state=plan.planned_state,
-            config=_dv(config), planned_private=plan.planned_private))
+            type_name=tf_type, prior_state=self.dv(prior, "resource", tf_type), planned_state=plan.planned_state,
+            config=self.dv(config, "resource", tf_type), planned_private=plan.planned_private))
 
     def create(self, role: str, stack: str, address: str) -> tuple[Sample, str, dict, dict]:
         """Plan + apply a create; returns (sample, tf_type, config, new_state)."""
@@ -438,29 +484,33 @@ class PlainKit:
         config = self.config(tf_type, {**sample.desired(uuid.uuid4().hex[:8]),
                                        **self.driver.tags_config(sample.type, markers)})
         _no_errors(self.stub.ValidateResourceConfig(tf.ValidateResourceConfig.Request(
-            type_name=tf_type, config=_dv(config))).diagnostics, f"validate {tf_type}")
+            type_name=tf_type, config=self.dv(config, "resource", tf_type))).diagnostics, f"validate {tf_type}")
         plan = self.plan(tf_type, None, config)
         applied = self.apply(tf_type, None, plan, config)
         _no_errors(applied.diagnostics, f"apply create {tf_type}")
-        state = _from_dv(applied.new_state)
+        state = self.value(applied.new_state, "resource", tf_type)
         require(isinstance(state, dict), f"apply create {tf_type}: no new state")
         return sample, tf_type, config, state
 
     def read(self, tf_type: str, state: dict) -> Any:
-        response = self.stub.ReadResource(tf.ReadResource.Request(type_name=tf_type, current_state=_dv(state)))
+        response = self.stub.ReadResource(tf.ReadResource.Request(
+            type_name=tf_type, current_state=self.dv(state, "resource", tf_type)))
         _no_errors(response.diagnostics, f"read {tf_type}")
-        return _from_dv(response.new_state)
+        return self.value(response.new_state, "resource", tf_type)
 
     def delete(self, tf_type: str, state: dict) -> None:
         plan = self.plan(tf_type, state, None)
-        require(_from_dv(plan.planned_state) is None, f"plan destroy {tf_type}: planned state must be null")
+        require(self.value(plan.planned_state, "resource", tf_type) is None,
+                f"plan destroy {tf_type}: planned state must be null")
         applied = self.apply(tf_type, state, plan, None)
         _no_errors(applied.diagnostics, f"apply delete {tf_type}")
-        require(_from_dv(applied.new_state) is None, f"apply delete {tf_type}: new state must be null")
+        require(self.value(applied.new_state, "resource", tf_type) is None,
+                f"apply delete {tf_type}: new state must be null")
 
 
-def _identity_of(response_identity: Any) -> Any:
-    return _from_dv(response_identity.identity_data) if response_identity.identity_data.json else None
+def _identity_of(kit: PlainKit, response_identity: Any, tf_type: str) -> Any:
+    data = response_identity.identity_data
+    return kit.value(data, "identity", tf_type) if _set(data) else None
 
 
 def plain_check_schema(kit: PlainKit) -> None:
@@ -482,9 +532,13 @@ def plain_check_schema(kit: PlainKit) -> None:
 
 def plain_check_configure(kit: PlainKit) -> None:
     good = kit.driver.provider_config()
-    _no_errors(kit.stub.ValidateProviderConfig(tf.ValidateProviderConfig.Request(config=_dv(good))).diagnostics,
-               "validate provider config")
-    bad = kit.stub.ValidateProviderConfig(tf.ValidateProviderConfig.Request(config=_dv({"nonsense": 1})))
+    _no_errors(kit.stub.ValidateProviderConfig(tf.ValidateProviderConfig.Request(
+        config=kit.dv(good, "provider"))).diagnostics, "validate provider config")
+    if kit.encoding == "msgpack":  # an undeclared attribute cannot even be encoded: send nulls instead
+        bad_config = kit.dv(dict.fromkeys(kit.type_of("provider").attrs), "provider")
+    else:
+        bad_config = kit.dv({"nonsense": 1}, "provider")
+    bad = kit.stub.ValidateProviderConfig(tf.ValidateProviderConfig.Request(config=bad_config))
     require(_errors(bad.diagnostics), "an invalid provider config must be refused")
     kit.configure()
 
@@ -502,7 +556,7 @@ def plain_check_lifecycle(kit: PlainKit) -> None:
     require(read == state, f"read after create differs: {read} != {state}")
 
     noop = kit.plan(tf_type, state, config)
-    require(_from_dv(noop.planned_state) == state, "no-op plan must equal the prior state")
+    require(kit.value(noop.planned_state, "resource", tf_type) == state, "no-op plan must equal the prior state")
     require(not noop.requires_replace, "no-op plan must not require replace")
 
     require(sample.update, "tagged sample must define an update")
@@ -511,13 +565,13 @@ def plain_check_lifecycle(kit: PlainKit) -> None:
     require(not plan.requires_replace, f"update plan must not replace: {plan.requires_replace}")
     applied = kit.apply(tf_type, state, plan, updated_config)
     _no_errors(applied.diagnostics, "apply update")
-    state = _from_dv(applied.new_state)
+    state = kit.value(applied.new_state, "resource", tf_type)
     for key, value in sample.update.items():
         require(state.get(key) == value, f"update: {key} = {state.get(key)!r}, want {value!r}")
-    planned = _from_dv(plan.planned_state)
-    unknown = json.loads(plan.planned_private or b"{}").get("unknown_paths", [])
+    planned = kit.value(plan.planned_state, "resource", tf_type)
+    unknown = kit.unknown_names(plan, tf_type)
     for name, value in planned.items():  # apply honours the plan except where it planned unknowns
-        if [name] not in unknown and name in attributes and not attributes[name].write_only:
+        if name not in unknown and name in attributes and not attributes[name].write_only:
             require(state.get(name) == value, f"apply changed {name}: planned {value!r}, got {state.get(name)!r}")
 
     if sample.replace:
@@ -527,20 +581,21 @@ def plain_check_lifecycle(kit: PlainKit) -> None:
 
     identity = {k: state[k] for k in identity_keys}
     imported = kit.stub.ImportResourceState(tf.ImportResourceState.Request(
-        type_name=tf_type, identity=tf.ResourceIdentityData(identity_data=_dv(identity))))
+        type_name=tf_type, identity=tf.ResourceIdentityData(identity_data=kit.dv(identity, "identity", tf_type))))
     _no_errors(imported.diagnostics, "import")
     require(len(imported.imported_resources) == 1, "import must return one resource")
-    imported_state = _from_dv(imported.imported_resources[0].state)
+    imported_state = kit.value(imported.imported_resources[0].state, "resource", tf_type)
     for name, value in state.items():
         if not attributes[name].sensitive:
             require(imported_state.get(name) == value, f"import: {name} = {imported_state.get(name)!r}, want {value!r}")
 
     if tf_type in kit.schema.list_resource_schemas:
         events = list(kit.stub.ListResource(tf.ListResource.Request(
-            type_name=tf_type, config=_dv({"tags": {"buldoz:stack": stack}}), include_resource_object=True)))
+            type_name=tf_type, config=kit.dv({"tags": {"buldoz:stack": stack}}, "list", tf_type),
+            include_resource_object=True)))
         for event in events:
             _no_errors(event.diagnostic, "list")
-        found = [_identity_of(e.identity) for e in events]
+        found = [_identity_of(kit, e.identity, tf_type) for e in events]
         require(found == [identity], f"list by owner tag: {found}, want [{identity}]")
 
     kit.delete(tf_type, state)
@@ -548,17 +603,19 @@ def plain_check_lifecycle(kit: PlainKit) -> None:
 
 
 def plain_check_unknowns(kit: PlainKit) -> None:
-    """JSON has no cty unknown: unknowns are null in planned_state and listed in planned_private."""
+    """A create plan leaves computed-only attributes unknown: real cty unknowns in
+    msgpack; in JSON (no unknown) null in planned_state and listed in planned_private."""
     kit.configure()
     sample = kit.sample("tagged")
     tf_type = kit.driver.tf_type(sample.type)
     config = kit.config(tf_type, sample.desired("unk"))
     plan = kit.plan(tf_type, None, config)
-    unknown = json.loads(plan.planned_private or b"{}").get("unknown_paths", [])
-    planned = _from_dv(plan.planned_state)
+    unknown = kit.unknown_names(plan, tf_type)
+    planned = kit.value(plan.planned_state, "resource", tf_type)
     computed_only = [n for n, a in kit.attributes(tf_type).items() if a.computed and not a.optional]
     for name in computed_only:
-        require([name] in unknown and planned.get(name) is None, f"create plan: {name} must be unknown")
+        shown = cty.is_unknown(planned.get(name)) if kit.encoding == "msgpack" else planned.get(name) is None
+        require(name in unknown and shown, f"create plan: {name} must be unknown")
 
 
 def plain_check_tag_after_create(kit: PlainKit) -> None:
@@ -621,14 +678,17 @@ def plain_check_fault_diagnostics(kit: PlainKit) -> None:
         require(errors[0].summary, f"{name}: empty diagnostic summary")
         if code:
             require(code in errors[0].summary, f"{name}: code {code!r} not in summary {errors[0].summary!r}")
-        require(_from_dv(applied.new_state) is None, f"{name}: a failed create must leave no state")
+        require(kit.value(applied.new_state, "resource", tf_type) is None,
+                f"{name}: a failed create must leave no state")
 
 
 def plain_check_identity_data_source(kit: PlainKit) -> None:
     kit.configure()
-    response = kit.stub.ReadDataSource(tf.ReadDataSource.Request(type_name=kit.driver.identity_data_source()))
+    source = kit.driver.identity_data_source()
+    config = kit.dv(dict.fromkeys(kit.type_of("data", source).attrs), "data", source)
+    response = kit.stub.ReadDataSource(tf.ReadDataSource.Request(type_name=source, config=config))
     _no_errors(response.diagnostics, "identity data source")
-    state = _from_dv(response.state) or {}
+    state = kit.value(response.state, "data", source) or {}
     for key, value in kit.driver.expected_identity().items():
         require(state.get(key) == value, f"identity data source: {key} = {state.get(key)!r}, want {value!r}")
 

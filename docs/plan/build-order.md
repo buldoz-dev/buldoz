@@ -16,8 +16,9 @@ few architectural constraints that are expensive to change later.
    handshake, gRPC, tfplugin6 + `buldoz.v1` extension. Same reason: both
    engines test against the same fake, and the fallback path for plain
    Terraform providers is tested from M1 by switching the extension off.
-   Values in the extension and towards the fake use JSON `DynamicValue`;
-   schema-typed msgpack is only needed for real Terraform providers (M5).
+   Values in the extension use JSON `DynamicValue`; the fake's tfplugin6
+   surface also speaks schema-typed msgpack (step 4c), which real Terraform
+   tools and providers use.
 3. **Crash injection kills the real process.** Backend-side points (C2,
    C3) are triggered by the fake, which has the harness `SIGKILL` the
    engine; engine- and store-side points by the test-only `BULDOZ_FAULT`
@@ -104,5 +105,6 @@ profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off
   the AWS provider only needs the wire protocol and the registry, not the
   rest. It is written as a provider process serving both services.
 - Plain-provider mode (17) could move earlier if a Terraform provider is
-  needed sooner; it only depends on 8–10. M5 then shrinks to msgpack
-  `DynamicValue` encoding + curated overlays for the chosen provider.
+  needed sooner; it only depends on 8–10. The msgpack `DynamicValue` codec
+  exists since step 4c, so M5 shrinks to curated overlays for the chosen
+  provider.
