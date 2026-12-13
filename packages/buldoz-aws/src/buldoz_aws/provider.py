@@ -90,16 +90,34 @@ class Extension(FakeExtension):
                 "type": "object", "required": ["account", "region"], "additionalProperties": False,
                 "properties": {"partition": {"type": "string", "enum": ["aws", "aws-cn", "aws-us-gov"]},
                                "account": {"type": "string", "pattern": "^[0-9]{12}$"},
-                               "region": {"type": "string"}},
+                               "region": {"type": "string"},
+                               # M3 (proposal): which API serves a type's create/delete; "*" = every
+                               # type Cloud Control supports in this provider (cloudcontrol.SUPPORTED).
+                               "api": {"type": "object",
+                                       "additionalProperties": {"enum": ["native", "cloudcontrol"]}}},
             }),
             identity_config=["partition", "account", "region"],
             types={name: pb.TypeInfo(registry_entry_hash=h) for name, h in sorted(self._index.items())},
-            capabilities=pb.Capabilities(events=False, lro=False, unowned_since=True, put_secret=True,
+            capabilities=pb.Capabilities(events=False, lro=True, unowned_since=True, put_secret=True,
                                          sink_schemes=["ssm"]),
             ownership_codec=self._codec(None),
             pid_format="aws/<partition>/<account>/<region|->/<type>/<url-encoded primary values, keys sorted, joined by |>",
             concurrency=pb.Concurrency(max_inflight=16, rates_per_second=RATES, op_family=families),
         )
+
+    def Apply(self, request, context):  # noqa: N802
+        """As buldoz_fake's, with the backend's ``api`` choice (M3) in the instance
+        handed to create/delete (buldoz_fake's ``instance_of`` keeps the identity keys only)."""
+        self._gate(context, request.backend)
+        spec = self._spec(request.type, context)
+        instance = instance_of(request.backend)
+        api = (from_jv(request.backend.config) or {}).get("api")
+        if api:
+            instance["api"] = api
+        try:
+            return self._apply(spec, instance, request, self._cloud(request))
+        except CloudError as exc:
+            return pb.OperationResult(error=error_pb(exc))
 
     def Identify(self, request, context):  # noqa: N802
         if request.mode != pb.IdentifyRequest.PLAN:

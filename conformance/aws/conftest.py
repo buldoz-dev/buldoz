@@ -169,3 +169,85 @@ class AwsEngine:
 @pytest.fixture
 def aws_engine(tmp_path) -> AwsEngine:
     return AwsEngine(tmp_path, uuid.uuid4().hex[:8])
+
+
+# -- M3: the fault proxy in front of Floci (docs/plan/m3-cloudcontrol-faults.md) -------------
+
+
+@pytest.fixture
+def fault_proxy(tmp_path):
+    """``buldoz_faultproxy`` as its own process in front of Floci; yields a
+    ``FaultClient`` (``.url`` is the endpoint to give the provider)."""
+    import subprocess
+    import time
+
+    from buldoz_faultproxy import FaultClient
+
+    _require_local_endpoint()
+    port_file = tmp_path / "proxy.url"
+    proc = subprocess.Popen([sys.executable, "-I", "-m", "buldoz_faultproxy", "--upstream", ENDPOINT,
+                             "--port-file", str(port_file)], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + 15
+    while not port_file.exists():
+        if proc.poll() is not None or time.monotonic() > deadline:
+            proc.kill()
+            raise RuntimeError(f"fault proxy did not start: {proc.communicate()[1].decode()[-2000:]}")
+        time.sleep(0.02)
+    client = FaultClient(port_file.read_text())
+    yield client
+    proc.terminate()
+    try:
+        proc.wait(10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+class FaultEngine(AwsEngine):
+    """``AwsEngine`` whose provider talks to Floci through the fault proxy."""
+
+    program = "faults.py"
+
+    def __init__(self, tmp: Path, run_id: str, proxy: Any):
+        super().__init__(tmp, run_id, stack="faults")
+        self.tmp = tmp
+        self.proxy = proxy
+        self.bundle = BUNDLE
+        self.jobs = 0
+        self._set_providers()
+
+    def _set_providers(self) -> None:
+        env = {**aws_env(), "AWS_ENDPOINT_URL": self.proxy.url, "BULDOZ_AWS_REGISTRY": str(self.bundle)}
+        self.providers = {"aws": {"command": [sys.executable, "-m", "buldoz_aws.provider"], "env": env}}
+
+    def use_bundle(self, bundle: Path) -> None:
+        """Run with another registry bundle (engine and provider alike)."""
+        self.bundle = bundle
+        self._set_providers()
+
+    def run(self, program: str = "faults.py", *, plan_only: bool = False, strict: bool = False,  # type: ignore[override]
+            refresh: str = "auto", settings: dict[str, Any] | None = None, **config: Any) -> dict[str, Any]:
+        return adapter.run(
+            str(self.program_dir / program), stack=self.stack, store_path=self.store_path, providers=self.providers,
+            registries={"aws": str(self.bundle)}, project="m2", config=self.config(**config),
+            plan_only=plan_only, strict=strict, refresh=refresh, settings=settings)
+
+    def recover(self, **config: Any) -> dict[str, Any]:
+        return adapter.run(
+            str(self.program_dir / self.program), stack=self.stack, store_path=self.store_path,
+            providers=self.providers, registries={"aws": str(self.bundle)}, project="m2",
+            config=self.config(**config), recover_only=True)["recovery"]
+
+    def job(self, settings: dict[str, Any] | None = None, **config: Any) -> dict[str, Any]:
+        """A job for ``adapter.engine_process`` (the engine as its own process, SIGKILL-able)."""
+        return {"program": str(self.program_dir / self.program), "stack": self.stack,
+                "store": f"sqlite:{self.store_path}", "providers": self.providers,
+                "registries": {"aws": str(self.bundle)}, "project": "m2", "config": self.config(**config),
+                "settings": settings or {}}
+
+    def open_entries(self) -> list[dict[str, Any]]:
+        return adapter.store_info(self.store_path, self.stack)["open_journal"]
+
+
+@pytest.fixture
+def fault_engine(tmp_path, fault_proxy) -> FaultEngine:
+    return FaultEngine(tmp_path, uuid.uuid4().hex[:8], fault_proxy)

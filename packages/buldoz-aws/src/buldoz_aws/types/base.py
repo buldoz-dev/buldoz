@@ -104,6 +104,15 @@ class Driver:
     def children(self, ctx: Ctx, parent_id: str) -> Iterator[Found]:
         raise cloud_error("Invalid", "NoChildren", f"{self.type_name} has no parent")
 
+    # -- Cloud Control (M3) -------------------------------------------------------------
+    def cc_desired(self, ctx: Ctx, props: Props, tags: dict[str, str] | None) -> Props:
+        """``DesiredState`` of a Cloud Control create: the CloudFormation-shaped
+        properties (the registry's names) plus the tags."""
+        desired = drop_none(props)
+        if tags:
+            desired["Tags"] = tag_list(tags)
+        return desired
+
 
 # --------------------------------------------------------------------------- helpers
 
