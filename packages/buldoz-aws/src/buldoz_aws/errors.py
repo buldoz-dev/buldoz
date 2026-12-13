@@ -70,6 +70,14 @@ EXACT: dict[str, str] = {
     "InternalError": "Transient", "InternalFailure": "Transient", "ServiceUnavailable": "Transient",
     "ServiceFailure": "Transient", "Unavailable": "Transient", "RequestTimeout": "Transient",
     "RequestTimeoutException": "Transient", "InternalServerError": "Transient",
+    # Cloud Control API (M3); failures of the operation itself come as ProgressEvent.ErrorCode (cloudcontrol.py)
+    "UnsupportedActionException": "Invalid", "TypeNotFoundException": "Invalid", "PrivateTypeException": "Invalid",
+    "InvalidRequestException": "Invalid", "ClientTokenConflictException": "Invalid",
+    "ConcurrentOperationException": "OperationInProgress", "ResourceConflictException": "OperationInProgress",
+    "RequestTokenNotFoundException": "NotFound", "HandlerInternalFailureException": "Transient",
+    "NetworkFailureException": "Transient", "ServiceInternalErrorException": "Transient",
+    "NotStabilizedException": "Transient", "GeneralServiceException": "Fatal",
+    "InvalidCredentialsException": "Forbidden",
 }
 
 # Pattern classes, tried in order after EXACT: EC2's `<Thing>.NotFound` /

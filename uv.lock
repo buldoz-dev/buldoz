@@ -14,6 +14,7 @@ members = [
     "buldoz-core",
     "buldoz-engine",
     "buldoz-fake",
+    "buldoz-faultproxy",
     "buldoz-plugin",
     "buldoz-registry",
     "buldoz-store",
@@ -151,6 +152,11 @@ requires-dist = [
 ]
 
 [[package]]
+name = "buldoz-faultproxy"
+version = "0.1.0"
+source = { editable = "packages/buldoz-faultproxy" }
+
+[[package]]
 name = "buldoz-plugin"
 version = "0.1.0"
 source = { editable = "packages/buldoz-plugin" }
@@ -215,6 +221,7 @@ dev = [
     { name = "buldoz-core" },
     { name = "buldoz-engine" },
     { name = "buldoz-fake" },
+    { name = "buldoz-faultproxy" },
     { name = "buldoz-plugin" },
     { name = "buldoz-registry" },
     { name = "buldoz-store" },
@@ -233,6 +240,7 @@ dev = [
     { name = "buldoz-core", editable = "packages/buldoz-core" },
     { name = "buldoz-engine", editable = "packages/buldoz-engine" },
     { name = "buldoz-fake", editable = "packages/buldoz-fake" },
+    { name = "buldoz-faultproxy", editable = "packages/buldoz-faultproxy" },
     { name = "buldoz-plugin", editable = "packages/buldoz-plugin" },
     { name = "buldoz-registry", editable = "packages/buldoz-registry" },
     { name = "buldoz-store", editable = "packages/buldoz-store" },

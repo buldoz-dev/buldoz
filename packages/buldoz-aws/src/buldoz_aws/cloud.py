@@ -35,6 +35,7 @@ from botocore.config import Config
 from buldoz_fake.client import CloudError
 from buldoz_fake.registry import FakeRegistry, TypeSpec
 
+from . import cloudcontrol
 from .errors import cloud_error, from_botocore
 from .types import DRIVERS
 from .types.base import Ctx, Driver, Found, tags_of
@@ -248,8 +249,54 @@ class AwsCloud:
         unknown = set(props) - ctx.spec.properties
         if unknown:
             raise cloud_error("Invalid", "UnknownProperty", f"{type}: unknown properties {sorted(unknown)}")
+        if cloudcontrol.mode(instance, type) == "cloudcontrol":
+            return self._cc_create(ctx, driver, props, tags, client_token)
         identifier = driver.create(ctx, props, tags, client_token)
         return {"done": {**self.view(ctx, self._read_back(ctx, driver, identifier)), "generated": {}}}
+
+    # -- Cloud Control (M3, cloudcontrol.py) -------------------------------------------
+
+    def _cc_create(self, ctx: Ctx, driver: Driver, props: dict[str, Any], tags: dict[str, str] | None,
+                   client_token: str | None) -> dict[str, Any]:
+        params: dict[str, Any] = {"TypeName": local_type(ctx.spec.name),
+                                  "DesiredState": json.dumps(driver.cc_desired(ctx, props, tags), sort_keys=True)}
+        if client_token:
+            params["ClientToken"] = client_token
+        event = ctx.client("cloudcontrol").create_resource(**params)["ProgressEvent"]
+        return self._cc_progress(ctx, driver, event, "create", None, tags)
+
+    def _cc_progress(self, ctx: Ctx, driver: Driver, event: dict[str, Any], op: str,
+                     identifier: dict[str, Any] | None, tags: dict[str, str] | None = None) -> dict[str, Any]:
+        """One ProgressEvent → ``pending`` (still running) or ``done``; FAILED raises."""
+        status = event.get("OperationStatus")
+        if status in cloudcontrol.IN_PROGRESS:
+            known = identifier
+            if known is None and event.get("Identifier"):
+                known = cloudcontrol.identifier_of(ctx.spec.primary, event["Identifier"])
+            token = cloudcontrol.encode_token(ctx.instance, op, ctx.spec.name, event["RequestToken"], identifier)
+            return {"pending": {"token": token, "identifier": known}}
+        if status == "FAILED":
+            raise cloudcontrol.failure(event)
+        if status != "SUCCESS":
+            raise cloud_error("Fatal", "CloudControlStatus", f"unexpected Cloud Control status {status!r}")
+        if op == "delete":
+            return {"done": {"pid": pid_for(ctx.spec, ctx.instance, identifier or {}), "deleted": True}}
+        found = self._read_back(ctx, driver, cloudcontrol.identifier_of(ctx.spec.primary, event["Identifier"]))
+        # A create that "succeeds" on an existing object (SQS: same name, same
+        # attributes) must not claim a foreign one: our own create carries our markers.
+        wanted = {k: v for k, v in (tags or {}).items() if k.startswith(MARKER_PREFIXES)}
+        have = tags_of(found.properties)
+        if wanted and any(have.get(k) != v for k, v in wanted.items()):
+            raise cloud_error("AlreadyExists", "AlreadyExists",
+                              f"{local_type(ctx.spec.name)} {event['Identifier']} already exists and is not "
+                              "owned by this address")
+        return {"done": {**self.view(ctx, found), "generated": {}}}
+
+    def _cc_delete(self, ctx: Ctx, driver: Driver, identifier: dict[str, Any]) -> dict[str, Any]:
+        event = ctx.client("cloudcontrol").delete_resource(
+            TypeName=local_type(ctx.spec.name),
+            Identifier=cloudcontrol.cc_identifier(ctx.spec.primary, identifier))["ProgressEvent"]
+        return self._cc_progress(ctx, driver, event, "delete", identifier)
 
     def _changes(self, ctx: Ctx, patch: dict[str, Any], current: Found) -> dict[str, Any]:
         """Keys of ``patch`` whose value differs from the current object (``None``
@@ -288,6 +335,8 @@ class AwsCloud:
         if step:
             driver.delete_step(ctx, identifier, step)
             return {"done": {"pid": pid, "emptied": True}}
+        if cloudcontrol.mode(instance, type) == "cloudcontrol":
+            return self._cc_delete(ctx, driver, identifier)
         driver.delete(ctx, identifier)
         return {"done": {"pid": pid, "deleted": True}}
 
@@ -342,7 +391,19 @@ class AwsCloud:
         return {"items": [self.view(ctx, f) for f in found], "absent": absent, "done": True}
 
     def op_poll(self, token: str) -> dict[str, Any]:
-        raise cloud_error("Invalid", "NoLro", "the native AWS provider answers every operation synchronously")
+        """05 `poll`: a Cloud Control LRO token (cloudcontrol.encode_token). An
+        unknown request token is NotFound (``recover`` then identifies instead)."""
+        lro = cloudcontrol.decode_token(token)
+        ctx, driver = self._ctx(lro["instance"], lro["type"])
+        try:
+            event = ctx.client("cloudcontrol").get_resource_request_status(
+                RequestToken=lro["request_token"])["ProgressEvent"]
+        except CloudError as exc:
+            if exc.code == "RequestTokenNotFoundException":
+                raise cloud_error("NotFound", exc.code, f"Cloud Control request {lro['request_token']} is unknown") \
+                    from None
+            raise
+        return self._cc_progress(ctx, driver, event, lro["op"], lro["identifier"])
 
     def op_find_by_token(self, instance: dict[str, Any], type: str, client_token: str) -> dict[str, Any]:  # noqa: A002
         return {"items": []}  # no client-token type in this slice

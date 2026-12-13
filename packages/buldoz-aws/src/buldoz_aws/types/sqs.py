@@ -71,6 +71,13 @@ class Queue(Driver):
                                   f"queue {name} already exists and is not owned by this address")
         return {"QueueUrl": url}
 
+    def cc_desired(self, ctx: Ctx, props: Props, tags: dict[str, str] | None) -> Props:
+        desired = super().cc_desired(ctx, props, tags)
+        if not desired.get("FifoQueue"):
+            desired.pop("FifoQueue", None)  # as CreateQueue: standard queues reject FifoQueue=false
+            desired.pop("ContentBasedDeduplication", None)
+        return desired
+
     def read(self, ctx: Ctx, identifier: Identifier) -> Found:
         sqs = ctx.client("sqs")
         url = identifier["QueueUrl"]

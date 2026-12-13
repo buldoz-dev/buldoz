@@ -147,6 +147,12 @@ deadline: …                    # from lifecycle.timeouts
 
 Same result shapes as `apply`. The token is an opaque string the engine
 journals; it MUST survive a process restart (no in-memory handles).
+(proposal, M3) It MUST also be self-contained: `Poll` carries the backend
+config, but a provider must not need anything beyond the token to find the
+operation again (the AWS provider encodes partition, account, region, op,
+type, Cloud Control request token and, for a delete, the identifier). A token
+the provider no longer recognizes (operation history expired) is `NotFound`:
+`recover` then falls back on `identify` with the journal's clues.
 
 ### `import(type, identifier) → Observation + private`
 
