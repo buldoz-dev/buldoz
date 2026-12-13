@@ -29,9 +29,9 @@ from urllib.parse import quote, unquote
 import grpc
 from google.protobuf import duration_pb2, timestamp_pb2
 
-from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2_grpc
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
+from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2_grpc
 from buldoz_plugin.goplugin import serve
 
 from .client import CloudError, FakeCloudClient

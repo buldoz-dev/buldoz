@@ -7,9 +7,9 @@ import grpc
 import pytest
 
 from buldoz_plugin.contract_kit import CHECKS, PLAIN_CHECKS, Kit, PlainKit
-from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2, tfplugin6_pb2_grpc
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
+from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2, tfplugin6_pb2_grpc
 
 
 @pytest.mark.parametrize("check", CHECKS, ids=[c.__name__.removeprefix("check_") for c in CHECKS])

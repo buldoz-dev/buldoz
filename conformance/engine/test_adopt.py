@@ -5,9 +5,9 @@ from __future__ import annotations
 
 import pytest
 
+from buldoz_core import ValidationFailed
 from engine.conftest import INSTANCE, STACK
 from engine.test_engine import assert_done, by_name, kinds, tags_of
-from buldoz_core import ValidationFailed
 
 ADOPT = "adopt.py"
 MARKERS = ("buldoz:managed-by", "buldoz:stack", "buldoz:address")

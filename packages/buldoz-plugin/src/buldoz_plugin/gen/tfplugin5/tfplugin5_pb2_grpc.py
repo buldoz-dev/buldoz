@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from trimaran_plugin.gen.tfplugin5 import tfplugin5_pb2 as tfplugin5_dot_tfplugin5__pb2
+from buldoz_plugin.gen.tfplugin5 import tfplugin5_pb2 as tfplugin5_dot_tfplugin5__pb2
 
 GRPC_GENERATED_VERSION = '1.86.0'
 GRPC_VERSION = grpc.__version__

@@ -3,7 +3,7 @@
 import grpc
 import warnings
 
-from trimaran_plugin.gen.trimaran.v1 import extension_pb2 as trimaran_dot_v1_dot_extension__pb2
+from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as buldoz_dot_v1_dot_extension__pb2
 
 GRPC_GENERATED_VERSION = '1.86.0'
 GRPC_VERSION = grpc.__version__
@@ -18,7 +18,7 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + ' but the generated code in trimaran/v1/extension_pb2_grpc.py depends on'
+        + ' but the generated code in buldoz/v1/extension_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
@@ -35,64 +35,64 @@ class ExtensionStub:
             channel: A grpc.Channel.
         """
         self.Describe = channel.unary_unary(
-                '/trimaran.v1.Extension/Describe',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.DescribeRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.DescribeResponse.FromString,
+                '/buldoz.v1.Extension/Describe',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.DescribeRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.DescribeResponse.FromString,
                 _registered_method=True)
         self.WhoAmI = channel.unary_unary(
-                '/trimaran.v1.Extension/WhoAmI',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.WhoAmIRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.WhoAmIResponse.FromString,
+                '/buldoz.v1.Extension/WhoAmI',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.WhoAmIRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.WhoAmIResponse.FromString,
                 _registered_method=True)
         self.UpdateCredentials = channel.unary_unary(
-                '/trimaran.v1.Extension/UpdateCredentials',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.UpdateCredentialsRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.UpdateCredentialsResponse.FromString,
+                '/buldoz.v1.Extension/UpdateCredentials',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.UpdateCredentialsRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.UpdateCredentialsResponse.FromString,
                 _registered_method=True)
         self.ObserveBatch = channel.unary_stream(
-                '/trimaran.v1.Extension/ObserveBatch',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.ObserveBatchRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.ObserveBatchResponse.FromString,
+                '/buldoz.v1.Extension/ObserveBatch',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.ObserveBatchRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.ObserveBatchResponse.FromString,
                 _registered_method=True)
         self.Identify = channel.unary_unary(
-                '/trimaran.v1.Extension/Identify',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.IdentifyRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.IdentifyResponse.FromString,
+                '/buldoz.v1.Extension/Identify',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.IdentifyRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.IdentifyResponse.FromString,
                 _registered_method=True)
         self.Apply = channel.unary_unary(
-                '/trimaran.v1.Extension/Apply',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.ApplyRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.OperationResult.FromString,
+                '/buldoz.v1.Extension/Apply',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.ApplyRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.OperationResult.FromString,
                 _registered_method=True)
         self.Poll = channel.unary_unary(
-                '/trimaran.v1.Extension/Poll',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.PollRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.OperationResult.FromString,
+                '/buldoz.v1.Extension/Poll',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.PollRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.OperationResult.FromString,
                 _registered_method=True)
         self.Import = channel.unary_unary(
-                '/trimaran.v1.Extension/Import',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.ImportRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.ImportResponse.FromString,
+                '/buldoz.v1.Extension/Import',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.ImportRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.ImportResponse.FromString,
                 _registered_method=True)
         self.Events = channel.unary_unary(
-                '/trimaran.v1.Extension/Events',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.EventsRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.EventsResponse.FromString,
+                '/buldoz.v1.Extension/Events',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.EventsRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.EventsResponse.FromString,
                 _registered_method=True)
         self.PutSecret = channel.unary_unary(
-                '/trimaran.v1.Extension/PutSecret',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.PutSecretRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.PutSecretResponse.FromString,
+                '/buldoz.v1.Extension/PutSecret',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.PutSecretRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.PutSecretResponse.FromString,
                 _registered_method=True)
         self.SecretMeta = channel.unary_unary(
-                '/trimaran.v1.Extension/SecretMeta',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.SecretMetaRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.SecretMetaResponse.FromString,
+                '/buldoz.v1.Extension/SecretMeta',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.SecretMetaRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.SecretMetaResponse.FromString,
                 _registered_method=True)
         self.GetSecret = channel.unary_unary(
-                '/trimaran.v1.Extension/GetSecret',
-                request_serializer=trimaran_dot_v1_dot_extension__pb2.GetSecretRequest.SerializeToString,
-                response_deserializer=trimaran_dot_v1_dot_extension__pb2.GetSecretResponse.FromString,
+                '/buldoz.v1.Extension/GetSecret',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.GetSecretRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.GetSecretResponse.FromString,
                 _registered_method=True)
 
 
@@ -200,69 +200,69 @@ def add_ExtensionServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'Describe': grpc.unary_unary_rpc_method_handler(
                     servicer.Describe,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.DescribeRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.DescribeResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.DescribeRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.DescribeResponse.SerializeToString,
             ),
             'WhoAmI': grpc.unary_unary_rpc_method_handler(
                     servicer.WhoAmI,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.WhoAmIRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.WhoAmIResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.WhoAmIRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.WhoAmIResponse.SerializeToString,
             ),
             'UpdateCredentials': grpc.unary_unary_rpc_method_handler(
                     servicer.UpdateCredentials,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.UpdateCredentialsRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.UpdateCredentialsResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.UpdateCredentialsRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.UpdateCredentialsResponse.SerializeToString,
             ),
             'ObserveBatch': grpc.unary_stream_rpc_method_handler(
                     servicer.ObserveBatch,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.ObserveBatchRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.ObserveBatchResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.ObserveBatchRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.ObserveBatchResponse.SerializeToString,
             ),
             'Identify': grpc.unary_unary_rpc_method_handler(
                     servicer.Identify,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.IdentifyRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.IdentifyResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.IdentifyRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.IdentifyResponse.SerializeToString,
             ),
             'Apply': grpc.unary_unary_rpc_method_handler(
                     servicer.Apply,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.ApplyRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.OperationResult.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.ApplyRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.OperationResult.SerializeToString,
             ),
             'Poll': grpc.unary_unary_rpc_method_handler(
                     servicer.Poll,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.PollRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.OperationResult.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.PollRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.OperationResult.SerializeToString,
             ),
             'Import': grpc.unary_unary_rpc_method_handler(
                     servicer.Import,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.ImportRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.ImportResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.ImportRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.ImportResponse.SerializeToString,
             ),
             'Events': grpc.unary_unary_rpc_method_handler(
                     servicer.Events,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.EventsRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.EventsResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.EventsRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.EventsResponse.SerializeToString,
             ),
             'PutSecret': grpc.unary_unary_rpc_method_handler(
                     servicer.PutSecret,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.PutSecretRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.PutSecretResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.PutSecretRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.PutSecretResponse.SerializeToString,
             ),
             'SecretMeta': grpc.unary_unary_rpc_method_handler(
                     servicer.SecretMeta,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.SecretMetaRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.SecretMetaResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.SecretMetaRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.SecretMetaResponse.SerializeToString,
             ),
             'GetSecret': grpc.unary_unary_rpc_method_handler(
                     servicer.GetSecret,
-                    request_deserializer=trimaran_dot_v1_dot_extension__pb2.GetSecretRequest.FromString,
-                    response_serializer=trimaran_dot_v1_dot_extension__pb2.GetSecretResponse.SerializeToString,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.GetSecretRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.GetSecretResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
-            'trimaran.v1.Extension', rpc_method_handlers)
+            'buldoz.v1.Extension', rpc_method_handlers)
     server.add_generic_rpc_handlers((generic_handler,))
-    server.add_registered_method_handlers('trimaran.v1.Extension', rpc_method_handlers)
+    server.add_registered_method_handlers('buldoz.v1.Extension', rpc_method_handlers)
 
 
  # This class is part of an EXPERIMENTAL API.
@@ -283,9 +283,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/Describe',
-            trimaran_dot_v1_dot_extension__pb2.DescribeRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.DescribeResponse.FromString,
+            '/buldoz.v1.Extension/Describe',
+            buldoz_dot_v1_dot_extension__pb2.DescribeRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.DescribeResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -310,9 +310,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/WhoAmI',
-            trimaran_dot_v1_dot_extension__pb2.WhoAmIRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.WhoAmIResponse.FromString,
+            '/buldoz.v1.Extension/WhoAmI',
+            buldoz_dot_v1_dot_extension__pb2.WhoAmIRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.WhoAmIResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -337,9 +337,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/UpdateCredentials',
-            trimaran_dot_v1_dot_extension__pb2.UpdateCredentialsRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.UpdateCredentialsResponse.FromString,
+            '/buldoz.v1.Extension/UpdateCredentials',
+            buldoz_dot_v1_dot_extension__pb2.UpdateCredentialsRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.UpdateCredentialsResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -364,9 +364,9 @@ class Extension:
         return grpc.experimental.unary_stream(
             request,
             target,
-            '/trimaran.v1.Extension/ObserveBatch',
-            trimaran_dot_v1_dot_extension__pb2.ObserveBatchRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.ObserveBatchResponse.FromString,
+            '/buldoz.v1.Extension/ObserveBatch',
+            buldoz_dot_v1_dot_extension__pb2.ObserveBatchRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.ObserveBatchResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -391,9 +391,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/Identify',
-            trimaran_dot_v1_dot_extension__pb2.IdentifyRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.IdentifyResponse.FromString,
+            '/buldoz.v1.Extension/Identify',
+            buldoz_dot_v1_dot_extension__pb2.IdentifyRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.IdentifyResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -418,9 +418,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/Apply',
-            trimaran_dot_v1_dot_extension__pb2.ApplyRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.OperationResult.FromString,
+            '/buldoz.v1.Extension/Apply',
+            buldoz_dot_v1_dot_extension__pb2.ApplyRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.OperationResult.FromString,
             options,
             channel_credentials,
             insecure,
@@ -445,9 +445,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/Poll',
-            trimaran_dot_v1_dot_extension__pb2.PollRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.OperationResult.FromString,
+            '/buldoz.v1.Extension/Poll',
+            buldoz_dot_v1_dot_extension__pb2.PollRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.OperationResult.FromString,
             options,
             channel_credentials,
             insecure,
@@ -472,9 +472,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/Import',
-            trimaran_dot_v1_dot_extension__pb2.ImportRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.ImportResponse.FromString,
+            '/buldoz.v1.Extension/Import',
+            buldoz_dot_v1_dot_extension__pb2.ImportRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.ImportResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -499,9 +499,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/Events',
-            trimaran_dot_v1_dot_extension__pb2.EventsRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.EventsResponse.FromString,
+            '/buldoz.v1.Extension/Events',
+            buldoz_dot_v1_dot_extension__pb2.EventsRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.EventsResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -526,9 +526,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/PutSecret',
-            trimaran_dot_v1_dot_extension__pb2.PutSecretRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.PutSecretResponse.FromString,
+            '/buldoz.v1.Extension/PutSecret',
+            buldoz_dot_v1_dot_extension__pb2.PutSecretRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.PutSecretResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -553,9 +553,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/SecretMeta',
-            trimaran_dot_v1_dot_extension__pb2.SecretMetaRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.SecretMetaResponse.FromString,
+            '/buldoz.v1.Extension/SecretMeta',
+            buldoz_dot_v1_dot_extension__pb2.SecretMetaRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.SecretMetaResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -580,9 +580,9 @@ class Extension:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/trimaran.v1.Extension/GetSecret',
-            trimaran_dot_v1_dot_extension__pb2.GetSecretRequest.SerializeToString,
-            trimaran_dot_v1_dot_extension__pb2.GetSecretResponse.FromString,
+            '/buldoz.v1.Extension/GetSecret',
+            buldoz_dot_v1_dot_extension__pb2.GetSecretRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.GetSecretResponse.FromString,
             options,
             channel_credentials,
             insecure,

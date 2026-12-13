@@ -11,8 +11,8 @@ import pytest
 from backend.conftest import REGISTRY
 
 import adapter
-from drift.conftest import CONFIG, INSTANCE, MUTATING, PROGRAM, SECRETS, STACK, assert_done, kinds, tags_of
 from buldoz_store.sqlite import SQLiteStore
+from drift.conftest import CONFIG, INSTANCE, MUTATING, PROGRAM, SECRETS, STACK, assert_done, kinds, tags_of
 
 # --------------------------------------------------------------------------- DR-01
 

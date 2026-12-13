@@ -4,7 +4,7 @@ import grpc
 import warnings
 
 from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
-from trimaran_plugin.gen.goplugin import grpc_stdio_pb2 as goplugin_dot_grpc__stdio__pb2
+from buldoz_plugin.gen.goplugin import grpc_stdio_pb2 as goplugin_dot_grpc__stdio__pb2
 
 GRPC_GENERATED_VERSION = '1.86.0'
 GRPC_VERSION = grpc.__version__

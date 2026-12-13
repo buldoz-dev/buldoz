@@ -27,10 +27,10 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from . import cty
-from .gen.tfplugin6 import tfplugin6_pb2 as tf
-from .gen.tfplugin6 import tfplugin6_pb2_grpc as tf_grpc
 from .gen.buldoz.v1 import extension_pb2 as pb
 from .gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
+from .gen.tfplugin6 import tfplugin6_pb2 as tf
+from .gen.tfplugin6 import tfplugin6_pb2_grpc as tf_grpc
 
 __all__ = ["CHECKS", "PLAIN_CHECKS", "ContractViolation", "Driver", "Kit", "PlainDriver", "PlainKit", "Sample"]
 

@@ -17,8 +17,8 @@ from backend.conftest import REGISTRY, control, fake_cloud  # noqa: F401 - fixtu
 from engine.conftest import CONFIG, SECRETS, STACK
 
 import adapter
-from conftest import FIXTURES, load_json
 from buldoz_core import digest
+from conftest import FIXTURES, load_json
 
 
 class Prog:
