@@ -297,6 +297,15 @@ net = Network("prod", "10.0.0.0/16")        # address of the VPC: prod/prod-vpc
   component; resources and components declared inside without an explicit
   `parent` get its prefix. A component declared twice at the same prefix is
   an error.
+- Moves ([14](14-stack-moves.md#declaring-a-move)):
+  `group("net", moved_from=buldoz.Stack("legacy", "network"))` gives every
+  resource inside an alias to stack `legacy` with the group's prefix
+  replaced by `network` (`net/vpc` ← `legacy`/`network/vpc`; an empty prefix
+  drops it). `buldoz.moved_out(address, to_stack)` declares a source-side
+  `moved_out` entry (an address the program still declares is an error).
+  The engine's `previous_stacks` (`hello`, [06](06-synth-rpc.md)) gives
+  every node an alias `{stack: <previous>, address: <same>}`, after the
+  explicit ones. **(proposal, step 15)**
 
 ## B6. Providers
 

@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import base64
 import copy
+import dataclasses
 import datetime as _dt
 import hashlib
 import os
@@ -53,7 +54,7 @@ from typing import Any
 
 from buldoz_core import digest
 from buldoz_core.registry import Bundle
-from buldoz_store.api import Lease, Row, Store, StoreError, covers
+from buldoz_store.api import Lease, NotFound, Row, Store, StoreError, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
 from .credentials import CredentialError, CredentialsExpired
@@ -62,6 +63,7 @@ from .diff import diff_node
 from .faults import FaultyStore, faults
 from .knowledge import contains_unknown, hmac_value
 from .markers import marker_tags
+from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_tag_list, source_wants
 from .ratelimit import FamilyLimiter, RateLimits
 from .suspects import perpetual_diff_suspects
 
@@ -222,6 +224,8 @@ class Executor:
         self.codecs: Mapping[str, Mapping[str, Any]] = settings.get("ownership_codecs") or {}
         self.run_id = run_id or new_run_id()
         self.lease_ttl = lease_ttl
+        # 14 § Locking: retry the ordered acquisition until this many seconds.
+        self.lock_timeout = float(settings.get("lock_timeout", 300.0))
         # 04 § Time: stop cloud calls at deadline − margin (margin ≤ TTL/4 so short test TTLs work).
         self.lease_margin = min(float(settings.get("lease_margin", 10.0)), lease_ttl / 4)
         self._lease_deadline = float("inf")
@@ -249,6 +253,8 @@ class Executor:
                        "identified_existing": 0}
         self._suspects: list[dict[str, Any]] = []  # post-apply perpetual-diff suspects (step 16)
         self._rows: dict[str, Row] = {}
+        self._foreign: dict[tuple[str, str], Row] = {}  # move sources in other stacks (14)
+        self._purged: list[str] = []
         self._results: dict[str, dict[str, Any]] = {}  # address -> {"props", "sensitive"}
         self._lock = threading.Lock()
         self._seq = 0
@@ -291,7 +297,7 @@ class Executor:
         })
         result = ExecutionResult(self.run_id, "finished")
         try:
-            self._acquire(plan.get("subtrees") or [""])
+            self._acquire(plan.get("subtrees") or [""], source_wants(plan.get("actions") or [], self.stack))
             for row in self.store.list_resources(self.stack, include_gone=True):
                 self._rows[row.address] = row
                 if row.data.get("status") in _LIVE:
@@ -315,6 +321,8 @@ class Executor:
             self._run_dag(plan, result, stops)
             if any(o.status not in ("done", "narrowed") for o in result.outcomes.values()):
                 result.status = "failed"
+            elif not self._abort.is_set():
+                self._purged = self._purge_tombstones()
             from .remote import publish
 
             publish(self, plan, result)  # 16 (step 14b): exports + readers entries, under the leases
@@ -325,7 +333,7 @@ class Executor:
             self._release()
             result.aborted = self._abort.is_set()
             with self._lock:
-                result.stats = {**self._stats,
+                result.stats = {**self._stats, "purged_tombstones": list(self._purged),
                                 "peak_inflight": {k: v.peak for k, v in self._inflight.items()},
                                 "rates": self.limits.stats()}
                 result.suspects = sorted(self._suspects, key=lambda s: (s["address"], s["path"]))
@@ -346,11 +354,17 @@ class Executor:
 
     # ------------------------------------------------------------------ leases
 
-    def _acquire(self, subtrees: list[str]) -> None:
+    def _acquire(self, subtrees: list[str], foreign: list[tuple[str, str]] | None = None) -> None:
+        """Own subtrees plus each foreign move source address, in one sorted
+        set (14 § Locking: ordered, released on conflict, retried until the
+        lock timeout)."""
         holder = {"run_id": self.run_id, "host": socket.gethostname(), "pid": os.getpid()}
-        started = boottime()  # 04 § Time: counted from before the acquire was sent
-        for subtree in sorted(set(subtrees)):
-            self._leases.append(self.store.acquire(self.stack, subtree, "exclusive", holder, self.lease_ttl))
+        wants = [(self.stack, subtree) for subtree in subtrees] + list(foreign or [])
+        # 04 § Time: the deadline counts from before the successful attempt was sent
+        leases, started = acquire_ordered(self.store, wants, holder, ttl=self.lease_ttl,
+                                          lock_timeout=self.lock_timeout, clock=boottime)
+        with self._lock:
+            self._leases.extend(leases)
         self._lease_deadline = started + self.lease_ttl
         threading.Thread(target=self._renew_loop, name="buldoz-lease-renew", daemon=True).start()
 
@@ -386,11 +400,31 @@ class Executor:
                 pass
         self._leases = []
 
-    def _fence(self, address: str) -> int:
+    def _purge_tombstones(self) -> list[str]:
+        """03 § resources (proposal: done at the end of a successful apply, on
+        the rows its leases cover): tombstones past the store's retention are
+        deleted, ``moved`` ones only once their chain of moves ends in a
+        deleted object (14 § After the move)."""
+        try:
+            meta, _ = self.store.meta()
+            days = float((meta.get("settings") or {}).get("tombstone_retention_days", 30))
+
+            def fence(address: str) -> int | None:
+                try:
+                    return self._fence(address)
+                except ExecutionError:
+                    return None
+
+            return purge_tombstones(self.store, self.stack, fence=fence, retention_days=days)
+        except StoreError:
+            return []  # a row changed meanwhile: the next apply purges it
+
+    def _fence(self, address: str, stack: str | None = None) -> int:
+        stack = stack or self.stack
         with self._lock:
-            matching = [lease for lease in self._leases if covers(lease.subtree, address)]
+            matching = [lease for lease in self._leases if lease.stack == stack and covers(lease.subtree, address)]
         if not matching:
-            raise ExecutionError(f"no lease of this run covers {address}")
+            raise ExecutionError(f"no lease of this run covers {stack}/{address}")
         return max(matching, key=lambda lease: len(lease.subtree)).fence
 
     # ------------------------------------------------------------------ DAG
@@ -514,6 +548,36 @@ class Executor:
                                       observation_only=observation_only)
         with self._lock:
             self._rows[address] = row
+        return row
+
+    def _row_at(self, stack: str, address: str) -> Row | None:
+        """A row of this stack, or of another stack of the store (move sources, 14)."""
+        if stack == self.stack:
+            return self._row(address)
+        with self._lock:
+            cached = self._foreign.get((stack, address))
+        if cached is None:
+            try:
+                cached = self.store.get_resource(stack, address)
+            except NotFound:
+                return None
+            with self._lock:
+                self._foreign[(stack, address)] = cached
+        return cached
+
+    def _put_at(self, stack: str, address: str, data: dict[str, Any]) -> Row:
+        """Conditional write of a row of ``stack`` with the fence of the lease
+        covering it (14 § Locking: the source fence for source-row writes)."""
+        if stack == self.stack:
+            return self._put(address, data)
+        current = self._row_at(stack, address)
+        expected = current.row_version if current is not None else None
+        if self.keys is not None and enc_fields(data):
+            data = reencrypt(self.keys, data, store_id=self.store_id, src=(stack, address), dst=(stack, address),
+                             only_retired=True)
+        row = self.store.put_resource(stack, address, data, expected, self._fence(address, stack))
+        with self._lock:
+            self._foreign[(stack, address)] = row
         return row
 
     def _journal(self, address: str, op: str, step: str = "", intent: Mapping[str, Any] | None = None) -> int:
@@ -927,7 +991,8 @@ class Executor:
         return self._observe_one(action, identifier)
 
     def _observed(self, done: Done, previous: Mapping[str, Any] | None, *, address: str | None = None,
-                  applied: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+                  applied: Mapping[str, Any] | None = None, stack: str | None = None
+                  ) -> tuple[dict[str, Any], dict[str, Any]]:
         """(plaintext properties for late binding, properties to persist).
 
         15 § Storage classes: a sensitive value the engine sent (in
@@ -953,7 +1018,8 @@ class Executor:
                 ref = sent.get("ref") if isinstance(sent, Mapping) and sent.get("$t") == "hmac" else None
                 stored[key] = hmac_value(*self.hmac_key, value, ref)
             else:
-                stored[key] = self.keys.encrypt(self.stack, [self.store_id, self.stack, address, ["observed", key]],
+                row_stack = stack or self.stack
+                stored[key] = self.keys.encrypt(row_stack, [self.store_id, row_stack, address, ["observed", key]],
                                                 value)
         return props, stored
 
@@ -1373,14 +1439,16 @@ class Executor:
         self._put(address, data)
         self._journal_update(address, seq, {"status": "done"})
 
-    def _tombstone(self, address: str, reason: str, extra: Mapping[str, Any] | None = None) -> None:
-        row = self._row(address)
+    def _tombstone(self, address: str, reason: str, extra: Mapping[str, Any] | None = None, *,
+                   stack: str | None = None) -> None:
+        stack = stack or self.stack
+        row = self._row_at(stack, address)
         data = dict(row.data)
         data["status"] = "gone"
         data["tombstone"] = {"at": _iso(), "run": self.run_id, "reason": reason, **dict(extra or {})}
         for transient in ("replacing", "move"):
             data.pop(transient, None)
-        self._put(address, data)
+        self._put_at(stack, address, data)
 
     def _delete_object(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, identifier: Any) -> None:
         try:
@@ -1448,13 +1516,13 @@ class Executor:
         self._put(address, data)
 
     def _tags_only_update(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, row: Row,
-                          tags: dict[str, str]) -> Done:
+                          tags: dict[str, str], *, foreign: bool = False) -> Done:
         """Change only the tags of an object (release, move): the current state is
         sent back as desired so nothing else changes (write-only properties are
         left out of `prior.applied`, so they are not reset)."""
         entry = self._entry(row.data["type"])
         tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
-        observed_now, etag_now = self._now(row)
+        observed_now, etag_now = self._now(row, foreign=foreign)
         observed = {k: v for k, v in observed_now.items()
                     if not (isinstance(v, Mapping) and v.get("$t") in ("hmac", "enc"))}
         fmt = (entry.get("ownership") or {}).get("tag_format")
@@ -1468,17 +1536,19 @@ class Executor:
                           prior={"applied": prior_applied, "observed": observed_now, "etag": etag_now},
                           ownership=False)
 
-    def _now(self, row: Row) -> tuple[dict[str, Any], str]:
-        """(observed properties, etag) the plan saw for this row's object."""
-        obs = self.observations.get(row.address)
+    def _now(self, row: Row, *, foreign: bool = False) -> tuple[dict[str, Any], str]:
+        """(observed properties, etag) the plan saw for this row's object (a
+        row of another stack: its cached observation — the plan's are keyed
+        by this stack's addresses)."""
+        obs = None if foreign else self.observations.get(row.address)
         if obs is not None and not obs.get("absent") and obs.get("pid") in (None, row.data.get("pid")):
             return dict(obs.get("properties") or {}), obs.get("etag", "")
         return dict(row.data.get("observed") or {}), row.data.get("observed_etag", "")
 
-    def _current_tags(self, row: Row) -> dict[str, str]:
+    def _current_tags(self, row: Row, *, foreign: bool = False) -> dict[str, str]:
         entry = self._entry(row.data["type"])
         tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
-        raw = self._now(row)[0].get(tag_prop) or (row.data.get("applied_inputs") or {}).get(tag_prop)
+        raw = self._now(row, foreign=foreign)[0].get(tag_prop) or (row.data.get("applied_inputs") or {}).get(tag_prop)
         if isinstance(raw, list):
             return {t["Key"]: t["Value"] for t in raw}
         return dict(raw or {})
@@ -1589,65 +1659,75 @@ class Executor:
             self.faults.hit("D4")
 
     def _do_move(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
-        """Move within the stack (14 § Move protocol X1–X6)."""
+        """Move within the stack or from another stack of the store (14 § Move
+        protocol X1–X6, journaled in this — the destination — run)."""
         src = action["from"]
-        if src["stack"] != self.stack:
-            raise ExecutionError("moves between stacks are not implemented yet (step 15)")
+        src_stack, src_addr = src.get("stack") or self.stack, src["address"]
+        foreign = src_stack != self.stack
         dest = action["address"]
-        source = self._row(src["address"])
+        source = self._row_at(src_stack, src_addr)
         if source is None or source.data.get("status") not in _LIVE:
-            raise ExecutionError(f"move source {src['address']} is not live")
-        backend_id = source.data["backend"]
-        before = self._markers(backend_id, src["address"])
-        after_markers = self._markers(backend_id, dest)
+            tomb = (source.data.get("tombstone") or {}) if source is not None else {}
+            if tomb.get("reason") == "moved":
+                to = tomb.get("to") or {}
+                raise ExecutionError(f"move source {src_stack}/{src_addr} was moved to {to.get('stack')}/"
+                                     f"{to.get('address')} by run {tomb.get('run')}")
+            status = source.data.get("status") if source is not None else "absent"
+            raise ExecutionError(f"move source {src_stack}/{src_addr} is not live ({status})")
+        # The planner refused a move between backend configurations: the
+        # destination's backend instance is the same physical one (its id may
+        # differ, MV-11), so its codec and client serve both sides.
+        dest_backend = action.get("backend") or source.data["backend"]
+        codec = self.codecs.get(dest_backend) or self.codecs.get(source.data["backend"])
+        before = marker_tags(codec, self.store_id, src_stack, src_addr)
+        after_markers = marker_tags(codec, self.store_id, self.stack, dest)
+        existing = self._row(dest)
+        if existing is not None and existing.data.get("status") != "gone":
+            raise ExecutionError(f"move destination {dest} already has a {existing.data.get('status')} row")
         seq = self._journal(dest, "move", "", {
-            "from": {"stack": self.stack, "address": src["address"], "row_version": source.row_version},
-            "to": {"stack": self.stack, "address": dest}, "pid": source.data.get("pid"),
+            "from": {"stack": src_stack, "address": src_addr, "row_version": source.row_version},
+            "to": {"stack": self.stack, "address": dest, "backend": dest_backend}, "pid": source.data.get("pid"),
             "markers_before": before, "markers_after": after_markers,
         })  # X1
         self.faults.hit("X1")
-        self._put(src["address"], {**source.data, "status": "moving",
-                                   "move": {"to_stack": self.stack, "to_address": dest,
-                                            "run_id": self.run_id, "seq": seq}})  # X2
+        self._put_at(src_stack, src_addr, {**source.data, "status": "moving",
+                                           "move": {"to_stack": self.stack, "to_address": dest,
+                                                    "run_id": self.run_id, "seq": seq}})  # X2
         self.faults.hit("X2")
-        source = self._row(src["address"])
+        source = self._row_at(src_stack, src_addr)
         entry = self._entry(source.data["type"])
         applied = dict(source.data.get("applied_inputs") or {})
         tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
-        if tag_prop:  # X3: rewrite the markers
-            tags = {**{k: v for k, v in self._current_tags(source).items() if k not in before}, **after_markers}
-            done = self._tags_only_update({**action, "address": dest}, outcome, seq, source, tags)
-            props, stored = self._observed(done, source.data.get("observed"), address=src["address"],
-                                           applied=applied)
-            applied_tags = applied.get(tag_prop)
-            if isinstance(applied_tags, list):
-                kept = [t for t in applied_tags if t["Key"] not in before]
-                applied[tag_prop] = kept + [{"Key": k, "Value": v} for k, v in sorted(after_markers.items())]
+        if tag_prop:  # X3: rewrite the markers (tags only)
+            tags = {**{k: v for k, v in self._current_tags(source, foreign=foreign).items() if k not in before},
+                    **after_markers}
+            via = dataclasses.replace(source, data={**source.data, "backend": dest_backend})
+            done = self._tags_only_update({**action, "address": dest}, outcome, seq, via, tags, foreign=foreign)
+            props, stored = self._observed(done, source.data.get("observed"), address=src_addr, applied=applied,
+                                           stack=src_stack)
+            applied = rewrite_tag_list(applied, tag_prop, before, after_markers)
             self.faults.hit("X3")
         else:
             stored = dict(source.data.get("observed") or {})
             props = stored
-        dest_data = {**source.data, "status": "live", "applied_inputs": applied, "applied_hash": digest(applied),
-                     "observed": stored,
-                     "aliases": [*(source.data.get("aliases") or []), f"{self.stack}//{src['address']}"]}
-        dest_data.pop("move", None)
         for name, value in (source.data.get("observed") or {}).items():  # generated secrets (enc)
-            if is_enc(value) and name not in dest_data["observed"]:
-                dest_data["observed"] = {**dest_data["observed"], name: value}
+            if is_enc(value) and name not in stored:
+                stored = {**stored, name: value}
+        dest_data = moved_dest_row(source.data, src=(src_stack, src_addr),
+                                   node=self.nodes.get(dest) or self._ir_nodes.get(dest),
+                                   backend_id=dest_backend, applied=applied, observed=stored)
+        dest_data["origin"] = dict(action.get("origin") or dest_data.get("origin") or {"file": "<state>", "line": 1})
         if enc_fields(dest_data):
-            # 15 § Keys: the associated data names the address — re-encrypted for the destination
+            # 15 § Keys: the associated data names stack and address — re-encrypted for the destination
             if self.keys is None:
-                raise ExecutionError(f"moving {src['address']} needs the store keys (secrets phase): its row "
+                raise ExecutionError(f"moving {src_stack}/{src_addr} needs the store keys (secrets phase): its row "
                                      "holds encrypted fields")
-            dest_data = reencrypt(self.keys, dest_data, store_id=self.store_id, src=(self.stack, src["address"]),
+            dest_data = reencrypt(self.keys, dest_data, store_id=self.store_id, src=(src_stack, src_addr),
                                   dst=(self.stack, dest))
-        existing = self._row(dest)
-        if existing is not None and existing.data.get("status") != "gone":
-            raise ExecutionError(f"move destination {dest} already has a live row")
-        self._put(dest, dest_data)  # X4
+        self._put(dest, dest_data)  # X4: create-only, or If-Match over a `gone` tombstone
         self.faults.hit("X4")
         self._set_result(dest, props, set())
-        self._tombstone(src["address"], "moved", {"to": {"stack": self.stack, "address": dest}})  # X5
+        self._tombstone(src_addr, "moved", {"to": {"stack": self.stack, "address": dest}}, stack=src_stack)  # X5
         self.faults.hit("X5")
         self._journal_update(dest, seq, {"status": "done"})  # X6
         self.faults.hit("X6")

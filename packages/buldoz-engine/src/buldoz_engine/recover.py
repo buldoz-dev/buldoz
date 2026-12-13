@@ -20,7 +20,10 @@ row left in a transitional state without an open entry:
   present → ``abandoned``, the row (or deposed object) back to ``live``.
 - sink: the secret's tags carry this pid and generation → done; otherwise
   the value is lost → the row is ``tainted``.
-- move (same stack): the object's markers decide roll back / roll forward.
+- move (within the stack or between stacks of the store): the object's
+  markers decide roll back / roll forward. A ``moving`` source row is
+  recovered from either stack (the destination's open entry, or the row's
+  ``move.run_id``/``seq``); both stacks' leases are taken first, in order.
 
 Recover **never calls apply** (EN-27): it observes, polls, identifies and
 fixes state. Runs whose entries it closed are marked ``interrupted``.
@@ -39,13 +42,14 @@ from typing import Any
 
 from buldoz_core import digest
 from buldoz_core.registry import Bundle
-from buldoz_store.api import JOURNAL_TERMINAL, Lease, Locked, NotFound, Row, Store, covers
+from buldoz_store.api import JOURNAL_TERMINAL, Lease, NotFound, Row, Store, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
 from .crypto import enc_fields, is_enc, reencrypt
 from .execute import _iso, new_run_id
 from .knowledge import hmac_value, mask_echoes
 from .markers import marker_tags
+from .moves import acquire_ordered, moved_dest_row, rewrite_tag_list
 
 __all__ = ["RecoverBlocked", "RecoverReport", "recover"]
 
@@ -104,11 +108,16 @@ class _Recover:
         self.lease_ttl = float(settings.get("lease_ttl", 60.0))
         self.lock_timeout = float(settings.get("lock_timeout", 300.0))
         self.poll_timeout = float(settings.get("recover_poll_timeout", 300.0))
+        # 14 § Recover: marker reads repeated until two agree, within the
+        # type's consistency window (registry `consistency`, default 30 s).
+        self.read_pause = float(settings.get("recover_read_pause", 0.05))
         self.orphan_slack = float(settings.get("orphan_window_slack", 5.0))
         self.run_id = new_run_id()
         self.report = RecoverReport(self.run_id)
         self.leases: list[Lease] = []
         self._rows: dict[str, Row] = {}
+        self._foreign: dict[tuple[str, str], Row] = {}  # rows of other stacks a move touches (14)
+        self._moves_done: set[tuple[str, int]] = set()
 
     # ------------------------------------------------------------------ driver
 
@@ -120,7 +129,7 @@ class _Recover:
         })
         status = "failed"
         try:
-            self._acquire(sorted(set(subtrees)))
+            self._acquire_all(sorted(set(subtrees)))
             for row in self.store.list_resources(self.stack, include_gone=True):
                 self._rows[row.address] = row
             seen: set[tuple[str, int]] = set()
@@ -169,28 +178,73 @@ class _Recover:
             except Exception:  # noqa: BLE001 - audit only
                 pass
 
-    def _acquire(self, subtrees: list[str]) -> None:
-        """Exclusive leases, retried while another holder's lease is live (a
-        crashed run's lease is taken over once expired, 04 § Leases)."""
+    def _acquire_all(self, subtrees: list[str]) -> None:
+        """Exclusive leases on the subtrees plus the other-stack addresses the
+        unfinished moves under them need (14 § Locking): acquired as one sorted
+        set, released and retried on conflict (a crashed run's lease is taken
+        over once expired, 04 § Leases). A move discovered once the leases are
+        held whose lease is missing → release all, re-acquire the full set."""
         holder = {"run_id": self.run_id, "host": socket.gethostname(), "pid": os.getpid()}
         deadline = time.monotonic() + self.lock_timeout
-        pause = 0.02
-        for subtree in subtrees:
-            while True:
+        foreign: set[tuple[str, str]] = set(self._move_wants(subtrees))
+        while True:
+            wants = [(self.stack, s) for s in subtrees] + sorted(foreign)
+            self.leases, _ = acquire_ordered(self.store, wants, holder, ttl=self.lease_ttl,
+                                             lock_timeout=max(deadline - time.monotonic(), 0.0))
+            late = set(self._move_wants(subtrees)) - foreign
+            if not late:
+                return
+            for lease in self.leases:
                 try:
-                    self.leases.append(self.store.acquire(self.stack, subtree, "exclusive", holder, self.lease_ttl))
-                    break
-                except Locked:
-                    if time.monotonic() + pause > deadline:
-                        raise
-                    time.sleep(pause)
-                    pause = min(pause * 1.5, 0.5)
+                    self.store.release(lease)
+                except Exception:  # noqa: BLE001 - expired: nothing to release
+                    pass
+            self.leases = []
+            foreign |= late
+
+    def _move_wants(self, subtrees: list[str]) -> list[tuple[str, str]]:
+        """(stack, address) of the other stacks that unfinished moves under
+        ``subtrees`` write: move sources of open entries here, destinations
+        of rows of this stack marked ``moving``."""
+        out = []
+        for subtree in subtrees:
+            for entry in self.store.open_journal(self.stack, subtree):
+                src = (entry.get("intent") or {}).get("from") or {}
+                if entry.get("op") == "move" and src.get("stack") not in (None, self.stack):
+                    out.append((src["stack"], src["address"]))
+        for row in self.store.list_resources(self.stack):
+            move = row.data.get("move") or {}
+            if row.data.get("status") == "moving" and any(covers(s, row.address) for s in subtrees) \
+                    and move.get("to_stack") not in (None, self.stack):
+                out.append((move["to_stack"], move["to_address"]))
+        return out
 
     # ------------------------------------------------------------------ helpers
 
-    def _fence(self, address: str) -> int:
-        return max((lease for lease in self.leases if covers(lease.subtree, address)),
-                   key=lambda lease: len(lease.subtree)).fence
+    def _fence(self, address: str, stack: str | None = None) -> int:
+        stack = stack or self.stack
+        matching = [lease for lease in self.leases if lease.stack == stack and covers(lease.subtree, address)]
+        if not matching:
+            raise RecoverBlocked(f"no lease of this recover covers {stack}/{address}")
+        return max(matching, key=lambda lease: len(lease.subtree)).fence
+
+    def _row_at(self, stack: str, address: str) -> Row | None:
+        if stack == self.stack:
+            return self._rows.get(address)
+        if (stack, address) not in self._foreign:
+            try:
+                self._foreign[(stack, address)] = self.store.get_resource(stack, address)
+            except NotFound:
+                return None
+        return self._foreign[(stack, address)]
+
+    def _put_at(self, stack: str, address: str, data: dict[str, Any]) -> None:
+        if stack == self.stack:
+            self._put(address, data)
+            return
+        current = self._row_at(stack, address)
+        self._foreign[(stack, address)] = self.store.put_resource(
+            stack, address, data, current.row_version if current else None, self._fence(address, stack))
 
     def _put(self, address: str, data: dict[str, Any]) -> None:
         current = self._rows.get(address)
@@ -206,7 +260,8 @@ class _Recover:
         _, version = self.store.get_journal(entry["run_id"], entry["seq"])
         self.store.update_journal(entry["run_id"], entry["seq"],
                                   {"status": resolution, "updated_at": _iso(), "recovered_by": self.run_id,
-                                   **patch}, version, self._fence(entry["address"]), writer_run=self.run_id)
+                                   **patch}, version, self._fence(entry["address"], entry.get("stack")),
+                                  writer_run=self.run_id)
         self.report.entries.append({"run_id": entry["run_id"], "seq": entry["seq"], "address": entry["address"],
                                     "op": entry["op"], "step": entry.get("step", ""), "resolution": resolution,
                                     "detail": detail})
@@ -549,71 +604,118 @@ class _Recover:
         self._close(entry, "abandoned", "release: the next plan redoes it")
 
     def _move(self, entry: Mapping[str, Any]) -> None:
-        """14 § Recover (moves within the stack; between stacks: step 15)."""
+        """14 § Recover, from either stack: the cloud decides (markers)."""
+        key = (entry["run_id"], entry["seq"])
+        if key in self._moves_done:
+            return
+        self._moves_done.add(key)
         intent = entry.get("intent") or {}
         src, dest = intent["from"], intent["to"]
-        if src.get("stack") != self.stack or dest.get("stack") != self.stack:
-            self._close(entry, "abandoned", "moves between stacks are recovered by step 15")
-            return
-        source = self._rows.get(src["address"])
-        target = self._rows.get(dest["address"])
+        src_stack, dest_stack = src.get("stack") or self.stack, dest.get("stack") or self.stack
+        source = self._row_at(src_stack, src["address"])
+        target = self._row_at(dest_stack, dest["address"])
         if source is None:
             self._close(entry, "abandoned", "no source row")
             return
         if source.data.get("status") == "gone":  # X5 done
             self._close(entry, "done", "source already tombstoned")
             return
-        if target is not None and target.data.get("status") in ("live", "partial", "tainted") \
-                and source.data.get("status") == "moving":  # X4 done
-            self._tombstone_moved(source, dest)
+        moving = source.data.get("status") == "moving" and (source.data.get("move") or {}).get("run_id") == \
+            entry["run_id"]
+        if target is not None and target.data.get("status") in ("live", "partial", "tainted") and moving \
+                and target.data.get("pid") == source.data.get("pid"):  # X4 done
+            self._tombstone_moved(src_stack, source, dest)
             self._close(entry, "done", "destination row present: source tombstoned")
             return
-        if source.data.get("status") != "moving":  # X1: nothing changed
+        if not moving:  # X1: nothing changed
             self._close(entry, "abandoned", "source not marked moving")
             return
         type_entry = self._type_entry(source.data["type"])
-        obs = self._observe(source.data["type"], source.data["backend"], source.data.get("identifier"))
         has_markers = bool((type_entry.get("ownership") or {}).get("tag_property"))
         before, after = intent.get("markers_before") or {}, intent.get("markers_after") or {}
+        # same physical backend instance on both sides (14 § Preconditions): either id serves
+        backend = source.data["backend"] if source.data["backend"] in self.backends else dest.get("backend")
+        if entry.get("status") == "pending":
+            self._poll(entry, source.data["type"], backend)  # X3 journaled pending: finish it
+        obs = self._settled(source.data["type"], backend, source.data.get("identifier"), type_entry, has_markers)
         if obs is None:
-            self._unmove(source)
+            self._unmove(src_stack, source)
             self._close(entry, "abandoned", "object absent: rolled back")
             return
         tags = _tags_of(type_entry, obs)
         if not has_markers or all(tags.get(k) == v for k, v in after.items()):
-            applied = dict(source.data.get("applied_inputs") or {})
             tag_prop = ((type_entry.get("ownership") or {}).get("tag_property") or [None])[0]
-            if tag_prop and isinstance(applied.get(tag_prop), list):
-                kept = [t for t in applied[tag_prop] if t["Key"] not in before]
-                applied[tag_prop] = kept + [{"Key": k, "Value": v} for k, v in sorted(after.items())]
-            dest_data = {k: v for k, v in source.data.items() if k != "move"}
-            dest_data.update({"status": "live", "applied_inputs": applied, "applied_hash": digest(applied),
-                              "observed": self._stored(obs, source.data.get("observed"), applied),
-                              "observed_at": _iso(),
-                              "observed_via": "read",
-                              "aliases": [*(source.data.get("aliases") or []), f"{self.stack}//{src['address']}"]})
-            if enc_fields(dest_data):  # 15 § Keys: the associated data names the address
+            applied = rewrite_tag_list(source.data.get("applied_inputs") or {}, tag_prop, before, after)
+            dest_data = moved_dest_row(source.data, src=(src_stack, src["address"]), node=None,
+                                       backend_id=dest.get("backend"), applied=applied,
+                                       observed=self._stored(obs, source.data.get("observed"), applied))
+            dest_data.update({"observed_at": _iso(), "observed_via": "read"})
+            if src_stack != dest_stack:
+                dest_data["deps"] = []  # rows list same-stack deps only; the next update rewrites them
+            if enc_fields(dest_data):  # 15 § Keys: the associated data names stack and address
                 if self.keys is None:
-                    raise RecoverBlocked(f"finishing the move of {src['address']} needs the store keys "
+                    raise RecoverBlocked(f"finishing the move of {src_stack}/{src['address']} needs the store keys "
                                          "(secrets phase): its row holds encrypted fields")
                 dest_data = reencrypt(self.keys, dest_data, store_id=self.store_id,
-                                      src=(self.stack, src["address"]), dst=(self.stack, dest["address"]))
-            self._put(dest["address"], dest_data)  # X4
-            self._tombstone_moved(self._rows[src["address"]], dest)  # X5
+                                      src=(src_stack, src["address"]), dst=(dest_stack, dest["address"]))
+            self._put_at(dest_stack, dest["address"], dest_data)  # X4
+            self._tombstone_moved(src_stack, self._row_at(src_stack, src["address"]), dest)  # X5
             self._close(entry, "done", "markers rewritten: rolled forward")
             return
-        self._unmove(source)  # markers_before, or a partial rewrite: the next plan reverts it as drift
+        self._unmove(src_stack, source)  # markers_before, or a partial rewrite: the next plan reverts it as drift
         self._close(entry, "abandoned", "markers not rewritten: rolled back")
 
-    def _unmove(self, source: Row) -> None:
-        self._put(source.address, {**{k: v for k, v in source.data.items() if k != "move"}, "status": "live"})
+    def _settled(self, type_name: str, backend_id: str, identifier: Any, type_entry: Mapping[str, Any],
+                 has_markers: bool) -> dict[str, Any] | None:
+        """Read the object until two consecutive reads agree on presence and
+        markers, within the type's consistency window (14 § Recover)."""
+        window = float((type_entry.get("consistency") or {}).get("window_s", 30.0)) \
+            if isinstance(type_entry.get("consistency"), Mapping) else 30.0
+        deadline = time.monotonic() + window
+        last = self._observe(type_name, backend_id, identifier)
+        while True:
+            time.sleep(self.read_pause)
+            now = self._observe(type_name, backend_id, identifier)
+            same = (last is None) == (now is None) and (
+                now is None or not has_markers or _tags_of(type_entry, now) == _tags_of(type_entry, last))
+            if same or time.monotonic() > deadline:
+                return now
+            last = now
 
-    def _tombstone_moved(self, source: Row, dest: Mapping[str, Any]) -> None:
+    def _unmove(self, stack: str, source: Row) -> None:
+        self._put_at(stack, source.address, {**{k: v for k, v in source.data.items() if k != "move"},
+                                             "status": "live"})
+
+    def _tombstone_moved(self, stack: str, source: Row, dest: Mapping[str, Any]) -> None:
         data = {k: v for k, v in source.data.items() if k not in ("move", "replacing")}
         data["status"] = "gone"
         data["tombstone"] = {"at": _iso(), "run": self.run_id, "reason": "moved",
                              "to": {"stack": dest["stack"], "address": dest["address"]}}
-        self._put(source.address, data)
+        self._put_at(stack, source.address, data)
+
+    def _moving_row(self, row: Row) -> None:
+        """A ``moving`` row of this stack met without an open entry here: its
+        entry is in the destination run's journal (14: recover from either stack)."""
+        move = row.data.get("move") or {}
+        try:
+            entry, _ = self.store.get_journal(move.get("run_id", ""), int(move.get("seq", 0)))
+        except (NotFound, ValueError):
+            entry = None
+        if entry is not None and entry.get("status") not in JOURNAL_TERMINAL:
+            self._move(entry)
+            self.report.rows.append({"address": row.address, "was": "moving",
+                                     "now": (self._rows.get(row.address) or row).data.get("status")})
+            return
+        # entry closed or lost: the destination row decides
+        dest = self._row_at(move.get("to_stack") or self.stack, move.get("to_address") or "")
+        if dest is not None and dest.data.get("status") != "gone" and dest.data.get("pid") == row.data.get("pid"):
+            self._tombstone_moved(self.stack, row, {"stack": move.get("to_stack") or self.stack,
+                                                    "address": move.get("to_address")})
+            now = "gone"
+        else:
+            self._unmove(self.stack, row)
+            now = "live"
+        self.report.rows.append({"address": row.address, "was": "moving", "now": now})
 
     # ------------------------------------------------------------------ rows without an entry
 
@@ -622,7 +724,9 @@ class _Recover:
         object deleted, the new one not created yet)."""
         data = row.data
         status = data.get("status")
-        if status == "creating":
+        if status == "moving":
+            self._moving_row(row)
+        elif status == "creating":
             self._drop(row.address)
             self.report.rows.append({"address": row.address, "was": "creating", "now": "absent"})
         elif data.get("replacing"):

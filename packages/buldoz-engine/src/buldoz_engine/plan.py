@@ -13,12 +13,14 @@ plan.protected              delete, replace or possible replace of a protected
 plan.cbd_natural_key        create_before_destroy with a literal natural key (FE-21)
 plan.known_read_changed     a value an `apply` used is changed by this plan (FE-15)
 plan.move_conflict          a row at the address and a live alias source (14)
+plan.move_refused           a move fails a precondition of 14 (the message names it)
 plan.moved_away             the program declares a resource moved to another stack
+plan.moved_elsewhere        moved_out names another stack than the one it moved to
 plan.adopt_missing          adopt with if_missing=fail and nothing observed
 plan.adopt_foreign          adopt of an object carrying another owner's markers
                             without takeover (or owned by this stack elsewhere)
 plan.takeover_move          takeover from another stack of the same store: that
-                            is a move between stacks (14), not available yet
+                            is a move between stacks (14), declared with an alias
 plan.strict_findings        --strict and the plan has strict findings (09)
 ==========================  ===================================================
 """
@@ -42,6 +44,7 @@ from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
 from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
+from .moves import move_refusal
 from .registry_pins import registry_banner
 from .remote import output_sensitive
 from .resolve import resolve
@@ -159,7 +162,14 @@ def plan(
     subtrees: list[str] | None = None,
     now: _dt.datetime | None = None,
     nonce: str | None = None,
+    known_stacks: Iterable[str] | None = None,
+    read_rows: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
 ) -> dict[str, Any]:
+    """``foreign_rows``: rows of the other stacks the IR's aliases name (14)
+    and reads (16). ``known_stacks``: every stack of the store (None: not
+    checked) — an alias to a stack outside it is a move across stores,
+    refused (14 § Preconditions). ``read_rows``: the subset of ``foreign_rows``
+    the synth read (16); every one is pinned. None: all of ``foreign_rows``."""
     settings = dict(settings or {})
     stack = stack or ir["stack"]
     diags = validate_ir(ir)
@@ -180,6 +190,7 @@ def plan(
 
     state = _rows_by_address(rows)
     foreign = {s: _rows_by_address(r) for s, r in (foreign_rows or {}).items()}
+    pinned = foreign if read_rows is None else {s: _rows_by_address(r) for s, r in read_rows.items()}
     observations = dict(observations or {})
     raw_key = settings.get("hmac_key", b"buldoz-plan-hmac")
     # None: no HMAC key (--no-secrets with store keys, 15 § Plan without secrets).
@@ -211,43 +222,69 @@ def plan(
             blocked.append(item)
             blocked_addresses.add(address)
 
-    # ---- moves (14): a live alias source becomes the node's row
+    # ---- moves (14): the first alias with a non-gone row is the move source
     moves: dict[str, dict[str, Any]] = {}
     move_sources: set[str] = set()
     effective_rows: dict[str, dict[str, Any]] = {a: r["data"] for a, r in state.items()}
     read_foreign: dict[str, dict[str, Any]] = {}
+    stacks_known = None if known_stacks is None else {*known_stacks, stack, *foreign}
+    every_backend = {**dict(backends or {}), **resolved.get("backends", {})}
+    claimed = {(a.get("stack") or stack, a["address"]) for n in nodes.values() for a in n.get("aliases", [])}
     for address, node in nodes.items():
         own = state.get(address)
-        own_live = own and own["data"].get("status") in ("live", "partial", "tainted")
-        if own and own["data"].get("status") == "gone" and (own["data"].get("tombstone") or {}).get("reason") == "moved":
-            to = own["data"]["tombstone"].get("to", {})
-            raise PlanError.one(
-                "plan.moved_away",
-                f"{address} was moved to stack {to.get('stack')} ({to.get('address')}); remove it from this "
-                "program, or replace it by moved_out",
-                node.get("origin"),
-            )
+        own_status = own["data"].get("status") if own else None
+        found = None
         for alias in node.get("aliases", []):
-            src_stack = alias.get("stack", stack)
-            source = state.get(alias["address"]) if src_stack == stack else foreign.get(src_stack, {}).get(alias["address"])
-            if not source or source["data"].get("status") not in ("live", "partial", "tainted"):
+            src_stack = alias.get("stack") or stack
+            if src_stack == stack and alias["address"] == address:
                 continue
-            if own_live:
+            if src_stack != stack and stacks_known is not None and src_stack not in stacks_known:
                 raise PlanError.one(
-                    "plan.move_conflict",
-                    f"{address} exists and its alias source {src_stack}/{alias['address']} is live: choose one",
+                    "plan.move_refused",
+                    f"{address}: move from {src_stack}/{alias['address']} refused: stack {src_stack} is not in "
+                    f"this store ({store_id}); across stores, release it there (retain_on_delete or "
+                    "`bdz state release`) and adopt it here",
+                    node.get("origin"))
+            rows_of = state if src_stack == stack else foreign.get(src_stack, {})
+            source = rows_of.get(alias["address"])
+            if source and source["data"].get("status") != "gone":
+                found = (src_stack, alias["address"], source, rows_of)
+                break
+        if found is None:
+            if own_status == "gone" and (own["data"].get("tombstone") or {}).get("reason") == "moved":
+                tomb = own["data"]["tombstone"]
+                to = tomb.get("to", {})
+                raise PlanError.one(
+                    "plan.moved_away",
+                    f"{address} was moved to stack {to.get('stack')} ({to.get('address')}, run {tomb.get('run')}, "
+                    f"{str(tomb.get('at', ''))[:10]}). Remove it from this program, or replace it by moved_out",
                     node.get("origin"),
                 )
-            moves[address] = {"stack": src_stack, "address": alias["address"]}
-            # The move protocol rewrites the markers (14 § X3): diff against
-            # the row as it will be after the move, not as an update.
-            effective_rows[address] = _moved_row(source["data"], entries[address], codec_for(node["backend"]),
-                                                 store_id, stack, address)
-            if src_stack == stack:
-                move_sources.add(alias["address"])
-            else:
-                read_foreign.setdefault(src_stack, {})[alias["address"]] = source["content_version"]
-            break
+            continue
+        src_stack, src_address, source, rows_of = found
+        if own and own_status != "gone":
+            raise PlanError.one(
+                "plan.move_conflict",
+                f"{address} exists and its alias source {src_stack}/{src_address} is {source['data'].get('status')}: "
+                "both exist, choose one (remove the alias, or the row with `bdz state forget`)",
+                node.get("origin"),
+            )
+        reason = move_refusal(source=source["data"], src_stack=src_stack, src_address=src_address, node=node,
+                              entry=entries[address], backends=every_backend,
+                              source_rows={a: r["data"] for a, r in rows_of.items()}, claimed=claimed, stack=stack)
+        if reason:
+            raise PlanError.one("plan.move_refused",
+                                f"{address}: move from {src_stack}/{src_address} refused: {reason}",
+                                node.get("origin"))
+        moves[address] = {"stack": src_stack, "address": src_address}
+        # The move protocol rewrites the markers (14 § X3): diff against
+        # the row as it will be after the move, not as an update.
+        effective_rows[address] = _moved_row(source["data"], entries[address], codec_for(node["backend"]),
+                                             store_id, stack, address)
+        if src_stack == stack:
+            move_sources.add(src_address)
+        else:
+            read_foreign.setdefault(src_stack, {})[src_address] = source["content_version"]
 
     knowledge = Knowledge(
         nodes=nodes, entries=entries, ctx=ctx, rows=effective_rows, observations=observations,
@@ -428,6 +465,23 @@ def plan(
 
     # ---- removed resources, deposed objects, moved_out
     moved_out = {m["address"]: m["to_stack"] for m in resolved.get("moved_out", [])}
+    for address, to_stack in sorted(moved_out.items()):
+        data = (state.get(address) or {}).get("data")
+        tomb = (data or {}).get("tombstone") or {}
+        if data is None:
+            warnings.append({"message": f"moved_out {address}: no row in this stack, nothing to wait for"})
+        elif data.get("status") == "gone" and tomb.get("reason") == "moved":
+            to = tomb.get("to") or {}
+            if to.get("stack") != to_stack:
+                raise PlanError.one(
+                    "plan.moved_elsewhere",
+                    f"moved_out {address} names stack {to_stack}, but it was moved to stack {to.get('stack')} "
+                    f"({to.get('address')}, run {tomb.get('run')})")
+            warnings.append({"message": f"move complete: {address} is now {to_stack}/{to.get('address')}; its "
+                                        "moved_out can be removed"})
+        elif data.get("status") == "gone":
+            warnings.append({"message": f"moved_out {address}: the row is gone ({tomb.get('reason')}), "
+                                        "nothing to wait for"})
     for address in sorted(state):
         if address in nodes or address in move_sources or address in blocked_addresses:
             continue
@@ -496,10 +550,14 @@ def plan(
                                     "message": f"export {change['name']} is read by other stacks"})
     read_addresses = _readers_by_address(readers or {})
     for action in actions:
-        if action["kind"] in ("delete", "replace.delete", "move") and action["address"] in read_addresses:
+        # 16 § Readers: a same-stack move changes the address other stacks read;
+        # the source side of a move between stacks warns on its await_move.
+        read_at = (action["from"]["address"] if action["kind"] == "move" and action["from"]["stack"] == stack
+                   else action["address"])
+        if action["kind"] in ("delete", "replace.delete", "move", "await_move") and read_at in read_addresses:
             strict_findings.append({"kind": "reader_break", "action": action["id"], "address": action["address"],
-                                    "readers": read_addresses[action["address"]],
-                                    "message": f"{action['address']} is read by other stacks"})
+                                    "readers": read_addresses[read_at],
+                                    "message": f"{read_at} is read by other stacks"})
     for item in blocked:
         strict_findings.append({"kind": "blocked", "address": item["address"], "message": item["message"]})
 
@@ -507,7 +565,7 @@ def plan(
     for action in actions:
         counts[action["kind"]] = counts.get(action["kind"], 0) + 1
 
-    preconditions = _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_exports or {},
+    preconditions = _preconditions(state, nodes, pinned, read_foreign, resolved, foreign_exports or {},
                                    observations, actions, knowledge)
     registry = _embed_registry(actions, state, registries)
     used_backends = {a["backend"] for a in actions} | {_backend_id(r["data"]) for r in state.values()
@@ -607,8 +665,9 @@ def _adopt_decision(node: Mapping[str, Any], obs: Mapping[str, Any], entry: Mapp
                 "alias from that stack (14), or adopt with takeover", node.get("origin"))
         raise PlanError.one(
             "plan.takeover_move",
-            f"{address}: a takeover from stack {owner.get('stack')} of this store executes as a move between "
-            "stacks (01 § Adopt, 14), which is not available before build-order step 15", node.get("origin"))
+            f"{address}: the object belongs to stack {owner.get('stack')} of this store (address "
+            f"{owner.get('address')}): declare a move with an alias to that stack (14) instead of adopt",
+            node.get("origin"))
     if not adopt.get("takeover"):
         raise PlanError.one(
             "plan.adopt_foreign",
