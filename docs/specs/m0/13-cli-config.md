@@ -157,4 +157,5 @@ to keep retrying lease acquisition before exit 5 ([14](14-stack-moves.md#locking
 change breaking another stack's reads, blocked resources) · `4` stale plan
 or plan already applied · `5` lease held by another run · `6` apply
 finished with some actions `failed`, `stale`, `exceeded` or `blocked` (the
-rest applied).
+rest applied) · `7` **(proposal, M6)** reconcile iteration ended with a plan
+awaiting approval or held actions ([17 § CLI additions](17-reconciler.md#cli-additions)).

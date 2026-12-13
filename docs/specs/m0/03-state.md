@@ -233,6 +233,11 @@ they write (the whole stack unless `--target`).
 | `started_at`, `finished_at` | |
 | `summary` | Counts per action, drift found, errors. |
 
+**(proposal, M6)** The reconciler adds run kind `reconcile`, status
+`yielded`, columns `trigger`, `source_revision`, `continues`,
+`continuation`, and the `plans` and `outbox` tables
+([17 § State additions](17-reconciler.md#state-additions)).
+
 ### `exports` — authoritative
 
 Key: `(stack, name)`. Written at apply from the IR's `outputs`

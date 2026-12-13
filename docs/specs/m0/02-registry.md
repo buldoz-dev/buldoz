@@ -35,6 +35,7 @@ revision per namespace.
 | `properties` | Keyed by JSON Pointer (RFC 6901, `*` for every list element): `normalize` (ordered normalizer refs from the catalog, [11](11-registry-format.md#catalog)), `default` (provider default: normalization and "field removed from config", [03](03-state.md#three-way-diff)), `set_key`, `provider_computed`, `consistency`, `autoname`, `sensitive`, `classic_aliases` ([11 § Per-property metadata](11-registry-format.md#per-property-metadata-additions-to-02)). Path *values* elsewhere in the entry are arrays. |
 | `timeouts` | Defaults for create/update/delete. |
 | `cbd_default` | Default `create_before_destroy`. |
+| `health` | **(proposal, M6)** CEL over observed properties: `progressing`, `degraded`, `message` — reconciler status only, never drives applies ([17 § Status and health](17-reconciler.md#status-and-health)). |
 
 ## Identity
 

@@ -42,6 +42,7 @@ environment variable:
 ```
 BULDOZ_FAULT=<point>[@<n>][,<point>[@<n>]…]
   point = C1…C5 | X1…X6 | R1…R7 | D1…D4 | step:<name>      → SIGKILL self when reached (n-th time)
+        | K1…K8                                             → reconcile iteration points (17, M6)
         | store:renew_fail | store:pause=<seconds>         → lease renewals fail / the next store write is delayed
         | store:412@<n>                                     → the n-th conditional write fails as if concurrent
 ```
@@ -57,7 +58,8 @@ composite step, delete, a sink's intent for `C1`); `Rk`/`Dk`/`Xk` right after
 step k of [03 § Replace](03-state.md#replace) / [14 § Move protocol](14-stack-moves.md#move-protocol),
 with `R3`, `R7`, `D3` between their row write and the journal close and
 `R4`, `D4`, `X6` after it; `step:<name>` once step `<name>` is complete (row
-written, entry closed). `@n` counts hits of that point in the run.
+written, entry closed). `@n` counts hits of that point in the run. `K1`…`K8`: after
+each transition of the reconcile iteration ([17 § The reconcile iteration](17-reconciler.md#the-reconcile-iteration)).
 
 The crash tests run the engine as its own process (`python -m
 buldoz_engine run|recover --job <job.json>`, `conformance/adapter.py`
@@ -344,6 +346,38 @@ Spec: [16](16-remote-values.md).
 | RV-08 | Consumer stops reading → its readers entries are gone after its next apply; `readers --prune` drops entries of deleted stacks. |
 | RV-09 | `export` evaluation uses `observed` for read-only attributes and `applied` otherwise; `cel`/`interp` exports evaluated by the engine. |
 | RV-10 | C: producer publishes an `ssm.Parameter`; consumer in another store reads it with `ssm_parameter()` (lock-pinned) and a SecureString with `secret("ssm:…")`. |
+
+## RC. Reconciler (`RC-`) — milestone M6
+
+Spec: [17](17-reconciler.md) (proposal). Fake-driven: the queue and
+scheduler interfaces use their in-memory implementation with a fake clock;
+the git source is a local repository; "invocations" are separate engine
+processes with a `--deadline`. Crash points `K1`…`K8` are fault-hook names
+([§ Fault hooks](#fault-hooks)).
+
+| ID | Test |
+|---|---|
+| RC-01 | Coalescing: five `source` triggers (revisions r1…r5) for one stack delivered in one group batch → one iteration, one run, reconciling r5; two identical triggers within the dedup window → one message. |
+| RC-02 | Per-stack serialization: two workers given triggers for the same stack at once (queue grouping bypassed) → one holds the lease and applies, the other ends `busy` and leaves its messages; runs never overlap; triggers for two different stacks run in parallel. |
+| RC-03 | Yield/continue: plan with a `fake:Slow` create (`lro(polls=n)`) and a small `--deadline` → run `yielded` with a `pending` journal entry, lease released, `resume` scheduled at `retry_after`; the next invocation continues **the same `plan_hash`** (no new plan, `continues` set), the object is created once, run chain ends `finished`. |
+| RC-04 | Crash matrix: `SIGKILL` at each of K1…K8 → message redelivered → the next iteration recovers and continues → converged state, no duplicate object, outbox delivered at least once, next plan empty. |
+| RC-05 | Gate holds a replace: gate `plan.actions.exists(a, a.kind == 'replace')`, a `create_only` change → plan stored `awaiting_approval`, no mutating call, status `OutOfSync` with the gate message, exit 7. |
+| RC-06 | Approval applies exactly that hash: `bdz approve <h>` → the run's `plan_hash = h`, actions = the stored artifact's; plan `applied`; approving it again → refused (exit 4). Approval by the runtime's own identity (no `approve` phase) → refused. |
+| RC-07 | Stale approval refused: plan stored; another apply changes a row it pinned; `bdz approve` → apply aborts before any call (exit 4 semantics), plan `stale`, a fresh plan is produced in the same iteration (gated again → `awaiting_approval`). Expired plan (`expires_at` past) → approve refused. |
+| RC-08 | Superseded: new revision while a plan awaits → old plan `superseded`, approving it refused; the new plan awaits (or applies if ungated). |
+| RC-09 | `self_heal = false`: out-of-band `mutate` → plan contains the `revert`, the iteration holds it (no call), status lists drift under `held`; `self_heal = true` → reverted. A change+drift `update` is held as a whole. |
+| RC-10 | `prune = false`: resource removed from the program → its `delete` held, dependents' deletes blocked, status lists them; `prune = true` → deleted. A replace's `replace.delete` is never held by `prune`. |
+| RC-11 | Failure budget: `fail(create, Fatal, times=∞)` → iteration failures back off (`next_attempt` doubles); after `max_failures` within `window` → `Suspended`, later triggers recorded but not acted on, `approved` refused; `bdz reconcile resume` clears and the next trigger iterates. |
+| RC-12 | Fighting: a `mutate` re-applied after every revert → after `max_reverts` within `window`, that resource's reverts are held and status shows it under `fighting`; other drift still reverted. |
+| RC-13 | Fan-out ordering: `app` reads `net`'s export; one push changes both → `app` parked `waiting_on net`, `net` applies (export value changes) → `stack_changed` + `settled` → `app` iterates with the new value; `app` is never applied with `net`'s old value after `net` changed. A `net` apply that changes only unread rows emits no `stack_changed` for `app`. `wait_timeout` elapsed → `app` proceeds with a warning; a `readers` cycle is not parked. |
+| RC-14 | Outbox crash safety: crash at K7 in `net` → the continuation/recover writes `stack_changed` (conservative, `change: updated`) for `app`; rewriting the same record is idempotent. |
+| RC-15 | CLI apply on a reconciled stack (`bdz apply`) → outbox records written; status shows the manual apply; the next iteration converges back to the source revision. |
+| RC-16 | Drift hint: out-of-band change on a non-bulk type within `max_age` + `drift_hint` with its pid → the iteration reads it and reverts; events made by the stack's own apply principal during its run do not trigger an iteration. |
+| RC-17 | Policy floor: a commit sets `gate = "false"` while the enrollment floor gates bucket deletes → a bucket delete still waits for approval; a commit setting `self_heal = true` cannot override `floor.self_heal = false`. |
+| RC-18 | Lock: `lock: repo` + a lookup missing from `buldoz.lock` → status `Error` naming the call's origin, no plan; `lock: managed` + a `config` trigger for key K → only entries reading K re-resolved, new lock generation, run records the new `lock_hash`, `history` shows the diff. |
+| RC-19 | Health: a fake type with `health` metadata; observed `status` progressing → stack `Progressing`; degraded → `Degraded`; object deleted outside with `self_heal = false` → `Missing`; health never causes an apply. |
+| RC-20 | Gate evaluation error (CEL type error) → treated as `true`: plan stored awaiting approval, error in status. |
+| RC-21 | `bdz reconcile --dry-run` → reports holds and gate result, writes nothing to the store (store unchanged byte for byte), makes no mutating call. |
 
 ## E. Rebuild (`RB-`)
 
