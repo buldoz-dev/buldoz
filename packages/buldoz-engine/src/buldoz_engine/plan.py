@@ -42,6 +42,7 @@ from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
 from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown, hmac_value
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
+from .registry_pins import registry_banner
 from .resolve import resolve
 
 __all__ = ["PlanError", "plan", "plan_hash", "ENGINE_VERSION"]
@@ -254,7 +255,8 @@ def plan(
     order = _topo(nodes)
     decisions: dict[str, dict[str, Any]] = {}
     strict_findings: list[dict[str, Any]] = []
-    warnings: list[dict[str, Any]] = []
+    # registry changed since the rows were applied (11 § Pinning, RG-08)
+    warnings: list[dict[str, Any]] = registry_banner(ir.get("registries") or {}, state)
 
     # ---- pass 1: creates, adoptions, deleted-outside, tainted
     for address in order:

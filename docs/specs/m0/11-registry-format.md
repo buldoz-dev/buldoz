@@ -32,7 +32,14 @@ Merged in this order, later wins:
 ### Overlay files
 
 One YAML file per type per layer (`curated/aws/AWS/S3/Bucket.yaml`). Authoring
-format is YAML; everything after the build is JCS JSON.
+format is YAML (JSON accepted); everything after the build is JCS JSON. A
+layer directory may also hold `normalizers/vectors.yaml` (`{normalizers:
+{ref: [vectors]}}`, same shape as the bundle's file): the test vectors of
+the normalizer bindings it adds. **(proposal)**
+
+The `generated` layer for AWS is built from the CloudFormation resource
+schemas themselves (vendored in `registry/upstream/cloudformation/`); the
+mapping is in [docs/plan/step16-registry-build.md](../../plan/step16-registry-build.md#generated-layer-from-cloudformation).
 
 ```yaml
 type: aws:AWS::S3::Bucket
@@ -62,13 +69,23 @@ Merge rules:
   written) and a `reason`. The build fails if `base` no longer matches: the
   upstream changed, a human must look again.
 - `null` with an `override` removes a lower layer's field.
+- Where the override goes: inside the property block for a property path
+  (as above); for a top-level field, or for a `null` that removes a property
+  block, in the overlay's `overrides` map keyed by the field name or by
+  `properties/<path>`:
+  `overrides: {identity: {base: "sha256:…", reason: "…"}}`. `bdz-registry base`
+  prints the `base` to write. **(proposal)**
+- `names` is derived by the build (snake_case of each path's last segment,
+  for every path of the merged schema); layers only list exceptions, and a
+  name for a path the schema does not have is a build error. **(proposal)**
 - Every field of the merged entry carries `provenance: layer + source file`
   (stored in a side table of the bundle, not in the entry, so it doesn't
   affect lookups).
 
 ## Build output (bundle)
 
-`bdz-registry build <layers…>` produces a bundle for one namespace:
+`bdz-registry build <layers…>` (`python -m buldoz_registry build`, package
+`buldoz-registry`) produces a bundle for one namespace:
 
 ```
 <ns>-<version>/
@@ -106,9 +123,12 @@ deterministically.
 - Distribution channel (PyPI package, HTTPS index, OCI) is not a contract;
   M0 accepts a local directory.
 - Upgrading a registry is a lock-file diff. `bdz plan` prints a banner when
-  the pinned registry differs from the one used for the stack's last apply
-  (`runs.registries`), because normalizer or default changes can show up as
-  diffs.
+  the pinned registry differs from the one used for the stack's last apply,
+  because normalizer or default changes can show up as diffs. **(proposal)**
+  "Last apply" is per row: the executor records the bundle root in each row
+  it writes (`resources.registry`, [03](03-state.md#resources)) and the
+  banner names every previous root still behind a live row — the plan reads
+  every row anyway, and a stack applied in parts has several.
 - A `project` layer changes the root hash (it is merged into the bundle at
   resolve time and the merged root is what gets pinned).
 
@@ -179,6 +199,9 @@ Rules:
 After every successful apply, the engine diffs `normalize(D)` against
 `normalize(observed after apply)` on the paths it just sent. Any non-empty
 result is a **perpetual-diff suspect**: logged as a warning with type, path,
-sent and returned values, and written to a run report. The M4 nightly on real
+sent and returned values, and written to a run report (`runs.summary.perpetual_diff_suspects`,
+`[{address, type, path, sent, returned}]`). Sensitive and write-only
+properties are never compared (only their HMACs exist), nor tags the run
+did not send. The M4 nightly on real
 AWS collects these reports; each becomes a normalizer binding plus a test
 vector, or a bug.

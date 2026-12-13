@@ -1,0 +1,156 @@
+"""Registry build tool: semantic rules, names, CloudFormation import, CLI."""
+
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+
+import pytest
+
+from buldoz_core.registry import Bundle
+from buldoz_registry import (
+    BuildError,
+    build,
+    cfn_layer,
+    cfn_overlay,
+    layer_from_docs,
+    schema_paths,
+    snake_case,
+)
+from buldoz_registry.__main__ import main
+
+REPO = Path(__file__).resolve().parents[3]
+FAKE = REPO / "docs" / "specs" / "m0" / "fake-registry"
+CFN = REPO / "registry" / "upstream" / "cloudformation"
+VECTORS = json.loads((FAKE / "normalizers" / "vectors.json").read_text())
+
+
+def _fake() -> dict[str, dict]:
+    bundle = Bundle.open(FAKE)
+    return {t: copy.deepcopy(bundle.entry(t)) for t in bundle.types()}
+
+
+def _codes(entries: dict[str, dict], vectors=VECTORS) -> list[str]:
+    layer = layer_from_docs("curated", [(e, f"{t}.json") for t, e in entries.items()], vectors)
+    with pytest.raises(BuildError) as err:
+        build([layer], ns="fake", version="0")
+    return sorted({d.code for d in err.value.diagnostics})
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("QueueName", "queue_name"), ("VpcId", "vpc_id"), ("SSEAlgorithm", "sse_algorithm"),
+    ("KeyId", "key_id"), ("deadLetterTargetArn", "dead_letter_target_arn"), ("Arn", "arn"),
+    ("IPv6CidrBlock", "i_pv6_cidr_block"), ("3Thing", "x_3_thing"),
+])
+def test_snake_case(name, expected):
+    assert snake_case(name) == expected
+
+
+def test_schema_paths_follow_refs_and_list_items_and_stop_on_recursion():
+    schema = {"type": "object", "properties": {
+        "Tags": {"type": "array", "items": {"$ref": "#/definitions/Tag"}},
+        "Node": {"$ref": "#/definitions/Node"}},
+        "definitions": {"Tag": {"type": "object", "properties": {"Key": {}, "Value": {}}},
+                        "Node": {"type": "object", "properties": {"Child": {"$ref": "#/definitions/Node"}}}}}
+    assert schema_paths(schema) == [("Tags",), ("Tags", "*", "Key"), ("Tags", "*", "Value"), ("Node",),
+                                    ("Node", "Child")]
+
+
+@pytest.mark.parametrize("mutate,code", [
+    (lambda e: e["fake:Tagged"]["create_only"].append(["Nope"]), "registry.build.unknown_path"),
+    (lambda e: e["fake:Tagged"]["create_only"].append(["Arn"]), "registry.build.read_only_overlap"),
+    (lambda e: e["fake:Composite"]["composite"]["steps"][1]["covers"].append(["Versioning"]),
+     "registry.build.composite_coverage"),
+    (lambda e: e["fake:Parent"]["collections"]["rules"].update(mode="additive"), "registry.build.collection_mismatch"),
+    (lambda e: e["fake:Named"]["identity"].pop("natural_key"), "registry.build.natural_key_missing"),
+    (lambda e: e["fake:Tagged"]["properties"]["/Mode"].update(
+        autoname={"charset": "[a-z]", "case": "lower", "max_len": 8, "suffix_len": 4}), "registry.build.autoname"),
+    (lambda e: e["fake:Tagged"]["properties"]["/Mode"].update(normalize=["nope@1"]),
+     "registry.build.unknown_normalizer"),
+    (lambda e: e["fake:Tagged"]["properties"]["/Size"].update(normalize=["trim@1"]), "registry.build.missing_vectors"),
+    (lambda e: e["fake:Named"]["derive"].update(Name={"cel": "'x'"}), "registry.build.derive_not_read_only"),
+    (lambda e: e["fake:Tagged"]["names"].update({"/Labels": "mode"}), "registry.build.name_collision"),
+    (lambda e: e["fake:Tagged"]["names"].update({"/Ghost": "ghost"}), "registry.build.unknown_path"),
+    (lambda e: e["fake:Tagged"].update(identity={"primary": []}), "registry.entry_invalid"),
+])
+def test_each_semantic_rule_is_enforced(mutate, code):
+    entries = _fake()
+    mutate(entries)
+    assert code in _codes(entries)
+
+
+def test_vector_that_the_engine_does_not_reproduce_is_refused():
+    vectors = copy.deepcopy(VECTORS)
+    vectors["normalizers"]["cidr@1"].append({"input": "10.0.0.1/24", "output": "10.0.0.1/24"})
+    assert _codes(_fake(), vectors) == ["registry.build.vector_failed"]
+
+
+def test_layer_order_and_duplicate_overlays():
+    entry = _fake()["fake:Opaque"]
+    curated = layer_from_docs("curated", [(entry, "a.json")], VECTORS)
+    generated = layer_from_docs("generated", [(entry, "b.json")])
+    with pytest.raises(BuildError) as err:
+        build([curated, generated], ns="fake", version="0")
+    assert "registry.build.layer_order" in {d.code for d in err.value.diagnostics}
+    twice = layer_from_docs("curated", [(entry, "a.json"), (entry, "b.json")])
+    with pytest.raises(BuildError) as err:
+        build([twice], ns="fake", version="0")
+    assert {d.code for d in err.value.diagnostics} == {"registry.build.duplicate_overlay"}
+
+
+def test_names_are_derived_and_layers_only_list_exceptions():
+    entries = _fake()
+    entries["fake:Composite"]["names"] = {"/Encryption/KeyId": "kms_key"}
+    layer = layer_from_docs("curated", [(e, f"{t}.json") for t, e in entries.items()], VECTORS)
+    result = build([layer], ns="fake", version="0")
+    names = result.entries["fake:Composite"]["names"]
+    assert names["/Encryption/KeyId"] == "kms_key" and names["/Tags/*/Value"] == "value"
+
+
+def test_cfn_overlay_maps_identity_tagging_defaults_and_handlers():
+    sqs, notes = cfn_overlay(json.loads((CFN / "aws-sqs-queue.json").read_text()))
+    assert notes == []
+    assert sqs["type"] == "aws:AWS::SQS::Queue"
+    assert sqs["identity"] == {"primary": [["QueueUrl"]], "location": "regional", "assigned": "provider"}
+    assert sqs["create_only"] == [["FifoQueue"], ["QueueName"]]
+    assert sqs["ownership"] == {"strategy": "tags", "tag_property": ["Tags"], "tag_format": "list_kv",
+                                "tag_on_create": True, "tag_api": "separate", "idempotency": "none"}
+    assert sqs["observe"]["list_operation"] == "sqs:ListQueues"
+    assert sqs["api_calls"]["create"][0] == "sqs:CreateQueue"
+    role, _ = cfn_overlay(json.loads((CFN / "aws-iam-role.json").read_text()))
+    assert role["identity"]["assigned"] == "derived" and role["identity"]["natural_key"] == [["RoleName"]]
+    assert role["properties"]["/Path"] == {"default": "/"}
+    assert "default" not in json.dumps(role["schema"])
+    ingress, _ = cfn_overlay(json.loads((CFN / "aws-ec2-securitygroupingress.json").read_text()))
+    assert ingress["ownership"]["strategy"] == "state_only"
+
+
+def test_every_vendored_cfn_schema_builds_into_a_valid_bundle(tmp_path):
+    result = build([cfn_layer(CFN)], ns="aws", version="0", out_dir=tmp_path)
+    bundle = Bundle.open(tmp_path, expected_root=result.root)
+    assert len(bundle.types()) == 7
+    for type_name in bundle.types():
+        assert bundle.entry(type_name)["names"]
+
+
+def test_vendored_schemas_match_sources():
+    import hashlib
+
+    sources = json.loads((CFN / "SOURCES.json").read_text())
+    for name, meta in sources["files"].items():
+        assert hashlib.sha256((CFN / name).read_bytes()).hexdigest() == meta["sha256"]
+
+
+def test_cli_build_base_and_failure(tmp_path, capsys):
+    assert main(["build", "--ns", "aws", "--version", "0", "--out", str(tmp_path / "b"), f"generated:cfn:{CFN}"]) == 0
+    root = capsys.readouterr().out.strip()
+    assert Bundle.open(tmp_path / "b").root == root
+    assert main(["base", "--type", "aws:AWS::IAM::Role", "--point", "identity", f"generated:cfn:{CFN}"]) == 0
+    assert capsys.readouterr().out.startswith("sha256:")
+    bad = tmp_path / "curated"
+    bad.mkdir()
+    (bad / "Role.yaml").write_text("type: aws:AWS::IAM::Role\ntimeouts: {create: PT1M}\nidentity: {primary: [[RoleName]]}\n")
+    assert main(["build", "--ns", "aws", "--version", "0", "--out", str(tmp_path / "c"), f"generated:cfn:{CFN}",
+                 f"curated:{bad}"]) == 1
+    assert "registry.build.override_required" in capsys.readouterr().err

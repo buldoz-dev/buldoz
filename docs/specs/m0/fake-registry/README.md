@@ -52,6 +52,11 @@ ownership markers in `Tags` (`list_kv`, `set@1` with `set_key: ["Key"]`).
 ## Changing the fixture
 
 Edit an entry, recompute its hash, rename its file, update `index.json`,
-the manifest's `root` and `files`. Until `bdz-registry build` exists
-(build-order step 16), that is done by hand or with a throwaway script;
-never commit the script here.
+the manifest's `root` and `files`. The registry build tool does all of it:
+copy `types/*.json` and `normalizers/vectors.json` into a directory, edit,
+and run `python -m buldoz_registry build --ns fake --version <v> --out <dir>
+curated:<that directory>` (the build checks every rule of
+[registry-entry.schema.json](../registry-entry.schema.json); rebuilding the
+unchanged fixture gives its current root, a conformance test). Keep the
+hand-written `provenance.json` and manifest `layers` wording, or take the
+tool's.

@@ -79,6 +79,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `profile` | `instance, name` (`aws`\|`azure`\|`gcp`) | tag rules (03 § Ownership codec): count, key/value length and charset |
 | `extension` | `on, instance?` | the flag `cloud.config` reports (whole daemon or one instance) |
 | `stable_computed` | `type, on?=true` | provider-computed attributes of `type` stop changing on writes (by default they change on every write, PL-09; stable: PL-08) |
+| `respell` | `type, property, how?` | reads and mutation results return `property` of `type` spelled `how` (`upper`, `lower`, `cidr`, `reverse`, `trailing_dot`, `json_spaced`): an equivalent value, the stored one unchanged; `how: null` clears (RG-07 post-apply check) |
 | `events_expire` | — | drop the change history: every cursor handed out so far is expired |
 | `deny_credentials` | `principal` | every later call with that principal → `Forbidden`/`AccessDenied` |
 | `expire_credentials` | `session, after?=0` | credentials carrying `session` expire after `after` more calls → `Transient`/`ExpiredToken` |
