@@ -95,6 +95,8 @@ class ProviderError(Exception):
             out["correlation_id"] = self.correlation_id
         if self.retry_after is not None:
             out["retry_after"] = self.retry_after
+        if self.refresh_credentials:
+            out["refresh_credentials"] = True
         return out
 
 
@@ -226,6 +228,10 @@ class BackendClient:
         self.description: dict[str, Any] | None = None
         self._identities: dict[tuple[str, str], dict[str, Any]] = {}
         self._lock = threading.Lock()
+        # 10 § Expiry for the calls the executor does not drive (observe,
+        # identify, events, secrets): ``refresher(backend_id, phase)`` hands the
+        # phase fresh credentials; the call is retried once (step 12).
+        self.refresher: Any = None
 
     @property
     def binary_hash(self) -> str:
@@ -304,10 +310,14 @@ class BackendClient:
         with self._lock:
             if key in self._identities:
                 return self._identities[key]
-        resp = self.stub.WhoAmI(pb.WhoAmIRequest(phase=_PHASES[phase], backend=_backend(backend_id, config)),
-                                timeout=self._timeout)
-        if resp.HasField("error"):
-            raise _error(resp.error)
+        def ask() -> Any:
+            resp = self.stub.WhoAmI(pb.WhoAmIRequest(phase=_PHASES[phase], backend=_backend(backend_id, config)),
+                                    timeout=self._timeout)
+            if resp.HasField("error"):
+                raise _error(resp.error)
+            return resp
+
+        resp = self._refreshing(backend_id, phase, ask)
         identity = dict(resp.identity)
         mismatch = {k: (v, config.get(k)) for k, v in identity.items() if k in config and str(config[k]) != v}
         if mismatch:
@@ -322,11 +332,29 @@ class BackendClient:
 
     def update_credentials(self, backend_id: str, config: Mapping[str, Any], phase: str,
                            credentials: Mapping[str, Any]) -> None:
+        """Hand (backend, phase) its credentials (10 § Backend contract impact).
+        The values are sensitive: they cross the plugin channel only."""
         resp = self.stub.UpdateCredentials(pb.UpdateCredentialsRequest(
             phase=_PHASES[phase], backend=_backend(backend_id, config), credentials=_jv(dict(credentials)),
         ), timeout=self._timeout)
         if resp.HasField("error"):
             raise _error(resp.error)
+        self.forget_identity(backend_id, phase)
+
+    def forget_identity(self, backend_id: str, phase: str) -> None:
+        """Drop the cached ``WhoAmI`` of (backend, phase): new credentials, new check."""
+        with self._lock:
+            self._identities.pop((backend_id, phase), None)
+
+    def _refreshing(self, backend_id: str, phase: str, call: Any) -> Any:
+        """``call()`` with one credential refresh on an expired-credentials error."""
+        try:
+            return call()
+        except ProviderError as exc:
+            if not exc.refresh_credentials or self.refresher is None:
+                raise
+        self.refresher(backend_id, phase)
+        return call()
 
     # ------------------------------------------------------------------ observe
 
@@ -350,12 +378,23 @@ class BackendClient:
                 msg.by_natural_key.keys.extend(_jv(v) for v in req["by_natural_key"])
             elif "unowned_since" in req:  # orphan suspects (03 § Recover)
                 msg.unowned_since.since.FromNanoseconds(int(float(req["unowned_since"]["since"]) * 1e9))
+            elif "inventory" in req:  # unowned resources for synth (06 `inventory`, resolve phase)
+                msg.inventory.filter.CopyFrom(_jv(req["inventory"] or {}))
             else:
                 raise ValueError(f"unsupported observe selector in {req!r}")
             msgs.append(msg)
-        out = [{"observations": [], "absent": [], "partial": [], "done": False} for _ in msgs]
         if not msgs:
-            return out
+            return []
+        out = self._observe_batch(backend_id, config, msgs, phase)
+        expired = any(p.get("refresh_credentials") for slot in out for p in slot["partial"])
+        if expired and self.refresher is not None:
+            self.refresher(backend_id, phase)  # 10 § Expiry: refresh, read again once
+            out = self._observe_batch(backend_id, config, msgs, phase)
+        return out
+
+    def _observe_batch(self, backend_id: str, config: Mapping[str, Any], msgs: list[Any],
+                       phase: str) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = [{"observations": [], "absent": [], "partial": [], "done": False} for _ in msgs]
         stream = self.stub.ObserveBatch(pb.ObserveBatchRequest(
             phase=_PHASES[phase], backend=_backend(backend_id, config), requests=msgs), timeout=self._timeout)
         for resp in stream:
@@ -378,11 +417,15 @@ class BackendClient:
         has no change feed (``capabilities.events`` false)."""
         if not ((self.description or {}).get("capabilities") or {}).get("events"):
             return None
-        resp = self.stub.Events(pb.EventsRequest(phase=pb.PHASE_OBSERVE, backend=_backend(backend_id, config),
-                                                 cursor=cursor, types=list(types), max_events=max_events),
-                                timeout=self._timeout)
-        if resp.HasField("error"):
-            raise _error(resp.error)
+        def ask() -> Any:
+            resp = self.stub.Events(pb.EventsRequest(phase=pb.PHASE_OBSERVE, backend=_backend(backend_id, config),
+                                                     cursor=cursor, types=list(types), max_events=max_events),
+                                    timeout=self._timeout)
+            if resp.HasField("error"):
+                raise _error(resp.error)
+            return resp
+
+        resp = self._refreshing(backend_id, "observe", ask)
         kinds = {pb.Event.CHANGED: "changed", pb.Event.DELETED: "deleted"}
         return {"events": [{"pid": e.pid, "kind": kinds.get(e.kind, "changed"),
                             "at": e.at.ToDatetime(tzinfo=_dt.UTC)} for e in resp.events],
@@ -429,10 +472,14 @@ class BackendClient:
         )
         if identifier_hint is not None:
             req.identifier_hint.CopyFrom(_jv(identifier_hint))
-        resp = self.stub.Identify(req, timeout=self._timeout)
+        def ask() -> Any:
+            resp = self.stub.Identify(req, timeout=self._timeout)
+            if resp.WhichOneof("result") == "error":
+                raise _error(resp.error)
+            return resp
+
+        resp = self._refreshing(backend_id, "observe", ask)
         which = resp.WhichOneof("result")
-        if which == "error":
-            raise _error(resp.error)
         if which == "found":
             return {"found": {"pid": resp.found.pid, "identifier": _from_jv(resp.found.identifier)}}
         if which == "ambiguous":
@@ -464,13 +511,31 @@ class BackendClient:
 
     def secret_meta(self, backend_id: str, config: Mapping[str, Any], *, uri: str) -> dict[str, Any] | None:
         """Tags of the secret at a sink URI: ``{pid, generation, version}``, None if absent."""
-        resp = self.stub.SecretMeta(pb.SecretMetaRequest(phase=pb.PHASE_OBSERVE, backend=_backend(backend_id, config),
-                                                         uri=uri), timeout=self._timeout)
-        if resp.HasField("error"):
-            raise _error(resp.error)
+        def ask() -> Any:
+            resp = self.stub.SecretMeta(pb.SecretMetaRequest(phase=pb.PHASE_OBSERVE,
+                                                             backend=_backend(backend_id, config), uri=uri),
+                                        timeout=self._timeout)
+            if resp.HasField("error"):
+                raise _error(resp.error)
+            return resp
+
+        resp = self._refreshing(backend_id, "observe", ask)
         if not resp.exists:
             return None
         return {"pid": resp.pid, "generation": int(resp.generation), "version": resp.version}
+
+    def get_secret(self, backend_id: str, config: Mapping[str, Any], *, uri: str) -> str:
+        """The value of a secret this provider serves (``secrets`` phase, step 12).
+        Raises ``ProviderError`` (``NotFound`` when absent). Sensitive: the
+        caller keeps it in memory only."""
+        def ask() -> Any:
+            resp = self.stub.GetSecret(pb.GetSecretRequest(phase=pb.PHASE_SECRETS, backend=_backend(backend_id, config),
+                                                           uri=uri), timeout=self._timeout)
+            if resp.HasField("error"):
+                raise _error(resp.error)
+            return resp
+
+        return self._refreshing(backend_id, "secrets", ask).value.decode("utf-8")
 
 
 def _codec(codec: pb.OwnershipCodec) -> dict[str, Any]:

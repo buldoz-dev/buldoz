@@ -230,7 +230,9 @@ class Knowledge:
         if tag == "secret":
             ref = value["ref"]
             if self.secrets is None or ref not in self.secrets:
-                return unknown(address, path)
+                # --no-secrets (10) or unresolvable now: the apply resolves the
+                # ref with the secrets phase (plan schema: unknown.secret, step 12)
+                return {**unknown(address, path), "secret": ref}
             out = hmac_value(*self.hmac_key, self.secrets[ref], ref)
             self.secrets_used[ref] = {k: out[k] for k in ("$t", "k", "v")}
             return out

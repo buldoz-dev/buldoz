@@ -703,3 +703,23 @@ class SecretMetaResponse(_message.Message):
     version: str
     error: Error
     def __init__(self, exists: _Optional[bool] = ..., pid: _Optional[str] = ..., generation: _Optional[int] = ..., version: _Optional[str] = ..., error: _Optional[_Union[Error, _Mapping]] = ...) -> None: ...
+
+class GetSecretRequest(_message.Message):
+    __slots__ = ("phase", "backend", "uri")
+    PHASE_FIELD_NUMBER: _ClassVar[int]
+    BACKEND_FIELD_NUMBER: _ClassVar[int]
+    URI_FIELD_NUMBER: _ClassVar[int]
+    phase: Phase
+    backend: BackendConfig
+    uri: str
+    def __init__(self, phase: _Optional[_Union[Phase, str]] = ..., backend: _Optional[_Union[BackendConfig, _Mapping]] = ..., uri: _Optional[str] = ...) -> None: ...
+
+class GetSecretResponse(_message.Message):
+    __slots__ = ("value", "version", "error")
+    VALUE_FIELD_NUMBER: _ClassVar[int]
+    VERSION_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    value: bytes
+    version: str
+    error: Error
+    def __init__(self, value: _Optional[bytes] = ..., version: _Optional[str] = ..., error: _Optional[_Union[Error, _Mapping]] = ...) -> None: ...

@@ -29,6 +29,7 @@ _EXPORTS = {
     "get_project": ("config", "get_project"),
     "export": ("api", "export"),
     "lookup": ("api", "lookup"),
+    "inventory": ("api", "inventory"),
     "Resource": ("resource", "Resource"),
     "Provider": ("resource", "Provider"),
     "ComponentResource": ("components", "ComponentResource"),

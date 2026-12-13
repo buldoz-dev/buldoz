@@ -9,7 +9,7 @@ from ._program import BuldozError, arm, program
 from .origin import node_origin
 from .output import to_ir
 
-__all__ = ["export", "lookup"]
+__all__ = ["export", "inventory", "lookup"]
 
 _EXPORT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
@@ -40,3 +40,22 @@ def lookup(kind: str, args: Any = None, *, provider: Any = None) -> Any:
     answer = runtime.call("lookup", {"kind": kind, "backend": provider.ir(), "args": args or {}, "origin": origin})
     program().consumed[answer["lock_key"]] = answer["value"]
     return answer["value"]
+
+
+def inventory(type_name: str, filter: Any = None, *, provider: Any = None) -> list[dict[str, Any]]:
+    """Low-level lock-backed inventory read (06 ``inventory``): existing
+    resources that no stack manages, served by the provider of ``provider``
+    with resolve-phase credentials (10) and pinned in the lock file.
+    Returns ``[{pid, properties, tags}]``. ``Resource.get`` will build on it."""
+    from .resource import _default_provider
+    from .synth import runtime
+
+    origin = node_origin()
+    ns = type_name.split(":", 1)[0]
+    provider = provider or _default_provider(ns, origin)
+    backend = {**provider.ir(), "id": provider.backend_id}
+    answer = runtime.call("inventory", {"type": type_name, "backend": backend, "filter": filter or {},
+                                        "origin": origin})
+    program().consumed[answer["lock_key"]] = answer["value"]
+    return list(answer["value"].get("items", []))
+

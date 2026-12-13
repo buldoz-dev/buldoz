@@ -535,6 +535,10 @@
               "$ref": "#/$defs/path"
             }
           }
+        },
+        "secret": {
+          "$ref": "#/$defs/secret_ref",
+          "description": "Set when the value is a secret the plan did not resolve (--no-secrets, 10 § Plan without secrets): apply resolves this ref with the secrets phase and applies the envelope rule (08). Step 12."
         }
       }
     },

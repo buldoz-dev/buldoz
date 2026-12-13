@@ -29,7 +29,8 @@ Control API (test-only, not part of the backend contract):
 | `lro(type, polls=n)` | Make operations Pending for *n* polls. |
 | `profile(aws\|azure\|gcp)` | Tag/label rules and ownership codec of that provider (charset, length, key names, case), set per backend instance. |
 | `extension(on\|off)` | `off`: the extension service answers `UNIMPLEMENTED`, the fake behaves as a plain Terraform provider (blocking apply, diagnostics-only errors, `ListResource` per a per-type switch). |
-| `calls()` | Recorded call log (op, step, client_token, args digest), for assertions. |
+| `calls()` | Recorded call log (op, step, client_token, args digest, **principal and phase** of the credentials used, `error` for refused calls), for assertions. |
+| `deny_credentials(principal)` / `expire_credentials(session, after=n)` | Refuse a principal (`Forbidden`); expire a credential session after *n* more calls (`Transient`/`ExpiredToken`, [10 § Expiry](10-credentials.md#expiry-during-long-runs)). Calls with another account's credentials than the instance's are refused (step 12). |
 
 ### Fault hooks
 

@@ -3,6 +3,8 @@ reads, which it serves from the cache, and what an incomplete read means."""
 
 from __future__ import annotations
 
+import time
+
 from drift.conftest import OBSERVING, assert_done, kinds
 
 BULK_OWNER = {"fake:Tagged", "fake:Parent", "fake:Secretive"}
@@ -55,6 +57,10 @@ def test_en41_fresh_rows_are_not_read_stale_ones_are(drift):
     assert observe_calls(drift, seq, "fake:Opaque") == []
 
 
+def _next_second() -> None:
+    time.sleep(1.05 - time.time() % 1)
+
+
 def test_en41_event_invalidation_forces_a_read(drift):
     assert_done(drift.run())  # the first apply initialises the event cursor
     drift.mutate("single", Value="out-of-band")
@@ -72,6 +78,10 @@ def test_en41_event_invalidation_forces_a_read(drift):
     assert kinds(drift.plan()) == {"single": "revert"}
     assert len(observe_calls(drift, seq, "fake:Single")) == 1
 
+    # observed_at has seconds precision and an event in the same second
+    # invalidates (conservative, 09 § Freshness): let the apply's re-read
+    # land in a later second than the event, or this races on fast runners
+    _next_second()
     assert_done(drift.run())
     assert drift.obj("single")["properties"]["Value"] == "v1"
     seq = drift.seq()

@@ -108,9 +108,17 @@ class Corrupt(StoreError):
     code = "Corrupt"
 
 
+class Denied(StoreError):
+    """The credentials in use may not do this (10: e.g. a write with only
+    ``state_read`` credentials)."""
+
+    code = "Denied"
+
+
 ERRORS: dict[str, type[StoreError]] = {
     cls.code: cls
-    for cls in (NotFound, Conflict, LeaseLost, Locked, IllegalTransition, Unavailable, VersionTooNew, Corrupt)
+    for cls in (NotFound, Conflict, LeaseLost, Locked, IllegalTransition, Unavailable, VersionTooNew, Corrupt,
+                Denied)
 }
 
 
@@ -298,3 +306,32 @@ RPC_METHODS: tuple[str, ...] = (
     "put_readers",
     "list_readers",
 )
+
+
+# --------------------------------------------------------------------------- read-only access
+
+_WRITES = frozenset({
+    "put_meta", "put_resource", "delete_resource", "append_journal", "update_journal", "acquire", "renew",
+    "release", "begin_run", "end_run", "put_exports", "put_readers",
+})
+
+
+class ReadOnlyStore:
+    """A store seen with ``state_read`` credentials only (10 § Phases): reads
+    pass through, every write raises ``Denied`` before reaching the backend.
+    ``bdz plan`` runs against this view, so "a plan writes nothing" is a
+    property of the code path, not a convention (CR-03)."""
+
+    def __init__(self, store: Any):
+        self._store = store
+
+    def __getattr__(self, name: str) -> Any:
+        if name in _WRITES:
+            def denied(*args: Any, **kwargs: Any) -> Any:
+                raise Denied(f"{name}: the store is open read-only (state_read credentials)")
+            return denied
+        return getattr(self._store, name)
+
+    def close(self) -> None:
+        self._store.close()
+

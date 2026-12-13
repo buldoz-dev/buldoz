@@ -132,14 +132,24 @@ def tags_list(tags: dict[str, str]) -> list[dict[str, str]]:
     return [{"Key": k, "Value": v} for k, v in sorted(tags.items())]
 
 
-class _Cloud:
-    """Per-thread daemon client that drops ``None`` parameters (optional on the wire)."""
+PHASE_NAMES = {pb.PHASE_RESOLVE: "resolve", pb.PHASE_OBSERVE: "observe", pb.PHASE_SECRETS: "secrets",
+               pb.PHASE_APPLY: "apply"}
 
-    def __init__(self, client: FakeCloudClient):
+
+class _Cloud:
+    """Per-thread daemon client that drops ``None`` parameters (optional on the
+    wire) and forwards who is calling (``auth``: the phase and the credentials
+    the engine handed for it, step 12)."""
+
+    def __init__(self, client: FakeCloudClient, auth: dict[str, Any] | None = None):
         self._client = client
+        self._auth = auth
 
     def cloud(self, op: str, /, **params: Any) -> Any:
-        return self._client.cloud(op, **{k: v for k, v in params.items() if v is not None})
+        out = {k: v for k, v in params.items() if v is not None}
+        if self._auth is not None:
+            out["auth"] = self._auth
+        return self._client.cloud(op, **out)
 
 
 # --------------------------------------------------------------------------- extension
@@ -156,11 +166,17 @@ class Extension(pb_grpc.ExtensionServicer):
 
     # -- plumbing ----------------------------------------------------------------
 
-    def _cloud(self) -> _Cloud:
+    def _cloud(self, request: Any = None) -> _Cloud:
+        """The daemon client of this thread, acting with the credentials of
+        ``request``'s (backend, phase) when given (10: one identity per phase)."""
         client = getattr(self._local, "client", None)
         if client is None:
-            client = self._local.client = _Cloud(FakeCloudClient(self._socket, timeout=None))
-        return client
+            client = self._local.client = FakeCloudClient(self._socket, timeout=None)
+        if request is None:
+            return _Cloud(client)
+        with self._lock:
+            credentials = self._credentials.get((request.backend.backend_id, request.phase))
+        return _Cloud(client, {"phase": PHASE_NAMES.get(request.phase), "credentials": credentials})
 
     def _gate(self, context: grpc.ServicerContext, backend: pb.BackendConfig | None = None) -> None:
         """Plain-provider mode: every Extension RPC is UNIMPLEMENTED."""
@@ -256,7 +272,7 @@ class Extension(pb_grpc.ExtensionServicer):
             instance = instance_of(request.backend)
             credentials = {"account": instance.get("account"), "partition": instance.get("partition", "fake")}
         try:
-            who = self._cloud().cloud("whoami", credentials=credentials)
+            who = self._cloud(request).cloud("whoami", credentials=credentials)
         except CloudError as exc:
             return pb.WhoAmIResponse(error=error_pb(exc))
         return pb.WhoAmIResponse(principal=who["principal"], identity=who["identity"],
@@ -281,14 +297,13 @@ class Extension(pb_grpc.ExtensionServicer):
             spec = self._spec(req.type, context)
             rid = req.request_id
             try:
-                yield from self._observe_one(rid, spec, instance, req)
+                yield from self._observe_one(rid, spec, instance, req, self._cloud(request))
             except CloudError as exc:
                 yield pb.ObserveBatchResponse(request_id=rid, partial=pb.ObserveBatchResponse.Partial(
                     error=error_pb(exc)))
             yield pb.ObserveBatchResponse(request_id=rid, done=pb.ObserveBatchResponse.Done())
 
-    def _observe_one(self, rid: int, spec: TypeSpec, instance: dict[str, Any], req) -> Iterator:
-        cloud = self._cloud()
+    def _observe_one(self, rid: int, spec: TypeSpec, instance: dict[str, Any], req, cloud: _Cloud) -> Iterator:
         which = req.WhichOneof("selector")
         via = pb.Observation.BULK
 
@@ -329,9 +344,8 @@ class Extension(pb_grpc.ExtensionServicer):
         elif which == "unowned_since":
             selector = {"unowned_since": {"since": req.unowned_since.since.ToNanoseconds() / 1e9,
                                           "marker_prefixes": ["buldoz:", "buldoz-"]}}
-        else:  # inventory: not served by the fake (lookups use the lock file in tests)
-            raise CloudError({"class": "Invalid", "code": "InventoryUnsupported",
-                              "message": "the fake provider does not serve inventory selectors"})
+        else:  # inventory (06): unowned objects matching the filter
+            selector = {"inventory": from_jv(req.inventory.filter) or {}}
         found = cloud.cloud("list", instance=instance, type=spec.name, selector=selector)
         yield from emit(found["items"])
 
@@ -349,7 +363,7 @@ class Extension(pb_grpc.ExtensionServicer):
             return pb.IdentifyResponse(found=pb.IdentifyResponse.Found(
                 pid=pid_for(spec, instance, identifier), identifier=jv(identifier)))
         try:
-            candidates = self._recover_candidates(spec, instance, request, desired)
+            candidates = self._recover_candidates(spec, instance, request, desired, self._cloud(request))
         except CloudError as exc:
             return pb.IdentifyResponse(error=error_pb(exc))
         excluded = set(request.exclude_pids)
@@ -361,10 +375,9 @@ class Extension(pb_grpc.ExtensionServicer):
             return pb.IdentifyResponse(ambiguous=pb.IdentifyResponse.Ambiguous(candidates=found))
         return pb.IdentifyResponse(found=found[0])
 
-    def _recover_candidates(self, spec, instance, request, desired) -> dict[str, dict[str, Any]]:
+    def _recover_candidates(self, spec, instance, request, desired, cloud: _Cloud) -> dict[str, dict[str, Any]]:
         """Recover mode (05 § identify): try every clue the intent journaled; the
         union of what they find is the candidate set."""
-        cloud = self._cloud()
         out: dict[str, dict[str, Any]] = {}
 
         def read(identifier: dict[str, Any]) -> None:
@@ -402,8 +415,8 @@ class Extension(pb_grpc.ExtensionServicer):
         self._gate(context, request.backend)
         spec = self._spec(request.type, context)
         try:
-            view = self._cloud().cloud("read", instance=instance_of(request.backend), type=spec.name,
-                                       identifier=from_jv(request.identifier))
+            view = self._cloud(request).cloud("read", instance=instance_of(request.backend), type=spec.name,
+                                              identifier=from_jv(request.identifier))
         except CloudError as exc:
             return pb.ImportResponse(error=error_pb(exc))
         return pb.ImportResponse(observation=self._observation(spec, view, pb.Observation.READ))
@@ -414,15 +427,14 @@ class Extension(pb_grpc.ExtensionServicer):
         self._gate(context, request.backend)
         spec = self._spec(request.type, context)
         try:
-            return self._apply(spec, instance_of(request.backend), request)
+            return self._apply(spec, instance_of(request.backend), request, self._cloud(request))
         except CloudError as exc:
             return pb.OperationResult(error=error_pb(exc))
 
     def _writable(self, spec: TypeSpec, desired: dict[str, Any]) -> dict[str, Any]:
         return {k: v for k, v in desired.items() if k not in spec.read_only and k != spec.tag_property}
 
-    def _apply(self, spec: TypeSpec, instance: dict[str, Any], request) -> pb.OperationResult:
-        cloud = self._cloud()
+    def _apply(self, spec: TypeSpec, instance: dict[str, Any], request, cloud: _Cloud) -> pb.OperationResult:
         desired = from_jv(request.desired) or {}
         identifier = from_jv(request.identifier)
         ownership = dict(request.ownership_tags) if spec.tag_property else {}
@@ -470,22 +482,22 @@ class Extension(pb_grpc.ExtensionServicer):
         for key in self._writable(spec, applied):
             props.setdefault(key, None)  # removed from config → back to default (03 § three-way diff)
         if spec.tag_api == "inline" and spec.tag_property:
-            props[spec.tag_property] = tags_list(self._merged_tags(spec, instance, identifier, applied, wanted_tags))
+            props[spec.tag_property] = tags_list(self._merged_tags(cloud, spec, instance, identifier, applied,
+                                                                   wanted_tags))
         result = cloud.cloud("update", instance=instance, type=spec.name, identifier=identifier,
                              properties=props, etag=etag) if props else {"done": cloud.cloud(
                                  "read", instance=instance, type=spec.name, identifier=identifier)}
         if spec.tag_property and spec.tag_api == "separate" and "done" in result:
-            result = self._sync_tags(spec, instance, identifier, applied, wanted_tags) or result
+            result = self._sync_tags(cloud, spec, instance, identifier, applied, wanted_tags) or result
         return self._result(spec, result)
 
-    def _merged_tags(self, spec, instance, identifier, applied, wanted) -> dict[str, str]:
+    def _merged_tags(self, cloud: _Cloud, spec, instance, identifier, applied, wanted) -> dict[str, str]:
         """Foreign tags survive: only keys we applied before and no longer want go away (03)."""
-        current = tags_dict(self._cloud().cloud("read", instance=instance, type=spec.name, identifier=identifier), spec)
+        current = tags_dict(cloud.cloud("read", instance=instance, type=spec.name, identifier=identifier), spec)
         dropped = {t["Key"] for t in applied.get(spec.tag_property, []) or []} - set(wanted)
         return {**{k: v for k, v in current.items() if k not in dropped}, **wanted}
 
-    def _sync_tags(self, spec, instance, identifier, applied, wanted) -> dict[str, Any] | None:
-        cloud = self._cloud()
+    def _sync_tags(self, cloud: _Cloud, spec, instance, identifier, applied, wanted) -> dict[str, Any] | None:
         current = tags_dict(cloud.cloud("read", instance=instance, type=spec.name, identifier=identifier), spec)
         dropped = sorted(({t["Key"] for t in applied.get(spec.tag_property, []) or []} - set(wanted)) & set(current))
         changed = {k: v for k, v in wanted.items() if current.get(k) != v}
@@ -501,7 +513,7 @@ class Extension(pb_grpc.ExtensionServicer):
         self._gate(context, request.backend)
         spec = self._spec(request.type, context)
         try:
-            return self._result(spec, self._cloud().cloud("poll", token=request.lro_token))
+            return self._result(spec, self._cloud(request).cloud("poll", token=request.lro_token))
         except CloudError as exc:
             return pb.OperationResult(error=error_pb(exc))
 
@@ -511,8 +523,8 @@ class Extension(pb_grpc.ExtensionServicer):
         """05 § events: the daemon's out-of-band change feed, cursor-based."""
         self._gate(context, request.backend)
         try:
-            out = self._cloud().cloud("events", instance=instance_of(request.backend), cursor=request.cursor,
-                                      types=list(request.types))
+            out = self._cloud(request).cloud("events", instance=instance_of(request.backend), cursor=request.cursor,
+                                             types=list(request.types))
         except CloudError as exc:
             return pb.EventsResponse(error=error_pb(exc))
         kinds = {"changed": pb.Event.CHANGED, "deleted": pb.Event.DELETED}
@@ -529,7 +541,8 @@ class Extension(pb_grpc.ExtensionServicer):
         tags = {**dict(request.ownership_tags), "buldoz:pid": request.pid,
                 "buldoz:generation": str(request.generation)}
         try:
-            out = self._cloud().cloud("put_secret", uri=request.uri, value=request.value.decode("utf-8"), tags=tags)
+            out = self._cloud(request).cloud("put_secret", uri=request.uri, value=request.value.decode("utf-8"),
+                                             tags=tags)
         except CloudError as exc:
             return pb.PutSecretResponse(error=error_pb(exc))
         return pb.PutSecretResponse(version=str(out["version"]))
@@ -537,7 +550,7 @@ class Extension(pb_grpc.ExtensionServicer):
     def SecretMeta(self, request, context):  # noqa: N802
         self._gate(context, request.backend)
         try:
-            out = self._cloud().cloud("secret_meta", uri=request.uri)
+            out = self._cloud(request).cloud("secret_meta", uri=request.uri)
         except CloudError as exc:
             return pb.SecretMetaResponse(error=error_pb(exc))
         if not out.get("exists"):
@@ -546,6 +559,16 @@ class Extension(pb_grpc.ExtensionServicer):
         return pb.SecretMetaResponse(exists=True, pid=tags.get("buldoz:pid", ""),
                                      generation=int(tags.get("buldoz:generation") or 0),
                                      version=str(out.get("version", "")))
+
+
+    def GetSecret(self, request, context):  # noqa: N802
+        """10 § Phases (`secrets`), step 12: the value of a secret ref this provider serves."""
+        self._gate(context, request.backend)
+        try:
+            out = self._cloud(request).cloud("get_secret", uri=request.uri)
+        except CloudError as exc:
+            return pb.GetSecretResponse(error=error_pb(exc))
+        return pb.GetSecretResponse(value=str(out["value"]).encode("utf-8"), version=str(out.get("version", "")))
 
 
 # --------------------------------------------------------------------------- main

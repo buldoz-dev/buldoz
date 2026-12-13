@@ -16,7 +16,10 @@ The job file carries what ``run()`` takes::
     {"program": "...", "stack": "...", "store": "sqlite:<path>" | "<path>" | "s3://bucket/prefix?endpoint=…",
      "providers": {kind: {"command": [...], "env": {...}, "binary"?: path}}, "registries": {ns: dir},
      "config"?, "secrets"?, "answers"?, "settings"?, "backends"?, "project"?, "plan_only"?, "strict"?,
-     "plan_dir"?, "refresh"?: "auto"|"full"|"none", "detailed_exitcode"?}
+     "plan_dir"?, "refresh"?: "auto"|"full"|"none", "detailed_exitcode"?, "no_secrets"?}
+
+``settings.credentials`` is the ``[credentials]`` table of 13 (10: one
+identity per (backend, phase); step 12).
 
 ``apply`` reads only ``store``, ``providers``, ``secrets`` and ``settings``
 from it: the plan file is the rest.
@@ -81,6 +84,7 @@ def _dispatch(args: argparse.Namespace, job: dict[str, Any], store: Store) -> Ru
         strict=bool(job.get("strict")), recover_only=args.command == "recover",
         plan_dir=job.get("plan_dir", ".") if args.command == "plan" else None,
         refresh=job.get("refresh", "auto"), refresh_only=args.command == "refresh",
+        no_secrets=bool(job.get("no_secrets")),
     )
 
 
