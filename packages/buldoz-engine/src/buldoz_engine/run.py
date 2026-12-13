@@ -152,7 +152,9 @@ def _entry_file(program: str | Path) -> Path:
 
 def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], list[BackendClient]]:
     """``providers``: kind -> BackendClient (started, owned by the caller) |
-    command list | {"command": [...], "env": {...}} (launched and closed here)."""
+    command list | {"command": [...], "env": {...}, "binary": path, "plain_overlay": path}
+    (launched and closed here; ``plain_overlay``: the plain-provider overlay,
+    step 17, else ``BULDOZ_PLAIN_OVERLAYS``)."""
     clients: dict[str, BackendClient] = {}
     started: list[BackendClient] = []
     try:
@@ -163,7 +165,8 @@ def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], li
             command = spec["command"] if isinstance(spec, Mapping) else list(spec)
             env = spec.get("env") if isinstance(spec, Mapping) else None
             binary = spec.get("binary") if isinstance(spec, Mapping) else None
-            client = BackendClient(kind, command, env=env, binary=binary).start()
+            overlay = spec.get("plain_overlay") if isinstance(spec, Mapping) else None
+            client = BackendClient(kind, command, env=env, binary=binary, plain_overlay=overlay).start()
             started.append(client)
             clients[kind] = client
     except BaseException:

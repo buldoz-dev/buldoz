@@ -29,6 +29,7 @@ classifies (05 § Errors in fallback).
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -105,9 +106,13 @@ def _data_source_schema() -> tf.Schema:
 
 
 def _provider_schema() -> tf.Schema:
+    """``credentials`` (optional, sensitive, dynamic): what the engine hands a
+    plain-provider instance for one phase (05 fallback of ``update_credentials``,
+    step 17); null = ambient (the account the configuration names)."""
     return tf.Schema(version=1, block=tf.Schema.Block(attributes=[
-        tf.Schema.Attribute(name=n, type=b'"string"', optional=n == "partition", required=n != "partition")
-        for n in ("partition", "account", "region")
+        *(tf.Schema.Attribute(name=n, type=b'"string"', optional=n == "partition", required=n != "partition")
+          for n in ("partition", "account", "region")),
+        tf.Schema.Attribute(name="credentials", type=b'"dynamic"', optional=True, sensitive=True),
     ]))
 
 
@@ -199,7 +204,13 @@ class Provider(tf_grpc.ProviderServicer):
         self._socket = socket_path
         self._local = threading.local()
         self._instance: dict[str, Any] | None = None  # set by ConfigureProvider
+        self._credentials: dict[str, Any] | None = None  # ConfigureProvider's ``credentials`` (step 17)
         self._by_tf = {self.tf_name(n): s for n, s in registry.types.items()}
+        # BULDOZ_FAKE_PLAIN_UNLISTED=<type>,…: those types get no ListResource,
+        # like provider resources without list support (WP-05, step 17)
+        unlisted = {t for t in os.environ.get("BULDOZ_FAKE_PLAIN_UNLISTED", "").split(",") if t}
+        self._listable = sorted(n for n, s in self._by_tf.items()
+                                if s.bulk and "by_owner" in s.selectors and s.name not in unlisted)
         self._seen_msgpack = False  # sticky: answers value-less requests in msgpack
         # Implied (wire) types of every schema, for msgpack.
         self._resource_types = {n: cty.block_type(tf_schema(s).block) for n, s in self._by_tf.items()}
@@ -217,7 +228,12 @@ class Provider(tf_grpc.ProviderServicer):
         return client
 
     def _call(self, op: str, /, **params: Any) -> Any:
-        return self._cloud().cloud(op, **{k: _jsonable(v) for k, v in params.items() if v is not None})
+        """A daemon call, attributed to this instance's credentials (ambient when
+        none). A plain provider never learns the engine's phase: ``phase`` is
+        null and ``surface`` says the call came through tfplugin."""
+        out = {k: _jsonable(v) for k, v in params.items() if v is not None}
+        out["auth"] = {"phase": None, "credentials": self._credentials, "surface": "tfplugin"}
+        return self._cloud().cloud(op, **out)
 
     # -- value encoding (step 4c) ------------------------------------------------
 
@@ -270,7 +286,7 @@ class Provider(tf_grpc.ProviderServicer):
     # -- metadata / schema ---------------------------------------------------------
 
     def GetMetadata(self, request, context):  # noqa: N802
-        listable = [n for n, s in sorted(self._by_tf.items()) if s.bulk and "by_owner" in s.selectors]
+        listable = self._listable
         return tf.GetMetadata.Response(
             server_capabilities=tf.ServerCapabilities(get_provider_schema_optional=True),
             resources=[tf.GetMetadata.ResourceMetadata(type_name=n) for n in sorted(self._by_tf)],
@@ -280,7 +296,7 @@ class Provider(tf_grpc.ProviderServicer):
 
     def GetProviderSchema(self, request, context):  # noqa: N802
         provider = _provider_schema()
-        listable = [n for n, s in self._by_tf.items() if s.bulk and "by_owner" in s.selectors]
+        listable = self._listable
         return tf.GetProviderSchema.Response(
             provider=provider,
             resource_schemas={n: tf_schema(s) for n, s in sorted(self._by_tf.items())},
@@ -302,7 +318,10 @@ class Provider(tf_grpc.ProviderServicer):
         diags = [_diag("Invalid: MissingAttribute", f"{k} is required", k) for k in ("account", "region")
                  if not config.get(k)]
         diags += [_diag("Invalid: UnknownAttribute", f"unknown attribute {k}", k) for k in config
-                  if k not in ("partition", "account", "region")]
+                  if k not in ("partition", "account", "region", "credentials")]
+        creds = config.get("credentials")
+        if creds is not None and not cty.is_unknown(creds) and not isinstance(creds, dict):
+            diags.append(_diag("Invalid: Credentials", "credentials must be an object", "credentials"))
         diags += [_diag("Invalid: UnknownValue", f"{k} must be known when the provider is configured", k)
                   for k in config if cty.is_unknown(config[k])]
         return diags
@@ -319,6 +338,8 @@ class Provider(tf_grpc.ProviderServicer):
         if not diags:
             self._instance = {"partition": config.get("partition") or self.default_partition,
                               "account": config["account"], "region": config["region"]}
+            creds = config.get("credentials")
+            self._credentials = _jsonable(creds) if isinstance(creds, dict) else None
         return tf.ConfigureProvider.Response(diagnostics=diags)
 
     def StopProvider(self, request, context):  # noqa: N802
@@ -613,7 +634,7 @@ class Provider(tf_grpc.ProviderServicer):
     def ListResource(self, request, context) -> Iterator[tf.ListResource.Event]:  # noqa: N802
         spec = self._spec(request.type_name)
         instance = self._instance
-        if spec is None or instance is None or not (spec.bulk and "by_owner" in spec.selectors):
+        if spec is None or instance is None or request.type_name not in self._listable:
             yield tf.ListResource.Event(diagnostic=[
                 self._not_configured() if spec and instance is None
                 else _diag("Invalid: NotListable", f"{request.type_name} cannot be listed")])
@@ -652,8 +673,8 @@ class Provider(tf_grpc.ProviderServicer):
         if self._instance is None:
             return tf.ReadDataSource.Response(diagnostics=[self._not_configured()])
         try:
-            who = self._call("whoami", credentials={"account": self._instance["account"],
-                                                    "partition": self._instance["partition"]})
+            who = self._call("whoami", credentials=self._credentials or {
+                "account": self._instance["account"], "partition": self._instance["partition"]})
         except CloudError as exc:
             return tf.ReadDataSource.Response(diagnostics=[_cloud_diag(exc)])
         return tf.ReadDataSource.Response(state=self._out({

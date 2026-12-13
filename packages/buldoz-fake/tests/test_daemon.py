@@ -76,7 +76,7 @@ def test_provider_assigned_identity_computed_attributes_and_defaults(c):
     done = create(c, "fake:Tagged", {"Name": "web", "Tags": MARKERS})["done"]
     ident = done["identifier"]["Id"]
     assert ident.startswith("tagged-")
-    assert done["pid"] == f"fake/fake/111111111111/eu-west-3/fake:Tagged/{ident}"
+    assert done["pid"] == f'fake/fake/111111111111/eu-west-3/fake:Tagged/{{"Id":"{ident}"}}'
     props = done["properties"]
     assert props["Arn"] == f"arn:fake:fake:eu-west-3:111111111111:tagged/{ident}"
     assert props["Endpoint"].startswith(ident) and props["Mode"] == "safe" and props["Size"] == 1

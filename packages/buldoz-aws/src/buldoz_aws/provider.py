@@ -24,7 +24,7 @@ import grpc
 
 from buldoz_fake.client import CloudError
 from buldoz_fake.plain import Provider as PlainProvider
-from buldoz_fake.provider import PHASE_NAMES, _Cloud, error_pb, from_jv, identifier_from_pid, instance_of, jv
+from buldoz_fake.provider import PHASE_NAMES, _Cloud, error_pb, from_jv, instance_of, jv
 from buldoz_fake.provider import Extension as FakeExtension
 from buldoz_fake.registry import FakeRegistry
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
@@ -32,7 +32,7 @@ from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
 from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2_grpc
 from buldoz_plugin.goplugin import serve
 
-from .cloud import AwsCloud, pid_for
+from .cloud import AwsCloud, identifier_from_pid, pid_for
 from .types import DRIVERS
 
 BUNDLE = Path(__file__).resolve().parent / "bundle"
@@ -118,6 +118,9 @@ class Extension(FakeExtension):
             return self._apply(spec, instance, request, self._cloud(request))
         except CloudError as exc:
             return pb.OperationResult(error=error_pb(exc))
+
+    def identifier_from_pid(self, spec, pid: str) -> dict[str, Any]:
+        return identifier_from_pid(spec, pid)
 
     def Identify(self, request, context):  # noqa: N802
         if request.mode != pb.IdentifyRequest.PLAN:

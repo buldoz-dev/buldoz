@@ -1,0 +1,146 @@
+{
+  "diagnostics": [
+    {
+      "class": "Transient",
+      "field": "summary",
+      "match": "^Transient: (?P<code>ExpiredToken\\w*|RequestExpired)$",
+      "refresh_credentials": true
+    },
+    {
+      "class": "$class",
+      "field": "summary",
+      "match": "^(?P<class>Transient|Throttled|AlreadyExists|PreconditionFailed|DependencyViolation|OperationInProgress|NotFound|Invalid|Forbidden|QuotaExceeded|Fatal): (?P<code>\\w+)$"
+    }
+  ],
+  "identity": {
+    "data_source": "fake_caller_identity",
+    "fields": {
+      "account": "account",
+      "partition": "partition"
+    },
+    "principal": "principal"
+  },
+  "identity_config": [
+    "partition",
+    "account",
+    "region"
+  ],
+  "kind": "fake",
+  "list_config": {
+    "tags": "$owner_tags"
+  },
+  "max_inflight": 8,
+  "ownership_codec": {
+    "case_sensitive": true,
+    "keys": {
+      "address": "buldoz:address",
+      "managed_by": "buldoz:managed-by",
+      "stack": "buldoz:stack"
+    },
+    "value_charset": "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]",
+    "value_max": 256
+  },
+  "provider": "registry.opentofu.org/buldoz/fake",
+  "provider_config": {
+    "account": "config.account",
+    "credentials": "credentials",
+    "partition": "config.partition",
+    "region": "config.region"
+  },
+  "types": {
+    "fake:Additive": {
+      "identity": [
+        "Id"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_additive"
+    },
+    "fake:Composite": {
+      "identity": [
+        "Name"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_composite"
+    },
+    "fake:Member": {
+      "identity": [
+        "GroupId",
+        "MemberName"
+      ],
+      "tf_type": "fake_member"
+    },
+    "fake:Named": {
+      "global_config": [
+        "region"
+      ],
+      "identity": [
+        "Name"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_named"
+    },
+    "fake:Opaque": {
+      "identity": [
+        "Id"
+      ],
+      "tf_type": "fake_opaque"
+    },
+    "fake:Parent": {
+      "identity": [
+        "Id"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_parent"
+    },
+    "fake:Rule": {
+      "identity": [
+        "RuleId"
+      ],
+      "tf_type": "fake_rule"
+    },
+    "fake:Secretive": {
+      "identity": [
+        "Id"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_secretive"
+    },
+    "fake:Single": {
+      "identity": [
+        "Name"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_single"
+    },
+    "fake:Slow": {
+      "identity": [
+        "Id"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_slow"
+    },
+    "fake:Tagged": {
+      "identity": [
+        "Id"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_tagged"
+    },
+    "fake:TaggedLate": {
+      "identity": [
+        "Id"
+      ],
+      "tag_attribute": "Tags",
+      "tag_format": "list_kv",
+      "tf_type": "fake_tagged_late"
+    }
+  }
+}

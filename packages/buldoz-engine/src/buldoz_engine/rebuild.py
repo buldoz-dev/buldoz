@@ -84,7 +84,7 @@ class RebuildReport:
 
 def _empty_coverage(strategy: str) -> dict[str, Any]:
     return {"strategy": strategy, "found": 0, "rows": 0, "rederived": 0, "unknown_address": 0, "conflicts": 0,
-            "not_recoverable": 0, "unsupported": False, "unproven": 0}
+            "not_recoverable": 0, "unsupported": False, "unproven": 0, "not_discoverable": False}
 
 
 def _now() -> str:
@@ -293,6 +293,11 @@ class _Rebuild:
         if not (strategy in ("tags", "natural_key") and own.get("tag_property") and meta.get("bulk")
                 and "by_owner" in (meta.get("selectors") or [])):
             return
+        if not client.supports(type_name, "by_owner"):
+            # WP-05: a plain provider without ListResource for this type cannot
+            # list what this stack owns; only rows still in state are read.
+            self._coverage(type_name)["not_discoverable"] = True
+            return
         codec = self.codecs.get(backend_id) or {}
         keys = codec.get("keys") or {}
         [result] = client.observe(backend_id, spec.get("config", {}), [{
@@ -341,6 +346,9 @@ class _Rebuild:
                 child_type = collection["child"]
                 child_entry = self._entry(child_type)
                 if "children_of" not in ((child_entry.get("observe") or {}).get("selectors") or []):
+                    continue
+                if not self.clients[spec["kind"]].supports(child_type, "children_of"):
+                    self._coverage(child_type)["not_discoverable"] = True
                     continue
                 [result] = self.clients[spec["kind"]].observe(backend_id, spec.get("config", {}), [{
                     "type": child_type, "children_of": {"parent_pid": parent_pid, "collection": name},
@@ -446,7 +454,7 @@ class _Rebuild:
             return False
         selectors = (entry.get("observe") or {}).get("selectors") or []
         primary = [p[0] if isinstance(p, list) else p for p in (entry.get("identity") or {}).get("primary") or []]
-        if "by_natural_key" in selectors:
+        if "by_natural_key" in selectors and self.clients[spec["kind"]].supports(node["type"], "by_natural_key"):
             request = {"type": node["type"], "by_natural_key": keys}
         elif set(natural) == set(primary) and "by_ids" in selectors:
             request = {"type": node["type"], "by_ids": keys}

@@ -25,7 +25,6 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, unquote
 
 import grpc
 from google.protobuf import duration_pb2, timestamp_pb2
@@ -36,6 +35,7 @@ from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2_grpc
 from buldoz_plugin.goplugin import serve
 
 from .client import CloudError, FakeCloudClient
+from .cloud import make_pid
 from .plain import Provider, tf_schema, tf_type_name  # noqa: F401 - plain tfplugin6 surface (4b)
 from .registry import FakeRegistry, TypeSpec
 
@@ -112,15 +112,13 @@ def instance_of(backend: pb.BackendConfig) -> dict[str, Any]:
 
 
 def pid_for(spec: TypeSpec, instance: dict[str, Any], identifier: dict[str, Any]) -> str:
-    """Same format as the daemon (cloud.Obj.pid): identifier keys sorted."""
+    """Same format as the daemon (cloud.make_pid)."""
     region = "-" if spec.global_location else instance["region"]
-    ident = "|".join(quote(str(identifier[k]), safe="") for k in sorted(identifier))
-    return f"fake/{instance.get('partition', 'fake')}/{instance['account']}/{region}/{spec.name}/{ident}"
+    return make_pid(instance.get("partition", "fake"), instance["account"], region, spec.name, identifier)
 
 
 def identifier_from_pid(spec: TypeSpec, pid: str) -> dict[str, Any]:
-    values = [unquote(v) for v in pid.rsplit("/", 1)[1].split("|")]
-    return dict(zip(sorted(spec.primary), values, strict=True))
+    return json.loads(pid.split(f"/{spec.name}/", 1)[1])
 
 
 def tags_dict(view: dict[str, Any], spec: TypeSpec) -> dict[str, str]:
@@ -253,7 +251,7 @@ class Extension(pb_grpc.ExtensionServicer):
             capabilities=pb.Capabilities(events=True, lro=True, unowned_since=True, put_secret=True,
                                          sink_schemes=["ssm", "secretsmanager"], kek_schemes=["kms"]),
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
-            pid_format="fake/<partition>/<account>/<region|->/<type>/<url-encoded primary values, keys sorted, joined by |>",
+            pid_format="fake/<partition>/<account>/<region|->/<type>/<JCS of the primary identifier>",
             concurrency=pb.Concurrency(max_inflight=32,
                                        rates_per_second={"fake:mutate": 50.0, "fake:read": 200.0},
                                        op_family={name: families for name in self._index}),
@@ -340,7 +338,7 @@ class Extension(pb_grpc.ExtensionServicer):
         elif which == "children_of":
             parent_type = req.children_of.parent_pid.split("/")[4]
             parent_spec = self._registry.get(parent_type)
-            parent_id = identifier_from_pid(parent_spec, req.children_of.parent_pid)
+            parent_id = self.identifier_from_pid(parent_spec, req.children_of.parent_pid)
             selector = {"children_of": {"parent_id": next(iter(parent_id.values())), "parent_type": parent_type}}
         elif which == "unowned_since":
             selector = {"unowned_since": {"since": req.unowned_since.since.ToNanoseconds() / 1e9,
@@ -351,6 +349,10 @@ class Extension(pb_grpc.ExtensionServicer):
         yield from emit(found["items"])
 
     # -- identify / import -------------------------------------------------------------
+
+    def identifier_from_pid(self, spec: TypeSpec, pid: str) -> dict[str, Any]:
+        """Parse a pid of this provider's format (overridden by providers reusing this class)."""
+        return identifier_from_pid(spec, pid)
 
     def Identify(self, request, context):  # noqa: N802
         self._gate(context, request.backend)
@@ -390,7 +392,7 @@ class Extension(pb_grpc.ExtensionServicer):
                     raise
 
         if request.pid_expected:
-            read(identifier_from_pid(spec, request.pid_expected))
+            read(self.identifier_from_pid(spec, request.pid_expected))
         hint = from_jv(request.identifier_hint)
         if hint:
             read(hint)

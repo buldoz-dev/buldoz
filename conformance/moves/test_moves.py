@@ -29,8 +29,10 @@ def test_mv01_move_between_stacks(moves):
     assert planned["preconditions"]["foreign_rows"] == {SRC: {"x": moves.state(SRC)["x"]["content_version"]}}
     result = moves.run(DST, DEST)
     assert_done(result)
-    mutations = moves.mutations(mark)
-    assert [(c["op"], c["type"]) for c in mutations] == [("update", "fake:Tagged")]  # the marker rewrite only
+    # the marker rewrite only: an update (and the daemon's tag call behind it), or
+    # just the tag call when the fake serves as a plain provider (step 17)
+    rewrite = [c for c in moves.calls(mark) if c["op"] in ("create", "update", "delete", "tag")]
+    assert rewrite and {(c["op"] in ("update", "tag"), c["type"]) for c in rewrite} == {(True, "fake:Tagged")}
     dest = moves.row(DST, "vpc")
     assert dest["status"] == "live" and dest["pid"] == source["pid"]
     assert f"{SRC}//x" in dest["aliases"]

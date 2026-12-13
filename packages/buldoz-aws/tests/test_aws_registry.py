@@ -5,12 +5,11 @@ from __future__ import annotations
 
 import json
 
-from buldoz_aws.cloud import pid_for
+from buldoz_aws.cloud import identifier_from_pid, pid_for
 from buldoz_aws.provider import BUNDLE, tf_name
 from buldoz_aws.registry.build import build
 from buldoz_aws.types import DRIVERS
 from buldoz_core.registry import Bundle
-from buldoz_fake.provider import identifier_from_pid
 from buldoz_fake.registry import FakeRegistry
 
 
