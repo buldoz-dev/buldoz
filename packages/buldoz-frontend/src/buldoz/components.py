@@ -17,7 +17,7 @@ from ._program import BuldozError, program
 from .options import ResourceOptions
 from .origin import node_origin
 
-__all__ = ["ComponentResource", "group", "parent_of", "providers_of", "components_of"]
+__all__ = ["ComponentResource", "group", "moved_from_aliases", "parent_of", "providers_of", "components_of"]
 
 
 class ComponentResource:
@@ -66,10 +66,14 @@ class ComponentResource:
 class _Group(ComponentResource):
     """The anonymous component behind ``with buldoz.group(...)``."""
 
-    def __init__(self, name: str, key: str | None, opts: ResourceOptions | None):
+    def __init__(self, name: str, key: str | None, opts: ResourceOptions | None, moved_from: Any = None):
+        from .options import Stack
         from .resource import address_segment
 
         origin = node_origin()
+        if moved_from is not None and not isinstance(moved_from, Stack):
+            raise BuldozError("group(moved_from=) takes Stack(name, prefix)", origin)
+        self._moved_from = moved_from
         segment = address_segment(name, key, origin)
         super().__init__("buldoz:index:Group", name, None, opts)
         prefix = getattr(self._parent, "_address_prefix", "") if self._parent is not None else ""
@@ -80,16 +84,32 @@ class _Group(ComponentResource):
 
 
 @contextlib.contextmanager
-def group(name: str, key: str | None = None, opts: ResourceOptions | None = None) -> Iterator[ComponentResource]:
+def group(name: str, key: str | None = None, opts: ResourceOptions | None = None,
+          moved_from: Any = None) -> Iterator[ComponentResource]:
     """``with group("network"):`` — resources declared inside get the prefix
-    ``network/`` (an anonymous component, 12 § B5)."""
-    scope = _Group(name, key, opts)
+    ``network/`` (an anonymous component, 12 § B5). ``moved_from=Stack("legacy",
+    "net")``: every resource inside gets an alias to the same address in stack
+    ``legacy`` with this group's prefix replaced by ``net`` (14)."""
+    scope = _Group(name, key, opts, moved_from)
     stack = program().component_stack
     stack.append(scope)
     try:
         yield scope
     finally:
         stack.pop()
+
+
+def moved_from_aliases(address: str) -> list[dict[str, str]]:
+    """Aliases of ``address`` from the enclosing ``group(moved_from=)`` scopes, innermost first."""
+    out = []
+    for scope in reversed(program().component_stack):
+        source = getattr(scope, "_moved_from", None)
+        prefix = scope._address_prefix
+        if source is None or not address.startswith(prefix + "/"):
+            continue
+        rest = address[len(prefix) + 1:]
+        out.append({"stack": source.name, "address": f"{source.prefix.strip('/')}/{rest}" if source.prefix else rest})
+    return out
 
 
 def current_group() -> ComponentResource | None:

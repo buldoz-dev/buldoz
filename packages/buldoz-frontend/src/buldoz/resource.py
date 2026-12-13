@@ -400,6 +400,7 @@ class Resource:
         if lifecycle:
             node["lifecycle"] = lifecycle
         aliases = _aliases(opts.aliases, resource_name, key, prefix, origin)
+        aliases += _implicit_aliases(address, aliases)
         if aliases:
             node["aliases"] = aliases
         if opts.import_ is not None:
@@ -557,6 +558,22 @@ def _aliases(aliases: list[Any], name: str, key: str | None, prefix: str, origin
         if alias.stack is not None:
             entry["stack"] = alias.stack
         out.append(entry)
+    return out
+
+
+def _implicit_aliases(address: str, explicit: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aliases from ``group(moved_from=)`` and the engine's ``previous_stacks``
+    (a stack rename, 14 § Declaring a move), after the explicit ones."""
+    from .components import moved_from_aliases
+    from .synth import runtime
+
+    seen = {(a.get("stack"), a["address"]) for a in explicit}
+    out = []
+    renamed = [{"stack": s, "address": address} for s in runtime.hello().get("previous_stacks") or []]
+    for alias in moved_from_aliases(address) + renamed:
+        if (alias["stack"], alias["address"]) not in seen:
+            seen.add((alias["stack"], alias["address"]))
+            out.append(alias)
     return out
 
 

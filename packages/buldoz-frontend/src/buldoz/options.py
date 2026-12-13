@@ -99,6 +99,15 @@ class CustomTimeouts:
         return {op: go_duration_to_iso(value) for op, value in vars(self).items() if value is not None}
 
 
+@dataclass(frozen=True)
+class Stack:
+    """Another stack of the store, with an address prefix in it: the source of
+    ``group(..., moved_from=Stack("legacy", "network"))`` (14 § Declaring a move)."""
+
+    name: str
+    prefix: str = ""
+
+
 @dataclass
 class Alias:
     """A previous identity of a resource (01 § Aliases). ``name`` (default: the

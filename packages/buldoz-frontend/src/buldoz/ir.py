@@ -65,4 +65,6 @@ def build_ir() -> dict[str, Any]:
         ir["stack_reads"] = list(state.stack_reads)
     if state.known_reads:
         ir["known_reads"] = list(state.known_reads)
+    if state.moved_out:
+        ir["moved_out"] = [{"address": a, "to_stack": s} for a, s in sorted(state.moved_out.items())]
     return ir

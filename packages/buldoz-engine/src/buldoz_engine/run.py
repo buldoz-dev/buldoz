@@ -226,6 +226,12 @@ def _run(
         "registries": {ns: {"root": json.loads((Path(p) / "manifest.json").read_text())["root"], "path": str(p)}
                        for ns, p in registries.items()},
     }
+    known_stacks = store.list_stacks()
+    # 14 § Declaring a move (proposal): a stack rename — previous names that
+    # exist in this store; the front-end aliases every node to each of them.
+    previous = [s for s in settings.get("previous_stacks") or [] if s != stack and s in known_stacks]
+    if previous:
+        hello["previous_stacks"] = previous
 
     # Providers start before synth: inventories are read through them (resolve phase).
     clients, started = _clients(providers)
@@ -287,7 +293,11 @@ def _run(
         except RegistryNotPinned as exc:
             return refused(str(exc))
         all_backends.update(ir.get("backends", {}))
+        foreign_rows = _alias_sources(store, ir, stack, known_stacks)
         used = {n["backend"] for n in ir.get("resources", [])}
+        used |= {r["data"]["backend"] for rows_ in foreign_rows.values() for r in rows_
+                 if r["data"].get("status") not in (None, "gone") and isinstance(r["data"].get("backend"), str)
+                 and r["data"]["backend"] in all_backends}
         used |= {d["backend"] for d in row_data.values()
                  if d.get("status") in ("live", "partial", "tainted") and isinstance(d.get("backend"), str)}
         missing = sorted(b for b in used if b not in all_backends)
@@ -322,6 +332,7 @@ def _run(
                                    f"{', '.join(a['address'] for a in recovery.ambiguous)}); resolve with `bdz state`")
             if recovery.entries or recovery.rows:
                 rows, row_data, ir = do_synth()
+                foreign_rows = _alias_sources(store, ir, stack, known_stacks)
 
         # ---- events (05 § events) → observe → plan
         resolved, _ = resolve(ir, bundles)
@@ -348,16 +359,18 @@ def _run(
                                     hmac_key=hmac_key, refresh=refresh)
         settings["_plain"] = {}  # hmac v → plaintext the planner hashed (15): executor, plan-file seal
         reader = synth_readers[0]
+        synth_reads = {s: [r.to_wire() for r in used.values()] for s, used in reader.rows_used.items()}
         try:
             artifact = make_plan(
                 ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
                 observations=observations, open_entries=store.open_journal(stack), children=children,
                 settings=settings,
-                foreign_rows={s: [r.to_wire() for r in used.values()] for s, used in reader.rows_used.items()},
+                foreign_rows=_merge_foreign(foreign_rows, synth_reads), read_rows=synth_reads,
                 foreign_exports={s: v for s, v in reader.exports_versions.items() if v is not None},
                 exports_current=store.get_exports(stack)[0], readers=store.list_readers(stack),
                 secrets=secret_values, strict=strict, refresh=refresh,
                 providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
+                known_stacks=known_stacks,
             )
         except RemoteSecretError as exc:  # 16: another stack's secret this run may not read
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations, message=str(exc))
@@ -404,6 +417,27 @@ def _run(
         for client in started:
             client.close()
 
+
+
+def _merge_foreign(*sources: Mapping[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """Rows of other stacks the planner needs: alias sources (14) and rows the
+    synth read through ``StackReference`` (16), one row per address."""
+    merged: dict[str, dict[str, dict[str, Any]]] = {}
+    for source in sources:
+        for other, rows_ in source.items():
+            for row in rows_:
+                merged.setdefault(other, {}).setdefault(row["address"], row)
+    return {other: list(by_address.values()) for other, by_address in merged.items()}
+
+
+def _alias_sources(store: Store, ir: Mapping[str, Any], stack: str,
+                   known_stacks: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Rows of the other stacks the IR's aliases name (14): the planner finds
+    move sources there and checks the refusals (children of exclusive
+    parents need the whole stack's rows)."""
+    stacks = sorted({a["stack"] for n in ir.get("resources", []) for a in n.get("aliases", [])
+                     if a.get("stack") and a["stack"] != stack and a["stack"] in known_stacks})
+    return {s: [r.to_wire() for r in store.list_resources(s, include_gone=True)] for s in stacks}
 
 
 def run(program: str | Path, **kwargs: Any) -> RunResult:

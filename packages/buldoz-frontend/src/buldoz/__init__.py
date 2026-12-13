@@ -28,6 +28,8 @@ _EXPORTS = {
     "get_stack": ("config", "get_stack"),
     "get_project": ("config", "get_project"),
     "export": ("api", "export"),
+    "moved_out": ("api", "moved_out"),
+    "Stack": ("options", "Stack"),
     "lookup": ("api", "lookup"),
     "inventory": ("api", "inventory"),
     "Resource": ("resource", "Resource"),

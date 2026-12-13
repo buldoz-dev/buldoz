@@ -46,6 +46,7 @@ class Program:
     consumed: dict[str, Any] = field(default_factory=dict)  # lock_key -> value
     stack_reads: list[dict[str, Any]] = field(default_factory=list)
     known_reads: list[dict[str, Any]] = field(default_factory=list)
+    moved_out: dict[str, str] = field(default_factory=dict)  # address -> to_stack (14)
     registries_used: set[str] = field(default_factory=set)
     component_stack: list[Any] = field(default_factory=list)  # active `group()` scopes, innermost last
     components: dict[str, Any] = field(default_factory=dict)  # address prefix -> ComponentResource / group

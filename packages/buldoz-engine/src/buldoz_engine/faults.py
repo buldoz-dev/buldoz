@@ -5,6 +5,7 @@
     BULDOZ_FAULT=<point>[@<n>][,<point>[@<n>]…]
       point = C1 | C4 | C5 | X1…X6 | R1…R7 | D1…D4 | step:<name>   SIGKILL self the n-th time reached
             | store:renew_fail | store:pause=<s> | store:412@<n>  lease and store faults
+            | pause:<point>=<s>                                  sleep <s> seconds at a crash point
 
 Where each point is reached (docs/plan/step9-recover.md § Crash points):
 
@@ -18,6 +19,8 @@ Where each point is reached (docs/plan/step9-recover.md § Crash points):
 - ``X1…X6``: after the move step of that number (14 § Move protocol).
 - ``step:<name>``: after composite step ``<name>`` is complete (row written,
   entry closed), before the next step's intent.
+- ``pause:<point>=<s>``: sleep instead of dying at ``<point>`` (MV-06: the
+  run outlives its lease, another process takes it over meanwhile).
 
 The engine kills itself with ``SIGKILL``: no ``finally``, no flush. Without
 ``BULDOZ_TEST_FAULTS=1`` the variable is ignored.
@@ -43,6 +46,7 @@ class Faults:
         self.renew_fail = False
         self.pause = 0.0
         self.conflict_at = 0
+        self.pauses: dict[str, float] = {}
         self._hits: dict[str, int] = {}
         self._writes = 0
         self._lock = threading.Lock()
@@ -57,6 +61,9 @@ class Faults:
                 self.pause = float(item.split("=", 1)[1])
             elif item.startswith("store:412@"):
                 self.conflict_at = int(item.split("@", 1)[1])
+            elif item.startswith("pause:"):
+                point, _, seconds = item[len("pause:"):].partition("=")
+                self.pauses[point] = float(seconds or 1)
             else:
                 name, _, nth = item.partition("@")
                 self.points[name] = int(nth or 1)
@@ -71,7 +78,11 @@ class Faults:
 
     def hit(self, point: str) -> None:
         """Crash point reached: SIGKILL self if it is armed for this occurrence."""
-        if not self.enabled or point not in self.points:
+        if not self.enabled:
+            return
+        if point in self.pauses:
+            time.sleep(self.pauses.pop(point))
+        if point not in self.points:
             return
         with self._lock:
             self._hits[point] = self._hits.get(point, 0) + 1

@@ -81,7 +81,7 @@ reason) unless all hold:
 
 | Check | Why |
 |---|---|
-| Source stack is in the **same store** (`store_id`) | Rows and journal must be in one store. Across stores: `retain_on_delete` / `bdz state release` in the source, then `adopt` in the destination ([01](01-ir.md#adopt)). ◆ |
+| Source stack is in the **same store** (`store_id`): a stack absent from `list_stacks` is taken as another store's (proposal, step 15: a store cannot tell "another store" from "never existed"; `previous_stacks` are filtered first, [06](06-synth-rpc.md)) | Rows and journal must be in one store. Across stores: `retain_on_delete` / `bdz state release` in the source, then `adopt` in the destination ([01](01-ir.md#adopt)). ◆ |
 | Same type name (`ns:Name`; version may differ, normal diff after the move) | Different type = different object model, not a move. |
 | Same backend **kind and config hash** (partition, account, region…) | Different config = different physical identity: that is a replace, not a move. The backend **id** may differ (`aws.paris` → `aws.main`). |
 | Source row `live` | `creating`/`deleting`/`moving`: open journal → `recover` first. `partial`, `tainted`, non-empty `deposed`: finish or replace in the source first. |
@@ -146,9 +146,14 @@ One journal entry, in the **destination** run's journal: `op: move`,
 `stack`/`address` = destination, and
 
 ```
-intent: { from: {stack, address, row_version}, to: {stack, address},
+intent: { from: {stack, address, row_version}, to: {stack, address, backend},
           pid, markers_before, markers_after }      # markers already encoded by the codec
 ```
+
+`to.backend` (proposal, step 15): the destination node's backend id, so a
+recover that rolls forward writes the destination row with it (MV-11); the
+same physical backend instance serves both sides, so its client and codec
+are used for the source markers too.
 
 ```
 X1. dest journal.append(move, status=intent)
@@ -183,6 +188,9 @@ touched:
 | X4 | dest row exists; source `moving` | X5, done. |
 | X5 | source `gone`/moved; entry open | done. |
 
+- A roll forward by recover writes the destination row's `deps` empty when
+  the move crossed stacks (rows list same-stack deps only; the next update
+  of the node rewrites them) (proposal, step 15).
 - A `moving` source row is recovered by whichever recover meets it first:
   `bdz recover -s <dest>` through the open journal entry, or
   `bdz recover -s <source>` through the row's `move.run_id`/`seq`. Either

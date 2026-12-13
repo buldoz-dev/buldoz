@@ -167,9 +167,11 @@ Status meanings:
   move's run or `recover` may touch the row ([14](14-stack-moves.md)).
 - `gone`: tombstone. Kept for `settings.tombstone_retention` (default 30 days)
   so a stale plan cannot resurrect it and `rebuild` can tell "deleted" from
-  "never seen". Exception: a `moved` tombstone is kept as long as its
-  destination row exists (it is what stops the source program from
-  recreating the object).
+  "never seen". Exception: a `moved` tombstone is kept while its chain of
+  moves ends in a non-`gone` row (A→B→C: kept while C lives; [14](14-stack-moves.md#source-program-still-declaring-the-node)),
+  since it is what stops the source program from recreating the object.
+  Purged at the end of a successful apply, on the rows its leases cover
+  **(proposal, step 15)**.
 
 ### `journal` — authoritative, append-mostly
 

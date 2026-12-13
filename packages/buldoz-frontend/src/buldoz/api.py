@@ -9,7 +9,7 @@ from ._program import BuldozError, arm, program
 from .origin import node_origin
 from .output import Output, to_ir
 
-__all__ = ["export", "inventory", "lookup"]
+__all__ = ["export", "inventory", "lookup", "moved_out"]
 
 _EXPORT_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
@@ -75,3 +75,18 @@ def _has_tag(value: Any) -> bool:
     if isinstance(value, list):
         return any(_has_tag(v) for v in value)
     return False
+
+def moved_out(address: str, to_stack: str) -> None:
+    """The resource at ``address`` (as this stack knows it) is moving to stack
+    ``to_stack`` (14 § Source side): until the destination applies, this
+    stack's plan waits (``await_move``) and never deletes it."""
+    origin = node_origin()
+    if not isinstance(address, str) or not address or not isinstance(to_stack, str) or not to_stack:
+        raise BuldozError("moved_out(address, to_stack) takes two non-empty strings", origin)
+    state = program()
+    if address in state.resources:
+        raise BuldozError(f"moved_out({address!r}): the program still declares {address}; remove it", origin)
+    if state.moved_out.get(address, to_stack) != to_stack:
+        raise BuldozError(f"moved_out({address!r}) names two stacks", origin)
+    state.moved_out[address] = to_stack
+    arm()

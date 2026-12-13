@@ -47,6 +47,7 @@ BULDOZ_FAULT=<point>[@<n>][,<point>[@<n>]…]
         | K1…K8                                             → reconcile iteration points (17, M6)
         | store:renew_fail | store:pause=<seconds>         → lease renewals fail / the next store write is delayed
         | store:412@<n>                                     → the n-th conditional write fails as if concurrent
+        | pause:<point>=<seconds>                           → sleep at a crash point instead of dying (MV-06) (proposal)
 ```
 
 The engine kills itself with `SIGKILL` (no `finally`, no flush), exactly like
@@ -293,7 +294,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | MV-13 | Source row changed between destination plan and apply → `foreign_rows` mismatch → stale, no call. |
 | MV-14 | Profile `gcp` (digest markers): MV-01 and MV-02 pass; journal stores encoded markers; recover compares encoded values. |
 | MV-15 | Desired state differs from the source row → plan has `move` then `update` (after it); only the update's paths change. |
-| MV-16 | After a move, the source program reads the moved resource with `remote("B").resource("x")` → literal attributes from B's row, recorded in `stack_reads`, A registered as reader of B. |
+| MV-16 | (step 14b) After a move, the source program reads the moved resource with `remote("B").resource("x")` → literal attributes from B's row, recorded in `stack_reads`, A registered as reader of B. |
 | MV-17 | `moved` tombstone older than retention is kept while its chain of moves ends in a live row (A→B→C: A's tombstone kept while C lives), purged once the chain ends in a deleted object. |
 | MV-18 | `previous_stacks` stack rename: every resource moved, zero create/delete. |
 | MV-19 | `fake:Rule` moved to another stack without its `fake:Parent` → plan error; with it → both moved. |
