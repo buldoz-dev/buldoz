@@ -37,7 +37,14 @@ phase (``status="refused"``). A plan runs against a ``ReadOnlyStore``
 ``no_secrets`` plans without the ``secrets`` phase (secret-fed paths are
 unknowns with an update in their envelope, 08).
 
-Not here yet: exports (16) and cross-stack moves (15).
+Values from other stacks (16, step 14b, docs/plan/step14b-remote.md):
+``stack_read`` is answered from the store (``remote.StackReader``); the plan
+pins the producer rows and export sets it used; handles of sensitive values
+resolve through ``remote.RemoteSecrets``; the executor writes the export set
+and the readers entries at the end of the apply (``remote.publish``) — also
+for a plan without actions when they change.
+
+Not here yet: cross-stack moves (15).
 """
 
 from __future__ import annotations
@@ -78,6 +85,7 @@ from .plan import plan as make_plan
 from .planfile import write_plan
 from .recover import RecoverReport, recover
 from .registry_pins import RegistryNotPinned, pin_registries
+from .remote import RemoteSecretError, RemoteSecrets, StackReader, needs_bookkeeping
 from .resolve import resolve
 from .resolver import StaticResolver
 from .synth import run_synth
@@ -247,15 +255,24 @@ def _run(
     settings["hmac_key"] = None if hmac_key is None else hmac_key[1]
     settings["hmac_key_id"] = "" if hmac_key is None else hmac_key[0]
     hmac_key = hmac_key or ("none", b"")
+    # 16 (step 14b): other stacks' sensitive values (handles) for plan and apply
+    remote = RemoteSecrets(store=store, bundles=bundles, store_id=store_id, consumer=stack, keys=keys,
+                           secrets=None if secret_values is None else secret_values.__getitem__)
+    if secret_values is not None:
+        secret_values.remote = remote
+    synth_readers: list[StackReader] = []
 
     def do_synth() -> tuple[list[Any], dict[str, Any], dict[str, Any]]:
-        """synth (06): `known` answered from the current rows."""
+        """synth (06): `known` answered from the current rows, `stack_read`
+        from the store (16)."""
         rows = store.list_resources(stack, include_gone=True)
         row_data = {r.address: r.data for r in rows}
         knowledge = _SynthKnowledge(bundles, rows=row_data, store_id=store_id, stack=stack, secrets=secret_values,
                                     hmac_key=None if settings["hmac_key"] is None else hmac_key)
         base = ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients, auth=auth)
-        resolver = KnowledgeResolver(base, knowledge)
+        resolver = StackReader(KnowledgeResolver(base, knowledge), store=store, stack=stack, bundles=bundles,
+                               remote=None if secret_values is None else remote)
+        synth_readers[:] = [resolver]
         lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
         pin_registries(lock, bundles, mode)  # 11 § Pinning: strict refuses an unpinned bundle
         synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
@@ -330,14 +347,20 @@ def _run(
         children = observe_children(rows=row_data, backends=all_backends, clients=clients, registries=bundles,
                                     hmac_key=hmac_key, refresh=refresh)
         settings["_plain"] = {}  # hmac v → plaintext the planner hashed (15): executor, plan-file seal
+        reader = synth_readers[0]
         try:
             artifact = make_plan(
                 ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
                 observations=observations, open_entries=store.open_journal(stack), children=children,
                 settings=settings,
+                foreign_rows={s: [r.to_wire() for r in used.values()] for s, used in reader.rows_used.items()},
+                foreign_exports={s: v for s, v in reader.exports_versions.items() if v is not None},
+                exports_current=store.get_exports(stack)[0], readers=store.list_readers(stack),
                 secrets=secret_values, strict=strict, refresh=refresh,
                 providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
             )
+        except RemoteSecretError as exc:  # 16: another stack's secret this run may not read
+            return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations, message=str(exc))
         except PlanError as exc:
             if exc.artifact is None or {d.code for d in exc.diagnostics} != {"plan.strict_findings"}:
                 raise
@@ -345,6 +368,7 @@ def _run(
             return RunResult("strict", exc.artifact, plan_hash(exc.artifact), ir, observations,
                              message=f"--strict: {len(findings)} strict finding(s): "
                                      + "; ".join(f"{f['kind']}: {f['message']}" for f in findings))
+        artifact["summary"]["warnings"].extend(reader.warnings)  # moved rows followed (16)
         for item in report["partial"]:
             artifact["summary"]["warnings"].append({
                 "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}): "
@@ -355,7 +379,7 @@ def _run(
         if plan_only:
             path = str(write_plan(artifact, plan_dir)) if plan_dir is not None else None
             return RunResult("planned", artifact, digest_, ir, observations, plan_path=path)
-        if not artifact["actions"]:
+        if not artifact["actions"] and not needs_bookkeeping(artifact, store):
             return RunResult("finished", artifact, digest_, ir, observations, recovery=recovery)
 
         try:

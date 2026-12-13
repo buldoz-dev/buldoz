@@ -254,7 +254,34 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
             "message": result.message, "refresh": result.plan.get("inputs", {}).get("refresh"),
             "preconditions": result.plan.get("preconditions", {}), "inputs": result.plan.get("inputs", {}),
             "recovery": result.recovery.to_dict() if result.recovery is not None else None,
-            "suspects": result.execution.suspects if result.execution is not None else []}
+            "suspects": result.execution.suspects if result.execution is not None else [],
+            # 16 (step 14b): export changes, what the stack reads, the IR's reads and hash
+            "exports": result.plan.get("exports", []), "stack_reads": result.plan.get("stack_reads", []),
+            "ir_stack_reads": (result.ir or {}).get("stack_reads", []),
+            "ir_hash": result.plan.get("inputs", {}).get("ir_hash"),
+            "execution": result.execution.summary if result.execution is not None else None}
+
+
+def exports(store_path: str, stack: str) -> tuple[dict[str, Any], int | None]:
+    """The stored export set of ``stack`` and its version (16: definitions, no values)."""
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path)
+    try:
+        return store.get_exports(stack)
+    finally:
+        store.close()
+
+
+def readers(store_path: str, stack: str) -> dict[str, list[dict[str, Any]]]:
+    """``readers`` entries of producer ``stack``: consumer -> entries (16)."""
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path)
+    try:
+        return store.list_readers(stack)
+    finally:
+        store.close()
 
 
 def rebuild(program: str | None, *, stack: str, store_path: str, providers: dict[str, Any],

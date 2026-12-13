@@ -336,6 +336,28 @@
         "$ref": "#/$defs/export_change"
       }
     },
+    "stack_reads": {
+      "description": "(proposal, step 14b) What this stack reads of other stacks of the store (16): written to the producers' readers entries at apply, also from a plan file. Pointers only.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "stack",
+          "target"
+        ],
+        "properties": {
+          "stack": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+          },
+          "target": {
+            "type": "string",
+            "pattern": "^(export:[a-z][a-z0-9_]{0,63}|address:.+)$"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
     "sealed": {
       "type": "object",
       "description": "(proposal, step 14) Sensitive literals of the program the actions send, keyed by their HMAC (`v` of the hmac values in `after`), each an encrypted field under the stack's data key with associated data JCS([store_id, stack, \"plan\", nonce, hmac]) — so a plan file can be applied without the program (15 § Everything else that persists, 08).",

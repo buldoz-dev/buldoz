@@ -153,6 +153,8 @@ class ExecutionResult:
     stats: dict[str, Any] = field(default_factory=dict)
     # post-apply perpetual-diff suspects (11 § Finding missing normalizers, RG-07)
     suspects: list[dict[str, Any]] = field(default_factory=list)
+    # exports / readers bookkeeping that could not be written (16, step 14b)
+    warnings: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -172,6 +174,8 @@ class ExecutionResult:
             out["changed"] = self.stale
         if self.suspects:
             out["perpetual_diff_suspects"] = self.suspects
+        if self.warnings:
+            out["warnings"] = self.warnings
         return out
 
 
@@ -311,6 +315,9 @@ class Executor:
             self._run_dag(plan, result, stops)
             if any(o.status not in ("done", "narrowed") for o in result.outcomes.values()):
                 result.status = "failed"
+            from .remote import publish
+
+            publish(self, plan, result)  # 16 (step 14b): exports + readers entries, under the leases
         except BaseException:
             result.status = "failed"
             raise
