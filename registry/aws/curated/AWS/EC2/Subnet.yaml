@@ -1,0 +1,112 @@
+# Curated overlay for aws:AWS::EC2::Subnet on the generated CloudFormation layer (11 § Overlay files).
+type: aws:AWS::EC2::Subnet
+schema:
+  type: object
+  additionalProperties: false
+  definitions:
+    Tag:
+      type: object
+      required:
+      - Key
+      - Value
+      additionalProperties: false
+      properties:
+        Key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        Value:
+          type: string
+          maxLength: 256
+  required:
+  - VpcId
+  - CidrBlock
+  properties:
+    VpcId:
+      type: string
+    CidrBlock:
+      type: string
+    AvailabilityZone:
+      type: string
+    MapPublicIpOnLaunch:
+      type: boolean
+    Tags:
+      type: array
+      uniqueItems: true
+      items:
+        $ref: '#/definitions/Tag'
+    SubnetId:
+      type: string
+create_only:
+- - VpcId
+- - CidrBlock
+- - AvailabilityZone
+read_only:
+- - SubnetId
+observe:
+  bulk: true
+  list_operation: ec2:DescribeSubnets
+  read_operation: ec2:DescribeSubnets
+  selectors:
+  - by_ids
+  - by_owner
+  - unowned_since
+  tag_filter: server
+  page_size: 1000
+api_calls:
+  observe:
+  - ec2:DescribeSubnets
+  read:
+  - ec2:DescribeSubnets
+  create:
+  - ec2:CreateSubnet
+  - ec2:CreateTags
+  - ec2:ModifySubnetAttribute
+  update:tags:
+  - ec2:CreateTags
+  - ec2:DeleteTags
+  delete:
+  - ec2:DeleteSubnet
+  update:attributes:
+  - ec2:ModifySubnetAttribute
+timeouts:
+  create: PT5M
+  update: PT5M
+  delete: PT20M
+description: null
+write_only: null
+properties:
+  /CidrBlock:
+    normalize:
+    - cidr@1
+  /AvailabilityZone:
+    provider_computed: true
+  /MapPublicIpOnLaunch:
+    default: false
+  /Tags:
+    normalize:
+    - set@1
+    set_key:
+    - Key
+overrides:
+  schema:
+    base: sha256:03a2ccc437d0af53fb53807e69b90bec9509a6eac362c030a3837903a54f2266
+    reason: the native driver serves this reviewed subset of the CloudFormation properties (docs/plan/m2-aws.md)
+  create_only:
+    base: sha256:1c253d08070f0b0da6f37e1c2df1b114603bf9b4d02e3d71e70d0d9727a8b751
+    reason: matches the subset schema and the driver's update calls
+  read_only:
+    base: sha256:3f290ad7093d93bb82176dce2de5b80f8461425b37b5c106c4019f38b5c654ed
+    reason: matches the subset schema
+  observe:
+    base: sha256:be0a7d14989fc38c5043ef9d1a8f2680fa860bb510406911127f8a49b7a8d83d
+    reason: selectors and operations the native driver serves
+  api_calls:
+    base: sha256:634d1a054b7567f5aca06f6566a5f515f99870ea57966eab0f72eef117e6f70c
+    reason: the calls the native driver makes
+  description:
+    base: sha256:abb4a9d321cff4b6106b4d063df54cd42feb7947d37686894eaf730d7029ca91
+    reason: not used by the native AWS driver
+  write_only:
+    base: sha256:dfe42b3709bde25f796b00f8f38c795fc2f36755d3ad8566d5bdb9a025731c2f
+    reason: not used by the native AWS driver

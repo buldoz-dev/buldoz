@@ -1,0 +1,26 @@
+[project]
+name = "buldoz-aws"
+version = "0.1.0"
+description = "Buldoz native AWS provider (botocore): buldoz.v1 extension + plain tfplugin6, registry-driven"
+license = "Apache-2.0"
+requires-python = ">=3.13"
+# buldoz-fake: the registry-driven Extension / tfplugin6 surfaces are reused from it
+# for now (docs/plan/m2-aws.md § Design); they move to a shared module later.
+dependencies = ["botocore>=1.44", "buldoz-core", "buldoz-plugin", "buldoz-fake"]
+
+[dependency-groups]
+# the bundle is built from registry/ (generated CFN layer + curated overlays) with the step-16 tool
+dev = ["buldoz-registry"]
+
+[tool.uv.sources]
+buldoz-core = { workspace = true }
+buldoz-plugin = { workspace = true }
+buldoz-fake = { workspace = true }
+buldoz-registry = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/buldoz_aws"]

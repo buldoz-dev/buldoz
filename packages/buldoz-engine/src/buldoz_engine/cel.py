@@ -29,9 +29,15 @@ class CelError(ValueError):
     """Compile or evaluation error of a CEL expression."""
 
 
+# The CEL environment: standard library plus the ``strings`` extension
+# (``lowerAscii``, ``upperAscii``, ``replace``, ``split``, ``trim``…), which
+# normalizers need for case-insensitive provider values (11 § Normalization).
+_CONFIG = _cel.NewEnvConfigFromYaml("extensions:\n  - name: strings\n")
+
+
 @lru_cache(maxsize=1024)
 def _compiled(source: str, names: tuple[str, ...]) -> Any:
-    env = _cel.NewEnv(variables={name: _cel.Type.DYN for name in names})
+    env = _cel.NewEnv(config=_CONFIG, variables={name: _cel.Type.DYN for name in names})
     try:
         return env.compile(source)
     except RuntimeError as exc:

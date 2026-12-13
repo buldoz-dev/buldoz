@@ -1,0 +1,130 @@
+# Curated overlay for aws:AWS::EC2::SecurityGroupIngress on the generated CloudFormation layer (11 § Overlay files).
+type: aws:AWS::EC2::SecurityGroupIngress
+schema:
+  type: object
+  additionalProperties: false
+  required:
+  - GroupId
+  - IpProtocol
+  properties:
+    GroupId:
+      type: string
+    IpProtocol:
+      type: string
+    FromPort:
+      type: integer
+    ToPort:
+      type: integer
+    CidrIp:
+      type: string
+    CidrIpv6:
+      type: string
+    SourceSecurityGroupId:
+      type: string
+    SourcePrefixListId:
+      type: string
+    Description:
+      type: string
+      maxLength: 255
+    Id:
+      type: string
+create_only:
+- - GroupId
+- - IpProtocol
+- - FromPort
+- - ToPort
+- - CidrIp
+- - CidrIpv6
+- - SourceSecurityGroupId
+- - SourcePrefixListId
+identity:
+  primary:
+  - - Id
+  location: regional
+  assigned: provider
+  natural_key:
+  - - GroupId
+  - - IpProtocol
+  - - FromPort
+  - - ToPort
+  - - CidrIp
+  - - CidrIpv6
+  - - SourceSecurityGroupId
+  - - SourcePrefixListId
+ownership:
+  strategy: parent_exclusive
+  parent:
+    type: aws:AWS::EC2::SecurityGroup
+    ref_property:
+    - GroupId
+  idempotency: natural_key
+observe:
+  bulk: true
+  list_operation: ec2:DescribeSecurityGroupRules
+  read_operation: ec2:DescribeSecurityGroupRules
+  selectors:
+  - by_ids
+  - children_of
+  - by_natural_key
+  tag_filter: none
+  page_size: 1000
+api_calls:
+  observe:
+  - ec2:DescribeSecurityGroupRules
+  read:
+  - ec2:DescribeSecurityGroupRules
+  create:
+  - ec2:AuthorizeSecurityGroupIngress
+  update:description:
+  - ec2:UpdateSecurityGroupRuleDescriptionsIngress
+  delete:
+  - ec2:RevokeSecurityGroupIngress
+timeouts:
+  create: PT2M
+  delete: PT2M
+description: null
+properties:
+  /IpProtocol:
+    normalize:
+    - cel: 'v == ''all'' ? ''-1'' : (v == ''6'' ? ''tcp'' : (v == ''17'' ? ''udp'' : (v == ''1'' ? ''icmp'' : v.lowerAscii())))'
+  /FromPort:
+    normalize:
+    - number_string@1
+  /ToPort:
+    normalize:
+    - number_string@1
+  /CidrIp:
+    normalize:
+    - cidr@1
+  /CidrIpv6:
+    normalize:
+    - cidr@1
+  /SourceSecurityGroupId:
+    consistency:
+      after: aws:AWS::EC2::SecurityGroup
+      retry:
+      - NotFound
+      - Invalid
+      for: PT30S
+overrides:
+  schema:
+    base: sha256:c5d0432439563f121888f1a14d5814b1c680cc2a4e0a6a01756665c0f151d955
+    reason: the native driver serves this reviewed subset of the CloudFormation properties (docs/plan/m2-aws.md)
+  create_only:
+    base: sha256:c22bcee95faacdc650c9b880ca40ef5fe1cb9f08cb56af780d4225e482750694
+    reason: matches the subset schema and the driver's update calls
+  identity:
+    base: sha256:626759397eb47c80362cae5c16476cc9da105d1b285aa99ab77df503bbc32e05
+    reason: reviewed identity (natural key / location / assignment) for the native driver
+  ownership:
+    base: sha256:9101c95aae9c2f020220c5a0ad36a01a5eb8f2e916b82ed93b3aa84d4b4f001d
+    reason: reviewed ownership strategy and tag API
+  observe:
+    base: sha256:d30fac5074bc7eecf62aaee022489a5581ed0e6b3f8c55bdcd2106ad459b5e8b
+    reason: selectors and operations the native driver serves
+  api_calls:
+    base: sha256:808919f19b79f99a2b5aecb09bb53b098100905aa068b3df697f90e04943eb6d
+    reason: the calls the native driver makes
+  description:
+    base: sha256:fca995611df15b81770af5ae27e6d7a87e04e07ae90c48d6ef3ec450f8cb2e94
+    reason: not used by the native AWS driver

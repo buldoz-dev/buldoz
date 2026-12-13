@@ -133,8 +133,9 @@ backend call journaled separately. S3 Bucket is the reference case:
 composite:
   steps:
     - name: create
-      op: create                       # runs on create only; CreateBucket takes no tags (to re-verify on real AWS in M4),
-                                       # so tag_on_create: false + idempotency: natural_key; `tags` runs right after
+      op: create                       # runs on create only. CreateBucket takes tags (CreateBucketConfiguration.Tags,
+                                       # botocore 1.44 model; Floci accepts them): the AWS bundle sets
+                                       # tag_on_create: true (docs/plan/m2-aws.md; real AWS: M4). `tags` = later changes
       covers: [BucketName, ObjectLockEnabled]
     - name: tags                       # every later tag change, incl. ownership-marker rewrites (moves)
       covers: [Tags]
