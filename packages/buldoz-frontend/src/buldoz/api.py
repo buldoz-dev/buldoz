@@ -7,7 +7,7 @@ from typing import Any
 
 from ._program import BuldozError, arm, program
 from .origin import node_origin
-from .output import to_ir
+from .output import Output, to_ir
 
 __all__ = ["export", "inventory", "lookup"]
 
@@ -23,7 +23,13 @@ def export(name: str, value: Any) -> None:
     if name in state.exports:
         first = state.export_origins[name]
         raise BuldozError(f"export {name!r} is declared twice (first at {first['file']}:{first['line']})", origin)
-    state.exports[name] = to_ir(value, ("outputs", name))
+    ir = to_ir(value, ("outputs", name))
+    if isinstance(value, Output) and value._sensitive and not _has_tag(ir):
+        # 15/16: an export is stored as a definition; a sensitive literal would
+        # be stored (and shown) in clear — export a secret ref instead.
+        raise BuldozError(f"export {name!r} is a sensitive literal: export a secret_ref(...) or the resource "
+                          "attribute instead", origin)
+    state.exports[name] = ir
     state.export_origins[name] = origin
     arm()
 
@@ -59,3 +65,13 @@ def inventory(type_name: str, filter: Any = None, *, provider: Any = None) -> li
     program().consumed[answer["lock_key"]] = answer["value"]
     return list(answer["value"].get("items", []))
 
+
+def _has_tag(value: Any) -> bool:
+    """A tagged IR value (``ref``, ``secret``, ``cel``, …) anywhere, ``lit`` aside."""
+    if isinstance(value, dict):
+        if "$t" in value:
+            return value["$t"] != "lit"
+        return any(_has_tag(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_tag(v) for v in value)
+    return False

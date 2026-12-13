@@ -37,6 +37,7 @@ from .migrate import MigratingStore
 from .observe import observe, observe_children
 from .planfile import EmbeddedRegistry, PlanFileError, load_plan
 from .recover import recover
+from .remote import RemoteSecrets
 from .run import _DEFAULT_HMAC, RunResult, _clients, _run_hmac_key, run_keys
 
 __all__ = ["apply_plan"]
@@ -136,6 +137,9 @@ def _apply_plan(
     store = MigratingStore(store)
     settings["_keys"] = keys
     settings["hmac_key"], settings["hmac_key_id"] = hmac_key[1], hmac_key[0]
+    # 16 (step 14b): handles of other stacks' sensitive values
+    secret_values.remote = RemoteSecrets(store=store, bundles=registries, store_id=store_id, consumer=stack,
+                                         keys=keys, secrets=secret_values.__getitem__)
 
     def refused(message: str) -> RunResult:
         return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=message)

@@ -187,8 +187,11 @@ class SecretValues(Mapping[str, Any]):
     _SCHEMES = ("ssm", "secretsmanager")
 
     def __init__(self, explicit: Mapping[str, Any] | None, *, auth: PhaseAuth | None = None,
-                 on_value: Any = None):
+                 on_value: Any = None, remote: Any = None):
         self._explicit = dict(explicit or {})
+        # 16 (step 14b): ``buldoz:`` / ``buldoz-export:`` handles of other
+        # stacks, resolved by ``remote.RemoteSecrets`` (set by the run).
+        self.remote = remote
         # 15 § Redaction: every plaintext handed out is registered (Redactor.add)
         self._on_value = on_value or (lambda value: None)
         self._auth = auth
@@ -218,6 +221,14 @@ class SecretValues(Mapping[str, Any]):
                 return self._cache[ref]
             if ref in self._absent:
                 raise KeyError(ref)
+        if ref.startswith(("buldoz:", "buldoz-export:")):
+            if self.remote is None:
+                raise KeyError(ref)
+            value = self.remote(ref)  # RemoteSecretError (not KeyError): the run stops with its message
+            with self._lock:
+                self._cache[ref] = value
+            self._on_value(value)
+            return value
         target = self._backend_of(ref)
         if target is None or self._auth is None:
             raise KeyError(ref)

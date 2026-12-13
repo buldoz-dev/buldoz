@@ -16,10 +16,13 @@ sensitive is copied.
 ## B. Exports (producer side)
 
 ```python
-output("vpc_id", vpc.vpc_id)
-output("private_subnets", [s.subnet_id for s in privates])
-output("db_url", cel("'postgres://' + h + ':5432/app'", h=db.endpoint_address))
+export("vpc_id", vpc.vpc_id)
+export("private_subnets", [s.subnet_id for s in privates])
+export("db_url", cel("'postgres://' + h + ':5432/app'", h=db.endpoint_address))
 ```
+
+(Names of the Python front-end, [12](12-frontend.md): `export`,
+`StackReference`.)
 
 - At apply, each output's **definition** is stored in the `exports` table:
   the IR `Value` with its refs unresolved ([03](03-state.md#exports--authoritative)).
@@ -36,7 +39,16 @@ output("db_url", cel("'postgres://' + h + ':5432/app'", h=db.endpoint_address))
   `net/vpc` (alias move) and keep the export name; consumers don't change.
 - An output that is sensitive (by propagation, [15](15-secrets.md#sensitivity))
   is flagged `sensitive` in `exports`; its definition still holds only refs.
-- Removing an `output` from the program removes the export at the next apply.
+- **(proposal, step 14b)** An export of a sensitive *literal*
+  (`export("t", Output.secret("…"))`) is refused by the front-end: the
+  definition would hold the plaintext. Export a `secret_ref(…)` or the
+  resource attribute instead.
+- **(proposal, step 14b)** The export set is rewritten only when the plan
+  changes it (additions, removals, definition or sensitivity changes), so its
+  version means "the definitions changed". Re-applies that only change rows
+  are caught by the rows pinned in the consumer's `foreign_rows` (every row
+  behind an export is pinned, not only direct address reads).
+- Removing an `export` from the program removes the export at the next apply.
   The plan shows export additions/removals/definition changes in their own
   section, and warns when a removed export is read by another stack
   ([§ Readers](#readers)).
@@ -44,9 +56,9 @@ output("db_url", cel("'postgres://' + h + ':5432/app'", h=db.endpoint_address))
 ## B. Reading (consumer side)
 
 ```python
-net = remote("net")                          # another stack, same store
-vpc_id = net.export("vpc_id")                # preferred: stable interface
-sub_a = net.resource("net/subnet:a")         # direct: couples to an address
+net = StackReference("net")                  # another stack, same store
+vpc_id = net.get_output("vpc_id")            # preferred: stable interface
+sub_a = net.resource("network/subnet:a")     # direct: couples to an address
 ec2.SecurityGroup("app", vpc_id=vpc_id, …)
 ```
 
@@ -55,8 +67,12 @@ ec2.SecurityGroup("app", vpc_id=vpc_id, …)
   the `state_read` phase ([10](10-credentials.md)). No cloud call.
 - Results are **literals** in the program (usable in `if`, loops), except
   sensitive ones, which come back as a secret handle:
-  `secret_ref("buldoz:net/db/password#Password")`, resolved at the consumer's
+  `buldoz:net/db#["Password"]`, resolved at the consumer's
   **apply** ([§ Sensitive values](#sensitive-values)).
+- **(proposal, step 14b)** A read with `path: []` (`resource(address)`)
+  returns the row's attribute map (applied inputs overlaid by observed
+  values); its sensitive members are handles. A stack reading itself is an
+  error (use references).
 - **Not in the lock file.** The lock file pins external, non-deterministic
   sources; upstream values change with every upstream apply, and pinning
   them would mean constant lock churn and silently stale values.
@@ -83,6 +99,10 @@ ec2.SecurityGroup("app", vpc_id=vpc_id, …)
 | Attribute unknown in the producer (never observed) | synth error; `bdz refresh -s net` fixes it |
 | Stack in another store | not possible: error pointing to C |
 
+The handle's `<path>` **(proposal, step 14b)** is the JSON array of path
+segments (`buldoz:net/db#["Secret"]`, `buldoz:net/cfg#["Tags",0]`): it is
+unambiguous for any key and fits 01's `json-path` (`.+#.+`).
+
 ## Sensitive values
 
 - A sensitive export or attribute is never returned as a value to the
@@ -97,10 +117,19 @@ ec2.SecurityGroup("app", vpc_id=vpc_id, …)
     grant.
 - In the consumer, the value is a given secret like any other (HMAC, never
   stored).
+- **(proposal, step 14b)** A sensitive value *derived* from secrets in the
+  producer (an HMAC with `refs` only, e.g. a connection string built from a
+  password) cannot be re-created in another stack: resolving it fails with a
+  message to export the source secret instead.
+- A handle that cannot be resolved (no decrypt rights, missing secret) stops
+  the consumer's plan or apply with that message (`refused`), before any
+  mutation; it is not planned as an absent value.
 
 ## Readers
 
-Every consumer apply replaces its own entries in the `readers` table
+Every consumer apply (**(proposal, step 14b)** also one without actions:
+the executor then runs for this bookkeeping only) replaces its own entries
+in the `readers` table
 ([03](03-state.md#readers--cache)): one row per (producer stack, export or
 address) it read, pointing back to the consumer stack and run. Pointers
 only, no values.

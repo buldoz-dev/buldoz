@@ -43,6 +43,7 @@ from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unkno
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .registry_pins import registry_banner
+from .remote import output_sensitive
 from .resolve import resolve
 
 __all__ = ["PlanError", "plan", "plan_hash", "ENGINE_VERSION"]
@@ -480,7 +481,15 @@ def plan(
     unknowns = _unknowns(actions, diffs, knowledge, by_node, nodes, entries)
 
     # ---- exports and readers (16)
-    exports = _export_changes(resolved.get("outputs", {}), exports_current or {}, readers or {})
+    def export_sensitive(name: str, value: Any) -> bool:  # 15 § Sensitivity (step 14b)
+        try:
+            resolved_value = knowledge.resolve_value(value, f"outputs.{name}", ("outputs", name))
+        except Exception:  # noqa: BLE001 - unresolvable now (unknowns): judged on the definition alone
+            resolved_value = None
+        return output_sensitive(value, nodes, entries, resolved_value)
+
+    exports = _export_changes(resolved.get("outputs", {}), exports_current or {}, readers or {},
+                              export_sensitive)
     for change in exports:
         if change["readers"] and change["change"] in ("removed", "changed"):
             strict_findings.append({"kind": "reader_break", "export": change["name"], "readers": change["readers"],
@@ -529,6 +538,7 @@ def plan(
         "actions": actions,
         "unknowns": unknowns,
         "exports": exports,
+        **({"stack_reads": _stack_read_targets(resolved)} if resolved.get("stack_reads") else {}),
         "summary": {
             "counts": counts,
             "strict_findings": strict_findings,
@@ -855,7 +865,8 @@ def _all_unknowns(value: Any) -> list[dict[str, Any]]:
 
 
 def _export_changes(outputs: Mapping[str, Any], current: Mapping[str, Any],
-                    readers: Mapping[str, list[Mapping[str, Any]]]) -> list[dict[str, Any]]:
+                    readers: Mapping[str, list[Mapping[str, Any]]],
+                    sensitive_of: Any = None) -> list[dict[str, Any]]:
     out = []
     by_export: dict[str, list[dict[str, Any]]] = {}
     for consumer, entries in readers.items():
@@ -874,14 +885,27 @@ def _export_changes(outputs: Mapping[str, Any], current: Mapping[str, Any],
             change = {"name": name, "change": "added", "after": new}
         elif new is None:
             change = {"name": name, "change": "removed", "before": old_def}
-        elif digest(new) != digest(old_def):
-            change = {"name": name, "change": "changed", "before": old_def, "after": new}
         else:
+            change = {"name": name, "change": "changed", "before": old_def, "after": new}
+        was = bool(isinstance(old, Mapping) and old.get("sensitive"))
+        now = bool(sensitive_of(name, new)) if (new is not None and sensitive_of is not None) else was
+        if change["change"] == "changed" and digest(new) == digest(old_def) and now == was:
             continue
-        change["sensitive"] = bool(isinstance(old, Mapping) and old.get("sensitive"))
+        # the new definition's sensitivity (a removed export keeps the old one)
+        change["sensitive"] = now if new is not None else was
         change["readers"] = by_export.get(name, [])
         out.append(change)
     return out
+
+
+def _stack_read_targets(resolved: Mapping[str, Any]) -> list[dict[str, str]]:
+    """16: what this stack reads of others, for its ``readers`` entries
+    (written at apply, also from a plan file: no IR there)."""
+    out = {}
+    for read in resolved.get("stack_reads", []):
+        target = f"export:{read['export']}" if "export" in read else f"address:{read['address']}"
+        out[(read["stack"], target)] = {"stack": read["stack"], "target": target}
+    return [out[k] for k in sorted(out)]
 
 
 def _readers_by_address(readers: Mapping[str, list[Mapping[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
@@ -903,6 +927,9 @@ def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_export
     for address in nodes:
         rows.setdefault(address, "absent")
     foreign_rows: dict[str, dict[str, Any]] = {s: dict(v) for s, v in read_foreign.items()}
+    for other, other_rows in foreign.items():  # 08: every row behind stack_reads (exports' refs too, 16)
+        for address, row in other_rows.items():
+            foreign_rows.setdefault(other, {})[address] = row["content_version"]
     for read in resolved.get("stack_reads", []):
         if "address" in read:
             row = foreign.get(read["stack"], {}).get(read["address"])

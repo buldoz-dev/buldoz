@@ -338,7 +338,7 @@ Spec: [16](16-remote-values.md).
 
 | ID | Test |
 |---|---|
-| RV-01 | Producer `output("vpc_id", vpc.vpc_id)` → `exports` row holds the definition (a ref), never the value; consumer `remote().export()` gets the current value. |
+| RV-01 | Producer `export("vpc_id", vpc.vpc_id)` → `exports` row holds the definition (a ref), never the value; consumer `StackReference("net").get_output()` gets the current value. |
 | RV-02 | Producer re-applies with a new VPC ID → consumer's next synth reads the new value; IR hash changes; no lock-file change. |
 | RV-03 | Producer applies between consumer plan and apply → consumer apply stale (exit 4), no call. |
 | RV-04 | Missing stack / export / row / unobserved attribute → synth error naming the producer. |
@@ -347,7 +347,7 @@ Spec: [16](16-remote-values.md).
 | RV-07 | Readers: consumer apply registers its reads; producer plan deleting / replacing / moving a read row, or removing a read export → warning; `--strict` → exit 3. |
 | RV-08 | Consumer stops reading → its readers entries are gone after its next apply; `readers --prune` drops entries of deleted stacks. |
 | RV-09 | `export` evaluation uses `observed` for read-only attributes and `applied` otherwise; `cel`/`interp` exports evaluated by the engine. |
-| RV-10 | C: producer publishes an `ssm.Parameter`; consumer in another store reads it with `ssm_parameter()` (lock-pinned) and a SecureString with `secret("ssm:…")`. |
+| RV-10 | C: producer publishes an `ssm.Parameter`; consumer in another store reads it with `ssm_parameter()` (lock-pinned) and a SecureString with `secret("ssm:…")`. (Against the fake, step 14b: a generated secret published through a sink, read with `secret_ref("ssm:…")`; the `ssm.Parameter` + lookup variant needs M2.) |
 
 ## RC. Reconciler (`RC-`) — milestone M6
 
