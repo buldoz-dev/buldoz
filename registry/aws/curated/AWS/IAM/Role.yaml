@@ -1,0 +1,142 @@
+# Curated overlay for aws:AWS::IAM::Role on the generated CloudFormation layer (11 § Overlay files).
+type: aws:AWS::IAM::Role
+description: 'M2 slice: inline Policies and ManagedPolicyArns are not served yet (docs/plan/m2-aws.md).'
+schema:
+  type: object
+  additionalProperties: false
+  definitions:
+    Tag:
+      type: object
+      required:
+      - Key
+      - Value
+      additionalProperties: false
+      properties:
+        Key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        Value:
+          type: string
+          maxLength: 256
+  required:
+  - AssumeRolePolicyDocument
+  properties:
+    RoleName:
+      type: string
+      maxLength: 64
+    AssumeRolePolicyDocument:
+      type: object
+    Description:
+      type: string
+      maxLength: 1000
+    MaxSessionDuration:
+      type: integer
+      minimum: 3600
+      maximum: 43200
+    Path:
+      type: string
+    Tags:
+      type: array
+      uniqueItems: true
+      items:
+        $ref: '#/definitions/Tag'
+    Arn:
+      type: string
+    RoleId:
+      type: string
+create_only:
+- - RoleName
+- - Path
+derive:
+  Arn:
+    cel: '''arn:'' + partition + '':iam::'' + account + '':role'' + (has(props.Path) ? props.Path : ''/'') + props.RoleName'
+identity:
+  primary:
+  - - RoleName
+  location: global
+  assigned: derived
+  natural_key:
+  - - RoleName
+ownership:
+  strategy: tags
+  tag_property:
+  - Tags
+  tag_format: list_kv
+  tag_on_create: true
+  tag_api: separate
+  idempotency: natural_key
+observe:
+  bulk: true
+  list_operation: iam:ListRoles
+  read_operation: iam:GetRole
+  selectors:
+  - by_ids
+  - by_owner
+  - by_natural_key
+  - unowned_since
+  tag_filter: client
+  page_size: 1000
+api_calls:
+  observe:
+  - iam:ListRoles
+  - iam:ListRoleTags
+  read:
+  - iam:GetRole
+  - iam:ListRoleTags
+  create:
+  - iam:CreateRole
+  - iam:TagRole
+  update:tags:
+  - iam:TagRole
+  - iam:UntagRole
+  delete:
+  - iam:DeleteRole
+  update:attributes:
+  - iam:UpdateAssumeRolePolicy
+  - iam:UpdateRole
+timeouts:
+  create: PT2M
+  update: PT2M
+  delete: PT2M
+properties:
+  /RoleName:
+    autoname:
+      charset: '[A-Za-z0-9+=,.@_-]'
+      case: any
+      max_len: 64
+      suffix_len: 7
+  /AssumeRolePolicyDocument:
+    normalize:
+    - iam_policy@1
+  /MaxSessionDuration:
+    default: 3600
+  /Tags:
+    normalize:
+    - set@1
+    set_key:
+    - Key
+  /RoleId:
+    provider_computed: true
+overrides:
+  description:
+    base: sha256:b5e25cb84e68e85a22639cac761598c48355d6751b3ab2a3b4bba9e6468b63b0
+    reason: reviewed for the native AWS driver
+  schema:
+    base: sha256:0c6057ea41fdce4087efd8d43100d0cb434cf125cdd0d163706d3794f7e5f45b
+    reason: the native driver serves this reviewed subset of the CloudFormation properties (docs/plan/m2-aws.md)
+  create_only:
+    base: sha256:ebde0b97239a09f363143f8b3f1d25894be5639465f74dfb7da17fd3a85c0124
+    reason: matches the subset schema and the driver's update calls
+  identity:
+    base: sha256:aea6fedbc26ca48afe5ac974bae09f69196ab729c57d1020d1af2d25f620040a
+    reason: reviewed identity (natural key / location / assignment) for the native driver
+  ownership:
+    base: sha256:6c7164d16b7b1df34799b525ec8c2cfe378f2a67574aaf48887b4ca07fb0d53d
+    reason: reviewed ownership strategy and tag API
+  observe:
+    base: sha256:dfcef16958d3483d703c77b6a0111f154704ba9658d780fd929659ee66931b06
+    reason: selectors and operations the native driver serves
+  api_calls:
+    base: sha256:661696d4e04d56a85b75742630677e05242be5eef96001e7d52dad6bfe77bd0b
+    reason: the calls the native driver makes

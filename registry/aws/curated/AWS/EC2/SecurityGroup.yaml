@@ -1,0 +1,133 @@
+# Curated overlay for aws:AWS::EC2::SecurityGroup on the generated CloudFormation layer (11 § Overlay files).
+type: aws:AWS::EC2::SecurityGroup
+description: 'Inline SecurityGroupIngress/SecurityGroupEgress lists of the CloudFormation schema are removed by
+  the curated overlay: rules are managed as the exclusive collection below.'
+schema:
+  type: object
+  additionalProperties: false
+  definitions:
+    Tag:
+      type: object
+      required:
+      - Key
+      - Value
+      additionalProperties: false
+      properties:
+        Key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        Value:
+          type: string
+          maxLength: 256
+  required:
+  - GroupDescription
+  properties:
+    GroupDescription:
+      type: string
+      maxLength: 255
+    GroupName:
+      type: string
+      maxLength: 255
+    VpcId:
+      type: string
+    Tags:
+      type: array
+      uniqueItems: true
+      items:
+        $ref: '#/definitions/Tag'
+    GroupId:
+      type: string
+    Id:
+      type: string
+read_only:
+- - GroupId
+- - Id
+identity:
+  primary:
+  - - Id
+  location: regional
+  assigned: provider
+  natural_key:
+  - - VpcId
+  - - GroupName
+ownership:
+  strategy: tags
+  tag_property:
+  - Tags
+  tag_format: list_kv
+  tag_on_create: true
+  tag_api: separate
+  idempotency: natural_key
+collections:
+  ingress:
+    child: aws:AWS::EC2::SecurityGroupIngress
+    parent_property:
+    - GroupId
+    mode: exclusive
+observe:
+  bulk: true
+  list_operation: ec2:DescribeSecurityGroups
+  read_operation: ec2:DescribeSecurityGroups
+  selectors:
+  - by_ids
+  - by_owner
+  - by_natural_key
+  - unowned_since
+  - inventory
+  tag_filter: server
+  page_size: 1000
+api_calls:
+  observe:
+  - ec2:DescribeSecurityGroups
+  read:
+  - ec2:DescribeSecurityGroups
+  create:
+  - ec2:CreateSecurityGroup
+  - ec2:CreateTags
+  update:tags:
+  - ec2:CreateTags
+  - ec2:DeleteTags
+  delete:
+  - ec2:DeleteSecurityGroup
+timeouts:
+  create: PT5M
+  delete: PT15M
+write_only: null
+properties:
+  /GroupName:
+    autoname:
+      charset: '[A-Za-z0-9 ._:/()#,@\[\]+=&;{}!$*-]'
+      case: any
+      max_len: 255
+      suffix_len: 7
+  /Tags:
+    normalize:
+    - set@1
+    set_key:
+    - Key
+overrides:
+  description:
+    base: sha256:0af1d4796d6724df6d4eeb0112ac4d8694bc5b4e314eacacccd4ae2b0e5ee004
+    reason: reviewed for the native AWS driver
+  schema:
+    base: sha256:76ff9781321231ae104b0ee7f9e9846541327f900a58ee64724536caa5040b73
+    reason: the native driver serves this reviewed subset of the CloudFormation properties (docs/plan/m2-aws.md)
+  read_only:
+    base: sha256:1b4e2d4ad0f4b868bba06661220c3981eae95d9a5cb139d4da5df26c7460963c
+    reason: matches the subset schema
+  identity:
+    base: sha256:626759397eb47c80362cae5c16476cc9da105d1b285aa99ab77df503bbc32e05
+    reason: reviewed identity (natural key / location / assignment) for the native driver
+  ownership:
+    base: sha256:6c7164d16b7b1df34799b525ec8c2cfe378f2a67574aaf48887b4ca07fb0d53d
+    reason: reviewed ownership strategy and tag API
+  observe:
+    base: sha256:a83e84691f34f367aaabdd45333d6eb40cac0a7628a3a70f94aa92f5e656e5bc
+    reason: selectors and operations the native driver serves
+  api_calls:
+    base: sha256:68a36ae9ab8d049488a2711e9f04e6f5dfff1e0311db3344cebc3ffaed086670
+    reason: the calls the native driver makes
+  write_only:
+    base: sha256:099b5f1d3ef00392b2a6c06c5f2078d934c3baa6dcc1a8314b0e6213b918dd13
+    reason: not used by the native AWS driver

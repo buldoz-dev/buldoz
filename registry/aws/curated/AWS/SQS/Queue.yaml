@@ -1,0 +1,204 @@
+# Curated overlay for aws:AWS::SQS::Queue on the generated CloudFormation layer (11 § Overlay files).
+type: aws:AWS::SQS::Queue
+schema:
+  type: object
+  additionalProperties: false
+  definitions:
+    Tag:
+      type: object
+      required:
+      - Key
+      - Value
+      additionalProperties: false
+      properties:
+        Key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        Value:
+          type: string
+          maxLength: 256
+  properties:
+    QueueName:
+      type: string
+      pattern: ^[A-Za-z0-9_-]{1,75}(\.fifo)?$
+      maxLength: 80
+    FifoQueue:
+      type: boolean
+    ContentBasedDeduplication:
+      type: boolean
+    DelaySeconds:
+      type: integer
+      minimum: 0
+      maximum: 900
+    MaximumMessageSize:
+      type: integer
+      minimum: 1024
+      maximum: 262144
+    MessageRetentionPeriod:
+      type: integer
+      minimum: 60
+      maximum: 1209600
+    ReceiveMessageWaitTimeSeconds:
+      type: integer
+      minimum: 0
+      maximum: 20
+    VisibilityTimeout:
+      type: integer
+      minimum: 0
+      maximum: 43200
+    KmsMasterKeyId:
+      type: string
+    RedrivePolicy:
+      type: object
+      format: json
+      properties:
+        deadLetterTargetArn:
+          type: string
+        maxReceiveCount:
+          type: integer
+          minimum: 1
+    Tags:
+      type: array
+      uniqueItems: true
+      items:
+        $ref: '#/definitions/Tag'
+    Arn:
+      type: string
+    QueueUrl:
+      type: string
+create_only:
+- - QueueName
+- - FifoQueue
+read_only:
+- - Arn
+- - QueueUrl
+derive:
+  Arn:
+    cel: '''arn:'' + partition + '':sqs:'' + region + '':'' + account + '':'' + props.QueueName'
+identity:
+  primary:
+  - - QueueUrl
+  location: regional
+  assigned: provider
+  natural_key:
+  - - QueueName
+ownership:
+  strategy: tags
+  tag_property:
+  - Tags
+  tag_format: list_kv
+  tag_on_create: true
+  tag_api: separate
+  idempotency: natural_key
+observe:
+  bulk: true
+  list_operation: sqs:ListQueues
+  read_operation: sqs:GetQueueAttributes
+  selectors:
+  - by_ids
+  - by_owner
+  - by_natural_key
+  - unowned_since
+  tag_filter: client
+  page_size: 1000
+api_calls:
+  observe:
+  - sqs:ListQueues
+  - sqs:ListQueueTags
+  - sqs:GetQueueAttributes
+  read:
+  - sqs:GetQueueAttributes
+  - sqs:ListQueueTags
+  create:
+  - sqs:CreateQueue
+  - sqs:TagQueue
+  update:attributes:
+  - sqs:SetQueueAttributes
+  update:tags:
+  - sqs:TagQueue
+  - sqs:UntagQueue
+  delete:
+  - sqs:DeleteQueue
+timeouts:
+  create: PT2M
+  update: PT2M
+  delete: PT2M
+description: null
+properties:
+  /QueueName:
+    autoname:
+      charset: '[A-Za-z0-9_-]'
+      case: any
+      max_len: 80
+      suffix_len: 7
+      ending:
+        text: .fifo
+        when:
+          cel: has(props.FifoQueue) && props.FifoQueue
+  /FifoQueue:
+    default: false
+  /ContentBasedDeduplication:
+    default: false
+  /DelaySeconds:
+    default: 0
+    normalize:
+    - number_string@1
+  /MaximumMessageSize:
+    default: 262144
+    normalize:
+    - number_string@1
+  /MessageRetentionPeriod:
+    default: 345600
+    normalize:
+    - number_string@1
+  /ReceiveMessageWaitTimeSeconds:
+    default: 0
+    normalize:
+    - number_string@1
+  /VisibilityTimeout:
+    default: 30
+    normalize:
+    - number_string@1
+  /KmsMasterKeyId:
+    normalize:
+    - arn_or_name@1
+  /RedrivePolicy:
+    normalize:
+    - json_semantic@1
+  /RedrivePolicy/deadLetterTargetArn:
+    consistency:
+      after: aws:AWS::SQS::Queue
+      retry:
+      - Invalid
+      for: PT1M
+  /Tags:
+    normalize:
+    - set@1
+    set_key:
+    - Key
+overrides:
+  schema:
+    base: sha256:0e71c62a905cf49bbe1ad89171de41f3ed539adfdf6cc6734853de61714f2802
+    reason: the native driver serves this reviewed subset of the CloudFormation properties (docs/plan/m2-aws.md)
+  create_only:
+    base: sha256:7ef86817612ddf4876d4ac5872759f03f03b1f6c44285b67c664a9ce815e1c3f
+    reason: matches the subset schema and the driver's update calls
+  read_only:
+    base: sha256:2b7886fed5cd34ba873c3bfee2ccb025511c2d15edaf03fd3780bab7f7c690a0
+    reason: matches the subset schema
+  identity:
+    base: sha256:74c797af8de7ff8e860dd206d9bdec6dcacb54692234cff8b50ef68186309854
+    reason: reviewed identity (natural key / location / assignment) for the native driver
+  ownership:
+    base: sha256:6c7164d16b7b1df34799b525ec8c2cfe378f2a67574aaf48887b4ca07fb0d53d
+    reason: reviewed ownership strategy and tag API
+  observe:
+    base: sha256:a63e6cb25928379ec4c804505fd0728c0baa7fe3f6414f681890c922dc4faaea
+    reason: selectors and operations the native driver serves
+  api_calls:
+    base: sha256:3d8c44ae3f4b29c0d5af3f959bb473032ae7cc8e3abd148d1dd2689f28b1ccca
+    reason: the calls the native driver makes
+  description:
+    base: sha256:4fa3dee3b2c68f1f9dcf63e7e44b43bba1d437a498493c661c3b6c174e28649e
+    reason: not used by the native AWS driver

@@ -1,0 +1,256 @@
+# Curated overlay for aws:AWS::S3::Bucket on the generated CloudFormation layer (11 § Overlay files).
+type: aws:AWS::S3::Bucket
+schema:
+  type: object
+  additionalProperties: false
+  definitions:
+    Tag:
+      type: object
+      required:
+      - Key
+      - Value
+      additionalProperties: false
+      properties:
+        Key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        Value:
+          type: string
+          maxLength: 256
+  properties:
+    BucketName:
+      type: string
+      pattern: ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$
+    ObjectLockEnabled:
+      type: boolean
+    Tags:
+      type: array
+      uniqueItems: true
+      items:
+        $ref: '#/definitions/Tag'
+    OwnershipControls:
+      type: object
+      properties:
+        Rules:
+          type: array
+          items:
+            type: object
+            properties:
+              ObjectOwnership:
+                type: string
+                enum:
+                - ObjectWriter
+                - BucketOwnerPreferred
+                - BucketOwnerEnforced
+    PublicAccessBlockConfiguration:
+      type: object
+      properties:
+        BlockPublicAcls:
+          type: boolean
+        BlockPublicPolicy:
+          type: boolean
+        IgnorePublicAcls:
+          type: boolean
+        RestrictPublicBuckets:
+          type: boolean
+    BucketEncryption:
+      type: object
+      properties:
+        ServerSideEncryptionConfiguration:
+          type: array
+          items:
+            type: object
+            properties:
+              BucketKeyEnabled:
+                type: boolean
+              ServerSideEncryptionByDefault:
+                type: object
+                properties:
+                  SSEAlgorithm:
+                    type: string
+                    enum:
+                    - AES256
+                    - aws:kms
+                    - aws:kms:dsse
+                  KMSMasterKeyID:
+                    type: string
+    VersioningConfiguration:
+      type: object
+      required:
+      - Status
+      properties:
+        Status:
+          type: string
+          enum:
+          - Enabled
+          - Suspended
+    Arn:
+      type: string
+    DomainName:
+      type: string
+    RegionalDomainName:
+      type: string
+create_only:
+- - BucketName
+- - ObjectLockEnabled
+read_only:
+- - Arn
+- - DomainName
+- - RegionalDomainName
+derive:
+  Arn:
+    cel: '''arn:'' + partition + '':s3:::'' + props.BucketName'
+  DomainName:
+    cel: 'props.BucketName + (partition == ''aws-cn'' ? ''.s3.amazonaws.com.cn'' : ''.s3.amazonaws.com'')'
+  RegionalDomainName:
+    cel: 'props.BucketName + ''.s3.'' + region + (partition == ''aws-cn'' ? ''.amazonaws.com.cn'' : ''.amazonaws.com'')'
+ownership:
+  strategy: tags
+  tag_property:
+  - Tags
+  tag_format: list_kv
+  tag_on_create: true
+  tag_api: separate
+  idempotency: natural_key
+composite:
+  steps:
+  - name: create
+    op: create
+    covers:
+    - - BucketName
+    - - ObjectLockEnabled
+  - name: tags
+    covers:
+    - - Tags
+  - name: ownership_controls
+    covers:
+    - - OwnershipControls
+    reset: s3:DeleteBucketOwnershipControls
+  - name: public_access_block
+    covers:
+    - - PublicAccessBlockConfiguration
+    reset: s3:DeletePublicAccessBlock
+  - name: encryption
+    covers:
+    - - BucketEncryption
+    reset: s3:DeleteBucketEncryption
+  - name: versioning
+    covers:
+    - - VersioningConfiguration
+  delete_steps:
+  - name: empty
+    optional: true
+  - name: delete
+observe:
+  bulk: true
+  list_operation: s3:ListBuckets
+  read_operation: s3:GetBucketTagging
+  selectors:
+  - by_ids
+  - by_owner
+  - by_natural_key
+  - unowned_since
+  tag_filter: client
+  page_size: 1000
+api_calls:
+  observe:
+  - s3:ListAllMyBuckets
+  - s3:GetBucketTagging
+  - s3:GetBucketLocation
+  read:
+  - s3:GetBucketTagging
+  - s3:GetBucketOwnershipControls
+  - s3:GetBucketPublicAccessBlock
+  - s3:GetEncryptionConfiguration
+  - s3:GetBucketVersioning
+  - s3:GetLifecycleConfiguration
+  - s3:GetBucketObjectLockConfiguration
+  create:
+  - s3:CreateBucket
+  update:tags:
+  - s3:PutBucketTagging
+  update:ownership_controls:
+  - s3:PutBucketOwnershipControls
+  - s3:DeleteBucketOwnershipControls
+  update:public_access_block:
+  - s3:PutBucketPublicAccessBlock
+  - s3:DeleteBucketPublicAccessBlock
+  update:encryption:
+  - s3:PutEncryptionConfiguration
+  update:versioning:
+  - s3:PutBucketVersioning
+  delete:empty:
+  - s3:ListBucket
+  - s3:ListBucketVersions
+  - s3:DeleteObject
+  - s3:DeleteObjectVersion
+  delete:
+  - s3:DeleteBucket
+timeouts:
+  create: PT5M
+  update: PT5M
+  delete: PT30M
+description: 'M2 slice: tags on create (CreateBucketConfiguration.Tags, botocore 1.44 model); the lifecycle step
+  is not served yet (docs/plan/m2-aws.md).'
+write_only: null
+properties:
+  /BucketName:
+    autoname:
+      charset: '[a-z0-9-]'
+      case: lower
+      max_len: 63
+      suffix_len: 7
+  /ObjectLockEnabled:
+    default: false
+  /Tags:
+    normalize:
+    - set@1
+    set_key:
+    - Key
+  /OwnershipControls/Rules/*/ObjectOwnership:
+    default: BucketOwnerEnforced
+  /PublicAccessBlockConfiguration:
+    default:
+      BlockPublicAcls: true
+      BlockPublicPolicy: true
+      IgnorePublicAcls: true
+      RestrictPublicBuckets: true
+  /BucketEncryption:
+    default:
+      ServerSideEncryptionConfiguration:
+      - BucketKeyEnabled: false
+        ServerSideEncryptionByDefault:
+          SSEAlgorithm: AES256
+  /BucketEncryption/ServerSideEncryptionConfiguration/*/ServerSideEncryptionByDefault/KMSMasterKeyID:
+    normalize:
+    - arn_or_name@1
+  /NotificationConfiguration/EventBridgeConfiguration/EventBridgeEnabled: null
+overrides:
+  schema:
+    base: sha256:0b5170acedbd234f2692030e8f5e5a99c3fc97b370871e3b5f3102665154707d
+    reason: the native driver serves this reviewed subset of the CloudFormation properties (docs/plan/m2-aws.md)
+  create_only:
+    base: sha256:032263f42719872ae2391fd29ae50ccc6ddda9e72f3912f44fba6da97884a251
+    reason: matches the subset schema and the driver's update calls
+  read_only:
+    base: sha256:54465461e71155ea3e21eb82d094a737342823fc1ef015273e38369b91bb4bf4
+    reason: matches the subset schema
+  ownership:
+    base: sha256:6c7164d16b7b1df34799b525ec8c2cfe378f2a67574aaf48887b4ca07fb0d53d
+    reason: reviewed ownership strategy and tag API
+  observe:
+    base: sha256:701a984e2091d195c1a17685500fb5d0e13e135729f04621d868f3605e907334
+    reason: selectors and operations the native driver serves
+  api_calls:
+    base: sha256:a4429074a2975c1abcef10e72ef888eeb4a970bade4781fd84eccb62f87a8afc
+    reason: the calls the native driver makes
+  description:
+    base: sha256:4015c892ce626bcdf00d26df696c766c31f6283ec2404008c669a846923a24b3
+    reason: reviewed for the native AWS driver
+  write_only:
+    base: sha256:43707be9c93efe1a47747576a2abb373927fd1131908a79532534dcf6b064b11
+    reason: not used by the native AWS driver
+  properties/NotificationConfiguration/EventBridgeConfiguration/EventBridgeEnabled:
+    base: sha256:9911c32efacbb9a7fa731cd957ac58b1f67d6cc0765636bc2bee9d07004ff04e
+    reason: property not in the native driver's schema

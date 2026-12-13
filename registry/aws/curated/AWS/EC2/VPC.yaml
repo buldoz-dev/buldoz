@@ -1,0 +1,118 @@
+# Curated overlay for aws:AWS::EC2::VPC on the generated CloudFormation layer (11 § Overlay files).
+type: aws:AWS::EC2::VPC
+schema:
+  type: object
+  additionalProperties: false
+  definitions:
+    Tag:
+      type: object
+      required:
+      - Key
+      - Value
+      additionalProperties: false
+      properties:
+        Key:
+          type: string
+          minLength: 1
+          maxLength: 128
+        Value:
+          type: string
+          maxLength: 256
+  required:
+  - CidrBlock
+  properties:
+    CidrBlock:
+      type: string
+    EnableDnsHostnames:
+      type: boolean
+    EnableDnsSupport:
+      type: boolean
+    InstanceTenancy:
+      type: string
+      enum:
+      - default
+      - dedicated
+      - host
+    Tags:
+      type: array
+      uniqueItems: true
+      items:
+        $ref: '#/definitions/Tag'
+    VpcId:
+      type: string
+create_only:
+- - CidrBlock
+- - InstanceTenancy
+read_only:
+- - VpcId
+observe:
+  bulk: true
+  list_operation: ec2:DescribeVpcs
+  read_operation: ec2:DescribeVpcs
+  selectors:
+  - by_ids
+  - by_owner
+  - unowned_since
+  tag_filter: server
+  page_size: 1000
+api_calls:
+  observe:
+  - ec2:DescribeVpcs
+  - ec2:DescribeVpcAttribute
+  read:
+  - ec2:DescribeVpcs
+  - ec2:DescribeVpcAttribute
+  create:
+  - ec2:CreateVpc
+  - ec2:CreateTags
+  - ec2:ModifyVpcAttribute
+  update:tags:
+  - ec2:CreateTags
+  - ec2:DeleteTags
+  delete:
+  - ec2:DeleteVpc
+  update:attributes:
+  - ec2:ModifyVpcAttribute
+timeouts:
+  create: PT5M
+  update: PT5M
+  delete: PT10M
+description: null
+write_only: null
+properties:
+  /CidrBlock:
+    normalize:
+    - cidr@1
+  /EnableDnsHostnames:
+    default: false
+  /EnableDnsSupport:
+    default: true
+  /InstanceTenancy:
+    default: default
+  /Tags:
+    normalize:
+    - set@1
+    set_key:
+    - Key
+overrides:
+  schema:
+    base: sha256:ca2c8e748b96e606e97db5b1a25f1769af283bc00a6ab4f34d647559b5ff739a
+    reason: the native driver serves this reviewed subset of the CloudFormation properties (docs/plan/m2-aws.md)
+  create_only:
+    base: sha256:50b06014e64069fdbd4ebcdd9447fff797b40d1a2c68779e14cad1a7887c6c24
+    reason: matches the subset schema and the driver's update calls
+  read_only:
+    base: sha256:ab7d68a1e824982e92599ba2460c6e5a210de9d5ce6d7e9e1f93603b99f4caf1
+    reason: matches the subset schema
+  observe:
+    base: sha256:36bfe1b3644c2d3ea696bcedfcccd9004373efdd0b5db4c868632e07c832b221
+    reason: selectors and operations the native driver serves
+  api_calls:
+    base: sha256:6eeec3374812bae8c1c92ff11ab9f0c98cc0d2b54bd993899f324a80c0c0da55
+    reason: the calls the native driver makes
+  description:
+    base: sha256:1e00bfc2bfcbd42f2f3b2c49f4da4d82675862fcf9f3ff79df189a8604813147
+    reason: not used by the native AWS driver
+  write_only:
+    base: sha256:ee3007239403d7857747d29db6bc6ac58502c44d270efa7c8b8ae5e50a8bbd24
+    reason: not used by the native AWS driver

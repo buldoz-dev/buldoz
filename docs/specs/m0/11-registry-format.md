@@ -180,7 +180,10 @@ exactly, and both run the shared test vectors.
 
 Implementation: `buldoz_engine.normalize`; CEL (`cel` normalizers, `derive`,
 `autoname.ending.when`) runs on `cel-expr-python`, the official CEL runtime for
-Python. Vectors: the fake bundle's `normalizers/vectors.json` and
+Python. The CEL environment is the standard library plus the `strings`
+extension (`lowerAscii`, `upperAscii`, `replace`, `split`, `trim`…), which
+case-insensitive provider values need (proposal; the security-group-ingress
+example's `IpProtocol` normalizer uses `lowerAscii`). Vectors: the fake bundle's `normalizers/vectors.json` and
 `conformance/fixtures/normalizers/catalog.json`.
 
 Rules:

@@ -185,12 +185,21 @@ def _known(value: Any) -> Any:
 
 
 class Provider(tf_grpc.ProviderServicer):
+    # Hooks for providers reusing this registry-driven surface (buldoz_aws):
+    # Terraform type naming, the curated identity data source, default partition.
+    identity_data_source = IDENTITY_DATA_SOURCE
+    default_partition = "fake"
+
+    @staticmethod
+    def tf_name(type_name: str) -> str:
+        return tf_type_name(type_name)
+
     def __init__(self, registry: FakeRegistry, socket_path: str | None = None):
         self._registry = registry
         self._socket = socket_path
         self._local = threading.local()
         self._instance: dict[str, Any] | None = None  # set by ConfigureProvider
-        self._by_tf = {tf_type_name(n): s for n, s in registry.types.items()}
+        self._by_tf = {self.tf_name(n): s for n, s in registry.types.items()}
         self._seen_msgpack = False  # sticky: answers value-less requests in msgpack
         # Implied (wire) types of every schema, for msgpack.
         self._resource_types = {n: cty.block_type(tf_schema(s).block) for n, s in self._by_tf.items()}
@@ -256,7 +265,7 @@ class Provider(tf_grpc.ProviderServicer):
         if not state or any(state.get(k) is None or cty.is_unknown(state.get(k)) for k in spec.primary):
             return None
         return tf.ResourceIdentityData(identity_data=self._out(
-            {k: state[k] for k in spec.primary}, self._identity_types[tf_type_name(spec.name)], wire))
+            {k: state[k] for k in spec.primary}, self._identity_types[self.tf_name(spec.name)], wire))
 
     # -- metadata / schema ---------------------------------------------------------
 
@@ -265,7 +274,7 @@ class Provider(tf_grpc.ProviderServicer):
         return tf.GetMetadata.Response(
             server_capabilities=tf.ServerCapabilities(get_provider_schema_optional=True),
             resources=[tf.GetMetadata.ResourceMetadata(type_name=n) for n in sorted(self._by_tf)],
-            data_sources=[tf.GetMetadata.DataSourceMetadata(type_name=IDENTITY_DATA_SOURCE)],
+            data_sources=[tf.GetMetadata.DataSourceMetadata(type_name=self.identity_data_source)],
             list_resources=[tf.GetMetadata.ListResourceMetadata(type_name=n) for n in listable],
         )
 
@@ -275,7 +284,7 @@ class Provider(tf_grpc.ProviderServicer):
         return tf.GetProviderSchema.Response(
             provider=provider,
             resource_schemas={n: tf_schema(s) for n, s in sorted(self._by_tf.items())},
-            data_source_schemas={IDENTITY_DATA_SOURCE: _data_source_schema()},
+            data_source_schemas={self.identity_data_source: _data_source_schema()},
             list_resource_schemas={n: _list_schema() for n in sorted(listable)},
             server_capabilities=tf.ServerCapabilities(get_provider_schema_optional=True),
         )
@@ -308,7 +317,7 @@ class Provider(tf_grpc.ProviderServicer):
         config = from_dv(request.config, self._provider_type)
         diags = self._provider_config_diags(config)
         if not diags:
-            self._instance = {"partition": config.get("partition") or "fake",
+            self._instance = {"partition": config.get("partition") or self.default_partition,
                               "account": config["account"], "region": config["region"]}
         return tf.ConfigureProvider.Response(diagnostics=diags)
 
@@ -473,7 +482,7 @@ class Provider(tf_grpc.ProviderServicer):
     def _respond(self, spec: TypeSpec, view: dict[str, Any], carry: dict[str, Any] | None, wire: str,
                  diags: list[tf.Diagnostic] | None = None) -> tf.ApplyResourceChange.Response:
         state = self._state(spec, view, carry)
-        t = self._resource_types[tf_type_name(spec.name)]
+        t = self._resource_types[self.tf_name(spec.name)]
         response = tf.ApplyResourceChange.Response(new_state=self._out(state, t, wire), diagnostics=diags or [])
         identity = self._identity(spec, state, wire)
         if identity is not None:
@@ -632,12 +641,12 @@ class Provider(tf_grpc.ProviderServicer):
     # -- data source -------------------------------------------------------------------------
 
     def ValidateDataResourceConfig(self, request, context):  # noqa: N802
-        diags = [] if request.type_name == IDENTITY_DATA_SOURCE else [
+        diags = [] if request.type_name == self.identity_data_source else [
             _diag("Invalid: UnknownDataSource", request.type_name)]
         return tf.ValidateDataResourceConfig.Response(diagnostics=diags)
 
     def ReadDataSource(self, request, context):  # noqa: N802
-        if request.type_name != IDENTITY_DATA_SOURCE:
+        if request.type_name != self.identity_data_source:
             return tf.ReadDataSource.Response(diagnostics=[_diag("Invalid: UnknownDataSource", request.type_name)])
         wire = self._wire(request.config)
         if self._instance is None:

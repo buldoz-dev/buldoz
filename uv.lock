@@ -10,6 +10,7 @@ resolution-markers = [
 [manifest]
 members = [
     "buldoz",
+    "buldoz-aws",
     "buldoz-core",
     "buldoz-engine",
     "buldoz-fake",
@@ -66,6 +67,33 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [{ name = "buldoz-core", editable = "packages/buldoz-core" }]
+
+[[package]]
+name = "buldoz-aws"
+version = "0.1.0"
+source = { editable = "packages/buldoz-aws" }
+dependencies = [
+    { name = "botocore" },
+    { name = "buldoz-core" },
+    { name = "buldoz-fake" },
+    { name = "buldoz-plugin" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "buldoz-registry" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "botocore", specifier = ">=1.44" },
+    { name = "buldoz-core", editable = "packages/buldoz-core" },
+    { name = "buldoz-fake", editable = "packages/buldoz-fake" },
+    { name = "buldoz-plugin", editable = "packages/buldoz-plugin" },
+]
+
+[package.metadata.requires-dev]
+dev = [{ name = "buldoz-registry", editable = "packages/buldoz-registry" }]
 
 [[package]]
 name = "buldoz-core"
@@ -183,6 +211,7 @@ source = { virtual = "." }
 [package.dev-dependencies]
 dev = [
     { name = "buldoz" },
+    { name = "buldoz-aws" },
     { name = "buldoz-core" },
     { name = "buldoz-engine" },
     { name = "buldoz-fake" },
@@ -200,6 +229,7 @@ dev = [
 [package.metadata.requires-dev]
 dev = [
     { name = "buldoz", editable = "packages/buldoz-frontend" },
+    { name = "buldoz-aws", editable = "packages/buldoz-aws" },
     { name = "buldoz-core", editable = "packages/buldoz-core" },
     { name = "buldoz-engine", editable = "packages/buldoz-engine" },
     { name = "buldoz-fake", editable = "packages/buldoz-fake" },
