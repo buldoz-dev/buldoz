@@ -527,6 +527,14 @@ class Executor:
     def _entry(self, type_name: str) -> Mapping[str, Any]:
         return self.registries[type_name.split(":", 1)[0]].entry(type_name)
 
+    def _stepwise(self, action: Mapping[str, Any], entry: Mapping[str, Any]) -> bool:
+        """Composite steps are separate calls only with the extension; a plain
+        provider applies the whole resource in one call (05 § Operation mapping)."""
+        if not entry.get("composite"):
+            return False
+        client, _ = self._backend(action["backend"])
+        return ((client.description or {}).get("capabilities") or {}).get("steps", True) is not False
+
     def _row(self, address: str) -> Row | None:
         with self._lock:
             return self._rows.get(address)
@@ -785,9 +793,11 @@ class Executor:
                                 client_token=token)
 
         existing = None
-        if op == "create" and self._idempotency(type_name) != "client_token":
-            # A retried create is not deduplicated by the provider: look for the
-            # object of the first attempt before sending it again (03 § Recover).
+        tokens = ((client.description or {}).get("capabilities") or {}).get("client_token", True) is not False
+        if op == "create" and (self._idempotency(type_name) != "client_token" or not tokens):
+            # A retried create is not deduplicated by the provider (no client
+            # token, or a plain provider that drops it): look for the object of
+            # the first attempt before sending it again (03 § Recover).
             def existing() -> Done | None:
                 return self._existing_create(action, desired, token)
 
@@ -1160,8 +1170,9 @@ class Executor:
             intent["pid_expected"] = pid_expected
         if action.get("replace"):
             intent["replace"] = dict(action["replace"])
-        steps = self._composite_steps(entry, send) if entry.get("composite") else []
-        seq = self._journal(address, "create", "create" if entry.get("composite") else "", intent)
+        stepwise = self._stepwise(action, entry)
+        steps = self._composite_steps(entry, send) if stepwise else []
+        seq = self._journal(address, "create", "create" if stepwise else "", intent)
         transitional(seq, {"pid_expected": pid_expected} if pid_expected else {})
         self.faults.hit(points[0])
         try:
@@ -1193,7 +1204,7 @@ class Executor:
             self._created_at[address] = time.monotonic()
         self.faults.hit(points[1])
         substeps = None
-        if entry.get("composite"):
+        if stepwise:
             substeps = {"create": {"status": "done", "at": _iso()},
                         **{name: {"status": "pending", "at": _iso()} for name in steps}}
         data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
@@ -1248,7 +1259,7 @@ class Executor:
                     b"", obs.get("etag", ""))
         _, stored = self._observed(done, None, address=action["address"], applied=applied)
         substeps = None
-        if entry.get("composite"):
+        if self._stepwise(action, entry):
             steps = self._composite_steps(entry, send)
             substeps = {"create": {"status": "done", "at": _iso()}, "tags": {"status": "failed", "at": _iso()},
                         **{name: {"status": "pending", "at": _iso()} for name in steps}}
@@ -1346,7 +1357,7 @@ class Executor:
         send, applied = self._prepare(action)
         if not self._within_envelope(action, row, applied, outcome):
             return
-        if entry.get("composite"):
+        if self._stepwise(action, entry):
             steps = list(action.get("steps") or [])
             if steps:
                 self._run_steps(action, outcome, steps, send=send, applied=applied, done=None)
@@ -1530,7 +1541,7 @@ class Executor:
                               if fmt == "list_kv" else dict(tags))
         prior_applied = {k: v for k, v in observed.items() if k != tag_prop}
         prior_applied[tag_prop] = (row.data.get("applied_inputs") or {}).get(tag_prop)
-        step = "tags" if entry.get("composite") else ""
+        step = "tags" if self._stepwise({"backend": row.data["backend"]}, entry) else ""
         return self._call({**action, "type": row.data["type"], "backend": row.data["backend"]}, outcome, seq,
                           op="update", desired=observed, identifier=row.data.get("identifier"), step=step,
                           prior={"applied": prior_applied, "observed": observed_now, "etag": etag_now},

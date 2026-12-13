@@ -462,7 +462,9 @@ class _Recover:
             for name in generated:
                 stored.pop(name, None)
         substeps = None
-        if type_entry.get("composite"):
+        client, _, _ = self._client(base["backend"])
+        if type_entry.get("composite") and \
+                ((client.description or {}).get("capabilities") or {}).get("steps", True) is not False:
             steps = [s["name"] for s in type_entry["composite"].get("steps", [])
                      if s.get("op") != "create" and s["name"] != "tags"
                      and any(inputs.get(c[0] if isinstance(c, list) else str(c).strip("/").split("/")[0]) is not None

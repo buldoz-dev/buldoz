@@ -288,14 +288,14 @@ engine ──go-plugin handshake, gRPC──► provider process
 
 | Semantic op | Extension (Buldoz providers) | tfplugin6 fallback (plain Terraform providers) | Lost in fallback |
 |---|---|---|---|
-| `describe` | `Describe` | `GetMetadata` + `GetProviderSchema` + `GetResourceIdentitySchemas` (cached by binary hash) → generated registry layer ([11](11-registry-format.md#layers)) | ownership codec → declared in a curated overlay; **pids are built by the engine**: `<kind>/<identity_config values joined by />/<type>/<JCS of the identity attributes>`, `identity_config` declared in the overlay |
+| `describe` | `Describe` | `GetMetadata` + `GetProviderSchema` + `GetResourceIdentitySchemas` (cached by binary hash) → generated registry layer ([11](11-registry-format.md#layers)) | ownership codec → declared in a curated overlay ([§ Plain-provider overlay](#plain-provider-overlay)); **pids are built by the engine**: `<kind>/<identity_config values joined by />/<type>/<JCS of the identity attributes>`, `identity_config` declared in the overlay; a key the type lists in `global_config` reads `-` **(proposal, step 17)**. Buldoz providers SHOULD use the same format (the fake does), so a backend keeps its pids if its extension is switched off |
 | `whoami` | `WhoAmI` | `ReadDataSource` of a curated identity data source (`aws_caller_identity`, `google_client_config`…) | none if the overlay names one; else refused |
 | `update_credentials` | `UpdateCredentials` | one provider instance per (backend, phase), `ConfigureProvider` with that phase's credentials ([10](10-credentials.md#backend-contract-impact)) | in-place refresh: the instance is restarted on refresh |
 | `validate` | `ValidateResourceConfig` (tfplugin6) | same | — |
-| `observe` | `ObserveBatch` (by owner tag, ids, children, natural keys; streamed) | `ListResource` when the provider implements it for the type; else parallel `ReadResource` per known id | bulk by-owner discovery for types without `ListResource` → `rebuild` limited to state rows; refresh cost per resource |
-| `identify` | `Identify` | `ListResource` filtered by owner tags if available; else natural key via `ImportResourceState` + `ReadResource` | client-token recovery |
+| `observe` | `ObserveBatch` (by owner tag, ids, children, natural keys; streamed) | `by_owner` / `inventory`: `ListResource` when the provider implements it for the type (owner markers / no owner marker); `by_ids`, and `by_natural_key` when the key holds the identity: parallel `ReadResource`; `children_of`, `unowned_since`: none (the engine asks `BackendClient.supports` first) | bulk by-owner discovery for types without `ListResource` → `rebuild` limited to state rows (`coverage.not_discoverable`); exclusive collections not listed through the parent; refresh cost per resource |
+| `identify` | `Identify` | plan: identity attributes present in the desired values; recover: `ListResource` filtered by the owner markers if available, else `ReadResource` by identity | client-token recovery |
 | `plan_resource` | not needed (engine plans with the registry) | `PlanResourceChange` (requires-replace, computed values) | — |
-| `apply` | `Apply` (`step`, `client_token`, returns `Done` or `Pending{lro_token}`) | `ApplyResourceChange` (blocks until done; provider waits internally) | LRO resume after a crash (recover falls back to identify); per-step journaling of composites (the engine treats the resource as one step); `client_token` |
+| `apply` | `Apply` (`step`, `client_token`, returns `Done` or `Pending{lro_token}`) | `PlanResourceChange` + `ApplyResourceChange` (blocks until done; provider waits internally), whole resource; on update, attributes Buldoz never applied keep their observed value and tags others added stay **(proposal, step 17)** | LRO resume after a crash (recover falls back to identify); per-step journaling of composites (the engine treats the resource as one step: capability `steps` false); `client_token` (a lost create is found by its markers instead: capability `client_token` false); etag preconditions; stopping a call at the lease deadline |
 | `poll` | `Poll` | never needed (apply is always `Done`) | — |
 | `import` | `Import` | `ImportResourceState` + `ReadResource` | — |
 | `events` | `Events` | none | event-driven freshness |
@@ -319,6 +319,33 @@ table** (curated overlay: regexes over summary/detail → class); unmatched →
 `Fatal`. Plain providers retry internally (SDK retries), so `Throttled` and
 `Transient` are rarely seen; the executor only limits concurrency for them,
 it cannot drive rates (no AIMD).
+
+**(proposal, step 17)** The overlay's rules are tried first, then the
+engine's default table (expired token → `Transient` with a credential
+refresh, throttling, already exists, dependency, access denied, quota, not
+found, in progress, invalid). A rule: `{match, field: summary|detail|any,
+class | "$class", code?, refresh_credentials?}`; `$class` and `code` may come
+from the regex's named groups `class` / `code`. A failed RPC (the plugin
+crashed or is unreachable) → `Transient` when `UNAVAILABLE` /
+`DEADLINE_EXCEEDED`, else `Fatal`.
+
+### Plain-provider overlay
+
+**(proposal, step 17)** The curated facts a tfplugin schema does not carry,
+one JSON file per provider kind, found through the provider's
+`plain_overlay` setting or `BULDOZ_PLAIN_OVERLAYS` (directories holding
+`<kind>.json`). No overlay → the provider is refused. Keys: `kind`,
+`provider` (registry address), `launch.auto_mtls` (false for Go Terraform
+providers), `identity_config`, `provider_config` (attribute → `config.<key>`,
+`credentials`, `credentials.<key>` or a literal: how each (backend, phase)
+instance is configured), `identity` (data source, principal and identity
+fields for `whoami`), `list_config` (`$owner_tags` = the marker filter),
+`ownership_codec`, `max_inflight`, `types` (registry type → `tf_type`,
+`identity` attributes, `global_config`, `tag_attribute`, `tag_format`),
+`diagnostics` (pattern table). Full example and rationale:
+[step17-plain.md § Overlay](../../plan/step17-plain.md#overlay-proposal).
+The fake's overlay is generated from its registry
+(`buldoz_fake/overlays/fake.json`).
 
 ### Buldoz providers also serve Terraform
 

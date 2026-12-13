@@ -218,7 +218,8 @@ def observe(
             report["read"].append(address)
 
         owner_path = bool(ownership.get("strategy") in ("tags", "natural_key") and ownership.get("tag_property")
-                          and observe_meta.get("bulk") and "by_owner" in (observe_meta.get("selectors") or []))
+                          and observe_meta.get("bulk") and "by_owner" in (observe_meta.get("selectors") or [])
+                          and client.supports(type_name, "by_owner"))  # plain providers: ListResource only
         if owner_path:
             keys = codec.get("keys") or {}
             [result] = client.observe(backend_id, config, [{
@@ -310,7 +311,8 @@ def observe_children(
         for name, collection in sorted(collections.items()):
             child_type = collection["child"]
             child_entry = registries[child_type.split(":", 1)[0]].entry(child_type)
-            if "children_of" not in ((child_entry.get("observe") or {}).get("selectors") or []):
+            if "children_of" not in ((child_entry.get("observe") or {}).get("selectors") or []) \
+                    or not client.supports(child_type, "children_of"):
                 continue
             [result] = client.observe(backend_id, spec.get("config", {}), [{
                 "type": child_type, "children_of": {"parent_pid": data["pid"], "collection": name},

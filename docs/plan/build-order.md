@@ -77,7 +77,7 @@ ready, engine still empty.
 | 14b ✅ | Exports, `StackReference` reads, `stack_reads`, readers, `bdz output` / `bdz state readers` functions (done 2026-12-13; plan: [step14b-remote.md](step14b-remote.md)) | RV-* |
 | 15 | Moves (within stack, then between stacks) | EN-14, MV-* |
 | 16 ✅ | Registry build tool (layers, overrides, provenance, CloudFormation-generated layer), post-apply perpetual-diff check, registry pins + banner (done 2026-12-13: `packages/buldoz-registry`; plan: [step16-registry-build.md](step16-registry-build.md)) | RG-02, RG-07, RG-08 |
-| 17 | Plain-provider mode: fallback layer per operation, diagnostic pattern table | WP-02…07, WP-09, whole suite with `extension(off)` |
+| 17 ✅ | Plain-provider mode: fallback layer per operation, diagnostic pattern table, plain-provider overlay (done 2026-12-13: `buldoz_engine/plain.py`, [step17-plain.md](step17-plain.md); SC-12 waits for step 14) | WP-02…07, WP-09, whole suite with `extension(off)` |
 | 18 | CLI surface: precedence, environments, `--target`, exit codes, `[providers]` | CL-* |
 
 **M1 done** = every test in 07 green on SQLite and S3, all three fake

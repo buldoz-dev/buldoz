@@ -4,9 +4,14 @@ One ``BackendClient`` per backend *kind* (one provider process): it is
 launched through go-plugin (``buldoz_plugin.goplugin.launch``, AutoMTLS on),
 negotiates the ``buldoz.v1`` extension with ``Describe`` (a provider without
 it is a plain Terraform provider: the fallback layer is build-order step 17,
-so 8a refuses it with a clear error), checks the identity of every (backend
+see below), checks the identity of every (backend
 instance, phase) with ``WhoAmI`` (10 § Identity check) and exposes the
 semantic operations as Python calls returning plain data.
+
+A provider without the extension is a plain Terraform provider: with a
+plain-provider overlay (``plain_overlay`` or ``BULDOZ_PLAIN_OVERLAYS``) every
+operation goes through the tfplugin fallback layer of ``plain.py`` (step 17);
+without one it is refused (``PlainProviderUnsupported``).
 
 Errors from the provider raise ``ProviderError`` carrying the 05 taxonomy
 class (``Transient``, ``Throttled``, … ``Fatal``); the executor decides the
@@ -33,10 +38,13 @@ from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
 from buldoz_plugin.goplugin import PluginClient, launch
 
+from . import plain as _plain
+
 __all__ = [
     "BackendClient",
     "BackendError",
     "IdentityMismatch",
+    "IdentityUnavailable",
     "PlainProviderUnsupported",
     "ProviderError",
     "Pending",
@@ -67,11 +75,16 @@ class BackendError(RuntimeError):
 
 
 class PlainProviderUnsupported(BackendError):
-    """The provider has no buldoz.v1 extension; the fallback is step 17."""
+    """The provider has no buldoz.v1 extension and no plain-provider overlay."""
 
 
 class IdentityMismatch(BackendError):
     """WhoAmI names another account than the backend config (10 § Identity check)."""
+
+
+class IdentityUnavailable(IdentityMismatch):
+    """The identity cannot be checked: a plain provider whose overlay names no
+    identity data source (05 fallback of ``whoami``: refused)."""
 
 
 class ProviderError(Exception):
@@ -216,8 +229,13 @@ class BackendClient:
     """One provider process serving one backend kind."""
 
     def __init__(self, kind: str, command: Sequence[str], *, env: Mapping[str, str] | None = None,
-                 timeout: float = 30.0, binary: str | None = None):
+                 timeout: float = 30.0, binary: str | None = None,
+                 plain_overlay: str | os.PathLike[str] | Mapping[str, Any] | None = None):
         self.kind = kind
+        self._overlay_source = plain_overlay
+        self._overlay: dict[str, Any] | None = None
+        self._plain: _plain.PlainBackend | None = None
+        self._auto_mtls = True
         self._command = list(command)
         self._binary = binary
         self._env = dict(env) if env is not None else None
@@ -240,17 +258,41 @@ class BackendClient:
 
     # ------------------------------------------------------------------ lifecycle
 
+    @property
+    def plain(self) -> bool:
+        """True when the provider runs through the tfplugin fallback (step 17)."""
+        return self._plain is not None
+
+    @property
+    def rpc_log(self) -> list[str]:
+        """The tfplugin RPCs made in plain mode, in order (WP-02)."""
+        return list(self._plain.rpc_log) if self._plain is not None else []
+
+    def supports(self, type_name: str, selector: str) -> bool:
+        """Can ``observe`` serve ``selector`` for ``type_name``? Always true with
+        the extension; in plain mode only ``by_ids`` and, for types the
+        provider lists, ``by_owner`` (05 § Operation mapping)."""
+        return self._plain is None or self._plain.supports(type_name, selector)
+
     def start(self) -> BackendClient:
+        source = self._overlay_source if self._overlay_source is not None else _plain.find_overlay(self.kind)
+        self._overlay = _plain.load_overlay(source) if source is not None else None
+        # Go Terraform providers announce P-521 certificates the gRPC TLS stack
+        # refuses: their overlay turns AutoMTLS off (step 4b).
+        self._auto_mtls = bool(((self._overlay or {}).get("launch") or {}).get("auto_mtls", True))
         self._socket_dir = tempfile.mkdtemp(prefix="trb-", dir="/tmp")
         os.chmod(self._socket_dir, 0o700)
         env = {**os.environ, **(self._env or {})}
-        self._client = launch(self._command, env=env, auto_mtls=True, socket_dir=self._socket_dir,
-                              timeout=self._timeout)
+        self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
+                              socket_dir=self._socket_dir, timeout=self._timeout)
         self._stub = pb_grpc.ExtensionStub(self._client.channel)
         self.description = self._describe()
         return self
 
     def close(self) -> None:
+        if self._plain is not None:
+            self._plain.close()
+            self._plain = None
         if self._client is not None:
             try:
                 self._client.shutdown()
@@ -277,10 +319,14 @@ class BackendClient:
             resp = self.stub.Describe(pb.DescribeRequest(), timeout=self._timeout)
         except grpc.RpcError as exc:
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
-                raise PlainProviderUnsupported(
-                    f"provider for {self.kind!r} has no buldoz.v1 extension (plain Terraform provider): "
-                    "the tfplugin fallback layer is build-order step 17"
-                ) from None
+                if self._overlay is None:
+                    raise PlainProviderUnsupported(
+                        f"provider for {self.kind!r} has no buldoz.v1 extension (plain Terraform provider) and "
+                        f"no plain-provider overlay ({_plain.OVERLAY_ENV}/{self.kind}.json or the provider's "
+                        "plain_overlay setting)"
+                    ) from None
+                self._plain = _plain.PlainBackend(self, self._overlay)
+                return self._plain.describe()
             raise BackendError(f"Describe failed for {self.kind}: {exc}") from None
         conc = resp.concurrency
         return {
@@ -310,22 +356,24 @@ class BackendClient:
         with self._lock:
             if key in self._identities:
                 return self._identities[key]
-        def ask() -> Any:
+        def ask() -> dict[str, Any]:
+            if self._plain is not None:
+                return self._plain.whoami(backend_id, config, phase)
             resp = self.stub.WhoAmI(pb.WhoAmIRequest(phase=_PHASES[phase], backend=_backend(backend_id, config)),
                                     timeout=self._timeout)
             if resp.HasField("error"):
                 raise _error(resp.error)
-            return resp
+            return {"principal": resp.principal, "identity": dict(resp.identity),
+                    "ownership_codec": _codec(resp.ownership_codec) if resp.HasField("ownership_codec") else None}
 
-        resp = self._refreshing(backend_id, phase, ask)
-        identity = dict(resp.identity)
+        got = self._refreshing(backend_id, phase, ask)
+        identity = got["identity"]
         mismatch = {k: (v, config.get(k)) for k, v in identity.items() if k in config and str(config[k]) != v}
         if mismatch:
             details = ", ".join(f"{k}={v!r} (backend config says {c!r})" for k, (v, c) in sorted(mismatch.items()))
             raise IdentityMismatch(f"credentials for phase {phase} of backend {backend_id} point to {details}")
-        out = {"principal": resp.principal, "identity": identity,
-               "ownership_codec": _codec(resp.ownership_codec) if resp.HasField("ownership_codec")
-               else (self.description or {}).get("ownership_codec")}
+        out = {"principal": got["principal"], "identity": identity,
+               "ownership_codec": got["ownership_codec"] or (self.description or {}).get("ownership_codec")}
         with self._lock:
             self._identities[key] = out
         return out
@@ -334,6 +382,10 @@ class BackendClient:
                            credentials: Mapping[str, Any]) -> None:
         """Hand (backend, phase) its credentials (10 § Backend contract impact).
         The values are sensitive: they cross the plugin channel only."""
+        if self._plain is not None:  # one instance per (backend, phase), restarted
+            self._plain.update_credentials(backend_id, config, phase, credentials)
+            self.forget_identity(backend_id, phase)
+            return
         resp = self.stub.UpdateCredentials(pb.UpdateCredentialsRequest(
             phase=_PHASES[phase], backend=_backend(backend_id, config), credentials=_jv(dict(credentials)),
         ), timeout=self._timeout)
@@ -363,6 +415,13 @@ class BackendClient:
         """``requests``: ``{type, by_ids: [...] | by_owner: {store, stack} | children_of: {...} |
         by_natural_key: [...] | unowned_since: {since: epoch seconds}}``.
         Returns one ``{observations, absent, partial: [errors], done}`` per request, in order."""
+        if self._plain is not None:
+            plain = self._plain
+            out = plain.observe(backend_id, config, requests, phase)
+            if any(p.get("refresh_credentials") for slot in out for p in slot["partial"]) and self.refresher:
+                self.refresher(backend_id, phase)
+                out = plain.observe(backend_id, config, requests, phase)
+            return out
         msgs = []
         for i, req in enumerate(requests):
             msg = pb.ObserveRequest(request_id=i, type=req["type"])
@@ -437,6 +496,9 @@ class BackendClient:
               desired: Mapping[str, Any] | None = None, identifier: Any = None, step: str = "",
               prior: Mapping[str, Any] | None = None, ownership_tags: Mapping[str, str] | None = None,
               client_token: str = "", deadline: _dt.datetime | None = None) -> Done | Pending:
+        if self._plain is not None:  # whole resource, no step, no client token (05)
+            return self._plain.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
+                                     identifier=identifier, prior=prior, ownership_tags=ownership_tags)
         prior = prior or {}
         req = pb.ApplyRequest(
             phase=pb.PHASE_APPLY, backend=_backend(backend_id, config), op=_OPS[op], step=step or "",
@@ -453,6 +515,8 @@ class BackendClient:
 
     def poll(self, backend_id: str, config: Mapping[str, Any], *, type_name: str, lro_token: str,
              deadline: _dt.datetime | None = None) -> Done | Pending:
+        if self._plain is not None:
+            return self._plain.unsupported("poll")
         req = pb.PollRequest(phase=pb.PHASE_APPLY, backend=_backend(backend_id, config), type=type_name,
                              lro_token=lro_token)
         if deadline is not None:
@@ -463,6 +527,11 @@ class BackendClient:
                  desired: Mapping[str, Any] | None = None, client_token: str = "",
                  ownership_tags: Mapping[str, str] | None = None, pid_expected: str = "",
                  identifier_hint: Any = None, exclude_pids: Sequence[str] = ()) -> dict[str, Any]:
+        if self._plain is not None:
+            plain = self._plain
+            return self._refreshing(backend_id, "observe", lambda: plain.identify(
+                backend_id, config, type_name=type_name, mode=mode, desired=desired,
+                ownership_tags=ownership_tags, exclude_pids=exclude_pids))
         req = pb.IdentifyRequest(
             phase=pb.PHASE_OBSERVE, backend=_backend(backend_id, config), type=type_name,
             mode=pb.IdentifyRequest.PLAN if mode == "plan" else pb.IdentifyRequest.RECOVER,
@@ -491,6 +560,8 @@ class BackendClient:
 
     def import_(self, backend_id: str, config: Mapping[str, Any], *, type_name: str,
                 identifier: Any) -> dict[str, Any]:
+        if self._plain is not None:
+            return self._plain.import_(backend_id, config, type_name=type_name, identifier=identifier)
         resp = self.stub.Import(pb.ImportRequest(phase=pb.PHASE_APPLY, backend=_backend(backend_id, config),
                                                  type=type_name, identifier=_jv(identifier)), timeout=self._timeout)
         if resp.HasField("error"):
@@ -501,6 +572,8 @@ class BackendClient:
 
     def put_secret(self, backend_id: str, config: Mapping[str, Any], *, uri: str, value: str, pid: str,
                    generation: int, ownership_tags: Mapping[str, str] | None = None) -> str:
+        if self._plain is not None:
+            return self._plain.unsupported("put_secret")
         resp = self.stub.PutSecret(pb.PutSecretRequest(
             phase=pb.PHASE_APPLY, backend=_backend(backend_id, config), uri=uri, value=value.encode("utf-8"),
             pid=pid, generation=generation, ownership_tags=dict(ownership_tags or {}),
@@ -511,6 +584,9 @@ class BackendClient:
 
     def secret_meta(self, backend_id: str, config: Mapping[str, Any], *, uri: str) -> dict[str, Any] | None:
         """Tags of the secret at a sink URI: ``{pid, generation, version}``, None if absent."""
+        if self._plain is not None:
+            return self._plain.unsupported("secret_meta")
+
         def ask() -> Any:
             resp = self.stub.SecretMeta(pb.SecretMetaRequest(phase=pb.PHASE_OBSERVE,
                                                              backend=_backend(backend_id, config), uri=uri),
@@ -528,6 +604,9 @@ class BackendClient:
         """The value of a secret this provider serves (``secrets`` phase, step 12).
         Raises ``ProviderError`` (``NotFound`` when absent). Sensitive: the
         caller keeps it in memory only."""
+        if self._plain is not None:
+            return self._plain.unsupported("get_secret")
+
         def ask() -> Any:
             resp = self.stub.GetSecret(pb.GetSecretRequest(phase=pb.PHASE_SECRETS, backend=_backend(backend_id, config),
                                                            uri=uri), timeout=self._timeout)

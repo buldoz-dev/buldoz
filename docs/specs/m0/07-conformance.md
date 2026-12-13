@@ -76,6 +76,10 @@ The whole suite also runs with `extension(off)`. Tests then pass unchanged,
 except those listed in [WP](#wp-wire-protocol) as degraded, whose
 expected outcome in that mode is stated there. This exercises the tfplugin6
 fallback from M1, long before a real Terraform provider is plugged in.
+Switch: `BULDOZ_TEST_EXTENSION=off` (the fake daemon starts with its
+extension off and the engine finds the fake's plain-provider overlay);
+extension-only tests are skipped with their reason from
+`conformance/plain_skips.py` (step 17).
 
 ## A. IR (`IR-`)
 
@@ -420,11 +424,11 @@ Spec: [05 § Wire protocol](05-backend.md#wire-protocol).
 | ID | Test |
 |---|---|
 | WP-01 | Engine starts the fake through the go-plugin handshake; a real provider binary installed from registry.opentofu.org (`hashicorp/random` 3.6.3, protocol **5**, zip SHA-256 checked against the registry and `SHA256SUMS`) starts without AutoMTLS and answers `GetMetadata`/`GetSchema`; with AutoMTLS it fails at the TLS handshake (05 caveat). Needs network: `BULDOZ_TEST_REAL_PROVIDERS=1`. |
-| WP-02 | `Extension.Describe` → `UNIMPLEMENTED` selects plain mode; every operation then uses its tfplugin6 fallback (call log shows only tfplugin6 RPCs). |
+| WP-02 | `Extension.Describe` → `UNIMPLEMENTED` selects plain mode; every operation then uses its tfplugin6 fallback (call log shows only tfplugin6 RPCs; every daemon call has `surface: tfplugin`, no client token); a run of every fake type converges; no overlay → refused. |
 | WP-03 | Plain mode, degraded by design: crash at C3 on `fake:Slow` → no LRO resume; `recover` finds the object by `ListResource` + owner markers. EN-24/25 are replaced by this test in plain mode. |
 | WP-04 | Plain mode, degraded: composite crash between steps → next plan re-diffs and re-applies the whole resource (EN-22 expects step resume only with the extension). |
-| WP-05 | Plain mode, degraded: type without `ListResource` → refresh uses one `ReadResource` per row; `rebuild` reports the type as "not discoverable" (RB-01 coverage drops accordingly). |
+| WP-05 | Plain mode, degraded: type without `ListResource` (the fake's `BULDOZ_FAKE_PLAIN_UNLISTED`) → refresh uses one `ReadResource` per row; `rebuild` reports the type as "not discoverable" (`coverage.not_discoverable`; RB-01 coverage drops accordingly). |
 | WP-06 | Plain mode: diagnostics classified through the pattern table; an unmatched diagnostic → `Fatal`; EN-31 (AIMD) not applicable, concurrency cap respected. |
-| WP-07 | Plain mode: `whoami` through the curated identity data source; without one → run refused at the identity check. |
-| WP-09 | Plain mode, degraded by design — tests that pass with different expectations: EN-20 (no client-token identity: that row of the matrix is skipped), EN-30 and CR-05 (retries carry no `client_token`), EN-40 (refresh cost per resource for types without `ListResource`), EN-41 and DR-05 (no `events`; freshness by `max_age` only). |
+| WP-07 | Plain mode: `whoami` through the curated identity data source; without one → run refused at the identity check; one provider instance per (backend, phase), each configured with that phase's credentials. |
+| WP-09 | Plain mode, degraded by design — tests that pass with different expectations: EN-20 (no client-token identity: that row of the matrix is skipped), EN-30 and CR-05 (retries carry no `client_token`; a lost create is found by its markers, no duplicate), EN-40 (refresh cost per resource for types without `ListResource`), EN-41 and DR-05 (no `events`; freshness by `max_age` only). The extension-off run (`BULDOZ_TEST_EXTENSION=off`) re-runs the engine suites; every skipped test and its reason is listed in `conformance/plain_skips.py`. |
 | WP-08 | The fake's tfplugin6 surface alone, driven by OpenTofu with a tiny config, creates/updates/deletes a `fake:Tagged` (proves Buldoz providers also serve Terraform): pinned OpenTofu release (zip SHA-256 checked against the pin and `SHA256SUMS`), provider found through `dev_overrides`; create → no-op plan → in-place update → no-op → destroy, checked in `tofu show -json` and in the fake cloud. Needs network: `BULDOZ_TEST_REAL_PROVIDERS=1`. |

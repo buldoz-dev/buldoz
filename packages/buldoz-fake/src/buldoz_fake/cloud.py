@@ -16,13 +16,15 @@ import copy
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import secrets
 import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote
+
+from buldoz_core.jcs import canonical_str
 
 from .cel_lite import evaluate
 from .registry import FakeRegistry, TypeSpec
@@ -87,8 +89,15 @@ class Obj:
     @property
     def pid(self) -> str:
         partition, account, region = self.instance
-        ident = "|".join(quote(str(self.identifier[k]), safe="") for k in sorted(self.identifier))
-        return f"fake/{partition}/{account}/{region}/{self.type}/{ident}"
+        return make_pid(partition, account, region, self.type, self.identifier)
+
+
+def make_pid(partition: str, account: str, region: str, type_name: str, identifier: dict[str, Any]) -> str:
+    """The fake's pids follow the plain-provider format the engine builds
+    (05 § Operation mapping): ``fake/<partition>/<account>/<region|->/<type>/<JCS
+    of the identifier>``, so a backend keeps its pids whether the extension is
+    on or off (step 17)."""
+    return f"fake/{partition}/{account}/{region}/{type_name}/{canonical_str(dict(identifier))}"
 
 
 @dataclass
@@ -123,7 +132,9 @@ class FakeCloud:
         self.throttles: dict[str, dict[str, float]] = {}
         self.lro_polls: dict[str, int] = {}
         self.profiles: dict[Instance, str] = {}
-        self.extension: bool = True
+        # BULDOZ_FAKE_EXTENSION=off: start (and reset) as a plain Terraform
+        # provider, for the engine suites' extension-off run (step 17).
+        self.extension: bool = os.environ.get("BULDOZ_FAKE_EXTENSION", "on") != "off"
         self.extension_by_instance: dict[Instance, bool] = {}
         self.stable_computed: set[str] = set()  # types whose provider-computed values ignore writes
         # (type, property) -> spelling the provider returns (control.respell, RG-07)
@@ -332,7 +343,7 @@ class FakeCloud:
         self.calls_log.append({
             "seq": len(self.calls_log) + 1, "op": op, "type": params.get("type"), "step": params.get("step"),
             "client_token": params.get("client_token"), "args_digest": digest, "at": self.clock(),
-            "principal": auth.get("principal"), "phase": auth.get("phase"),
+            "principal": auth.get("principal"), "phase": auth.get("phase"), "surface": auth.get("surface"),
         })
 
     # ================================================================ credentials (10)
@@ -350,7 +361,8 @@ class FakeCloud:
             principal = "ambient"
         else:
             principal = str(creds.get("principal") or f"fake:{creds.get('account')}:user/default")
-        self.current_auth = {"principal": principal, "phase": auth.get("phase")}
+        self.current_auth = {"principal": principal, "phase": auth.get("phase"),
+                             "surface": auth.get("surface", "extension")}
         if creds is None:
             return
         error: FakeError | None = None

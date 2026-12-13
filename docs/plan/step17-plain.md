@@ -1,0 +1,189 @@
+# Step 17 — plain-provider mode (fallback layer, diagnostic pattern table)
+
+Build-order step 17 ([build-order.md](build-order.md)). Spec:
+[05 § Wire protocol](../specs/m0/05-backend.md#wire-protocol) (operation
+mapping, errors in fallback, plain-provider overlay), [10](../specs/m0/10-credentials.md)
+(one plugin instance per backend and phase), [15](../specs/m0/15-secrets.md) (SC-12).
+Tests: WP-02…WP-07, WP-09 (`conformance/plain`), and the engine suites with
+the extension off.
+
+Status: **done** (2026-12-13), except SC-12 (needs step 14).
+
+## Scope
+
+- A fallback adapter behind `BackendClient`'s semantic interface: when
+  `Extension.Describe` answers `UNIMPLEMENTED`, every operation goes through
+  tfplugin6 (or tfplugin5) with msgpack `DynamicValue`s (`buldoz_plugin.cty`).
+- A curated **plain-provider overlay** per provider and a **default pattern
+  table** in the engine.
+- The fake's plain surface gains what a real provider has and the tests need
+  (credentials in the provider configuration, types without `ListResource`).
+- The engine suites run against the fake with the extension off
+  (`BULDOZ_TEST_EXTENSION=off`); extension-only tests are skipped with a
+  listed reason (below).
+
+## Design
+
+**Where.** `packages/buldoz-engine/src/buldoz_engine/plain.py`
+(`PlainBackend`). `BackendClient.start()` launches the provider with
+`versions=(5, 6)`; when `Describe` is `UNIMPLEMENTED` and an overlay is found
+(the provider's `plain_overlay` setting, else `BULDOZ_PLAIN_OVERLAYS/<kind>.json`)
+it builds a `PlainBackend` and every public method delegates to it. Without
+an overlay: `PlainProviderUnsupported`, as before. A thin `_TF` facade hides
+the v5/v6 name differences (`GetSchema`, `Configure`) — the message fields the
+fallback uses are identical.
+
+**Schema.** `GetProviderSchema` (+ `GetMetadata` for the listable types,
+`GetResourceIdentitySchemas`) is read once on the process that answered
+`Describe`. The overlay's resource types must all exist in it.
+
+**One instance per (backend, phase)** (10). `update_credentials` stores the
+phase's credentials and drops that instance; the next call launches a fresh
+process and `ConfigureProvider`s it from the overlay's `provider_config`
+template (backend config + that phase's credentials). A refresh is the same
+thing (restart). The describe process is never configured.
+
+**Pids** are built by the engine: `<kind>/<identity_config values>/<type>/<JCS
+of the identity>`; keys a type lists in `global_config` read `-` (global
+resources: every backend sees the same pid).
+
+**Per operation** (05 § Operation mapping):
+
+| op | fallback |
+|---|---|
+| `whoami` | `ReadDataSource` of the overlay's identity data source; its fields → identity; none → `IdentityUnavailable` (an `IdentityMismatch`: the run is refused before the phase's first call) |
+| `observe` | `by_ids`: parallel `ReadResource` (≤8), null state or `NotFound` → absent, other errors → partial; `by_owner`: `ListResource` with the owner markers as tag filter (types the provider lists and the overlay tags), results re-filtered; `by_natural_key`: read by id when the key holds the identity attributes; `inventory`: `ListResource` without owner filter, objects without a managed-by marker; `children_of`, `unowned_since`: partial (`NoFallback`) |
+| `identify` | plan: identity attributes present in the desired values → pid, else `unknown_until_create`; recover: `ListResource` by the markers (one → found, several → ambiguous), else `ReadResource` by identity |
+| `apply` | `PlanResourceChange` + `ApplyResourceChange`, always `Done`, whole resource. Config = every schema attribute (computed-only nulled), markers merged into the overlay's tag attribute. Update: ProposedNew carries computed values over; an attribute Buldoz never applied and does not set keeps its observed value, tags others added stay (three-way rule — a plain write is whole-resource). `requires_replace` on an update → `Invalid` (the registry must mark the path create-only) |
+| `import` | `ImportResourceState` (identity when the provider has a schema for it) + `ReadResource` |
+| `events` | `None` (no capability) |
+| `poll`, `put_secret`, `secret_meta`, `get_secret` | `Invalid`/`NoFallback` |
+
+**Description** synthesized for the engine: `contract 0`, `plain: true`,
+capabilities all false (`events`, `lro`, `unowned_since`, `put_secret`, and
+two new ones the engine reads with default true: `steps`, `client_token`),
+the overlay's codec, `concurrency = {max_inflight: overlay or 8, rates: {},
+op_family: {}}`.
+
+**Engine changes** (minimal; the rest of the engine is unchanged):
+
+- `BackendClient.supports(type, selector)`: always true with the extension.
+  `observe.py` uses it for the owner list and `children_of`; `rebuild.py`
+  marks a bulk type the provider cannot list `coverage.not_discoverable` and
+  skips `children_of` / `by_natural_key` it cannot serve.
+- `execute.py` (`_stepwise`): composite steps are separate calls only when
+  `capabilities.steps` is not false; otherwise the composite is one call
+  (create, update, tags-only revert) and its row has no `substeps`.
+  `recover.py` builds no `substeps` either.
+- `execute.py`: a create of a client-token type on a provider without client
+  tokens takes the same "look for the first attempt's object" path as types
+  without one (markers via `identify`), so a lost create response creates
+  no duplicate (WP-09).
+- `run._clients`: a provider spec may carry `plain_overlay`.
+
+**Errors.** `classify()` reads the first error diagnostic: the overlay's
+rules (`match` regex, `field` summary/detail/any, `class` or `$class` from a
+named group, optional `code`, `refresh_credentials`), then the engine's
+`DEFAULT_PATTERNS` (expired token → Transient + refresh, throttling, already
+exists, dependency, access denied, quota, not found, in progress, invalid),
+unmatched → `Fatal`. A failed RPC (plugin crash) → `Transient` when
+unavailable / deadline, else `Fatal`.
+
+**The fake.** Its plain surface takes `credentials` (optional, sensitive,
+dynamic) in the provider configuration and forwards them on every daemon
+call with `surface: tfplugin` (the call log records `surface`); its pids now
+use the plain format (same pids whether the extension is on or off);
+`BULDOZ_FAKE_PLAIN_UNLISTED` hides `ListResource` for listed types (WP-05);
+`BULDOZ_FAKE_EXTENSION=off` starts the daemon with the extension off. Its
+overlay `buldoz_fake/overlays/fake.json` is generated from the registry
+(`python -m buldoz_fake.overlay <registry>`; a test keeps them equal).
+
+## Overlay (proposal)
+
+```json
+{
+  "kind": "fake",
+  "provider": "registry.opentofu.org/buldoz/fake",
+  "launch": {"auto_mtls": true},
+  "identity_config": ["partition", "account", "region"],
+  "provider_config": {"account": "config.account", "region": "config.region", "credentials": "credentials"},
+  "identity": {"data_source": "fake_caller_identity", "principal": "principal",
+               "fields": {"partition": "partition", "account": "account"}},
+  "list_config": {"tags": "$owner_tags"},
+  "ownership_codec": {"keys": {"managed_by": "buldoz:managed-by", "stack": "buldoz:stack",
+                               "address": "buldoz:address"},
+                      "value_charset": "…", "value_max": 256, "case_sensitive": true},
+  "max_inflight": 8,
+  "types": {"fake:Named": {"tf_type": "fake_named", "identity": ["Name"], "global_config": ["region"],
+                           "tag_attribute": "Tags", "tag_format": "list_kv"}},
+  "diagnostics": [{"match": "^(?P<class>Throttled|…): (?P<code>\\w+)$", "field": "summary", "class": "$class"}]
+}
+```
+
+`provider_config` values: `"config.<key>"` (backend config), `"credentials"`
+(the phase's credentials object), `"credentials.<key>"`, or a literal.
+`launch.auto_mtls: false` for Go Terraform providers (step 4b caveat).
+Registry property names are the provider's attribute names (the registry
+layer generated from `GetProviderSchema`, 11); a mapping between
+CloudFormation-style and provider names is out of scope here.
+
+## Test results
+
+- `conformance/plain` (WP-02…07, WP-09) + units: 42 passed, SC-12 skipped
+  (step 14); 3 runs identical.
+- Whole suite, extension on (S3 + real providers): 842 passed, 3 skipped;
+  crash suite 94 passed, 13 skipped (as before).
+- Extension-off run (`BULDOZ_TEST_EXTENSION=off`): engine, drift, planfile,
+  credentials, rebuild, registry 72 passed, 29 skipped; crash 82 passed,
+  25 skipped (13 as with the extension + 12 extension-only). Every
+  extension-only skip is listed below.
+
+## Extension-only tests (skipped in plain mode)
+
+Source of truth: `conformance/plain_skips.py`.
+
+| Test | Reason |
+|---|---|
+| EN-10, DR-01 `exclusive_extra_child`, RB-06 | no `children_of` fallback: exclusive collections are not listed through their parent |
+| DR-07, RB-01 (with and without IR), RB-02, DR-05 | same (their stacks hold rules to rebuild or list); WP-05 rebuilds the other types |
+| EN-15 `[gcp]`, EN-16, RB-07, RB-08 | one ownership codec per plain provider (the overlay's): no per-instance codec from `WhoAmI` (gcp-profile hashed addresses) |
+| EN-30 same client token, EN-20 `C2/C4-create-opaque` | no client token; a `state_only` object has no markers to be found by |
+| EN-31 | no op families / rates from `Describe`: concurrency cap only |
+| EN-33 (both) | no etag precondition: a concurrent change is not detected at apply |
+| EN-41 (fresh/stale), EN-42 | `by_ids` is one `ReadResource` per row, not a batched list |
+| EN-41 (events, expired history) | no change events: freshness is `max_age` only |
+| CR-* (whole suite) | the suite's program reads `db_password` from the fake's secret store; `get_secret` has no tfplugin fallback. Per-phase instances: WP-07 |
+| EN-21 | no `unowned_since` selector: no orphan-suspect listing |
+| EN-22, EN-23 (both) | no composite steps: the whole resource is one call (WP-04) |
+| EN-24 rejected token, EN-25 | no LRO token: nothing to resume (WP-03) |
+| EN-26 | a plain provider waits inside its call (internal polling): the engine cannot stop it at the lease deadline |
+| EN-29 (both) | secret sinks need a Buldoz provider |
+
+## Decisions (proposals, for review)
+
+1. **Overlay format** above; found through `plain_overlay` or
+   `BULDOZ_PLAIN_OVERLAYS`. No overlay → refused, as before step 17.
+2. **The fake's pids use the plain format** (`…/<type>/<JCS identity>`), so
+   a backend keeps its pids when the extension is switched off. Buldoz
+   providers SHOULD do the same.
+3. **`global_config`** per overlay type: identity-config keys that do not
+   scope a global resource read `-` in its pid (05's formula alone would give
+   two pids to one global object seen from two regions).
+4. **Whole-resource writes keep foreign values**: on update, attributes Buldoz
+   never applied keep their observed value and foreign tags stay. Without
+   this, every plain update would erase what others set (EN-08, DR-03 fail).
+5. **Two new capabilities** read with default true, `steps` and
+   `client_token`, so the executor needs no "is plain" test.
+6. **`by_natural_key` → `ReadResource`** when the key holds the identity
+   attributes; **`inventory` → `ListResource`** without owner filter.
+7. **Lost create on a client-token type without client tokens** → identify
+   by markers before retrying (no duplicate; WP-09).
+
+## Known limits
+
+- EN-26: a blocking provider call outlives the lease deadline. A future
+  `StopProvider` on deadline would cut it.
+- Per-instance ownership codecs (several tag profiles behind one plain
+  provider) are not expressible in the overlay.
+- Secrets and sinks need a Buldoz provider (05 mapping table).
+- Concurrency in plain mode is the overlay cap only; not measured by a test.
