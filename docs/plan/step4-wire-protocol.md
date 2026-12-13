@@ -41,7 +41,7 @@ engine ──go-plugin, gRPC──► fake provider ──► fake cloud daemon
 | 4c | cty msgpack `DynamicValue` (schema-typed), so OpenTofu itself can drive the fake | WP-08 |
 
 msgpack is only needed for real Terraform tools (05 § Wire protocol); 4a/4b
-use JSON `DynamicValue` end to end.
+use JSON `DynamicValue` end to end; 4c adds msgpack beside it.
 
 ## Status
 
@@ -72,3 +72,21 @@ use JSON `DynamicValue` end to end.
   against `hashicorp/random` 3.6.3 (v5) and the AutoMTLS caveat confirmed.
 - Open: GPG verification of `SHA256SUMS` (install.py docstring); the v5→v6
   message adapter itself belongs to the fallback layer (build-order step 17).
+- **4c done (2026-12-12)**: `buldoz_plugin.cty` — cty types from schema
+  type JSON and from tfplugin5/6 blocks (nested blocks and nested attribute
+  types, OpenTofu's implied-type rules), msgpack and cty-JSON encode/decode
+  of values against a type (unknowns incl. refined ones, dynamic
+  `[type, value]`, numbers as int64 / float64 / decimal text), each rule cited
+  to go-cty `file:line`. The fake's plain surface answers in the request's
+  encoding (real unknowns in msgpack); `PlainKit(encoding="msgpack")` runs
+  CF-02 plain mode in both encodings. WP-08: the pinned OpenTofu 1.13.11
+  (`buldoz_plugin.tools`, zip SHA-256 checked against the pin and the
+  release's `SHA256SUMS`) drives the fake through `dev_overrides`:
+  create → no-op plan → update in place → no-op → destroy. Also passes
+  locally with Terraform 1.17.3 (`BULDOZ_TOFU=/usr/bin/terraform`).
+- Found in 4c: the AutoMTLS caveat bites both ways. A Go client's P-521
+  client certificate cannot be requested by gRPC's server (Go sends none:
+  `PEER_DID_NOT_RETURN_A_CERTIFICATE`), so `goplugin.serve` keeps
+  server-authenticated TLS but drops client authentication for such
+  certificates, on a socket inside a fresh `0700` directory (05 § Wire
+  protocol).

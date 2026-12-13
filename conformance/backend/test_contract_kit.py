@@ -43,11 +43,34 @@ def test_tfplugin6_metadata_and_schema_list_every_fake_type(provider):
     assert secretive["Password"].write_only and secretive["Secret"].sensitive
 
 
+@pytest.mark.parametrize("encoding", ["json", "msgpack"])
 @pytest.mark.parametrize("check", PLAIN_CHECKS, ids=[c.__name__.removeprefix("plain_check_") for c in PLAIN_CHECKS])
-def test_cf02_plain_mode(check, provider, driver, control):
-    """Extension switched off: everything goes through plain tfplugin6 (07 § Plain-provider mode)."""
+def test_cf02_plain_mode(check, encoding, provider, driver, control):
+    """Extension switched off: everything goes through plain tfplugin6 (07 § Plain-provider mode),
+    with JSON values or with cty msgpack values as Terraform sends them (step 4c)."""
     control.control("extension", on=False)
-    check(PlainKit(provider.channel, driver))
+    check(PlainKit(provider.channel, driver, encoding=encoding))
+
+
+def test_plain_msgpack_answers_in_msgpack_with_real_unknowns(provider, driver):
+    """A msgpack request gets a msgpack answer; a create plan carries cty unknowns, no planned_private."""
+    from buldoz_plugin import cty
+
+    kit = PlainKit(provider.channel, driver, encoding="msgpack")
+    kit.configure()
+    config = kit.config("fake_tagged", {"Name": "unk-msgpack", "Size": 2})
+    plan = kit.plan("fake_tagged", None, config)
+    assert plan.planned_state.msgpack and not plan.planned_state.json and not plan.planned_private
+    planned = kit.value(plan.planned_state, "resource", "fake_tagged")
+    assert planned["Id"] == cty.UNKNOWN and planned["Endpoint"] == cty.UNKNOWN
+    assert planned["Mode"] == "safe" and planned["Size"] == 2  # defaults are known at plan time
+    # A value-less request (UpgradeResourceState carries only stored cty JSON) answers in msgpack too.
+    stored = cty.encode_json({**config, "Id": "x", "Tags": [{"Key": "k", "Value": "v"}]},
+                             kit.type_of("resource", "fake_tagged"))
+    upgraded = kit.stub.UpgradeResourceState(tfplugin6_pb2.UpgradeResourceState.Request(
+        type_name="fake_tagged", version=1, raw_state=tfplugin6_pb2.RawState(json=stored)))
+    assert upgraded.upgraded_state.msgpack
+    assert kit.value(upgraded.upgraded_state, "resource", "fake_tagged")["Tags"] == [{"Key": "k", "Value": "v"}]
 
 
 def test_plain_surface_works_whatever_the_extension_flag(provider, driver):

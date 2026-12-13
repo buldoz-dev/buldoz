@@ -247,7 +247,17 @@ engine ──go-plugin handshake, gRPC──► provider process
   then serves plaintext) on a Unix socket inside a private `0700` directory
   owned by the engine. **Confirmed** on 2026-12-05 against
   `hashicorp/random` 3.6.3: AutoMTLS fails at the TLS handshake, plaintext
-  works (WP-01; a test fails if this ever changes).
+  works (WP-01; a test fails if this ever changes). The reverse direction —
+  Terraform or OpenTofu launching a Buldoz provider — fails the same way:
+  gRPC's server cannot request go-plugin's P-521 client certificate. A
+  Buldoz provider handed such a certificate therefore serves TLS with its
+  own certificate (the client still authenticates the server) without client
+  authentication, on a socket inside a fresh `0700` directory, so only the
+  same user can connect (found 2026-12-12 with OpenTofu 1.13, WP-08).
+- **Values**: tfplugin5/6 `DynamicValue`s are cty values encoded against the
+  schema's implied type — msgpack from Terraform tools (the engine sends
+  msgpack too), JSON only in stored state (`UpgradeResourceState`). The
+  codec, with its go-cty sources, is `buldoz_plugin.cty` (step 4c).
 - **Protocol 5 too.** Almost every Terraform provider still serves only
   protocol **5** (registry.opentofu.org, 2026-12-05: aws, google, azurerm,
   awscc, kubernetes, helm, github, random, null, time, tls, local, http; of

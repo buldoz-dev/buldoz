@@ -67,17 +67,32 @@ per-phase credentials, in memory.
 ## Plain tfplugin6 surface (step 4b, plain.py)
 
 Served whatever the daemon's `extension` flag says: a plain Terraform tool
-always uses it. Values are **JSON** `DynamicValue`s; msgpack is step 4c (a
-msgpack-only request is refused with an explicit error).
+always uses it. Values come in both `DynamicValue` encodings (step 4c), and
+each answer uses the encoding of the request's values:
 
-- **State** is a JSON object with every schema attribute, `null` when unset.
+- **msgpack** — what Terraform and OpenTofu send: cty values encoded against
+  each schema's implied type (`buldoz_plugin.cty`). Dynamic attributes
+  (registry arrays and objects) travel as `[type JSON, value]`; values the
+  provider returns are typed the way Terraform types literals (list → tuple,
+  object → object), so they equal the configuration Terraform compares them
+  with. A request with no value (`UpgradeResourceState`, whose stored state
+  is cty JSON) answers in msgpack once any msgpack request has been seen.
+  Numbers that are not exact in binary (`0.8`) stay `Decimal` and go back as
+  the same decimal text, never as a float64.
+- **JSON** — the contract kit's dialect from step 4b: plain JSON, dynamic
+  attributes without cty's `{"value", "type"}` wrapper.
+
+WP-08 runs OpenTofu (and, locally, Terraform) against this surface.
+
+- **State** is an object with every schema attribute, `null` when unset.
   Write-only attributes are never stored (`null`); generated secrets are
   stored from the create response and carried over by reads (the cloud
   cannot return them again) — which is why the engine must store plain
   providers' sensitive state encrypted (15).
-- **Unknowns.** JSON has no cty unknown. A planned unknown is `null` in
-  `planned_state` **and** listed in `planned_private` as
-  `{"unknown_paths": [["Id"], ["Arn"]]}`; `ApplyResourceChange` fills them.
+- **Unknowns.** In msgpack, a planned unknown is a real cty unknown. JSON has
+  no unknown: there it is `null` in `planned_state` **and** listed in
+  `planned_private` as `{"unknown_paths": [["Id"], ["Arn"]]}`.
+  `ApplyResourceChange` fills them either way.
   Create: every read-only and provider-computed attribute is unknown.
   Update: provider-computed attributes are unknown (recomputed on every
   write), read-only ones keep their prior value. Replace (a `create_only`
@@ -113,4 +128,11 @@ msgpack-only request is refused with an explicit error).
 - **Data source** `fake_caller_identity` → daemon `whoami` for the configured
   account: `{account, partition, principal}` — the curated identity data
   source of WP-07.
-- **UpgradeResourceState** passes the JSON state through (schema version 1).
+- **UpgradeResourceState** passes the stored state through (schema version 1):
+  decoded as cty JSON in msgpack mode (Terraform's state file), as the plain
+  dialect otherwise.
+- **Values handed to the daemon** are plain JSON: unknowns become `null`,
+  `Decimal`s become numbers.
+- **Attribute names** are the registry's (`Name`, `Tags`): OpenTofu validates
+  block type names but not attribute names (`configschema/internal_validate.go`,
+  check commented out), so `Name = "…"` works in HCL.

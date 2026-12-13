@@ -37,6 +37,14 @@ AutoMTLS with a *Go* plugin (its server key is P-521); launch Terraform
 providers with ``auto_mtls=False`` and a private ``socket_dir`` (mode 0700)
 instead — go-plugin servers serve plaintext when ``PLUGIN_CLIENT_CERT`` is
 absent.
+
+The same limit bites the other way when a Go client (Terraform, OpenTofu)
+launches *our* plugin: its P-521 client certificate cannot be requested by
+gRPC's server (Go then sends none: ``PEER_DID_NOT_RETURN_A_CERTIFICATE``).
+``serve`` then keeps TLS with its own certificate (the client still verifies
+the server) but drops client authentication, and puts the socket in a fresh
+mode-0700 directory so only the same user can connect to it (measured with
+OpenTofu 1.13, step 4c, WP-08).
 - services every server registers: gRPC health (service ``plugin``,
   SERVING), ``plugin.GRPCBroker``, ``plugin.GRPCController``,
   ``plugin.GRPCStdio`` — go-plugin ``grpc_server.go``.
@@ -235,6 +243,12 @@ def serve(
         return 1
 
     socket_dir = os.environ.get("PLUGIN_UNIX_SOCKET_DIR") or tempfile.gettempdir()
+    client_cert = os.environ.get("PLUGIN_CLIENT_CERT", "")
+    client_auth = bool(client_cert) and _negotiable(client_cert.encode())
+    private_dir = None
+    if client_cert and not client_auth:
+        private_dir = tempfile.mkdtemp(prefix="plugin", dir=socket_dir)  # mode 0700
+        socket_dir = private_dir
     fd, path = tempfile.mkstemp(prefix="plugin", dir=socket_dir)
     os.close(fd)
     os.unlink(path)
@@ -250,12 +264,14 @@ def serve(
     register(server)
 
     server_cert_field = ""
-    client_cert = os.environ.get("PLUGIN_CLIENT_CERT", "")
     if client_cert:
         cert_pem, key_pem = generate_cert()
-        credentials = grpc.ssl_server_credentials(
-            [(key_pem, cert_pem)], root_certificates=client_cert.encode(), require_client_auth=True
-        )
+        if client_auth:
+            credentials = grpc.ssl_server_credentials(
+                [(key_pem, cert_pem)], root_certificates=client_cert.encode(), require_client_auth=True
+            )
+        else:  # see "Deviation" above: server-authenticated TLS on a private socket
+            credentials = grpc.ssl_server_credentials([(key_pem, cert_pem)])
         server.add_secure_port(f"unix:{path}", credentials)
         server_cert_field = _raw_b64_der(cert_pem)
     else:
@@ -274,7 +290,22 @@ def serve(
         os.unlink(path)
     except FileNotFoundError:
         pass
+    if private_dir:
+        try:
+            os.rmdir(private_dir)
+        except OSError:
+            pass
     return 0
+
+
+def _negotiable(cert_pem: bytes) -> bool:
+    """Can gRPC's TLS stack request and verify this client certificate? Not an
+    ECDSA P-521 one (go-plugin's choice); P-256/P-384 ECDSA and RSA are fine."""
+    try:
+        key = x509.load_pem_x509_certificate(cert_pem).public_key()
+    except ValueError:
+        return True  # let the TLS stack refuse it as before
+    return not (isinstance(key, ec.EllipticCurvePublicKey) and key.curve.name not in ("secp256r1", "secp384r1"))
 
 
 # --------------------------------------------------------------------------- client side
