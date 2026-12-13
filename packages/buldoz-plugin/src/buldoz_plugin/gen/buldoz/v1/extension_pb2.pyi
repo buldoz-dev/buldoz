@@ -155,18 +155,20 @@ class TypeInfo(_message.Message):
     def __init__(self, registry_entry_hash: _Optional[str] = ...) -> None: ...
 
 class Capabilities(_message.Message):
-    __slots__ = ("events", "lro", "unowned_since", "put_secret", "sink_schemes")
+    __slots__ = ("events", "lro", "unowned_since", "put_secret", "sink_schemes", "kek_schemes")
     EVENTS_FIELD_NUMBER: _ClassVar[int]
     LRO_FIELD_NUMBER: _ClassVar[int]
     UNOWNED_SINCE_FIELD_NUMBER: _ClassVar[int]
     PUT_SECRET_FIELD_NUMBER: _ClassVar[int]
     SINK_SCHEMES_FIELD_NUMBER: _ClassVar[int]
+    KEK_SCHEMES_FIELD_NUMBER: _ClassVar[int]
     events: bool
     lro: bool
     unowned_since: bool
     put_secret: bool
     sink_schemes: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, events: _Optional[bool] = ..., lro: _Optional[bool] = ..., unowned_since: _Optional[bool] = ..., put_secret: _Optional[bool] = ..., sink_schemes: _Optional[_Iterable[str]] = ...) -> None: ...
+    kek_schemes: _containers.RepeatedScalarFieldContainer[str]
+    def __init__(self, events: _Optional[bool] = ..., lro: _Optional[bool] = ..., unowned_since: _Optional[bool] = ..., put_secret: _Optional[bool] = ..., sink_schemes: _Optional[_Iterable[str]] = ..., kek_schemes: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class OwnershipCodec(_message.Message):
     __slots__ = ("keys", "value_charset", "value_max", "case_sensitive")
@@ -723,3 +725,61 @@ class GetSecretResponse(_message.Message):
     version: str
     error: Error
     def __init__(self, value: _Optional[bytes] = ..., version: _Optional[str] = ..., error: _Optional[_Union[Error, _Mapping]] = ...) -> None: ...
+
+class WrapKeyRequest(_message.Message):
+    __slots__ = ("phase", "backend", "key_uri", "plaintext", "context")
+    class ContextEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    PHASE_FIELD_NUMBER: _ClassVar[int]
+    BACKEND_FIELD_NUMBER: _ClassVar[int]
+    KEY_URI_FIELD_NUMBER: _ClassVar[int]
+    PLAINTEXT_FIELD_NUMBER: _ClassVar[int]
+    CONTEXT_FIELD_NUMBER: _ClassVar[int]
+    phase: Phase
+    backend: BackendConfig
+    key_uri: str
+    plaintext: bytes
+    context: _containers.ScalarMap[str, str]
+    def __init__(self, phase: _Optional[_Union[Phase, str]] = ..., backend: _Optional[_Union[BackendConfig, _Mapping]] = ..., key_uri: _Optional[str] = ..., plaintext: _Optional[bytes] = ..., context: _Optional[_Mapping[str, str]] = ...) -> None: ...
+
+class WrapKeyResponse(_message.Message):
+    __slots__ = ("wrapped", "error")
+    WRAPPED_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    wrapped: bytes
+    error: Error
+    def __init__(self, wrapped: _Optional[bytes] = ..., error: _Optional[_Union[Error, _Mapping]] = ...) -> None: ...
+
+class UnwrapKeyRequest(_message.Message):
+    __slots__ = ("phase", "backend", "key_uri", "wrapped", "context")
+    class ContextEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: str
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[str] = ...) -> None: ...
+    PHASE_FIELD_NUMBER: _ClassVar[int]
+    BACKEND_FIELD_NUMBER: _ClassVar[int]
+    KEY_URI_FIELD_NUMBER: _ClassVar[int]
+    WRAPPED_FIELD_NUMBER: _ClassVar[int]
+    CONTEXT_FIELD_NUMBER: _ClassVar[int]
+    phase: Phase
+    backend: BackendConfig
+    key_uri: str
+    wrapped: bytes
+    context: _containers.ScalarMap[str, str]
+    def __init__(self, phase: _Optional[_Union[Phase, str]] = ..., backend: _Optional[_Union[BackendConfig, _Mapping]] = ..., key_uri: _Optional[str] = ..., wrapped: _Optional[bytes] = ..., context: _Optional[_Mapping[str, str]] = ...) -> None: ...
+
+class UnwrapKeyResponse(_message.Message):
+    __slots__ = ("plaintext", "error")
+    PLAINTEXT_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    plaintext: bytes
+    error: Error
+    def __init__(self, plaintext: _Optional[bytes] = ..., error: _Optional[_Union[Error, _Mapping]] = ...) -> None: ...

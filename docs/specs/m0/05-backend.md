@@ -297,6 +297,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 | `put_secret` (sinks, [15](15-secrets.md#sinks)) | `PutSecret` | none | sinks need a Buldoz provider for the sink's URI (any account's `aws` provider serves `ssm:`/`secretsmanager:`) |
 | `secret_meta` (recover of sinks) | `SecretMeta` | none | with `put_secret` |
 | `get_secret` (`secrets` phase, [10](10-credentials.md#phases)) | `GetSecret` **(proposal, step 12)** | none | store refs (`ssm:`, `secretsmanager:`) need a Buldoz provider serving the scheme |
+| `wrap_key` / `unwrap_key` (`secrets` phase) | `WrapKey` / `UnwrapKey` **(proposal, step 14)**: KEK operations for store keys, with an encryption context `{store, stack, purpose, key_id}` ([15 § Prototype decisions](15-secrets.md#prototype-decisions-step-14-proposals)); `capabilities.kek_schemes` lists the key URIs served | none | a `kms:` KEK needs a Buldoz provider serving its scheme |
 
 Sensitivity crosses the wire as marks: the extension flags sensitive
 attributes in every value it returns; for plain providers the schema's

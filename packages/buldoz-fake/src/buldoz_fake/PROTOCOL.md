@@ -57,6 +57,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `poll` | `token` | `{"pending": {..., polls_left}}` until the configured number of polls is consumed, then `{"done": View}` (or `{"done": {pid, deleted}}`) — repeated polls keep answering the result |
 | `put_secret` | `uri, value, tags?` | `{version}` (sinks, 15 § Sinks) |
 | `get_secret` | `uri` | `{value, tags, version}`; `NotFound` |
+| `kms_wrap` / `kms_unwrap` | `key_uri, plaintext` / `wrapped`, `context` | `{wrapped}` / `{plaintext}`: AES-GCM under a per-URI fake key, the context as associated data; a mismatched context fails (step 14) |
 | `secret_meta` | `uri` | `{exists, tags?, version?}`, never the value (recover of a `sink` entry) |
 | `events` | `instance, cursor?="", types?` | `{events: [{seq, pid, kind: changed\|deleted, at}], cursor, cursor_expired}`: **out-of-band** changes (`control.mutate`/`control.delete`) of the instance's objects after `cursor` (05 § events); empty cursor → the current cursor, no events; a cursor older than `events_expire` → `cursor_expired: true` |
 | `find_by_token` | `instance, type, client_token` | `{items}`: objects created with that idempotency token (client-token types; EC2's `client-token` filter) |
@@ -81,6 +82,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `stable_computed` | `type, on?=true` | provider-computed attributes of `type` stop changing on writes (by default they change on every write, PL-09; stable: PL-08) |
 | `respell` | `type, property, how?` | reads and mutation results return `property` of `type` spelled `how` (`upper`, `lower`, `cidr`, `reverse`, `trailing_dot`, `json_spaced`): an equivalent value, the stored one unchanged; `how: null` clears (RG-07 post-apply check) |
 | `events_expire` | — | drop the change history: every cursor handed out so far is expired |
+| `kms_restrict` | `principal, stacks` | `kms_wrap`/`kms_unwrap` by `principal` refused (`Forbidden`) unless the context's `stack` is listed; `stacks: null` clears (SC-10) |
 | `deny_credentials` | `principal` | every later call with that principal → `Forbidden`/`AccessDenied` |
 | `expire_credentials` | `session, after?=0` | credentials carrying `session` expire after `after` more calls → `Transient`/`ExpiredToken` |
 | `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at, principal, phase, error?}]` (out-of-band and control calls are not logged) |

@@ -56,9 +56,22 @@ from buldoz_store.api import Conflict, ReadOnlyStore, Store
 
 from .backend import BackendClient, IdentityMismatch
 from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
+from .crypto import (
+    EncryptionError,
+    Keys,
+    PassphraseKek,
+    ProviderKek,
+    Redactor,
+    SealedStore,
+    enc_fields,
+    harden_process,
+    is_enc,
+    reencrypt,
+)
 from .execute import ExecutionResult, Executor, new_run_id
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
+from .migrate import MigratingStore
 from .observe import DEFAULT_MAX_AGE, observe, observe_children, parse_duration
 from .plan import PlanError, plan_hash
 from .plan import plan as make_plan
@@ -86,6 +99,7 @@ class RunResult:
     recovery: RecoverReport | None = None
     plan_path: str | None = None  # the plan file written (plan_dir) or applied
     message: str = ""  # refused / stale: why
+    redactor: Any = None  # 15 § Redaction: every sensitive plaintext of the run (Redactor)
 
     @property
     def actions(self) -> list[dict[str, Any]]:
@@ -151,7 +165,7 @@ def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], li
     return clients, started
 
 
-def run(
+def _run(
     program: str | Path,
     *,
     stack: str,
@@ -194,12 +208,10 @@ def run(
                          message="--strict with --refresh=none: drift cannot be asserted from the cache")
     entry = _entry_file(program)
     bundles = {ns: Bundle.open(str(path)) for ns, path in registries.items()}
+    harden_process(dumpable=False)  # 15 § Process hygiene: RLIMIT_CORE=0, inherited by providers
     meta, _ = store.meta()
     store_id = meta["store_id"]
-    key = settings.get("hmac_key", _DEFAULT_HMAC[1])
-    hmac_key = (settings.get("hmac_key_id", _DEFAULT_HMAC[0]), key.encode() if isinstance(key, str) else key)
-    settings.setdefault("hmac_key", hmac_key[1])
-    settings.setdefault("hmac_key_id", hmac_key[0])
+    redactor = settings.setdefault("_redactor", Redactor())
 
     hello = {
         "stack": stack, "project": project, "backends": {}, "config": dict(config or {}),
@@ -210,19 +222,38 @@ def run(
     # Providers start before synth: inventories are read through them (resolve phase).
     clients, started = _clients(providers)
     all_backends: dict[str, Any] = dict(backends or {})
+    # 15 § Keys: the backend serving a kms: KEK must be known before the
+    # program runs (rows are read, and decrypted in `full` mode, first).
+    all_backends.update((settings.get("encryption") or {}).get("backends") or {})
     auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
     settings.setdefault("refresh_credentials", auth.refresh)
     settings["principals"] = auth.principals
-    secret_values = None if no_secrets else SecretValues(secrets, auth=auth)
+    secret_values = None if no_secrets else SecretValues(secrets, auth=auth, on_value=redactor.add)
+
+    # ---- keys (15, step 14): store keys when a KEK is configured or keys exist
+    keys = run_keys(store, store_id, settings, auth, create=not plan_only, secrets=not no_secrets)
+    try:
+        hmac_key = _run_hmac_key(settings, keys, no_secrets, plan_only=plan_only)
+    except EncryptionError as exc:
+        for client in started:
+            client.close()
+        return RunResult("refused", {"actions": [], "summary": {}}, "", {}, message=str(exc))
+    if keys is not None and keys.mode == "full":
+        store = SealedStore(store, keys, store_id)  # 15 § mode: full
+    store = MigratingStore(store)  # 03 § Migrations: rows upgraded on read, stamped on write
+    settings["_keys"] = keys
+    settings["hmac_key"] = None if hmac_key is None else hmac_key[1]
+    settings["hmac_key_id"] = "" if hmac_key is None else hmac_key[0]
+    hmac_key = hmac_key or ("none", b"")
 
     def do_synth() -> tuple[list[Any], dict[str, Any], dict[str, Any]]:
         """synth (06): `known` answered from the current rows."""
         rows = store.list_resources(stack, include_gone=True)
         row_data = {r.address: r.data for r in rows}
         knowledge = _SynthKnowledge(bundles, rows=row_data, store_id=store_id, stack=stack, secrets=secret_values,
-                                    hmac_key=hmac_key)
+                                    hmac_key=None if settings["hmac_key"] is None else hmac_key)
         base = ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients, auth=auth)
         resolver = KnowledgeResolver(base, knowledge)
         lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
@@ -298,6 +329,7 @@ def run(
                              message=f"--strict: incomplete observation ({incomplete}): drift cannot be asserted")
         children = observe_children(rows=row_data, backends=all_backends, clients=clients, registries=bundles,
                                     hmac_key=hmac_key, refresh=refresh)
+        settings["_plain"] = {}  # hmac v → plaintext the planner hashed (15): executor, plan-file seal
         try:
             artifact = make_plan(
                 ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
@@ -317,6 +349,8 @@ def run(
             artifact["summary"]["warnings"].append({
                 "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}): "
                            "no absence concluded, cached observations used"})
+        if plan_only and plan_dir is not None and keys is not None and not no_secrets:
+            _seal_literals(artifact, settings["_plain"], keys, store_id, stack)
         digest_ = plan_hash(artifact)
         if plan_only:
             path = str(write_plan(artifact, plan_dir)) if plan_dir is not None else None
@@ -346,6 +380,18 @@ def run(
         for client in started:
             client.close()
 
+
+
+def run(program: str | Path, **kwargs: Any) -> RunResult:
+    """Run ``program`` against a stack — see ``_run`` for the parameters.
+    The result's message is redacted and carries the run's redactor (15 §
+    Redaction: printers apply it to everything they output)."""
+    settings = dict(kwargs.pop("settings", None) or {})
+    redactor = settings.setdefault("_redactor", Redactor())
+    result = _run(program, settings=settings, **kwargs)
+    result.message = redactor(result.message)
+    result.redactor = redactor
+    return result
 
 
 # --------------------------------------------------------------------------- freshness (09)
@@ -421,6 +467,7 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
     back (observation-only writes: ``content_version`` unchanged, so approved
     plans stay valid, 08), under an exclusive lease, then advance the event
     cursors. No cloud mutation; an absent object is left to the next plan."""
+    keys = settings.get("_keys")
     run_id = new_run_id()
     holder = {"run_id": run_id, "host": socket.gethostname(), "pid": os.getpid()}
     lease = store.acquire(stack, "", "exclusive", holder, float(settings.get("lease_ttl", 60.0)))
@@ -441,10 +488,17 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
             if obs is None or obs.get("absent") or obs.get("cached"):
                 continue
             row = store.get_resource(stack, address)
-            data = {**row.data, "observed": dict(obs["properties"]), "observed_at": obs["at"],
+            observed = dict(obs["properties"])
+            for name, value in (row.data.get("observed") or {}).items():
+                if is_enc(value) and name not in observed:  # generated secrets: the row is their only copy
+                    observed[name] = value
+            data = {**row.data, "observed": observed, "observed_at": obs["at"],
                     "observed_via": obs.get("via", "read")}
             if obs.get("etag"):
                 data["observed_etag"] = obs["etag"]
+            if keys is not None and enc_fields(data):  # 15 § Keys: retired keys re-encrypted on write
+                data = reencrypt(keys, data, store_id=store_id, src=(stack, address), dst=(stack, address),
+                                 only_retired=True)
             store.put_resource(stack, address, data, row.row_version, lease.fence, observation_only=True)
             written += 1
         if cursors:
@@ -467,3 +521,61 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
 
 def _now_iso() -> str:
     return _dt.datetime.now(_dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+# --------------------------------------------------------------------------- keys (15, step 14)
+
+
+def run_keys(store: Any, store_id: str, settings: Mapping[str, Any], auth: Any, *, create: bool,
+             secrets: bool) -> Keys | None:
+    """The store keys of a run: None when no KEK is configured and the store
+    has no keys (the legacy development mode: a fixed HMAC key, generated
+    secrets kept only through sinks — 15 is not in force)."""
+    enc = dict(settings.get("encryption") or {})
+    keys = Keys(store, store_id, keks={
+        "passphrase": PassphraseKek(enc.get("passphrase") or os.environ.get("BULDOZ_PASSPHRASE")),
+        "kms": ProviderKek(auth),
+    }, kek=enc.get("kek"), mode=enc.get("mode"), create=create, secrets=secrets)
+    return keys if keys.configured else None
+
+
+def _run_hmac_key(settings: Mapping[str, Any], keys: Keys | None, no_secrets: bool, *,
+                  plan_only: bool = False) -> tuple[str, bytes] | None:
+    """An explicit ``settings["hmac_key"]`` (tests) wins; then the store's
+    active HMAC key (created by the first apply); None for ``--no-secrets``
+    with store keys (15 § Plan without secrets); else the legacy key."""
+    if "hmac_key" in settings and settings["hmac_key"] is not None:
+        key = settings["hmac_key"]
+        return settings.get("hmac_key_id", _DEFAULT_HMAC[0]), key.encode() if isinstance(key, str) else key
+    if keys is None:
+        return _DEFAULT_HMAC
+    if no_secrets:
+        return None
+    found = keys.hmac_key()
+    if found is None and plan_only:
+        # a plan writes nothing (10): before the first apply creates the keys,
+        # rows (if any) were written in the legacy mode — compare with its key
+        return _DEFAULT_HMAC
+    if found is None:
+        raise EncryptionError("keys_missing", "the store has no HMAC key yet: run `bdz state keys init` (or an apply)")
+    return found
+
+
+def _seal_literals(artifact: dict[str, Any], plain: Mapping[str, Any], keys: Keys, store_id: str,
+                   stack: str) -> None:
+    """Plan files (08, 15): every sensitive literal (or value derived from
+    secrets) an action sends travels encrypted under the stack's data key in
+    ``sealed``, keyed by its HMAC — the plaintexts the planner hashed."""
+    from .planfile import _sensitive_literals
+
+    sealed: dict[str, Any] = {}
+    for action in artifact.get("actions", []):
+        for path in _sensitive_literals(action.get("after")):
+            value: Any = action["after"]
+            for step in path:
+                value = value[step]
+            h = value.get("v") if value.get("$t") == "hmac" else None
+            if h and h in plain and h not in sealed:
+                sealed[h] = keys.encrypt(stack, [store_id, stack, "plan", artifact["nonce"], h], plain[h])
+    if sealed:
+        artifact["sealed"] = dict(sorted(sealed.items()))

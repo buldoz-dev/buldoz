@@ -42,8 +42,9 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import JOURNAL_TERMINAL, Lease, Locked, NotFound, Row, Store, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
+from .crypto import enc_fields, is_enc, reencrypt
 from .execute import _iso, new_run_id
-from .knowledge import hmac_value
+from .knowledge import hmac_value, mask_echoes
 from .markers import marker_tags
 
 __all__ = ["RecoverBlocked", "RecoverReport", "recover"]
@@ -99,6 +100,7 @@ class _Recover:
         self.store_id = store_id
         self.codecs = codecs
         self.hmac_key = hmac_key
+        self.keys = settings.get("_keys")  # 15: re-encrypting a moved row's encrypted fields
         self.lease_ttl = float(settings.get("lease_ttl", 60.0))
         self.lock_timeout = float(settings.get("lock_timeout", 300.0))
         self.poll_timeout = float(settings.get("recover_poll_timeout", 300.0))
@@ -228,12 +230,18 @@ class _Recover:
         [slot] = client.observe(backend_id, config, [{"type": type_name, "by_ids": [identifier]}])
         return slot["observations"][0] if slot["observations"] else None
 
-    def _stored(self, obs: Mapping[str, Any]) -> dict[str, Any]:
+    def _stored(self, obs: Mapping[str, Any], previous: Mapping[str, Any] | None = None,
+                applied: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """Observed properties to persist; generated secrets (``enc``) of
+        ``previous`` are carried over: they are never read back (03, 15)."""
         props = dict(obs.get("properties") or {})
         for path in obs.get("sensitive_paths") or []:
             if path and props.get(path[0]) is not None:
                 props[path[0]] = hmac_value(*self.hmac_key, props[path[0]])
-        return props
+        for name, value in (previous or {}).items():
+            if is_enc(value) and name not in props:
+                props[name] = value
+        return mask_echoes(props, applied, self.hmac_key)
 
     def _poll(self, entry: Mapping[str, Any], type_name: str, backend_id: str) -> Done | None:
         """``pending`` entry: poll the journaled LRO token until it finishes.
@@ -382,7 +390,7 @@ class _Recover:
             if base.get("private"):
                 old["private"] = base["private"]
             data["deposed"] = [*(base.get("deposed") or []), old]
-        stored = self._stored(obs)
+        stored = self._stored(obs, None, inputs)
         status = "live"
         # 15 § Sinks: a generated secret cannot be read back; without a fresh sink it is lost.
         generated = _generated_secrets(type_entry)
@@ -459,7 +467,9 @@ class _Recover:
             self._close(entry, "abandoned", "observed does not match the intent: the next plan redoes it")
             return
         data = dict(row.data)
-        data.update({"observed": self._stored(obs), "observed_at": _iso(), "observed_via": "read"})
+        data.update({"observed": self._stored(obs, row.data.get("observed"), row.data.get("applied_inputs")),
+                     "observed_at": _iso(),
+                     "observed_via": "read"})
         if obs.get("etag"):
             data["observed_etag"] = obs["etag"]
         if step:
@@ -578,8 +588,16 @@ class _Recover:
                 applied[tag_prop] = kept + [{"Key": k, "Value": v} for k, v in sorted(after.items())]
             dest_data = {k: v for k, v in source.data.items() if k != "move"}
             dest_data.update({"status": "live", "applied_inputs": applied, "applied_hash": digest(applied),
-                              "observed": self._stored(obs), "observed_at": _iso(), "observed_via": "read",
+                              "observed": self._stored(obs, source.data.get("observed"), applied),
+                              "observed_at": _iso(),
+                              "observed_via": "read",
                               "aliases": [*(source.data.get("aliases") or []), f"{self.stack}//{src['address']}"]})
+            if enc_fields(dest_data):  # 15 § Keys: the associated data names the address
+                if self.keys is None:
+                    raise RecoverBlocked(f"finishing the move of {src['address']} needs the store keys "
+                                         "(secrets phase): its row holds encrypted fields")
+                dest_data = reencrypt(self.keys, dest_data, store_id=self.store_id,
+                                      src=(self.stack, src["address"]), dst=(self.stack, dest["address"]))
             self._put(dest["address"], dest_data)  # X4
             self._tombstone_moved(self._rows[src["address"]], dest)  # X5
             self._close(entry, "done", "markers rewritten: rolled forward")

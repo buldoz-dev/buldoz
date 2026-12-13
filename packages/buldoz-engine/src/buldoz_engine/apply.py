@@ -30,12 +30,14 @@ from buldoz_store.api import NotFound, Store, covers
 
 from .backend import BackendClient, IdentityMismatch, binary_hash
 from .credentials import CredentialError, PhaseAuth, SecretValues, secret_refs
+from .crypto import EncryptionError, Redactor, SealedStore, harden_process
 from .execute import Executor, StalePlan, new_run_id
 from .knowledge import hmac_value
+from .migrate import MigratingStore
 from .observe import observe, observe_children
 from .planfile import EmbeddedRegistry, PlanFileError, load_plan
 from .recover import recover
-from .run import _DEFAULT_HMAC, RunResult, _clients
+from .run import _DEFAULT_HMAC, RunResult, _clients, _run_hmac_key, run_keys
 
 __all__ = ["apply_plan"]
 
@@ -69,12 +71,12 @@ def _uses_secret(value: Any, ref: str) -> bool:
         return any(_uses_secret(v, ref) for v in value)
     if isinstance(value, Mapping):
         if value.get("$t") == "hmac":
-            return value.get("ref") == ref
+            return value.get("ref") == ref or ref in (value.get("refs") or [])
         return any(_uses_secret(v, ref) for v in value.values())
     return False
 
 
-def apply_plan(
+def _apply_plan(
     path: str | Path,
     *,
     store: Store,
@@ -104,9 +106,11 @@ def apply_plan(
     backends: dict[str, Mapping[str, Any]] = dict(artifact["backends"])
     kinds = {spec["kind"] for spec in backends.values()}
     _check_pins(artifact, providers, kinds)
-    hmac_key = _hmac_key(settings)
-    settings.setdefault("hmac_key", hmac_key[1])
-    settings.setdefault("hmac_key_id", hmac_key[0])
+    for backend_id, spec in ((settings.get("encryption") or {}).get("backends") or {}).items():
+        backends.setdefault(backend_id, spec)
+        kinds.add(spec["kind"])
+    harden_process(dumpable=False)
+    redactor = settings.setdefault("_redactor", Redactor())
 
     clients, started = _clients({k: v for k, v in providers.items() if k in kinds})
     # 10: credentials per phase, from this job's configuration — never from the
@@ -116,7 +120,22 @@ def apply_plan(
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
     settings.setdefault("refresh_credentials", auth.refresh)
     settings["principals"] = auth.principals
-    secret_values = SecretValues(secrets, auth=auth)
+    secret_values = SecretValues(secrets, auth=auth, on_value=redactor.add)
+    # 15 (step 14): the store keys — HMAC key, data keys for sealed literals
+    # and encrypted fields — with this job's secrets credentials.
+    keys = run_keys(store, store_id, settings, auth, create=True, secrets=True)
+    try:
+        hmac_key = _run_hmac_key(settings, keys, False)
+    except EncryptionError as exc:
+        for client in started:
+            client.close()
+        return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=str(exc))
+    assert hmac_key is not None
+    if keys is not None and keys.mode == "full":
+        store = SealedStore(store, keys, store_id)
+    store = MigratingStore(store)
+    settings["_keys"] = keys
+    settings["hmac_key"], settings["hmac_key_id"] = hmac_key[1], hmac_key[0]
 
     def refused(message: str) -> RunResult:
         return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=message)
@@ -170,6 +189,17 @@ def apply_plan(
     finally:
         for client in started:
             client.close()
+
+
+def apply_plan(path: str | Path, **kwargs: Any) -> RunResult:
+    """Apply a plan file — see ``_apply_plan``; the result is redacted and
+    carries the run's redactor (15 § Redaction)."""
+    settings = dict(kwargs.pop("settings", None) or {})
+    redactor = settings.setdefault("_redactor", Redactor())
+    result = _apply_plan(path, settings=settings, **kwargs)
+    result.message = redactor(result.message)
+    result.redactor = redactor
+    return result
 
 
 # --------------------------------------------------------------------------- checks

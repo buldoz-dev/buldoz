@@ -73,7 +73,7 @@ ready, engine still empty.
 | 11 ✅ | Refresh modes, drift, `--strict`, `bdz refresh`, event invalidation (done 2026-12-12; plan: [step11-drift.md](step11-drift.md)) | EN-40…42, DR-* |
 | 12 ✅ | Credentials per phase (fake identities), `whoami`, `--no-secrets`, read-only plans, `GetSecret`, provider-backed `inventory` (done 2026-12-13; plan: [step12-credentials.md](step12-credentials.md)) | CR-* |
 | 13 ✅ | `state rebuild` (with or without the program, `--dry-run` coverage, `--prune`, moved tombstones), `state init --store-id` (done 2026-12-13; plan: [step13-rebuild.md](step13-rebuild.md)) | RB-*, DR-07 (real rebuild) |
-| 14 | Secrets: sensitivity marks, HMAC, encrypted fields, per-stack keys, sinks, redaction, `full` mode; migrations | SE-*, SC-*, MG-01 |
+| 14 | Secrets: sensitivity marks, HMAC, encrypted fields, per-stack keys, sinks, redaction, `full` mode; migrations — **done** ([plan](step14-secrets.md)) | SE-*, SC-*, MG-01, RB-09 |
 | 14b | Exports, `remote()` reads, `stack_reads`, readers | RV-* |
 | 15 | Moves (within stack, then between stacks) | EN-14, MV-* |
 | 16 ✅ | Registry build tool (layers, overrides, provenance, CloudFormation-generated layer), post-apply perpetual-diff check, registry pins + banner (done 2026-12-13: `packages/buldoz-registry`; plan: [step16-registry-build.md](step16-registry-build.md)) | RG-02, RG-07, RG-08 |

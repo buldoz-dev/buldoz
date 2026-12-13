@@ -146,3 +146,6 @@ WP-08 runs OpenTofu (and, locally, Terraform) against this surface.
   check commented out), so `Name = "…"` works in HCL.
 - **GetSecret** (step 12): `cloud.get_secret(uri)` → the value (bytes, UTF-8) and
   version; absent → `NOT_FOUND`. `secrets` phase.
+- **WrapKey / UnwrapKey** (step 14, proposal): `cloud.kms_wrap` / `kms_unwrap` under a
+  per-URI fake key, the encryption context as associated data; `kms_restrict` limits a
+  principal to some stacks (SC-10). `capabilities.kek_schemes` = `["kms"]`. `secrets` phase.

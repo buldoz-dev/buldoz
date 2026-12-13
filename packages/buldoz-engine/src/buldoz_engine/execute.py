@@ -57,6 +57,7 @@ from buldoz_store.api import Lease, Row, Store, StoreError, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
 from .credentials import CredentialError, CredentialsExpired
+from .crypto import Keys, Redactor, enc_fields, is_enc, reencrypt
 from .diff import diff_node
 from .faults import FaultyStore, faults
 from .knowledge import contains_unknown, hmac_value
@@ -206,7 +207,14 @@ class Executor:
         self.secrets: Mapping[str, Any] = secrets if secrets is not None else {}
         settings = dict(settings or {})
         key = settings.get("hmac_key", b"buldoz-plan-hmac")
+        if key is None:
+            raise ExecutionError("an apply needs the HMAC key (secrets phase)")
         self.hmac_key = (settings.get("hmac_key_id", "plan"), key.encode() if isinstance(key, str) else key)
+        # 15 (step 14): store keys (encrypted fields; None without a KEK: the
+        # legacy development mode, generated secrets kept only through sinks)
+        # and the run's redactor (every sensitive plaintext seen).
+        self.keys: Keys | None = settings.get("_keys")
+        self.redactor: Redactor = settings.get("_redactor") or Redactor()
         self.codecs: Mapping[str, Mapping[str, Any]] = settings.get("ownership_codecs") or {}
         self.run_id = run_id or new_run_id()
         self.lease_ttl = lease_ttl
@@ -247,11 +255,18 @@ class Executor:
         # HMAC value -> plaintext, for sensitive literals of the program (the
         # plan replaced them by HMACs, 15) and sensitive results of this run.
         self._plain: dict[str, Any] = {}
+        # plaintexts the planner of this run hashed (secrets, sensitive literals, derived values)
+        for value in (settings.get("_plain") or {}).values():
+            self._remember_plain(value)
+        self._ir_nodes: dict[str, Mapping[str, Any]] = {}
         for node in (ir or {}).get("resources", []):
-            for value in (node.get("properties") or {}).values():
+            self._ir_nodes[node["address"]] = node
+            sensitive = self._sensitive_props(node.get("type", ""))
+            sensitive |= {p[0] for p in node.get("sensitive_paths") or [] if p}
+            for prop, value in (node.get("properties") or {}).items():
                 plain = _literal(value)
                 if plain is not _NOT_LITERAL:
-                    self._remember_plain(plain)
+                    self._remember_plain(plain, redact=prop in sensitive)
 
     # ------------------------------------------------------------------ entry point
 
@@ -263,6 +278,7 @@ class Executor:
         raises ``StalePlan`` to abort the run, or returns ``{action id: reason}``
         for actions to stop as ``stale``."""
         self.nodes = {a: dict(n) for a, n in (plan.get("nodes") or {}).items()}
+        self._unseal(plan)
         self.store.begin_run({
             "run_id": self.run_id, "stack": self.stack, "kind": "apply", "status": "running",
             "plan_hash": plan_hash or digest(plan), "subtrees": list(plan.get("subtrees") or [""]),
@@ -310,7 +326,8 @@ class Executor:
             summary = dict(result.summary)
             if self.principals is not None:
                 summary["principals"] = dict(self.principals())  # incl. phases first used during the run
-            self.store.end_run(self.run_id, "failed" if result.status == "stale" else result.status, summary)
+            self.store.end_run(self.run_id, "failed" if result.status == "stale" else result.status,
+                               self.redactor(summary))
         return result
 
     def _actor(self) -> dict[str, Any]:
@@ -449,6 +466,8 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 - recorded on the action, the run goes on
             outcome.status = "failed"
             outcome.error = {"class": "Fatal", "message": f"{type(exc).__name__}: {exc}"}
+        if outcome.error:
+            outcome.error = self.redactor(outcome.error)  # 15 § Redaction: errors may echo a value
         if outcome.status == "failed":
             for address, seq in list(self._local.open):
                 try:
@@ -474,6 +493,16 @@ class Executor:
     def _put(self, address: str, data: dict[str, Any], *, observation_only: bool = False) -> Row:
         current = self._row(address)
         expected = current.row_version if current is not None else None
+        if current is not None and isinstance(data.get("observed"), dict):
+            # 03 § resources: generated secrets are never read back — the row is
+            # their only copy (enc), carried over every rewrite of `observed`.
+            for name, value in (current.data.get("observed") or {}).items():
+                if is_enc(value) and name not in data["observed"]:
+                    data = {**data, "observed": {**data["observed"], name: value}}
+        if self.keys is not None and enc_fields(data):
+            # 15 § Keys: fields under a retired key are re-encrypted when the row is written.
+            data = reencrypt(self.keys, data, store_id=self.store_id, src=(self.stack, address),
+                             dst=(self.stack, address), only_retired=True)
         row = self.store.put_resource(self.stack, address, data, expected, self._fence(address),
                                       observation_only=observation_only)
         with self._lock:
@@ -485,7 +514,7 @@ class Executor:
             self._seq += 1
             seq = self._seq
         entry = {"run_id": self.run_id, "seq": seq, "stack": self.stack, "address": address, "op": op,
-                 "status": "intent", "intent": dict(intent or {}), "started_at": _iso(), "attempt": 0}
+                 "status": "intent", "intent": self.redactor(dict(intent or {})), "started_at": _iso(), "attempt": 0}
         if step:
             entry["step"] = step
         self.store.append_journal(entry, self._fence(address))
@@ -494,7 +523,8 @@ class Executor:
 
     def _journal_update(self, address: str, seq: int, patch: dict[str, Any]) -> None:
         _, version = self.store.get_journal(self.run_id, seq)
-        self.store.update_journal(self.run_id, seq, {**patch, "updated_at": _iso()}, version, self._fence(address))
+        self.store.update_journal(self.run_id, seq, self.redactor({**patch, "updated_at": _iso()}), version,
+                                  self._fence(address))
         if patch.get("status") in ("done", "failed", "abandoned") and (address, seq) in self._local.open:
             self._local.open.remove((address, seq))
 
@@ -521,7 +551,25 @@ class Executor:
             ref = value["secret"]
             if ref not in self.secrets:
                 raise ExecutionError(f"secret {ref} is not resolved for this apply")
+            self.redactor.add(self.secrets[ref])
             return self.secrets[ref] if for_send else hmac_value(*self.hmac_key, self.secrets[ref], ref)
+        if tag == "unknown" and value.get("literal"):
+            # a sensitive literal a --no-secrets plan could not hash (15): the program's value
+            src = value["from"]
+            node = self._ir_nodes.get(src["address"])
+            plain = _NOT_LITERAL
+            if node is not None:
+                plain = _literal((node.get("properties") or {}).get(src["path"][0], _NOT_LITERAL))
+                for step in src["path"][1:]:  # a mark inside a property (sensitive_paths)
+                    try:
+                        plain = plain[step] if plain is not _NOT_LITERAL else plain
+                    except (KeyError, IndexError, TypeError):
+                        plain = _NOT_LITERAL
+            if plain is _NOT_LITERAL:
+                raise ExecutionError(f"{address} {list(path)}: the sensitive literal is not available (a plan "
+                                     "made without secrets is applied with its program)")
+            self._remember_plain(plain)
+            return plain if for_send else hmac_value(*self.hmac_key, plain)
         if tag == "unknown":
             src = value["from"]
             with self._lock:
@@ -536,6 +584,10 @@ class Executor:
                     current = current[step]
                 except (KeyError, IndexError):
                     raise ExecutionError(f"late binding: {src['address']} {src['path']} is not available") from None
+            if is_enc(current):  # a generated secret kept by the source row (15)
+                if not for_send:
+                    return {"$t": "hmac", "k": current["hk"], "v": current["h"]}
+                return self._decrypt_field(src["address"], ["observed", *src["path"]], current)
             if not for_send and src["path"] and src["path"][0] in source["sensitive"]:
                 return hmac_value(*self.hmac_key, current)
             return current
@@ -543,26 +595,86 @@ class Executor:
             parts = [self._fill(p, address, for_send=for_send, path=path) for p in value["parts"]]
             if all(isinstance(p, str) or not isinstance(p, Mapping) for p in parts):
                 return "".join(p if isinstance(p, str) else str(p) for p in parts)
+            if not for_send and any(isinstance(p, Mapping) and p.get("$t") == "hmac" for p in parts):
+                # 15 § Sensitivity: a string built from secrets is sensitive — the HMAC
+                # of the whole value, with the refs it came from (as the planner does)
+                sent = self._fill(value, address, for_send=True, path=path)
+                if isinstance(sent, str):
+                    self.redactor.add(sent)
+                    out = hmac_value(*self.hmac_key, sent)
+                    refs = sorted({r for p in parts if isinstance(p, Mapping) and p.get("$t") == "hmac"
+                                   for r in ([p["ref"]] if p.get("ref") else []) + list(p.get("refs") or [])})
+                    if refs:
+                        out["refs"] = refs
+                    return out
             return {"$t": "interp", "parts": parts}
         if tag == "hmac":
             if not for_send:
-                return dict(value)
+                return {k: v for k, v in value.items() if k != "from"}
             if value.get("ref"):
                 if value["ref"] not in self.secrets:
                     raise ExecutionError(f"secret {value['ref']} is not resolved for this apply")
+                self.redactor.add(self.secrets[value["ref"]])
                 return self.secrets[value["ref"]]
+            if value.get("from"):  # plan schema hmac.from: another row's encrypted field
+                src = value["from"]
+                row = self._row(src["address"])
+                held: Any = (row.data if row is not None else {})
+                for step in src["path"]:
+                    held = held.get(step) if isinstance(held, Mapping) else None
+                if is_enc(held):
+                    return self._decrypt_field(src["address"], src["path"], held)
+                with self._lock:
+                    source = self._results.get(src["address"])
+                current = (source or {}).get("props", {}).get(src["path"][-1]) if source else None
+                if current is not None and not isinstance(current, Mapping):
+                    return current  # created in this run: the plaintext result
+                raise ExecutionError(f"{address} {list(path)}: {src['address']} {src['path']} is not available")
             with self._lock:
                 if value["v"] in self._plain:
                     return self._plain[value["v"]]
             raise ExecutionError(f"{address} {list(path)}: no plaintext for this sensitive value")
         return {k: self._fill(v, address, for_send=for_send, path=path + (k,)) for k, v in value.items()}
 
-    def _remember_plain(self, value: Any) -> None:
-        """Index a sensitive plaintext by its HMAC (the plan carries HMACs only)."""
+    def _remember_plain(self, value: Any, *, redact: bool = True) -> None:
+        """Index a sensitive plaintext by its HMAC (the plan carries HMACs only)
+        and, with ``redact``, add it to the run's redactor (15 § Redaction)."""
         if value is None:
             return
+        if redact:
+            self.redactor.add(value)
         with self._lock:
             self._plain[hmac_value(*self.hmac_key, value)["v"]] = value
+
+    def _sensitive_props(self, type_name: str) -> set[str]:
+        try:
+            entry = self._entry(type_name)
+        except Exception:  # noqa: BLE001 - unknown namespace: nothing is known sensitive
+            return set()
+        out = {k[1:] for k, m in (entry.get("properties") or {}).items() if m.get("sensitive")}
+        return out | {p[0] for p in entry.get("write_only") or []}
+
+    def _unseal(self, plan: Mapping[str, Any]) -> None:
+        """Plan files (08, 15): the sensitive literals the actions send travel
+        encrypted in ``sealed``; decrypting them needs the stack's data key."""
+        sealed = plan.get("sealed") or {}
+        if not sealed:
+            return
+        if self.keys is None:
+            raise ExecutionError("the plan carries sealed sensitive literals: an apply needs the store keys "
+                                 "(settings encryption.kek, secrets phase)")
+        for hexv, item in sealed.items():
+            self._remember_plain(self.keys.decrypt(self.stack, [self.store_id, self.stack, "plan", plan["nonce"],
+                                                               hexv], item))
+
+    def _decrypt_field(self, address: str, path: list[Any], item: Mapping[str, Any]) -> Any:
+        """The plaintext of an encrypted field of ``address``'s row (``path``
+        starts with the column), for a call that sends it (15)."""
+        if self.keys is None:
+            raise ExecutionError(f"{address} {path}: an encrypted field needs the store keys (secrets phase)")
+        value = self.keys.decrypt(self.stack, [self.store_id, self.stack, address, list(path)], item)
+        self.redactor.add(value)
+        return value
 
     def _prepare(self, action: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         """(what is sent, what is stored as applied_inputs)."""
@@ -807,14 +919,35 @@ class Executor:
     def _reobserve(self, action: Mapping[str, Any], identifier: Any) -> dict[str, Any] | None:
         return self._observe_one(action, identifier)
 
-    def _observed(self, done: Done, previous: Mapping[str, Any] | None) -> tuple[dict[str, Any], dict[str, Any]]:
-        """(plaintext properties for late binding, properties to persist with sensitive ones HMACed)."""
+    def _observed(self, done: Done, previous: Mapping[str, Any] | None, *, address: str | None = None,
+                  applied: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+        """(plaintext properties for late binding, properties to persist).
+
+        15 § Storage classes: a sensitive value the engine sent (in
+        ``applied``: given, echoed) is stored as the HMAC of the input; one it
+        did not send is generated — an encrypted field of ``address``'s row
+        (associated data: store, stack, address, ``["observed", name]``), or
+        its HMAC when no store keys exist (legacy mode: the value is then kept
+        only by a sink)."""
         props = dict(done.properties) if done.properties is not None else dict(previous or {})
         sensitive = {p[0] for p in done.sensitive_paths if p}
-        for key in sensitive:
-            self._remember_plain(props.get(key))
-        stored = {k: hmac_value(*self.hmac_key, v) if k in sensitive and v is not None else v
-                  for k, v in props.items()}
+        for key, sent in (applied or {}).items():  # echoed sensitive inputs (15): HMAC, never plaintext
+            if isinstance(sent, Mapping) and sent.get("$t") == "hmac" and props.get(key) is not None:
+                sensitive.add(key)
+        stored: dict[str, Any] = {}
+        for key, value in props.items():
+            if key not in sensitive or value is None or is_enc(value) or \
+                    (isinstance(value, Mapping) and value.get("$t") == "hmac"):
+                stored[key] = value
+                continue
+            self._remember_plain(value)
+            sent = (applied or {}).get(key)
+            if sent is not None or self.keys is None or address is None:
+                ref = sent.get("ref") if isinstance(sent, Mapping) and sent.get("$t") == "hmac" else None
+                stored[key] = hmac_value(*self.hmac_key, value, ref)
+            else:
+                stored[key] = self.keys.encrypt(self.stack, [self.store_id, self.stack, address, ["observed", key]],
+                                                value)
         return props, stored
 
     def _set_result(self, address: str, props: Mapping[str, Any], sensitive: set[str]) -> None:
@@ -978,7 +1111,7 @@ class Executor:
             if not kept:
                 undo()
             raise
-        props, stored = self._observed(done, None)
+        props, stored = self._observed(done, None, address=address, applied=applied)
         for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
             stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)
         sensitive = {p[0] for p in done.sensitive_paths if p}
@@ -1040,7 +1173,7 @@ class Executor:
             return False  # someone else's object
         done = Done(obs["pid"], obs["identifier"], obs.get("properties") or {}, obs.get("sensitive_paths") or [],
                     b"", obs.get("etag", ""))
-        _, stored = self._observed(done, None)
+        _, stored = self._observed(done, None, address=action["address"], applied=applied)
         substeps = None
         if entry.get("composite"):
             steps = self._composite_steps(entry, send)
@@ -1082,7 +1215,7 @@ class Executor:
                 failed["status"] = "partial"
                 self._put(address, failed)
                 raise
-            props, stored = self._observed(done, props)
+            props, stored = self._observed(done, props, address=address, applied=applied)
             prior = {**prior, "observed": stored, "etag": done.etag or prior["etag"]}
             self.faults.hit("C4")
             data = dict(self._row(address).data)
@@ -1159,7 +1292,7 @@ class Executor:
         self.faults.hit("C1")
         done = self._call(action, outcome, seq, op="update", desired=send, identifier=row.data.get("identifier"),
                           prior=prior)
-        props, stored = self._observed(done, observed_now)
+        props, stored = self._observed(done, observed_now, address=address, applied=applied)
         self.faults.hit("C4")
         self._set_result(address, props, {p[0] for p in done.sensitive_paths if p})
         data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=row.data,
@@ -1477,7 +1610,8 @@ class Executor:
         if tag_prop:  # X3: rewrite the markers
             tags = {**{k: v for k, v in self._current_tags(source).items() if k not in before}, **after_markers}
             done = self._tags_only_update({**action, "address": dest}, outcome, seq, source, tags)
-            props, stored = self._observed(done, source.data.get("observed"))
+            props, stored = self._observed(done, source.data.get("observed"), address=src["address"],
+                                           applied=applied)
             applied_tags = applied.get(tag_prop)
             if isinstance(applied_tags, list):
                 kept = [t for t in applied_tags if t["Key"] not in before]
@@ -1490,6 +1624,16 @@ class Executor:
                      "observed": stored,
                      "aliases": [*(source.data.get("aliases") or []), f"{self.stack}//{src['address']}"]}
         dest_data.pop("move", None)
+        for name, value in (source.data.get("observed") or {}).items():  # generated secrets (enc)
+            if is_enc(value) and name not in dest_data["observed"]:
+                dest_data["observed"] = {**dest_data["observed"], name: value}
+        if enc_fields(dest_data):
+            # 15 § Keys: the associated data names the address — re-encrypted for the destination
+            if self.keys is None:
+                raise ExecutionError(f"moving {src['address']} needs the store keys (secrets phase): its row "
+                                     "holds encrypted fields")
+            dest_data = reencrypt(self.keys, dest_data, store_id=self.store_id, src=(self.stack, src["address"]),
+                                  dst=(self.stack, dest))
         existing = self._row(dest)
         if existing is not None and existing.data.get("status") != "gone":
             raise ExecutionError(f"move destination {dest} already has a live row")
@@ -1525,7 +1669,7 @@ class Executor:
         send, applied = self._prepare(action)
         done = self._call(action, outcome, seq, op="update", desired=send, identifier=imported["identifier"],
                           prior={"applied": {}, "observed": imported["properties"], "etag": imported.get("etag", "")})
-        props, stored = self._observed(done, imported["properties"])
+        props, stored = self._observed(done, imported["properties"], address=address, applied=applied)
         self._set_result(address, props, {p[0] for p in done.sensitive_paths if p})
         if not done.pid:
             done.pid = imported["pid"]

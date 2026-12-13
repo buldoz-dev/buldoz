@@ -30,6 +30,7 @@ Control API (test-only, not part of the backend contract):
 | `profile(aws\|azure\|gcp)` | Tag/label rules and ownership codec of that provider (charset, length, key names, case), set per backend instance. |
 | `extension(on\|off)` | `off`: the extension service answers `UNIMPLEMENTED`, the fake behaves as a plain Terraform provider (blocking apply, diagnostics-only errors, `ListResource` per a per-type switch). |
 | `calls()` | Recorded call log (op, step, client_token, args digest, **principal and phase** of the credentials used, `error` for refused calls), for assertions. |
+| `kms_restrict(principal, stacks)` | KEK operations (`WrapKey`/`UnwrapKey`) by `principal` are refused (`Forbidden`) unless the encryption context's `stack` is in `stacks` (`null` clears); SC-10 (step 14). |
 | `deny_credentials(principal)` / `expire_credentials(session, after=n)` | Refuse a principal (`Forbidden`); expire a credential session after *n* more calls (`Transient`/`ExpiredToken`, [10 § Expiry](10-credentials.md#expiry-during-long-runs)). Calls with another account's credentials than the instance's are refused (step 12). |
 
 ### Fault hooks
@@ -392,6 +393,7 @@ processes with a `--deadline`. Crash points `K1`…`K8` are fault-hook names
 | RB-06 | Exclusive-collection children are found through their owned parent without tags. |
 | RB-07 | Profile `gcp` (digest addresses): rebuild with the IR restores every address; rebuild without the IR (or for an object removed from the IR) creates `owned, address unknown` rows that `plan` lists and can delete. |
 | RB-08 | `address_field` declared: rebuild without the IR restores the full address from it. |
+| RB-09 | Rebuild under store keys ([15 § Prototype decisions](15-secrets.md#prototype-decisions-step-14-proposals), proposal, step 14): echoes of what the program sends as sensitive are stored as HMACs, provider-marked sensitive values as encrypted fields; the rebuilt store and the next plan contain no plaintext. |
 
 ## F. Secrets & migrations (`SE-`, `MG-`)
 

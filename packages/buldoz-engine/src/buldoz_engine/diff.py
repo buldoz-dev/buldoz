@@ -121,6 +121,12 @@ def diff_node(
     read_only = {p[0] for p in entry.get("read_only") or []}
     write_only = {p[0] for p in entry.get("write_only") or []}
     sensitive = {k[1:] for k, m in meta_of.items() if m.get("sensitive")} | write_only
+    # 15 § Sensitivity: a property sent as an HMAC (a secret, or derived from
+    # one) is compared as one; its observed (echoed) copy is never compared.
+    for side in (desired, applied):
+        for prop, value in (side or {}).items():
+            if isinstance(value, Mapping) and value.get("$t") in ("hmac", "enc"):
+                sensitive.add(prop)
     create_only = [list(p) for p in entry.get("create_only") or []]
     replace_paths = [list(p) for p in lifecycle.get("replace_on_paths") or []]
     ignore = lifecycle.get("ignore_changes") or []
@@ -139,10 +145,22 @@ def diff_node(
             if prop in sensitive:
                 if which == "O":
                     continue
+                if isinstance(value, Mapping) and value.get("$t") == "enc":
+                    value = {"$t": "hmac", "k": value["hk"], "v": value["h"]}  # 15: diffs never decrypt
                 if which == "D" and not contains_unknown(value) and not (
                     isinstance(value, Mapping) and value.get("$t") == "hmac"
                 ):
-                    value = hmac_value(*knowledge.hmac_key, value)
+                    if knowledge.hmac_key is None:
+                        # 15 § Plan without secrets: no HMAC key → the path is
+                        # unknown, the apply hashes the literal and narrows.
+                        value = {"$t": "unknown", "from": {"address": address, "path": [prop]}, "literal": True}
+                    else:
+                        hasher = getattr(knowledge, "_hash_plain", None)
+                        value = hasher(value) if hasher else hmac_value(*knowledge.hmac_key, value)
+                if which == "A" and knowledge.hmac_key is None and isinstance(value, Mapping) \
+                        and value.get("$t") == "hmac":
+                    leaves[(prop,)] = {"k": "hmac", "v": value.get("v")}
+                    continue
                 leaves[(prop,)] = {"k": "hmac", "v": value.get("v")} if isinstance(value, Mapping) and value.get("$t") == "hmac" else value
                 continue
             if prop == tag_prop:

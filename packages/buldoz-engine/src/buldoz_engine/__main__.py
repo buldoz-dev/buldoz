@@ -45,6 +45,7 @@ from typing import Any
 from buldoz_store.api import Locked, Store
 
 from .apply import apply_plan
+from .crypto import harden_process
 from .planfile import PlanFileError
 from .rebuild import rebuild
 from .run import RunResult, run
@@ -117,6 +118,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plan", help="plan file (apply)")
     parser.add_argument("--expect-hash", help="refuse a plan whose hash differs (apply)")
     args = parser.parse_args(argv)
+    harden_process()  # 15 § Process hygiene: no core dump, not dumpable (the engine holds plaintexts)
     job: dict[str, Any] = json.loads(Path(args.job).read_text("utf-8"))
     if args.command == "apply" and not args.plan:
         parser.error("apply needs --plan")
@@ -141,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
         "execution": execution.summary if execution is not None else None,
         "recovery": result.recovery.to_dict() if result.recovery is not None else None,
     }
+    if result.redactor is not None:
+        out = result.redactor(out)  # 15 § Redaction: --json events never carry a sensitive value
     sys.stdout.write(json.dumps(out, sort_keys=True, default=str) + "\n")
     return _exit(result, detailed=bool(job.get("detailed_exitcode")))
 
