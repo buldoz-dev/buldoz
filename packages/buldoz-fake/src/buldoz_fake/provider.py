@@ -233,7 +233,7 @@ class Extension(pb_grpc.ExtensionServicer):
             }),
             identity_config=["partition", "account", "region"],
             types={name: pb.TypeInfo(registry_entry_hash=h) for name, h in sorted(self._index.items())},
-            capabilities=pb.Capabilities(events=False, lro=True, unowned_since=True, put_secret=True,
+            capabilities=pb.Capabilities(events=True, lro=True, unowned_since=True, put_secret=True,
                                          sink_schemes=["ssm", "secretsmanager"]),
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
             pid_format="fake/<partition>/<account>/<region|->/<type>/<url-encoded primary values, keys sorted, joined by |>",
@@ -508,8 +508,21 @@ class Extension(pb_grpc.ExtensionServicer):
     # -- events / secrets ----------------------------------------------------------------
 
     def Events(self, request, context):  # noqa: N802
+        """05 § events: the daemon's out-of-band change feed, cursor-based."""
         self._gate(context, request.backend)
-        context.abort(grpc.StatusCode.UNIMPLEMENTED, "the fake provider has no change feed (capabilities.events=false)")
+        try:
+            out = self._cloud().cloud("events", instance=instance_of(request.backend), cursor=request.cursor,
+                                      types=list(request.types))
+        except CloudError as exc:
+            return pb.EventsResponse(error=error_pb(exc))
+        kinds = {"changed": pb.Event.CHANGED, "deleted": pb.Event.DELETED}
+        events, cursor = out["events"], out["cursor"]
+        if request.max_events and len(events) > request.max_events:
+            # cursors are change sequence numbers: resume after the last event returned
+            events = events[: request.max_events]
+            cursor = str(events[-1]["seq"])
+        return pb.EventsResponse(cursor=cursor, cursor_expired=out["cursor_expired"],
+                                 events=[pb.Event(pid=e["pid"], kind=kinds[e["kind"]], at=ts(e["at"])) for e in events])
 
     def PutSecret(self, request, context):  # noqa: N802
         self._gate(context, request.backend)

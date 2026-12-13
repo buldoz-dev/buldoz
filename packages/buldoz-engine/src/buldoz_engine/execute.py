@@ -1048,12 +1048,17 @@ class Executor:
     def _do_create(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         address = action["address"]
         existing = self._row(address)
-        if existing is not None and existing.data.get("status") in _LIVE:
+        recreate = action.get("reason") == "deleted outside"
+        if existing is not None and existing.data.get("status") in _LIVE and not recreate:
             raise ExecutionError(f"create of {address}, which already has a live row")
+        # 09: an object deleted outside is recreated over its row (same
+        # generation: same autoname; the plan's observation said absent, and
+        # apply from a file re-observes before calling, 08 step 5).
+        generation = int(existing.data.get("generation", 0)) if existing is not None and recreate else 0
 
         def transitional(seq: int, extra: dict[str, Any]) -> None:
             self._put(address, {"type": action["type"], "backend": action["backend"], "status": "creating",
-                                "origin": dict(action.get("origin") or {}), "generation": 0,
+                                "origin": dict(action.get("origin") or {}), "generation": generation,
                                 **({"aliases": existing.data.get("aliases", [])} if existing else {})})
 
         def undo() -> None:
@@ -1063,7 +1068,7 @@ class Executor:
                 with self._lock:
                     self._rows.pop(address, None)
 
-        self._create(action, outcome, base=None, generation=0, transitional=transitional, undo=undo)
+        self._create(action, outcome, base=None, generation=generation, transitional=transitional, undo=undo)
 
     def _update(self, action: Mapping[str, Any], outcome: ActionOutcome, op_name: str) -> None:
         address = action["address"]

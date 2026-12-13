@@ -124,6 +124,11 @@ class FakeCloud:
         self.extension: bool = True
         self.extension_by_instance: dict[Instance, bool] = {}
         self.stable_computed: set[str] = set()  # types whose provider-computed values ignore writes
+        # Change feed (05 § events): out-of-band changes only, like a CloudTrail
+        # filter excluding the engine's principal. Cursor = last seq seen;
+        # cursors below `changes_floor` have lost their history.
+        self.changes: list[dict[str, Any]] = []
+        self.changes_floor = 0
         return {}
 
     def _spec(self, type_name: str) -> TypeSpec:
@@ -410,6 +415,7 @@ class FakeCloud:
         except FakeError:
             ghost = self._ghost(spec, inst, identifier)
             if ghost is None:
+                self._faults("read", type, None)  # a failing call fails before it can say "not found"
                 raise
             obj = ghost
         self._faults("read", type, self._obj_address(obj))
@@ -606,6 +612,30 @@ class FakeCloud:
                  and (v := self._visible(o)) is not None]
         return {"items": items}
 
+    def events(self, instance: dict[str, Any], cursor: str = "", types: list[str] | None = None) -> dict[str, Any]:
+        """Out-of-band changes of objects of ``instance`` after ``cursor``
+        (05 § events). Empty cursor: start from now (no events)."""
+        partition, account, region = _instance(instance)
+        self._log("events", {"cursor": cursor})
+        last = self.changes_floor + len(self.changes)
+        if not cursor:
+            return {"events": [], "cursor": str(last), "cursor_expired": False}
+        try:
+            since = int(cursor)
+        except ValueError:
+            raise FakeError("Invalid", "BadCursor", f"not a cursor: {cursor!r}") from None
+        if since < self.changes_floor:
+            return {"events": [], "cursor": str(last), "cursor_expired": True}
+        out = []
+        for change in self.changes:
+            parts = change["pid"].split("/")
+            if change["seq"] <= since or parts[1:3] != [partition, account] or parts[3] not in (region, "-"):
+                continue
+            if types and parts[4] not in types:
+                continue
+            out.append({"seq": change["seq"], "pid": change["pid"], "kind": change["kind"], "at": change["at"]})
+        return {"events": out, "cursor": str(last), "cursor_expired": False}
+
     def put_secret(self, uri: str, value: str, tags: dict[str, str] | None = None) -> dict[str, Any]:
         self._log("put_secret", {"uri": uri})
         self._faults("put_secret", None, None)
@@ -649,11 +679,23 @@ class FakeCloud:
         obj.generation += 1
         self._computed(spec, obj)
         self._start_lag(obj, previous)
+        self._change(pid, "changed")
         return self._view(obj)
 
     def control_delete(self, pid: str) -> dict[str, Any]:
         self._remove(self._by_pid(pid))
+        self._change(pid, "deleted")
         return {"deleted": pid}
+
+    def _change(self, pid: str, kind: str) -> None:
+        self.changes.append({"seq": self.changes_floor + len(self.changes) + 1, "pid": pid, "kind": kind,
+                             "at": self.clock()})
+
+    def control_events_expire(self) -> dict[str, Any]:
+        """Drop the change history: every cursor handed out so far is expired."""
+        self.changes_floor += len(self.changes) + 1
+        self.changes = []
+        return {}
 
     def control_create(self, instance: dict[str, Any], type: str, properties: dict[str, Any]) -> dict[str, Any]:
         return self.create(instance, type, properties, out_of_band=True)["done"]

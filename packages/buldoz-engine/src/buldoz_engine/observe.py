@@ -1,5 +1,5 @@
-"""Minimal observation gathering for planning (step 8a; refresh modes,
-freshness and events are build-order step 11).
+"""Observation gathering for planning (step 8a; refresh modes, freshness and
+event invalidation: step 11, docs/plan/step11-drift.md, 09 § Freshness).
 
 For every (backend instance, type) the stack touches:
 
@@ -23,6 +23,16 @@ like with like (15).
 Result: ``{address: {"properties", "pid", "identifier", "tags", "at", "via",
 "etag"?} | {"absent": True}}`` — the ``observations`` input of ``plan()``.
 
+Refresh modes (``refresh``): ``full`` reads as above; ``auto`` (the plan
+default) reads types without the ``by_owner`` path only for **stale** rows (no
+cached observation, ``observed_at`` older than ``max_age``, pid invalidated by
+an event, backend whose event cursor expired) and serves fresh rows from their
+cached observation; ``none`` serves every row from the cache and makes no call.
+A cached observation carries ``cached: True`` and the row's ``observed_at`` /
+``observed_via``. ``report`` (a dict, optional) receives ``partial`` (requests
+that lost a page), ``read`` (addresses read) and ``cached`` (addresses served
+from the cache).
+
 ``observe_children`` (step 8c) reads, for every owned parent whose type
 declares collections (02 § Collections), its children through the
 ``children_of`` selector; the planner decides (exclusive → extra children are
@@ -32,18 +42,59 @@ drift, additive → ignored).
 from __future__ import annotations
 
 import datetime as _dt
-from collections.abc import Mapping
+import re
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from buldoz_core.registry import Bundle
 
 from .backend import BackendClient
+from .diff import tags_to_map
 from .knowledge import hmac_value
 from .markers import encode
 
-__all__ = ["observe", "observe_children"]
+__all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observe", "observe_children", "parse_duration"]
 
 _LIVE = ("live", "partial", "tainted")
+DEFAULT_MAX_AGE = 600.0  # 09 § Freshness: 10 minutes
+_DURATION = re.compile(r"P(?:(?P<d>\d+(?:\.\d+)?)D)?(?:T(?:(?P<h>\d+(?:\.\d+)?)H)?"
+                       r"(?:(?P<m>\d+(?:\.\d+)?)M)?(?:(?P<s>\d+(?:\.\d+)?)S)?)?")
+
+
+def parse_duration(value: Any) -> float:
+    """Seconds from a number or an ISO 8601 duration (``PT10M``, ``P1DT2H``)."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    match = _DURATION.fullmatch(str(value).strip().upper())
+    if not match or value in ("P", "PT") or str(value).upper().endswith("T"):
+        raise ValueError(f"not a duration: {value!r} (seconds or ISO 8601, e.g. PT10M)")
+    d, h, m, sec = (float(match[k] or 0) for k in ("d", "h", "m", "s"))
+    return ((d * 24 + h) * 60 + m) * 60 + sec
+
+
+def _parse_ts(value: Any) -> _dt.datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def cached_observation(row: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The row's cached observation in ``observe``'s shape, or None without one."""
+    if row.get("observed") is None or not row.get("pid"):
+        return None
+    props = dict(row["observed"])
+    tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
+    fmt = (entry.get("tags") or {}).get("format", "list_kv")
+    tags = tags_to_map(props.get(tag_prop), fmt) if tag_prop else None
+    item = {"properties": props, "pid": row["pid"], "identifier": row.get("identifier"),
+            "tags": dict(tags) if isinstance(tags, Mapping) else {},
+            "at": row.get("observed_at") or _iso(None), "via": row.get("observed_via") or "read", "cached": True}
+    if row.get("observed_etag"):
+        item["etag"] = row["observed_etag"]
+    return item
 
 
 def _iso(value: Any) -> str:
@@ -71,10 +122,40 @@ def observe(
     store_id: str,
     stack: str,
     hmac_key: tuple[str, bytes],
+    refresh: str = "full",
+    max_age: Callable[[str], float] | float = DEFAULT_MAX_AGE,
+    invalidated: Mapping[str, _dt.datetime] | None = None,
+    stale_backends: set[str] | frozenset[str] = frozenset(),
+    now: _dt.datetime | None = None,
+    report: dict[str, Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """``nodes``: IR nodes by address. ``rows``: row data by address (live
     rows only matter). ``backends``: IR backends ``{id: {kind, config}}`` plus
-    the backends of rows. ``codecs``: ownership codec per backend id."""
+    the backends of rows. ``codecs``: ownership codec per backend id.
+    ``max_age``: seconds, or a function of the type. ``invalidated``: pid →
+    latest event time (05 § events). ``stale_backends``: backends whose event
+    history was lost (every row stale)."""
+    if refresh not in ("full", "auto", "none"):
+        raise ValueError(f"refresh mode {refresh!r}: auto, full or none")
+    now = now or _dt.datetime.now(_dt.UTC)
+    invalidated = invalidated or {}
+    report = report if report is not None else {}
+    report.setdefault("partial", [])
+    report.setdefault("read", [])
+    report.setdefault("cached", [])
+    age_of = max_age if callable(max_age) else (lambda _type, _v=float(max_age): _v)
+
+    def fresh(row: Mapping[str, Any], backend_id: str, type_name: str) -> bool:
+        """09 § Freshness: cached, recent, not invalidated by an event."""
+        if row.get("status") != "live" or row.get("observed") is None or backend_id in stale_backends:
+            return False
+        at = _parse_ts(row.get("observed_at"))
+        if at is None or (now - at).total_seconds() >= age_of(type_name):
+            return False
+        event_at = invalidated.get(row.get("pid") or "")
+        # seconds precision on both sides: a change in the same second invalidates
+        return event_at is None or event_at.replace(microsecond=0) < at
+
     # (backend id, type) -> addresses that may have an object
     wanted: dict[tuple[str, str], set[str]] = {}
     for address, node in nodes.items():
@@ -98,6 +179,21 @@ def observe(
         by_marker = {encode(a, codec): a for a in addresses}
         found: set[str] = set()
 
+        def serve_cached(address: str, found: set[str] = found, entry: Mapping[str, Any] = entry) -> bool:
+            cached = cached_observation(rows.get(address) or {}, entry)
+            if cached is None:
+                return False
+            observations[address] = cached
+            found.add(address)
+            report["cached"].append(address)
+            return True
+
+        if refresh == "none":
+            for address in sorted(addresses):
+                if (rows.get(address) or {}).get("status") in _LIVE:
+                    serve_cached(address)
+            continue
+
         def record(address: str, obs: Mapping[str, Any], found: set[str] = found) -> None:
             item = {
                 "properties": _scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key),
@@ -108,13 +204,18 @@ def observe(
                 item["etag"] = obs["etag"]
             observations[address] = item
             found.add(address)
+            report["read"].append(address)
 
-        if (ownership.get("strategy") in ("tags", "natural_key") and ownership.get("tag_property")
-                and observe_meta.get("bulk") and "by_owner" in (observe_meta.get("selectors") or [])):
+        owner_path = bool(ownership.get("strategy") in ("tags", "natural_key") and ownership.get("tag_property")
+                          and observe_meta.get("bulk") and "by_owner" in (observe_meta.get("selectors") or []))
+        if owner_path:
             keys = codec.get("keys") or {}
             [result] = client.observe(backend_id, config, [{
                 "type": type_name, "by_owner": {"store": encode(store_id, codec), "stack": encode(stack, codec)},
             }])
+            if result["partial"]:
+                report["partial"].append({"backend": backend_id, "type": type_name, "selector": "by_owner",
+                                          "errors": result["partial"]})
             for obs in result["observations"]:
                 address = by_marker.get(obs.get("tags", {}).get(keys.get("address", "")))
                 # An object whose address marker was edited to name another
@@ -130,6 +231,12 @@ def observe(
         missing = {a: rows[a]["identifier"] for a in addresses
                    if a not in found and a in rows and rows[a].get("identifier") is not None
                    and rows[a].get("status") in _LIVE}
+        if refresh == "auto" and not owner_path:
+            # 09 § Freshness: no owner list for this type, so fresh rows come
+            # from the cache; only stale ones are read.
+            for address in sorted(missing):
+                if fresh(rows[address], backend_id, type_name) and serve_cached(address):
+                    del missing[address]
         for a in addresses:
             adopt = (nodes.get(a) or {}).get("adopt")
             if adopt and a not in found and a not in missing and (rows.get(a) or {}).get("status") not in _LIVE:
@@ -140,6 +247,9 @@ def observe(
                 if identifier not in ids:
                     ids.append(identifier)
             [result] = client.observe(backend_id, config, [{"type": type_name, "by_ids": ids}])
+            if result["partial"]:
+                report["partial"].append({"backend": backend_id, "type": type_name, "selector": "by_ids",
+                                          "errors": result["partial"]})
             by_pid = {rows[a].get("pid"): a for a in missing if (rows.get(a) or {}).get("pid")}
             for obs in result["observations"]:
                 address = by_pid.get(obs["pid"])
@@ -162,13 +272,17 @@ def observe_children(
     clients: Mapping[str, BackendClient],
     registries: Mapping[str, Bundle],
     hmac_key: tuple[str, bytes],
+    refresh: str = "full",
 ) -> dict[str, dict[str, dict[str, Any]]]:
-    """Children of every live owned parent whose type declares collections.
+    """Children of every live owned parent whose type declares collections
+    (``refresh="none"``: nothing is read, no child drift is asserted).
 
     Returns ``{parent address: {collection: {"child_type", "mode", "complete",
     "items": [observation…]}}}``. ``complete`` is false when the read was
     partial (05): the planner then concludes nothing about extra children."""
     out: dict[str, dict[str, dict[str, Any]]] = {}
+    if refresh == "none":
+        return out
     for address, data in sorted(rows.items()):
         if data.get("status") not in _LIVE or not data.get("pid") or not data.get("type"):
             continue

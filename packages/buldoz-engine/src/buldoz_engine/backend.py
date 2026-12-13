@@ -371,6 +371,23 @@ class BackendClient:
                 slot["done"] = True
         return out
 
+    def events(self, backend_id: str, config: Mapping[str, Any], cursor: str = "",
+               types: Sequence[str] = (), max_events: int = 0) -> dict[str, Any] | None:
+        """05 § events: changes after ``cursor`` (``""`` = start from now).
+        ``{events: [{pid, kind, at}], cursor, expired}``; None when the provider
+        has no change feed (``capabilities.events`` false)."""
+        if not ((self.description or {}).get("capabilities") or {}).get("events"):
+            return None
+        resp = self.stub.Events(pb.EventsRequest(phase=pb.PHASE_OBSERVE, backend=_backend(backend_id, config),
+                                                 cursor=cursor, types=list(types), max_events=max_events),
+                                timeout=self._timeout)
+        if resp.HasField("error"):
+            raise _error(resp.error)
+        kinds = {pb.Event.CHANGED: "changed", pb.Event.DELETED: "deleted"}
+        return {"events": [{"pid": e.pid, "kind": kinds.get(e.kind, "changed"),
+                            "at": e.at.ToDatetime(tzinfo=_dt.UTC)} for e in resp.events],
+                "cursor": resp.cursor, "expired": resp.cursor_expired}
+
     # ------------------------------------------------------------------ mutate
 
     def apply(self, backend_id: str, config: Mapping[str, Any], *, op: str, type_name: str,

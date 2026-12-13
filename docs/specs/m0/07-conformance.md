@@ -242,7 +242,7 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | DR-03 | A tag added out of band (not in `owned_tags`) and a field never set by Buldoz changed out of band → untouched by revert, not reported. |
 | DR-04 | Ownership marker removed out of band → object still found by pid, markers reverted. |
 | DR-05 | `--refresh=auto`: bulk types observed every plan (call count per type, not per resource); non-bulk type read only past `max_age`; event invalidation forces a read. |
-| DR-06 | `--refresh=none` → no backend call during plan; with `--strict` → refused. |
+| DR-06 | `--refresh=none` → no observation call (`list`, `read`, `events`) during plan — the identity check (`whoami`) still runs **(proposal)**; with `--strict` → refused. |
 | DR-07 | After `rebuild`, `unverified` differences are applied as updates and do not fail `--strict`. |
 
 ### Credentials ([10](10-credentials.md))

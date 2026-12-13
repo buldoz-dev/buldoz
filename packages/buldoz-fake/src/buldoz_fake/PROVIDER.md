@@ -49,7 +49,8 @@ per-phase credentials, in memory.
 - **Apply delete**: `step: "empty"` is passed through for composites; a
   daemon `NotFound` is reported as `NOT_FOUND` (the engine treats it as
   success on delete, 05 § error taxonomy).
-- **Events**: `UNIMPLEMENTED` (`capabilities.events=false`).
+- **Events** (`capabilities.events=true`): the daemon's change feed (`cloud.events`): out-of-band
+  changes only; the cursor is the daemon's change sequence number, `max_events` pages by it.
 - **PutSecret**: the secret is tagged with `buldoz:pid` and
   `buldoz:generation` so recover can tell fresh from stale (03 § Recover).
 - **tfplugin6 schema**: one attribute per registry property; `string` →

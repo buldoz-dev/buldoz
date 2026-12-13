@@ -30,11 +30,11 @@ from .registry import FakeRegistry
 
 CLOUD_METHODS = {
     "whoami", "config", "create", "read", "update", "delete", "tag", "untag", "list", "poll",
-    "put_secret", "get_secret", "secret_meta", "find_by_token",
+    "put_secret", "get_secret", "secret_meta", "find_by_token", "events",
 }
 CONTROL_METHODS = {
     "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "throttle", "lro",
-    "profile", "extension", "stable_computed", "calls", "objects", "reset",
+    "profile", "extension", "stable_computed", "calls", "objects", "reset", "events_expire",
 }
 DAEMON_CONTROL = {"wait_event", "release", "abandon", "ping"}
 
