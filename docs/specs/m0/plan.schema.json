@@ -336,6 +336,16 @@
         "$ref": "#/$defs/export_change"
       }
     },
+    "sealed": {
+      "type": "object",
+      "description": "(proposal, step 14) Sensitive literals of the program the actions send, keyed by their HMAC (`v` of the hmac values in `after`), each an encrypted field under the stack's data key with associated data JCS([store_id, stack, \"plan\", nonce, hmac]) — so a plan file can be applied without the program (15 § Everything else that persists, 08).",
+      "propertyNames": {
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/enc"
+      }
+    },
     "summary": {
       "$ref": "#/$defs/summary"
     }
@@ -475,6 +485,32 @@
         },
         "ref": {
           "$ref": "#/$defs/secret_ref"
+        },
+        "from": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "address",
+            "path"
+          ],
+          "properties": {
+            "address": {
+              "$ref": "#/$defs/address"
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            }
+          },
+          "description": "(proposal, step 14) The HMAC of a generated secret another row of this stack holds as an encrypted field (path starts with the row column, e.g. [\"observed\", \"Secret\"]): apply decrypts that field to send the value (15 § Encrypted field)."
+        },
+        "refs": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/secret_ref"
+          },
+          "description": "(proposal, step 14) A value derived from secrets (an interp or cel over them, 15 § Sensitivity): the refs it was computed from, so the apply's secret check (08 step 6) stops the action when one changed. The plaintext comes from the run's plan (or the plan file's sealed map), not from a ref."
         }
       }
     },
@@ -540,6 +576,10 @@
         "secret": {
           "$ref": "#/$defs/secret_ref",
           "description": "Set when the value is a secret the plan did not resolve (--no-secrets, 10 § Plan without secrets): apply resolves this ref with the secrets phase and applies the envelope rule (08). Step 12."
+        },
+        "literal": {
+          "const": true,
+          "description": "(proposal, step 14) A sensitive literal of the program the plan could not hash (--no-secrets: no HMAC key, 15 § Plan without secrets). `from` names the node's own property; apply hashes the literal and applies the envelope rule (08). Never in a plan file: no program at apply."
         }
       }
     },

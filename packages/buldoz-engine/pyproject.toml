@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Buldoz engine: synth host, lock file, resolver interface planner, observe and executor (CLI later)"
 license = "Apache-2.0"
 requires-python = ">=3.13"
-dependencies = ["buldoz-core", "buldoz-store", "buldoz-plugin", "jsonschema>=4.23", "cel-expr-python>=0.1.4"]
+dependencies = ["buldoz-core", "buldoz-store", "buldoz-plugin", "jsonschema>=4.23", "cel-expr-python>=0.1.4", "cryptography>=44"]
 
 [tool.uv.sources]
 buldoz-core = { workspace = true }

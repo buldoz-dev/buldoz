@@ -18,9 +18,10 @@ planfile.hash_mismatch          the name's hash12 or ``--expect-hash`` differs
                                 from the hash of the content
 planfile.registry               an embedded entry differs from its entry hash,
                                 fails the entry schema, or names another type
-planfile.sensitive_literal      (write) the plan sends sensitive literal values:
-                                a file cannot carry them before encrypted fields
-                                (step 14); apply without a plan file, or use secret()
+planfile.sensitive_literal      (write) the plan sends sensitive literal values
+                                it does not carry sealed (``sealed``, step 14:
+                                needs the store keys), or literals a
+                                --no-secrets plan could not hash
 ==============================  ==============================================
 """
 
@@ -73,18 +74,30 @@ def _sensitive_literals(value: Any, path: tuple = ()) -> list[tuple]:
     if not isinstance(value, Mapping):
         return []
     if value.get("$t") == "hmac":
-        return [] if value.get("ref") else [path]
+        return [] if value.get("ref") or value.get("from") else [path]
+    if value.get("$t") == "unknown" and value.get("literal"):
+        return [path]
     return [p for k, v in value.items() for p in _sensitive_literals(v, path + (k,))]
 
 
 def write_plan(artifact: Mapping[str, Any], directory: str | Path) -> Path:
     """Write the artifact as ``<stack>.<hash12>.bdz-plan`` in ``directory``."""
-    found = [(a["address"], p) for a in artifact.get("actions", []) for p in _sensitive_literals(a.get("after"))]
+    sealed = artifact.get("sealed") or {}
+    found = []
+    for action in artifact.get("actions", []):
+        for path in _sensitive_literals(action.get("after")):
+            value: Any = action["after"]
+            for step in path:
+                value = value[step]
+            if value.get("$t") != "hmac" or value.get("v") not in sealed:
+                found.append((action["address"], path))
     if found:
         where = ", ".join(f"{address} {'/'.join(map(str, path))}" for address, path in found[:5])
         raise PlanFileError("planfile.sensitive_literal",
-                            f"the plan sends sensitive literal values ({where}): a plan file cannot carry them "
-                            "until encrypted fields (step 14); apply without a plan file, or use secret()")
+                            f"the plan sends sensitive values ({where}) it cannot carry — literals the program "
+                            "marks sensitive, or values computed from secrets: configure the store keys "
+                            "(settings encryption.kek, `bdz state keys init`) so they travel sealed, plan with "
+                            "the secrets phase (a plan made without secrets cannot carry them), or use secret()")
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / plan_file_name(artifact)

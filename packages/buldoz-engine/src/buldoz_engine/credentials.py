@@ -186,8 +186,11 @@ class SecretValues(Mapping[str, Any]):
 
     _SCHEMES = ("ssm", "secretsmanager")
 
-    def __init__(self, explicit: Mapping[str, Any] | None, *, auth: PhaseAuth | None = None):
+    def __init__(self, explicit: Mapping[str, Any] | None, *, auth: PhaseAuth | None = None,
+                 on_value: Any = None):
         self._explicit = dict(explicit or {})
+        # 15 § Redaction: every plaintext handed out is registered (Redactor.add)
+        self._on_value = on_value or (lambda value: None)
         self._auth = auth
         self._cache: dict[str, Any] = {}
         self._absent: set[str] = set()
@@ -208,6 +211,7 @@ class SecretValues(Mapping[str, Any]):
 
     def __getitem__(self, ref: str) -> Any:
         if ref in self._explicit:
+            self._on_value(self._explicit[ref])
             return self._explicit[ref]
         with self._lock:
             if ref in self._cache:
@@ -232,6 +236,7 @@ class SecretValues(Mapping[str, Any]):
             raise KeyError(ref) from None
         with self._lock:
             self._cache[ref] = value
+        self._on_value(value)
         return value
 
     def __contains__(self, ref: object) -> bool:

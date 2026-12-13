@@ -50,7 +50,7 @@ from buldoz_core.registry import Bundle
 
 from .backend import BackendClient
 from .diff import tags_to_map
-from .knowledge import hmac_value
+from .knowledge import hmac_value, mask_echoes
 from .markers import encode
 
 __all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observe", "observe_children", "parse_duration"]
@@ -103,10 +103,18 @@ def _iso(value: Any) -> str:
     return _dt.datetime.now(_dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
-def _scrub(props: Mapping[str, Any], sensitive: list[list[Any]], hmac_key: tuple[str, bytes]) -> dict[str, Any]:
+def _scrub(props: Mapping[str, Any], sensitive: list[list[Any]], hmac_key: tuple[str, bytes],
+           previous: Mapping[str, Any] | None = None) -> dict[str, Any]:
     out = dict(props)
     for path in sensitive:
         if path and path[0] in out and out[path[0]] is not None:
+            if hmac_key[0] == "none":  # --no-secrets: no key — the stored HMAC, never plaintext
+                held = (previous or {}).get(path[0])
+                if isinstance(held, Mapping) and held.get("$t") == "hmac":
+                    out[path[0]] = held
+                else:
+                    out.pop(path[0])
+                continue
             out[path[0]] = hmac_value(*hmac_key, out[path[0]])
     return out
 
@@ -196,7 +204,10 @@ def observe(
 
         def record(address: str, obs: Mapping[str, Any], found: set[str] = found) -> None:
             item = {
-                "properties": _scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key),
+                "properties": mask_echoes(_scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key,
+                                                 (rows.get(address) or {}).get("observed")),
+                                          (rows.get(address) or {}).get("applied_inputs"), hmac_key,
+                                          previous=(rows.get(address) or {}).get("observed")),
                 "pid": obs["pid"], "identifier": obs["identifier"], "tags": dict(obs.get("tags", {})),
                 "at": _iso(obs.get("observed_at")), "via": obs.get("via", "read"),
             }

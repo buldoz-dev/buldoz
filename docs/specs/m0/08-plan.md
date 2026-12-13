@@ -28,11 +28,12 @@ document. Apply refuses a file that is not stored as its JCS bytes, whose
 name's `hash12` does not match its content, or (with `--expect-hash`) whose
 hash differs — all before starting anything.
 
-Until encrypted fields (15, build step 14), a plan whose actions send
-**sensitive literals** of the program (HMACs without a `ref`: the
-executor needs their plaintext) cannot be written to a file
-(`planfile.sensitive_literal`); `bdz apply` without a plan file still
-applies it, or the program uses `secret()`.
+**Sensitive literals** of the program (HMACs without a `ref`) and values
+derived from secrets travel in the file encrypted, in a top-level `sealed`
+map under the stack's data key ([15 § Prototype decisions](15-secrets.md#prototype-decisions-step-14-proposals),
+proposal, step 14); applying such a file needs the store keys (`secrets`
+phase). A `--no-secrets` plan cannot seal them and is refused as a file
+(`planfile.sensitive_literal`); in-process it still plans.
 
 | Field | Meaning |
 |---|---|

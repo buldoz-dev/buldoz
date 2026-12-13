@@ -16,6 +16,7 @@ works, whatever the flag says.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -250,7 +251,7 @@ class Extension(pb_grpc.ExtensionServicer):
             identity_config=["partition", "account", "region"],
             types={name: pb.TypeInfo(registry_entry_hash=h) for name, h in sorted(self._index.items())},
             capabilities=pb.Capabilities(events=True, lro=True, unowned_since=True, put_secret=True,
-                                         sink_schemes=["ssm", "secretsmanager"]),
+                                         sink_schemes=["ssm", "secretsmanager"], kek_schemes=["kms"]),
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
             pid_format="fake/<partition>/<account>/<region|->/<type>/<url-encoded primary values, keys sorted, joined by |>",
             concurrency=pb.Concurrency(max_inflight=32,
@@ -569,6 +570,27 @@ class Extension(pb_grpc.ExtensionServicer):
         except CloudError as exc:
             return pb.GetSecretResponse(error=error_pb(exc))
         return pb.GetSecretResponse(value=str(out["value"]).encode("utf-8"), version=str(out.get("version", "")))
+
+    def WrapKey(self, request, context):  # noqa: N802
+        """15 § Keys (step 14): fake KMS encrypt bound to the encryption context."""
+        self._gate(context, request.backend)
+        try:
+            out = self._cloud(request).cloud("kms_wrap", key_uri=request.key_uri,
+                                             plaintext=base64.b64encode(request.plaintext).decode(),
+                                             context=dict(request.context))
+        except CloudError as exc:
+            return pb.WrapKeyResponse(error=error_pb(exc))
+        return pb.WrapKeyResponse(wrapped=base64.b64decode(out["wrapped"]))
+
+    def UnwrapKey(self, request, context):  # noqa: N802
+        self._gate(context, request.backend)
+        try:
+            out = self._cloud(request).cloud("kms_unwrap", key_uri=request.key_uri,
+                                             wrapped=base64.b64encode(request.wrapped).decode(),
+                                             context=dict(request.context))
+        except CloudError as exc:
+            return pb.UnwrapKeyResponse(error=error_pb(exc))
+        return pb.UnwrapKeyResponse(plaintext=base64.b64decode(out["plaintext"]))
 
 
 # --------------------------------------------------------------------------- main

@@ -162,3 +162,54 @@ providers whose prior state contains `enc` fields, the engine plans those
 resources with its own diff only and lets the provider's
 `PlanResourceChange` run at apply, under the envelope rule of
 [08](08-plan.md#envelope-rule-the-answer-to-q1).
+
+## Prototype decisions (step 14, proposals)
+
+What the Python prototype settled where this spec left room. Each is a
+**(proposal)** until reviewed.
+
+- **KEK operations go through the provider** (proposal): `kms:[<backend>@]<key-uri>`
+  KEKs are served by the backend owning the key, with two extension calls in
+  the `secrets` phase, `WrapKey` / `UnwrapKey`
+  ([05](05-backend.md#operation-mapping)), carrying an encryption context
+  `{store, stack, purpose, key_id}` (`stack: "*"` for HMAC keys) so a KMS key
+  policy can grant decrypt per stack. Providers list the schemes they serve in
+  `capabilities.kek_schemes`. The engine never talks to a KMS itself.
+- **Passphrase KEK** (proposal): `passphrase:argon2id:<salt>` for local
+  SQLite stores; the passphrase comes from `settings.encryption.passphrase`
+  or `BULDOZ_PASSPHRASE`, never from the store. `age` recipients are not
+  implemented yet.
+- **Legacy mode** (proposal): with no KEK configured and no keys in `meta`,
+  15 is not in force — a fixed development HMAC key, and generated secrets
+  are HMACed (kept only through a sink). Keys are created by
+  `bdz state keys init` or by the first apply once a KEK is configured; a
+  plan never creates them.
+- **Generated secrets carry their HMAC** (`hk`, `h` in the `enc` field), and
+  every rewrite of `observed` (update, refresh, recover, move, rebuild)
+  carries the row's `enc` fields over: a provider returns a generated secret
+  once.
+- **Derived values**: an `interp` or `cel` over sensitive values is stored
+  and planned as the HMAC of the computed string, with the secret refs it
+  came from (`refs`), so a secret change between plan and apply still stops
+  the action ([08](08-plan.md#apply)).
+- **Rebuild** ([03 § Rebuild](03-state.md#rebuild)) (proposal): the applied
+  inputs are unknown, so a value read back is classified from the program
+  and the registry: a property the program sends as a sensitive value (a
+  secret, a marked literal, a value derived from one, or a reference to a
+  sensitive attribute of another node) is stored as the HMAC of what came
+  back (echoed); a provider-marked sensitive property the program does not
+  send is stored as an encrypted field when store keys exist (generated),
+  else as its HMAC. Without the program only the provider marks are known.
+- **`full` mode keeps in clear** (proposal): rows `pid`, `status`, `move`;
+  journal `run_id`, `seq`, `stack`, `address`, `status`; runs `run_id`,
+  `stack`, `status`, `plan_hash`. Exports and readers are sealed whole.
+  Without the stack's data key `state list` shows addresses only and writes
+  are refused.
+- **Plan files** ([08](08-plan.md#artifact)) (proposal): sensitive literals
+  of the program and values derived from secrets travel encrypted in a
+  top-level `sealed` map (HMAC value → `enc` under the stack data key,
+  associated data `[store, stack, "plan", nonce, v]`). A `--no-secrets`
+  plan has no HMAC key and so cannot seal: a `--no-secrets` plan whose
+  actions send such values cannot be written to a file
+  (`planfile.sensitive_literal`); planning in-process still works.
+

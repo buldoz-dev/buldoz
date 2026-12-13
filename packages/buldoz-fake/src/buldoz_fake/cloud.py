@@ -11,6 +11,7 @@ All methods are called under one lock by the daemon; errors are
 
 from __future__ import annotations
 
+import base64
 import copy
 import hashlib
 import ipaddress
@@ -137,6 +138,10 @@ class FakeCloud:
         self.expiring: dict[str, int] = {}  # session -> calls it may still make
         self.expired: set[str] = set()
         self.current_auth: dict[str, Any] | None = None
+        # Fake KMS (15 § Keys, step 14): key URI -> 256-bit key; principal ->
+        # stacks whose encryption context it may use (absent: any stack).
+        self.kms_keys: dict[str, bytes] = {}
+        self.kms_restrictions: dict[str, set[str]] = {}
         return {}
 
     def _spec(self, type_name: str) -> TypeSpec:
@@ -752,6 +757,43 @@ class FakeCloud:
             raise FakeError("NotFound", "SecretNotFound", f"no secret {uri}")
         return dict(self.secrets[uri])
 
+    # ---------------------------------------------------------------- fake KMS (15 § Keys)
+
+    def _kms(self, op: str, key_uri: str, context: dict[str, str]) -> tuple[bytes, bytes]:
+        """(key material, associated data) for ``key_uri`` under ``context``;
+        refuses a principal restricted to other stacks (kms:EncryptionContext)."""
+        self._log(op, {"key_uri": key_uri})
+        self._faults(op, None, None)
+        principal = (self.current_auth or {}).get("principal")
+        allowed = self.kms_restrictions.get(principal) if principal else None
+        if allowed is not None and context.get("stack") not in allowed:
+            raise FakeError("Forbidden", "AccessDeniedException",
+                            f"{principal} is not authorized to use {key_uri} with stack {context.get('stack')!r}")
+        key = self.kms_keys.setdefault(key_uri, secrets.token_bytes(32))
+        return key, json.dumps(context, sort_keys=True, separators=(",", ":")).encode()
+
+    def kms_wrap(self, key_uri: str, plaintext: str, context: dict[str, str] | None = None) -> dict[str, Any]:
+        """Encrypt ``plaintext`` (base64) under ``key_uri`` bound to ``context``."""
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        key, aad = self._kms("kms_wrap", key_uri, dict(context or {}))
+        nonce = secrets.token_bytes(12)
+        blob = nonce + AESGCM(key).encrypt(nonce, base64.b64decode(plaintext), aad)
+        return {"wrapped": base64.b64encode(blob).decode()}
+
+    def kms_unwrap(self, key_uri: str, wrapped: str, context: dict[str, str] | None = None) -> dict[str, Any]:
+        from cryptography.exceptions import InvalidTag
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+        key, aad = self._kms("kms_unwrap", key_uri, dict(context or {}))
+        blob = base64.b64decode(wrapped)
+        try:
+            plain = AESGCM(key).decrypt(blob[:12], blob[12:], aad)
+        except InvalidTag:
+            raise FakeError("Invalid", "InvalidCiphertextException",
+                            "the ciphertext or its encryption context does not match") from None
+        return {"plaintext": base64.b64encode(plain).decode()}
+
     # ================================================================ control.* operations
 
     def _by_pid(self, pid: str) -> Obj:
@@ -784,6 +826,15 @@ class FakeCloud:
     def _change(self, pid: str, kind: str) -> None:
         self.changes.append({"seq": self.changes_floor + len(self.changes) + 1, "pid": pid, "kind": kind,
                              "at": self.clock()})
+
+    def control_kms_restrict(self, principal: str, stacks: list[str] | None) -> dict[str, Any]:
+        """Fake KMS key policy: ``principal`` may wrap/unwrap only with an
+        encryption context naming one of ``stacks`` (None: lift the restriction)."""
+        if stacks is None:
+            self.kms_restrictions.pop(principal, None)
+        else:
+            self.kms_restrictions[principal] = set(stacks)
+        return {}
 
     def control_deny_credentials(self, principal: str) -> dict[str, Any]:
         """Every later call made with ``principal``'s credentials → ``Forbidden``."""

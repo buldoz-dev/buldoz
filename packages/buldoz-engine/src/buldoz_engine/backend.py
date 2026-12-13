@@ -537,6 +537,33 @@ class BackendClient:
 
         return self._refreshing(backend_id, "secrets", ask).value.decode("utf-8")
 
+    def wrap_key(self, backend_id: str, config: Mapping[str, Any], *, key_uri: str, plaintext: bytes,
+                 context: Mapping[str, str]) -> bytes:
+        """15 § Keys (step 14): wrap a store key under a KEK this provider serves (``secrets`` phase)."""
+        def ask() -> Any:
+            resp = self.stub.WrapKey(pb.WrapKeyRequest(phase=pb.PHASE_SECRETS, backend=_backend(backend_id, config),
+                                                       key_uri=key_uri, plaintext=plaintext, context=dict(context)),
+                                     timeout=self._timeout)
+            if resp.HasField("error"):
+                raise _error(resp.error)
+            return resp
+
+        return self._refreshing(backend_id, "secrets", ask).wrapped
+
+    def unwrap_key(self, backend_id: str, config: Mapping[str, Any], *, key_uri: str, wrapped: bytes,
+                   context: Mapping[str, str]) -> bytes:
+        """The plaintext key (memory only); ``Forbidden`` without decrypt rights for ``context``."""
+        def ask() -> Any:
+            resp = self.stub.UnwrapKey(pb.UnwrapKeyRequest(phase=pb.PHASE_SECRETS,
+                                                           backend=_backend(backend_id, config), key_uri=key_uri,
+                                                           wrapped=wrapped, context=dict(context)),
+                                       timeout=self._timeout)
+            if resp.HasField("error"):
+                raise _error(resp.error)
+            return resp
+
+        return self._refreshing(backend_id, "secrets", ask).plaintext
+
 
 def _codec(codec: pb.OwnershipCodec) -> dict[str, Any]:
     return {

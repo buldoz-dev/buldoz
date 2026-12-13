@@ -94,6 +94,16 @@ class ExtensionStub:
                 request_serializer=buldoz_dot_v1_dot_extension__pb2.GetSecretRequest.SerializeToString,
                 response_deserializer=buldoz_dot_v1_dot_extension__pb2.GetSecretResponse.FromString,
                 _registered_method=True)
+        self.WrapKey = channel.unary_unary(
+                '/buldoz.v1.Extension/WrapKey',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.WrapKeyRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.WrapKeyResponse.FromString,
+                _registered_method=True)
+        self.UnwrapKey = channel.unary_unary(
+                '/buldoz.v1.Extension/UnwrapKey',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.UnwrapKeyRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.UnwrapKeyResponse.FromString,
+                _registered_method=True)
 
 
 class ExtensionServicer:
@@ -195,6 +205,24 @@ class ExtensionServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def WrapKey(self, request, context):
+        """15 § Keys (proposal, step 14: docs/plan/step14-secrets.md). Wrap / unwrap
+        a store data key or HMAC key under a key-encryption key this provider
+        serves (kms: key URIs), `secrets` phase. `context` is the encryption
+        context (store, stack, purpose): bound to the ciphertext, and what IAM
+        conditions such as kms:EncryptionContext:stack grant decrypt on — per-stack
+        decrypt rights (SC-10). Plaintext keys never leave the engine's memory.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def UnwrapKey(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ExtensionServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -257,6 +285,16 @@ def add_ExtensionServicer_to_server(servicer, server):
                     servicer.GetSecret,
                     request_deserializer=buldoz_dot_v1_dot_extension__pb2.GetSecretRequest.FromString,
                     response_serializer=buldoz_dot_v1_dot_extension__pb2.GetSecretResponse.SerializeToString,
+            ),
+            'WrapKey': grpc.unary_unary_rpc_method_handler(
+                    servicer.WrapKey,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.WrapKeyRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.WrapKeyResponse.SerializeToString,
+            ),
+            'UnwrapKey': grpc.unary_unary_rpc_method_handler(
+                    servicer.UnwrapKey,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.UnwrapKeyRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.UnwrapKeyResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -583,6 +621,60 @@ class Extension:
             '/buldoz.v1.Extension/GetSecret',
             buldoz_dot_v1_dot_extension__pb2.GetSecretRequest.SerializeToString,
             buldoz_dot_v1_dot_extension__pb2.GetSecretResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def WrapKey(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/buldoz.v1.Extension/WrapKey',
+            buldoz_dot_v1_dot_extension__pb2.WrapKeyRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.WrapKeyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def UnwrapKey(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/buldoz.v1.Extension/UnwrapKey',
+            buldoz_dot_v1_dot_extension__pb2.UnwrapKeyRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.UnwrapKeyResponse.FromString,
             options,
             channel_credentials,
             insecure,

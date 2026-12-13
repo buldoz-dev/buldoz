@@ -32,16 +32,26 @@ from buldoz_store.api import NotFound, ReadOnlyStore, Row, Store
 
 from .backend import BackendClient, IdentityMismatch
 from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
+from .crypto import EncryptionError, Keys, SealedStore
 from .diff import tags_to_map
 from .execute import new_run_id
-from .knowledge import Knowledge, KnowledgeResolver, UnresolvableRef, contains_unknown, hmac_value
+from .knowledge import (
+    Knowledge,
+    KnowledgeResolver,
+    UnresolvableRef,
+    contains_unknown,
+    first_unknown,
+    hmac_value,
+    mask_echoes,
+)
 from .lock import LockFile
 from .markers import encode
+from .migrate import MigratingStore
 from .normalize import normalize_property
 from .plan import _deps_of
 from .resolve import resolve
 from .resolver import StaticResolver
-from .run import _DEFAULT_HMAC, _clients, _entry_file, _SynthKnowledge
+from .run import _clients, _entry_file, _run_hmac_key, _SynthKnowledge, run_keys
 from .synth import run_synth
 
 __all__ = ["RebuildReport", "rebuild"]
@@ -102,7 +112,8 @@ class _Rebuild:
     def __init__(self, *, store: Store, stack: str, store_id: str, bundles: Mapping[str, Bundle],
                  clients: Mapping[str, BackendClient], backends: Mapping[str, Mapping[str, Any]],
                  codecs: Mapping[str, Mapping[str, Any]], hmac_key: tuple[str, bytes],
-                 resolved: dict[str, Any] | None, secrets: Any, report: RebuildReport):
+                 resolved: dict[str, Any] | None, secrets: Any, report: RebuildReport,
+                 keys: Keys | None = None):
         self.store = store
         self.stack = stack
         self.store_id = store_id
@@ -111,6 +122,7 @@ class _Rebuild:
         self.backends = backends
         self.codecs = codecs
         self.hmac_key = hmac_key
+        self.keys = keys
         self.report = report
         self.has_ir = resolved is not None
         self.nodes: dict[str, dict[str, Any]] = {n["address"]: n for n in (resolved or {}).get("resources", [])}
@@ -141,12 +153,62 @@ class _Rebuild:
         strategy = (entry.get("ownership") or {}).get("strategy", "state_only")
         return self.report.coverage.setdefault(type_name, _empty_coverage(strategy))
 
-    def _scrub(self, obs: Mapping[str, Any]) -> dict[str, Any]:
+    def _scrub(self, obs: Mapping[str, Any], address: str) -> dict[str, Any]:
+        """Observed properties as stored (15 § Storage classes). Rebuild does
+        not know what was sent (``applied_unknown``), so a sensitive value read
+        back is kept as an encrypted field of the row when store keys exist —
+        it carries its HMAC, which is what the diff compares, so a given secret
+        echoed back still compares equal to its desired HMAC — and as the HMAC
+        alone in the legacy mode (no keys)."""
         out = dict(obs["properties"])
+        given = self._sensitive_inputs(address)
+        # echoed: a property the program sends as a sensitive value (a secret,
+        # a literal it marks, a value derived from one) — HMAC of what came back
+        out = mask_echoes(out, given, self.hmac_key)
         for path in obs.get("sensitive_paths", []):
             if path and path[0] in out and out[path[0]] is not None:
-                out[path[0]] = hmac_value(*self.hmac_key, out[path[0]])
+                name = path[0]
+                if isinstance(out[name], Mapping) and out[name].get("$t") in ("hmac", "enc"):
+                    continue
+                if self.keys is not None:
+                    out[name] = self.keys.encrypt(self.stack, [self.store_id, self.stack, address, ["observed", name]],
+                                                  out[name])
+                else:
+                    out[name] = hmac_value(*self.hmac_key, out[name])
         return out
+
+    def _sensitive_inputs(self, address: str) -> dict[str, Any]:
+        """The program's desired values that are sensitive (HMACs) for
+        ``address`` — what an apply would have sent as such. Empty without the
+        program, or when the value depends on something not found yet."""
+        if address not in self.nodes:
+            return {}
+        try:
+            desired = self.knowledge.desired(address)
+        except UnresolvableRef:
+            return {}
+        out: dict[str, Any] = {}
+        for k, v in (desired or {}).items():
+            if isinstance(v, Mapping) and v.get("$t") == "hmac":
+                out[k] = v
+                continue
+            # a ref to a sensitive attribute this rebuild cannot read (a
+            # generated secret a provider returns once): still sensitive
+            unk = first_unknown(v)
+            if unk is not None and self._sensitive_at(unk["from"]["address"], unk["from"]["path"]):
+                out[k] = {"$t": "hmac"}
+        return out
+
+    def _sensitive_at(self, address: str, path: list[Any]) -> bool:
+        """Whether ``address``'s attribute at ``path`` is sensitive: marked by
+        the registry for its type, or by the program on that node."""
+        node = self.nodes.get(address)
+        if node is None or not path:
+            return False
+        if any(list(p[:len(path)]) == list(path)[:len(p)] for p in node.get("sensitive_paths") or [] if p):
+            return True
+        meta = (self.entries.get(address, {}).get("properties") or {}).get("/" + str(path[0])) or {}
+        return bool(meta.get("sensitive"))
 
     def _add(self, address: str, backend_id: str, type_name: str, obs: Mapping[str, Any], how: str) -> None:
         if obs["pid"] in self.found_pids:
@@ -158,7 +220,7 @@ class _Rebuild:
         self.found_pids.add(obs["pid"])
         if address in self.nodes and not address.startswith("?"):
             self.know_rows[address] = {"status": "live", "pid": obs["pid"], "identifier": obs["identifier"],
-                                       "observed": self._scrub(obs), "generation": 0}
+                                       "observed": self._scrub(obs, address), "generation": 0}
             self.knowledge.invalidate()
 
     def _tags(self, entry: Mapping[str, Any], props: Mapping[str, Any]) -> dict[str, str]:
@@ -461,7 +523,7 @@ class _Rebuild:
         obs = item["obs"]
         entry = self._entry(item["type"])
         node = self.nodes.get(address)
-        observed = self._scrub(obs)
+        observed = self._scrub(obs, address)
         data: dict[str, Any] = {
             "type": item["type"],
             "backend": item["backend"],
@@ -513,8 +575,6 @@ def rebuild(
     bundles = {ns: Bundle.open(str(path)) for ns, path in registries.items()}
     meta, _ = store.meta()
     store_id = meta["store_id"]
-    key = settings.get("hmac_key", _DEFAULT_HMAC[1])
-    hmac_key = (settings.get("hmac_key_id", _DEFAULT_HMAC[0]), key.encode() if isinstance(key, str) else key)
     report = RebuildReport("dry_run" if dry_run else "rebuilt")
 
     clients, started = _clients(providers)
@@ -523,6 +583,19 @@ def rebuild(
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
     try:
+        # 15 § Keys: rebuilt rows use the store's keys like an apply (the
+        # HMAC key, encrypted fields, `full` sealing, row migrations).
+        keys = run_keys(store, store_id, settings, auth, create=not dry_run, secrets=True)
+        try:
+            hmac_key = _run_hmac_key(settings, keys, False, plan_only=dry_run)
+        except EncryptionError as exc:
+            report.status = "refused"
+            report.message = str(exc)
+            return report
+        hmac_key = hmac_key or ("none", b"")
+        if keys is not None and keys.mode == "full":
+            store = SealedStore(store, keys, store_id)
+        store = MigratingStore(store)
         resolved = None
         secret_values = SecretValues(secrets, auth=auth)
         if program is not None:
@@ -563,7 +636,7 @@ def rebuild(
         codecs = {**codecs, **settings.get("ownership_codecs", {})}
         work = _Rebuild(store=store, stack=stack, store_id=store_id, bundles=bundles, clients=clients,
                         backends=all_backends, codecs=codecs, hmac_key=hmac_key, resolved=resolved,
-                        secrets=secret_values, report=report)
+                        secrets=secret_values, report=report, keys=keys)
         work.discover()
         _apply(work, store=store, stack=stack, bundles=bundles, clients=clients, backends=all_backends,
                dry_run=dry_run, prune=prune, settings=settings, report=report)

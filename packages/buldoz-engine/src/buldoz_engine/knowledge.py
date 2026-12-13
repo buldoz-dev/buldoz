@@ -49,6 +49,10 @@ Path = tuple[str | int, ...]
 _MISSING = object()
 
 
+_LEGACY_HMAC = ("plan", b"buldoz-plan-hmac")
+_DEFAULT = object()
+
+
 class UnresolvableRef(ValueError):
     """A ref names an address or attribute the plan cannot know about."""
 
@@ -87,6 +91,43 @@ def hmac_value(key_id: str, key: bytes, value: Any, ref: str | None = None) -> d
     return out
 
 
+def mask_echoes(observed: Mapping[str, Any], applied: Mapping[str, Any] | None,
+                hmac_key: tuple[str, bytes] | None, previous: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """15 § Storage classes, *echoed*: a property the engine sent as a
+    sensitive value (its applied input is an HMAC: a secret, or a value
+    derived from one) is persisted — and compared — as the HMAC of what came
+    back, never in plaintext, whatever the registry says of the property."""
+    out = dict(observed)
+    for key, sent in (applied or {}).items():
+        value = out.get(key)
+        if not (isinstance(sent, Mapping) and sent.get("$t") == "hmac") or value is None:
+            continue
+        if isinstance(value, Mapping) and value.get("$t") in ("hmac", "enc"):
+            continue
+        if hmac_key is None or hmac_key[0] == "none":
+            # no HMAC key (--no-secrets): the echo cannot be judged; keep the
+            # stored HMAC, never the plaintext
+            held = (previous or {}).get(key)
+            if isinstance(held, Mapping) and held.get("$t") == "hmac":
+                out[key] = held
+            else:
+                out.pop(key)
+            continue
+        out[key] = hmac_value(*hmac_key, value, sent.get("ref"))
+    return out
+
+
+def _refs_of(values: list[Any]) -> list[str]:
+    """The secret refs sensitive values were computed from (hmac ``ref``/``refs``)."""
+    refs: set[str] = set()
+    for v in values:
+        if isinstance(v, Mapping) and v.get("$t") == "hmac":
+            if v.get("ref"):
+                refs.add(v["ref"])
+            refs.update(v.get("refs") or [])
+    return sorted(refs)
+
+
 def _get(value: Any, path: Path) -> Any:
     for step in path:
         if isinstance(value, Mapping) and isinstance(step, str) and step in value:
@@ -118,7 +159,8 @@ class Knowledge:
         store_id: str,
         stack: str,
         secrets: Mapping[str, Any] | None = None,
-        hmac_key: tuple[str, bytes] | None = None,
+        hmac_key: Any = _DEFAULT,
+        plain: dict[str, Any] | None = None,
     ):
         self.nodes = nodes
         self.entries = entries
@@ -128,7 +170,14 @@ class Knowledge:
         self.store_id = store_id
         self.stack = stack
         self.secrets = secrets
-        self.hmac_key = hmac_key or ("plan", b"buldoz-plan-hmac")
+        # None: no HMAC key (--no-secrets with store keys, 15 § Plan without
+        # secrets): HMAC-compared paths are planned as unknown. Omitted: the
+        # legacy development key (no store keys configured).
+        self.hmac_key = _LEGACY_HMAC if hmac_key is _DEFAULT else hmac_key
+        # HMAC value -> plaintext of every sensitive value this plan hashed
+        # (secrets, sensitive literals, values derived from them): memory only,
+        # handed to the executor of the same run and sealed into plan files (15).
+        self.plain: dict[str, Any] = plain if plain is not None else {}
         # Addresses whose object this plan creates or replaces: their
         # provider-assigned attributes are unknown. Set by the planner.
         self.replaced: set[str] = set()
@@ -177,6 +226,8 @@ class Knowledge:
             out = {}
             for prop, value in node.get("properties", {}).items():
                 out[prop] = self.resolve_value(value, address, (prop,))
+            for path in node.get("sensitive_paths") or []:  # program marks (Output.secret, 15)
+                self._mark_sensitive(out, address, tuple(path))
             self._resolved[address] = out
             return out
         finally:
@@ -206,6 +257,9 @@ class Knowledge:
             parts = [self.resolve_value(p, address, path) for p in value["parts"]]
             if all(not isinstance(p, Mapping) for p in parts):
                 return "".join(p if isinstance(p, str) else json.dumps(p) for p in parts)
+            derived = self._derived_hmac([p for p in parts])
+            if derived is not None:
+                return derived
             flat: list[Any] = []
             for p in parts:
                 if isinstance(p, Mapping) and p.get("$t") == "interp":
@@ -222,7 +276,22 @@ class Knowledge:
             env = {k: self.resolve_value(v, address, path) for k, v in value.get("env", {}).items()}
             missing = first_unknown(env)
             if missing:
+                if missing.get("secret") or missing.get("literal"):
+                    # a cel over a secret this plan cannot read (--no-secrets): the apply
+                    # cannot compute it from the plan alone — it needs the program
+                    return {"$t": "unknown", "from": {"address": address, "path": list(path)}, "literal": True}
                 return missing
+            marked = {k for k, v in env.items() if isinstance(v, Mapping) and v.get("$t") == "hmac"}
+            if marked:
+                # 15 § Sensitivity: a cel over a sensitive binding is sensitive
+                if any(env[k]["v"] not in self.plain for k in marked) or self.hmac_key is None:
+                    return unknown(address, path)
+                refs = _refs_of([env[k] for k in marked])
+                env = {k: (self.plain[v["v"]] if k in marked else v) for k, v in env.items()}
+                try:
+                    return self._hash_plain(evaluate(value["src"], env), refs)
+                except CelError as exc:
+                    raise UnresolvableRef(f"{address} {list(path)}: cel: {exc}") from None
             try:
                 return evaluate(value["src"], env)
             except CelError as exc:
@@ -233,7 +302,10 @@ class Knowledge:
                 # --no-secrets (10) or unresolvable now: the apply resolves the
                 # ref with the secrets phase (plan schema: unknown.secret, step 12)
                 return {**unknown(address, path), "secret": ref}
+            if self.hmac_key is None:
+                return {**unknown(address, path), "secret": ref}
             out = hmac_value(*self.hmac_key, self.secrets[ref], ref)
+            self.plain[out["v"]] = self.secrets[ref]
             self.secrets_used[ref] = {k: out[k] for k in ("$t", "k", "v")}
             return out
         if tag == "nonsensitive":
@@ -242,6 +314,50 @@ class Knowledge:
         if tag == "autoname":
             return self.autoname(address, path, value)
         raise UnresolvableRef(f"{address} {list(path)}: unsupported value tag {tag!r}")
+
+    def _mark_sensitive(self, props: dict[str, Any], address: str, path: tuple) -> None:
+        """A literal the program marked sensitive: its HMAC (or, without an
+        HMAC key, an unknown the apply resolves from the IR) — never plaintext."""
+        holder: Any = props
+        for step in path[:-1]:
+            if isinstance(holder, Mapping) and step in holder or isinstance(holder, list) and \
+                    isinstance(step, int) and 0 <= step < len(holder):
+                holder = holder[step]
+            else:
+                return
+        last = path[-1] if path else None
+        try:
+            value = holder[last]
+        except (KeyError, IndexError, TypeError):
+            return
+        if value is None or contains_unknown(value) or (isinstance(value, Mapping) and value.get("$t") in (
+                "hmac", "enc", "interp")):
+            return
+        if self.hmac_key is None:
+            holder[last] = {"$t": "unknown", "from": {"address": address, "path": list(path)}, "literal": True}
+        else:
+            holder[last] = self._hash_plain(value)
+
+    def _hash_plain(self, plain: Any, refs: list[str] | None = None) -> dict[str, Any]:
+        out = hmac_value(*self.hmac_key, plain)
+        self.plain[out["v"]] = plain
+        if refs:  # plan schema hmac.refs (proposal, step 14): checked by the apply (08 step 6)
+            out["refs"] = refs
+        return out
+
+    def _derived_hmac(self, parts: list[Any]) -> dict[str, Any] | None:
+        """An interp with a sensitive part whose plaintext this plan holds:
+        the whole string is sensitive — its HMAC (15 § Sensitivity)."""
+        if self.hmac_key is None or not any(isinstance(p, Mapping) and p.get("$t") == "hmac" for p in parts):
+            return None
+        out = []
+        for p in parts:
+            if isinstance(p, Mapping):
+                if p.get("$t") != "hmac" or p["v"] not in self.plain:
+                    return None
+                p = self.plain[p["v"]]
+            out.append(p if isinstance(p, str) else json.dumps(p))
+        return self._hash_plain("".join(out), _refs_of(parts))
 
     def autoname(self, address: str, path: Path, value: Mapping[str, Any]) -> str:
         row = self.row_live(address)
@@ -286,8 +402,15 @@ class Knowledge:
                 return unknown(address, path)
             observed = self.observed_props(address) or {}
             value = _get(observed, path)
+            if value is _MISSING:  # generated secrets are never read back: the row keeps them (enc)
+                value = _get((self.rows[address].get("observed") or {}), path)
             if value is _MISSING:
                 value = _get((self.rows[address].get("applied_inputs") or {}), path)
+            if isinstance(value, Mapping) and value.get("$t") == "enc":
+                # 15: a generated secret of another row — compared through its
+                # HMAC; apply decrypts that row's field (plan schema hmac.from).
+                return {"$t": "hmac", "k": value["hk"], "v": value["h"],
+                        "from": {"address": address, "path": ["observed", *path]}}
             return unknown(address, path) if value is _MISSING else value
         return unknown(address, path)
 

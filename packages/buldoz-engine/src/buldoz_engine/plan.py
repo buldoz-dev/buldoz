@@ -39,7 +39,7 @@ from buldoz_core.ir import semantic_hash, validate_ir
 from buldoz_core.registry import Bundle
 
 from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
-from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown, hmac_value
+from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .registry_pins import registry_banner
@@ -180,9 +180,10 @@ def plan(
     state = _rows_by_address(rows)
     foreign = {s: _rows_by_address(r) for s, r in (foreign_rows or {}).items()}
     observations = dict(observations or {})
-    hmac_key = (settings.get("hmac_key_id", "plan"), settings.get("hmac_key", b"buldoz-plan-hmac"))
-    if isinstance(hmac_key[1], str):
-        hmac_key = (hmac_key[0], hmac_key[1].encode())
+    raw_key = settings.get("hmac_key", b"buldoz-plan-hmac")
+    # None: no HMAC key (--no-secrets with store keys, 15 § Plan without secrets).
+    hmac_key = None if raw_key is None else (settings.get("hmac_key_id", "plan"),
+                                             raw_key.encode() if isinstance(raw_key, str) else raw_key)
     default_codec = {**_DEFAULT_CODEC, **settings.get("ownership_codec", {})}
     # 03 § Ownership codec: per backend instance (WhoAmI), else the default.
     instance_codecs = settings.get("ownership_codecs") or {}
@@ -249,7 +250,7 @@ def plan(
 
     knowledge = Knowledge(
         nodes=nodes, entries=entries, ctx=ctx, rows=effective_rows, observations=observations,
-        store_id=store_id, stack=stack, secrets=secrets, hmac_key=hmac_key,
+        store_id=store_id, stack=stack, secrets=secrets, hmac_key=hmac_key, plain=settings.get("_plain"),
     )
 
     order = _topo(nodes)
@@ -371,7 +372,7 @@ def plan(
         knowledge.invalidate(address)
         after = _with_markers(knowledge.desired(address), entry, codec_for(node["backend"]), store_id, stack,
                               address)
-        after = _sendable(after, entry, knowledge)
+        after = _sendable(after, entry, knowledge, address)
         lifecycle = node.get("lifecycle", {})
         if decision["kind"] == "create":
             add({**base, "kind": "create", "after": after, "reason": decision["reason"]}, "main")
@@ -689,17 +690,23 @@ def _moved_row(data: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping
     return out
 
 
-def _sendable(after: Mapping[str, Any], entry: Mapping[str, Any], knowledge: Knowledge) -> dict[str, Any]:
+def _sendable(after: Mapping[str, Any], entry: Mapping[str, Any], knowledge: Knowledge,
+              address: str) -> dict[str, Any]:
     """Plan values only (08, 15): literal values of sensitive or write-only
     properties become HMACs, so no plaintext secret reaches the artifact."""
     sensitive = {k[1:] for k, m in entry.get("properties", {}).items() if m.get("sensitive")}
     sensitive |= {p[0] for p in entry.get("write_only") or []}
     out = {}
     for key, value in after.items():
+        if isinstance(value, Mapping) and value.get("$t") == "enc":
+            value = {"$t": "hmac", "k": value["hk"], "v": value["h"]}
         if key in sensitive and not contains_unknown(value) and not (
             isinstance(value, Mapping) and value.get("$t") in ("hmac", "enc")
         ):
-            value = hmac_value(*knowledge.hmac_key, value)
+            if knowledge.hmac_key is None:  # 15 § Plan without secrets
+                value = {"$t": "unknown", "from": {"address": address, "path": [key]}, "literal": True}
+            else:
+                value = knowledge._hash_plain(value)
         out[key] = value
     return out
 
@@ -952,6 +959,11 @@ def _apply_nodes(actions, nodes, knowledge) -> dict[str, Any]:
 
 def _embed_registry(actions, state, registries) -> dict[str, Any]:
     types = {a["type"] for a in actions} | {r["data"].get("type") for r in state.values() if r["data"].get("type")}
+    # the child types of their collections too: the apply observes them (09, observe_children)
+    for type_ref in list(types):
+        ns = (type_ref or "").split(":", 1)[0]
+        if type_ref and ns in registries and type_ref in registries[ns]:
+            types |= {c["child"] for c in (registries[ns].entry(type_ref).get("collections") or {}).values()}
     out: dict[str, Any] = {}
     for type_ref in sorted(t for t in types if t):
         ns = type_ref.split(":", 1)[0]

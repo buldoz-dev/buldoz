@@ -70,6 +70,15 @@ service Extension {
   // only (HMAC for diffs, plaintext for the call that needs it). Settled in
   // step 12 (docs/plan/step12-credentials.md).
   rpc GetSecret(GetSecretRequest) returns (GetSecretResponse);
+
+  // 15 § Keys (proposal, step 14: docs/plan/step14-secrets.md). Wrap / unwrap
+  // a store data key or HMAC key under a key-encryption key this provider
+  // serves (kms: key URIs), `secrets` phase. `context` is the encryption
+  // context (store, stack, purpose): bound to the ciphertext, and what IAM
+  // conditions such as kms:EncryptionContext:stack grant decrypt on — per-stack
+  // decrypt rights (SC-10). Plaintext keys never leave the engine's memory.
+  rpc WrapKey(WrapKeyRequest) returns (WrapKeyResponse);
+  rpc UnwrapKey(UnwrapKeyRequest) returns (UnwrapKeyResponse);
 }
 
 // ───────────────────────────── common ─────────────────────────────
@@ -177,6 +186,9 @@ message Capabilities {
   bool unowned_since = 3;          // ObserveBatch selector supported (orphan-suspect search)
   bool put_secret = 4;             // serves sink URIs
   repeated string sink_schemes = 5; // e.g. ["ssm", "secretsmanager"]
+  // 15 § Keys (proposal, step 14): serves WrapKey/UnwrapKey for these key-URI
+  // schemes (e.g. ["kms"]).
+  repeated string kek_schemes = 6;
 }
 
 message OwnershipCodec {
@@ -473,4 +485,30 @@ message GetSecretResponse {
   bytes value = 1;                 // sensitive: never logged or persisted by either side
   string version = 2;
   Error error = 3;                 // NOT_FOUND when the secret does not exist
+}
+
+message WrapKeyRequest {
+  Phase phase = 1;                 // PHASE_SECRETS
+  BackendConfig backend = 2;
+  string key_uri = 3;              // kms: URI without its backend id
+  bytes plaintext = 4;             // sensitive
+  map<string, string> context = 5;
+}
+
+message WrapKeyResponse {
+  bytes wrapped = 1;
+  Error error = 2;
+}
+
+message UnwrapKeyRequest {
+  Phase phase = 1;                 // PHASE_SECRETS
+  BackendConfig backend = 2;
+  string key_uri = 3;
+  bytes wrapped = 4;
+  map<string, string> context = 5; // must equal the context given to WrapKey
+}
+
+message UnwrapKeyResponse {
+  bytes plaintext = 1;             // sensitive: never logged or persisted by either side
+  Error error = 2;                 // FORBIDDEN without decrypt rights for this context
 }
