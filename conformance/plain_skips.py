@@ -19,6 +19,7 @@ LRO = "no LRO token from a plain provider: nothing to resume, recover lists by m
 LEASE = ("a plain provider waits inside its call (internal polling): the engine cannot stop it at the lease "
          "deadline")
 UNOWNED = "no unowned_since selector on a plain provider: no orphan-suspect listing"
+KMS = "stack keys wrapped by a backend KMS need a Buldoz provider (kms wrap/unwrap have no tfplugin fallback)"
 SINKS = "secret sinks need a Buldoz provider (put_secret / secret_meta have no tfplugin fallback)"
 SECRETS = ("the suite's program reads db_password from the fake's secret store: get_secret has no tfplugin "
            "fallback (secret stores need a Buldoz provider); per-phase instances: WP-07")
@@ -59,6 +60,13 @@ SKIPS: dict[str, str] = {
     "conformance/crash/test_crash.py::test_en25_lro_resumed_from_the_journaled_token": LRO,
     "conformance/crash/test_crash.py::test_en26_no_cloud_call_after_the_lease_deadline": LEASE,
     "conformance/crash/test_crash.py::test_en29_": SINKS,
+    "conformance/backend/test_contract_kit.py::test_cf02_extension_mode": "tests the extension itself (CF-02)",
+    "conformance/backend/test_contract_kit.py::test_extension_off_makes_every_extension_rpc_unimplemented":
+        "switches the extension off itself (WP-06)",
+    "conformance/sensitive/test_secrets.py::test_sc04_sink_written_before_row": SINKS,
+    "conformance/sensitive/test_secrets.py::test_sc10_per_stack_decrypt_rights": KMS,
+    "conformance/remote/test_remote.py::test_rv06_generated_secret_needs_decrypt_rights_on_the_producer_key": KMS,
+    "conformance/remote/test_remote.py::test_rv10_publishing_through_a_secret_store": SINKS,
     "conformance/crash/test_en20.py::test_en20[C2-create-opaque]":
         TOKEN + ": a state_only object has no markers to be found by (WP-09: EN-20)",
     "conformance/crash/test_en20.py::test_en20[C4-create-opaque]":

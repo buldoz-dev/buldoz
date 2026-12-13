@@ -137,6 +137,14 @@ CloudFormation-style and provider names is out of scope here.
   credentials, rebuild, registry 72 passed, 29 skipped; crash 82 passed,
   25 skipped (13 as with the extension + 12 extension-only). Every
   extension-only skip is listed below.
+- After rebasing onto steps 14, 14b, 15 and M2/M3: whole suite, extension on
+  (S3, Floci, real providers): 991 passed, 14 skipped; crash 112 passed,
+  14 skipped. Extension off, whole `conformance/` except `aws/` and `crash/`:
+  every test passes or is skipped with its reason (KMS stack keys, secret
+  sinks and the extension's own contract tests added to the list). The AWS
+  provider now parses its own pids (the fake's pids became JCS-based here).
+- The extension-off run is not in CI (CI minutes); run it locally when
+  touching the engine's plain path.
 
 ## Extension-only tests (skipped in plain mode)
 
@@ -144,6 +152,9 @@ Source of truth: `conformance/plain_skips.py`.
 
 | Test | Reason |
 |---|---|
+| SC-10, RV-06 (decrypt rights) | stack keys wrapped by a backend KMS: kms wrap/unwrap have no tfplugin fallback |
+| SC-04, RV-10 | secret sinks: put_secret / secret_meta have no tfplugin fallback |
+| CF-02 extension mode, WP-06 | they test the extension itself |
 | EN-10, DR-01 `exclusive_extra_child`, RB-06 | no `children_of` fallback: exclusive collections are not listed through their parent |
 | DR-07, RB-01 (with and without IR), RB-02, DR-05 | same (their stacks hold rules to rebuild or list); WP-05 rebuilds the other types |
 | EN-15 `[gcp]`, EN-16, RB-07, RB-08 | one ownership codec per plain provider (the overlay's): no per-instance codec from `WhoAmI` (gcp-profile hashed addresses) |

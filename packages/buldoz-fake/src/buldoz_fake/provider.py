@@ -251,7 +251,7 @@ class Extension(pb_grpc.ExtensionServicer):
             capabilities=pb.Capabilities(events=True, lro=True, unowned_since=True, put_secret=True,
                                          sink_schemes=["ssm", "secretsmanager"], kek_schemes=["kms"]),
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
-            pid_format="fake/<partition>/<account>/<region|->/<type>/<url-encoded primary values, keys sorted, joined by |>",
+            pid_format="fake/<partition>/<account>/<region|->/<type>/<JCS of the primary identifier>",
             concurrency=pb.Concurrency(max_inflight=32,
                                        rates_per_second={"fake:mutate": 50.0, "fake:read": 200.0},
                                        op_family={name: families for name in self._index}),
@@ -338,7 +338,7 @@ class Extension(pb_grpc.ExtensionServicer):
         elif which == "children_of":
             parent_type = req.children_of.parent_pid.split("/")[4]
             parent_spec = self._registry.get(parent_type)
-            parent_id = identifier_from_pid(parent_spec, req.children_of.parent_pid)
+            parent_id = self.identifier_from_pid(parent_spec, req.children_of.parent_pid)
             selector = {"children_of": {"parent_id": next(iter(parent_id.values())), "parent_type": parent_type}}
         elif which == "unowned_since":
             selector = {"unowned_since": {"since": req.unowned_since.since.ToNanoseconds() / 1e9,
@@ -349,6 +349,10 @@ class Extension(pb_grpc.ExtensionServicer):
         yield from emit(found["items"])
 
     # -- identify / import -------------------------------------------------------------
+
+    def identifier_from_pid(self, spec: TypeSpec, pid: str) -> dict[str, Any]:
+        """Parse a pid of this provider's format (overridden by providers reusing this class)."""
+        return identifier_from_pid(spec, pid)
 
     def Identify(self, request, context):  # noqa: N802
         self._gate(context, request.backend)
@@ -388,7 +392,7 @@ class Extension(pb_grpc.ExtensionServicer):
                     raise
 
         if request.pid_expected:
-            read(identifier_from_pid(spec, request.pid_expected))
+            read(self.identifier_from_pid(spec, request.pid_expected))
         hint = from_jv(request.identifier_hint)
         if hint:
             read(hint)

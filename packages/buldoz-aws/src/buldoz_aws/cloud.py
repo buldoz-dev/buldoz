@@ -27,7 +27,7 @@ import os
 import threading
 import time
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import botocore.session
 from botocore.config import Config
@@ -51,11 +51,16 @@ def local_type(type_name: str) -> str:
 
 def pid_for(spec: TypeSpec, instance: dict[str, Any], identifier: dict[str, Any]) -> str:
     """03 § pid, ``aws`` row: ``aws/<partition>/<account>/<region|->/<type>/<primary>``.
-    The primary values are URL-encoded and joined by ``|`` in sorted key order —
-    the same last segment as the fake's pids, so pid parsing is shared."""
+    The primary values are URL-encoded and joined by ``|`` in sorted key order."""
     region = "-" if spec.global_location else instance["region"]
     ident = "|".join(quote(str(identifier[k]), safe="") for k in sorted(identifier))
     return f"aws/{instance.get('partition', 'aws')}/{instance['account']}/{region}/{local_type(spec.name)}/{ident}"
+
+
+def identifier_from_pid(spec: TypeSpec, pid: str) -> dict[str, Any]:
+    """Inverse of ``pid_for``: the primary identifier from a pid's last segment."""
+    values = [unquote(v) for v in pid.rsplit("/", 1)[1].split("|")]
+    return dict(zip(sorted(spec.primary), values, strict=True))
 
 
 class _Guarded:
