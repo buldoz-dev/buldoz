@@ -24,6 +24,7 @@ reopen these documents.
 | [14-stack-moves.md](14-stack-moves.md) | Moves between stacks: destination-driven aliases, `moved_out`, ordered leases, journaled move protocol and recover (open question 5) | planner, executor, recover |
 | [15-secrets.md](15-secrets.md) | Sensitivity marks, HMAC / encrypted fields / sinks, per-stack keys, `full` mode, redaction | engine, stores |
 | [16-remote-values.md](16-remote-values.md) | Values from other stacks: exports as pointers read live (same store), cloud publishing (across stores/tools), readers | users, engine |
+| [17-reconciler.md](17-reconciler.md) | **(proposal, M6)** Reconciler ("Argo CD mode"): triggers, per-stack FIFO queue, iteration state machine, holds/gate/approvals, yield and continuation, outbox fan-out, status and health | reconciler runtime, engine, users |
 
 Machine-readable contracts (validated in CF-01):
 
@@ -112,6 +113,11 @@ These fill gaps the design conversation left open. Each is marked
     plan rejects a known read that the same plan changes ([12 § A4](12-frontend.md#a4-deferred-functions-apply)).
 15. **Decided:** deterministic autonaming from (store, stack, address,
     generation), resolved by the engine at plan ([12 § A5](12-frontend.md#a5-autonaming)).
+16. A reconciler adds no engine semantics: one iteration is recover → synth
+    → plan → policy → apply; policy only **holds** planned actions or stores
+    the whole plan for approval by `plan_hash`; an iteration can span
+    invocations by continuing the same plan; cross-stack fan-out follows
+    value changes through `readers` via an outbox ([17](17-reconciler.md)).
 
 ## Open questions from the handoff
 

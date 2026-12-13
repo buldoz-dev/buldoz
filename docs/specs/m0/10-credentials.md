@@ -27,6 +27,11 @@ Answers open question 4. **(proposal)** — whole doc.
 | `state_read` | every command, `remote()` reads of other stacks ([16](16-remote-values.md)) | store read (S3 `GetObject`/`ListBucket`, SQLite file read); **no** decrypt | PR job + deploy job |
 | `state_write` | apply, refresh, recover, rebuild, `state *` | store write (S3 `PutObject` with conditions) | deploy job only |
 
+**(proposal, M6)** The reconciler adds `approve` (write approvals of stored
+plans) and `reconcile_admin` (enrollment, policy floor, suspend/resume),
+held by people, never by the reconciler's runtime
+([17 § Isolation and credentials](17-reconciler.md#isolation-and-credentials)).
+
 Consequence for state: **`bdz plan` writes nothing** — no lease, no cache
 update. It reads a snapshot, and the plan's row preconditions
 ([08](08-plan.md#preconditions)) catch anything that changes before apply.

@@ -84,6 +84,31 @@ ready, engine still empty.
 profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off
 (degraded tests per WP).
 
+## After M1
+
+- **M2 — native AWS provider on Floci** (VPC, Subnet, SecurityGroup,
+  SecurityGroupIngress, IAM Role, S3 Bucket, SQS Queue); can start once
+  steps 8–10 are green (see the notes below).
+- M3 (Cloud Control path + fault-injection proxy), M4 (nightly on real
+  AWS), M5 (Lambda, plain-provider adapter for a real Terraform provider,
+  Azure, GCP) as in the handoff plan.
+
+### M6 — Reconciler (proposal)
+
+Spec: [17-reconciler.md](../specs/m0/17-reconciler.md). Needs M1 steps
+14b (exports, `readers`) and 18 (CLI) for M6.1–M6.5, and M2 (AWS
+provider) for M6.6. M6.1–M6.5 run entirely against the fake, the
+in-memory queue/scheduler and a local git repository.
+
+| # | Step | Closes |
+|---|---|---|
+| M6.1 | Queue and scheduler interfaces (in-memory + SQLite, fake clock); enrollment; `bdz reconcile --once` iteration R1–R8 without policy; `runs` additions, status record | RC-01, RC-02, RC-21 |
+| M6.2 | Policy: holds (`self_heal`, `prune`), gate in CEL, stored plans, `bdz approve`/`reject`, supersede and expiry, policy floor, `approve`/`reconcile_admin` phases | RC-05…10, RC-17, RC-20 |
+| M6.3 | Deadline-aware executor, yield, continuation of yielded and interrupted runs, K1–K8 fault hooks | RC-03, RC-04 |
+| M6.4 | Outbox (reconciler and CLI applies), `stack_changed` from export value changes, `settled`, parking and ordering | RC-13…15 |
+| M6.5 | Registry `health`, status aggregation, failure budget, fighting detection, `lock: managed` and `config` triggers, drift hints | RC-11, RC-12, RC-16, RC-18, RC-19 |
+| M6.6 | AWS runtime: container image, Lambda + Fargate/CodeBuild runners, SQS FIFO, EventBridge rules (webhook, SSM/AppConfig, CloudTrail), Scheduler, per-trust-domain roles; deployed as a Buldoz stack | RC-* on AWS (nightly) |
+
 ## Notes on order
 
 - Step 1 established the test conventions every later step follows:
