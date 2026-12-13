@@ -5,6 +5,8 @@
     python -m buldoz_engine plan    --job <job.json>     writes the plan file
     python -m buldoz_engine apply   --job <job.json> --plan <file> [--expect-hash sha256:…]
     python -m buldoz_engine refresh --job <job.json>     observe and write the cache rows (step 11)
+    python -m buldoz_engine rebuild --job <job.json>     rebuild rows from the cloud (step 13; job:
+                                                           ``program`` optional, ``dry_run``, ``prune``)
 
 A test-and-internal entry point: crash tests ``SIGKILL`` it (no ``finally``,
 no flush), and the engine kills itself at the crash points of
@@ -44,6 +46,7 @@ from buldoz_store.api import Locked, Store
 
 from .apply import apply_plan
 from .planfile import PlanFileError
+from .rebuild import rebuild
 from .run import RunResult, run
 
 
@@ -88,9 +91,28 @@ def _dispatch(args: argparse.Namespace, job: dict[str, Any], store: Store) -> Ru
     )
 
 
+def _rebuild(job: dict[str, Any], store: Store) -> int:
+    """``bdz state rebuild`` (03 § Rebuild): exit 0 rebuilt or dry run
+    (conflicts and vanished rows are reported, not errors), 1 refused, 5 locked."""
+    try:
+        report = rebuild(
+            job.get("program"), stack=job["stack"], store=store, providers=job["providers"],
+            registries=job["registries"], backends=job.get("backends"), project=job.get("project", "default"),
+            config=job.get("config"), secrets=job.get("secrets"), settings=job.get("settings"),
+            answers=job.get("answers"), dry_run=bool(job.get("dry_run")), prune=bool(job.get("prune")),
+        )
+    except Locked as exc:
+        sys.stdout.write(json.dumps({"status": "locked", "message": str(exc)}) + "\n")
+        return 5
+    finally:
+        store.close()
+    sys.stdout.write(json.dumps(report.to_dict(), sort_keys=True, default=str) + "\n")
+    return 1 if report.status == "refused" else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m buldoz_engine")
-    parser.add_argument("command", choices=("run", "recover", "plan", "apply", "refresh"))
+    parser.add_argument("command", choices=("run", "recover", "plan", "apply", "refresh", "rebuild"))
     parser.add_argument("--job", required=True, help="job file (JSON)")
     parser.add_argument("--plan", help="plan file (apply)")
     parser.add_argument("--expect-hash", help="refuse a plan whose hash differs (apply)")
@@ -99,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "apply" and not args.plan:
         parser.error("apply needs --plan")
     store = open_store(job["store"])
+    if args.command == "rebuild":
+        return _rebuild(job, store)
     try:
         result = _dispatch(args, job, store)
     except Locked as exc:

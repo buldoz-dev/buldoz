@@ -257,6 +257,31 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
             "suspects": result.execution.suspects if result.execution is not None else []}
 
 
+def rebuild(program: str | None, *, stack: str, store_path: str, providers: dict[str, Any],
+            registries: dict[str, str], backends: dict[str, Any] | None = None,
+            config: dict[str, Any] | None = None, secrets: dict[str, Any] | None = None,
+            answers: dict[str, Any] | None = None, project: str = "shop", settings: dict[str, Any] | None = None,
+            dry_run: bool = False, prune: bool = False, store_id: str | None = None) -> dict[str, Any]:
+    """``bdz state rebuild`` (03 § Rebuild, step 13) against a SQLite store at
+    ``store_path``. ``program`` None: without the IR (``backends`` then names
+    the backend instances). ``store_id``: create a missing store under that
+    id (``bdz state init --store-id``). Returns the report as plain data:
+    ``{status, run_id, rows, kept, conflicts, vanished, moved, partial, unproven, coverage, message}``."""
+    from buldoz_engine.rebuild import rebuild as _rebuild
+    from buldoz_store.sqlite import SQLiteStore
+
+    if store_id is not None and not Path(store_path).exists():
+        SQLiteStore.init(store_path, {"store_id": store_id}).close()
+    store = SQLiteStore.open(store_path, auto_init=True)
+    try:
+        report = _rebuild(program, stack=stack, store=store, providers=providers, registries=registries,
+                          backends=backends, project=project, config=config, secrets=secrets, answers=answers,
+                          settings=settings, dry_run=dry_run, prune=prune)
+    finally:
+        store.close()
+    return report.to_dict()
+
+
 def engine_process(command: str, job: dict[str, Any], job_path: str, fault: str | None = None,
                    env: dict[str, str] | None = None):
     """Start the engine as its own process (step 9: crash tests SIGKILL it):

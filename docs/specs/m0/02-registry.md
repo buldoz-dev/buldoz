@@ -91,6 +91,12 @@ ownership:
 - `marker` declares `marker_property` and the marker template.
 - `parent_exclusive` declares `parent: {type, ref_property}` and requires the
   parent type to declare the collection as `exclusive`.
+- `address_field` (`tags` and `natural_key` with tags): **(proposal)** when the
+  backend's codec digests the address, the planner writes the full address in
+  that field unless the program sets it; `rebuild` without the IR reads it back
+  ([03 § Ownership codec](03-state.md#ownership-codec-per-backend)).
+- `marker` types are not rebuilt yet: finding them needs a list-all selector the
+  backend contract does not have (step 13 reports them `unsupported`).
 - `rebuild --dry-run` reports, per type in the stack, which strategy applies
   and how many state rows it could not re-derive (`state_only`, broken markers).
 

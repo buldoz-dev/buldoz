@@ -414,6 +414,32 @@ cloud:
    conflicts (same address claimed by two cloud objects — never resolved
    automatically).
 
+Details settled by the prototype (step 13, **(proposal)**,
+[docs/plan/step13-rebuild.md](../../plan/step13-rebuild.md)):
+
+- The store must carry the lost store's `store_id`: `bdz state init --store-id`
+  ([04](04-state-store.md#operations)).
+- An object's address comes from, in order: the IR address whose encoding
+  equals its address marker; the type's `address_field` when it encodes to the
+  marker; the marker itself when it is not a digest; else `?<digest>`. An
+  `owned, address unknown` address is always `?h-<52 base32>`, a form the plan
+  schema accepts so the plan can delete such rows.
+- Children of an `exclusive` collection get the address of the IR node whose
+  parent ref and natural key (normalized) match; without the IR, `?` + the
+  digest of their pid; with the IR and no matching node, no row (the next plan
+  reports the child as drift, [09](09-drift.md)).
+- Natural-key lookups (IR only) accept an object carrying our markers for the
+  address, or no markers at all for `natural_key` types; a `tags` type found
+  without markers is not proven ours (reported, no row).
+- A pid already tracked by a live row of the stack keeps that row untouched
+  (rebuild only fills what is missing); a `?<digest>` row is replaced when the
+  object is now matched to an address.
+- A row's `generation` is the one whose autoname equals the observed name, so
+  autonames stay stable after a rebuild.
+- Rows not found are confirmed by a read by identifier before being reported
+  `vanished`; found that way, they are kept (their markers are missing: the
+  next plan reverts them).
+
 What rebuild cannot restore and says so: `private` blobs, write-only applied
 values (HMACs), `state_only` rows, tombstones (except `moved` ones, re-derived
 from other stacks' rows, [14](14-stack-moves.md#rebuild)).

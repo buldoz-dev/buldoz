@@ -348,7 +348,8 @@
     "address": {
       "type": "string",
       "maxLength": 256,
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?(/[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?)*$"
+      "pattern": "^([A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?(/[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?)*|\\?h-[a-z2-7]{52})$",
+      "description": "An IR address, or `?h-<52 base32>`: a row rebuilt as owned with an unknown address (03 § Ownership codec, step 13)."
     },
     "stack": {
       "type": "string",

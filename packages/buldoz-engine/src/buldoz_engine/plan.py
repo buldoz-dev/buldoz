@@ -662,6 +662,13 @@ def _with_markers(desired: Mapping[str, Any], entry: Mapping[str, Any], codec: M
     tags[keys["address"]] = _encode_marker(address, codec)
     out = dict(desired)
     out[tag_prop] = tags_from_map(tags, fmt)
+    # 03 § Ownership codec, address_field (proposal, step 13): when the codec
+    # digests the address, the full address is also written in the declared
+    # free-text field (unless the program sets it), so `rebuild` without the
+    # IR can restore it. Readability only, never ownership.
+    field_path = own.get("address_field")
+    if field_path and tags[keys["address"]] != address and out.get(field_path[0]) is None:
+        out[field_path[0]] = address
     return out
 
 

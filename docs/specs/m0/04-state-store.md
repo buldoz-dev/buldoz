@@ -26,7 +26,7 @@ every implementation.
 
 | Operation | Semantics | Errors |
 |---|---|---|
-| `init(url, options)` | Create `meta` (new `store_id`, keys, settings). Only `bdz state init` calls it. | `Conflict` (exists) |
+| `init(url, options)` | Create `meta` (new `store_id`, keys, settings). Only `bdz state init` calls it. **(proposal)** `options.store_id` reuses an existing id (`bdz state init --store-id`): an empty store for `state rebuild` after the old one is lost, since ownership markers carry the id ([03 § Rebuild](03-state.md#rebuild)). | `Conflict` (exists) |
 | `open(url)` → handle | Connect to an initialized store. An empty store is an error (except with the test-only option `auto_init`). | `NotFound`, `Unavailable`, `VersionTooNew` |
 | `meta()` / `put_meta(meta, expected_version)` | Read / CAS-write `meta` (keys, settings). | `Conflict` |
 | `list_stacks()` | Stacks present in the store. | |
