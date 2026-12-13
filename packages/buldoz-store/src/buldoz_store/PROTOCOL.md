@@ -28,7 +28,7 @@ response {"id": 1, "result": ...}
 ```
 
 Error codes: `NotFound`, `Conflict`, `LeaseLost`, `Locked`, `IllegalTransition`,
-`Unavailable`, `VersionTooNew`, `Corrupt`, plus `BadRequest` (unknown method,
+`Unavailable`, `VersionTooNew`, `Corrupt`, `Denied`, plus `BadRequest` (unknown method,
 bad params). One request at a time per process; EOF on stdin ends the process.
 
 ## Methods

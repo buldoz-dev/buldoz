@@ -28,7 +28,8 @@ from typing import Any
 from buldoz_core import digest
 from buldoz_store.api import NotFound, Store, covers
 
-from .backend import BackendClient, binary_hash
+from .backend import BackendClient, IdentityMismatch, binary_hash
+from .credentials import CredentialError, PhaseAuth, SecretValues, secret_refs
 from .execute import Executor, StalePlan, new_run_id
 from .knowledge import hmac_value
 from .observe import observe, observe_children
@@ -108,11 +109,25 @@ def apply_plan(
     settings.setdefault("hmac_key_id", hmac_key[0])
 
     clients, started = _clients({k: v for k, v in providers.items() if k in kinds})
+    # 10: credentials per phase, from this job's configuration — never from the
+    # plan, so a deploy job applies with other identities than the PR job (CR-07).
+    auth = PhaseAuth(settings.get("credentials"), clients, backends)
+    for kind, client in clients.items():
+        client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+    settings.setdefault("refresh_credentials", auth.refresh)
+    settings["principals"] = auth.principals
+    secret_values = SecretValues(secrets, auth=auth)
+
+    def refused(message: str) -> RunResult:
+        return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=message)
+
     try:
         codecs = {}
-        for backend_id, spec in sorted(backends.items()):
-            who = clients[spec["kind"]].whoami(backend_id, spec.get("config", {}), phase="observe")
-            codecs[backend_id] = who["ownership_codec"]
+        try:
+            for backend_id in sorted(backends):
+                codecs[backend_id] = auth.ensure(backend_id, "observe")["ownership_codec"]
+        except (IdentityMismatch, CredentialError) as exc:
+            return refused(str(exc))
         settings["ownership_codecs"] = {**codecs, **settings.get("ownership_codecs", {})}
         recovery = recover(store=store, stack=stack, clients=clients, backends=backends, registries=registries,
                            store_id=store_id, codecs=settings["ownership_codecs"], hmac_key=hmac_key,
@@ -120,8 +135,15 @@ def apply_plan(
         if recovery.status != "finished":
             raise RuntimeError(f"recover is blocked (ambiguous objects: "
                                f"{', '.join(a['address'] for a in recovery.ambiguous)}); resolve with `bdz state`")
-        for backend_id, spec in sorted(backends.items()):
-            clients[spec["kind"]].whoami(backend_id, spec.get("config", {}), phase="apply")
+        try:
+            # the secrets this plan sends, read now (secrets phase) so that the
+            # run record names every principal; then the apply credentials
+            for ref in sorted(secret_refs(artifact.get("nodes")) | secret_refs(artifact.get("actions"))):
+                _ = ref in secret_values
+            for backend_id in sorted(backends):
+                auth.ensure(backend_id, "apply")
+        except (IdentityMismatch, CredentialError) as exc:
+            return refused(str(exc))
 
         observed: dict[str, Any] = {}
 
@@ -129,14 +151,14 @@ def apply_plan(
             _check_rows(executor, plan, store)
             stops = _check_observations(executor, plan, clients=clients, backends=backends,
                                         registries=registries, store_id=store_id, hmac_key=hmac_key, out=observed)
-            for action_id, reason in _check_secrets(plan, secrets, hmac_key).items():
+            for action_id, reason in _check_secrets(plan, secret_values, hmac_key).items():
                 stops.setdefault(action_id, reason)
             return stops
 
         run_id = new_run_id()
         executor = Executor(
             store=store, clients=clients, backends=backends, ir=None, registries=registries, store_id=store_id,
-            stack=stack, secrets=secrets, settings=settings, run_id=run_id,
+            stack=stack, secrets=secret_values, settings=settings, run_id=run_id,
             lease_ttl=float(settings.get("lease_ttl", 60.0)),
         )
         result = executor.execute(artifact, plan_hash=plan_hash, preflight=preflight)

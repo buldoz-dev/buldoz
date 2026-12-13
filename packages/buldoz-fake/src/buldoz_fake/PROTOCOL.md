@@ -46,13 +46,14 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | Method | Params | Result / errors |
 |---|---|---|
 | `whoami` | `credentials: {account, principal?, partition?}` | `{principal, identity: {partition, account}}`; no account → `Forbidden` |
+| *(every op)* | `auth?: {phase, credentials}` | who calls (step 12): stripped by the daemon before the op; logged as `principal`/`phase` (`null` credentials = `ambient`). Refused, and logged with `error`: a `deny_credentials` principal (`Forbidden`/`AccessDenied`), an expired session (`Transient`/`ExpiredToken`), credentials of another account than `instance`'s (`Forbidden`/`AccessDenied`) |
 | `config` | `instance?` | `{extension: bool, profile}` — what the provider reads to decide its mode and tag rules |
 | `create` | `instance, type, properties, client_token?` | mutation result. `Invalid`: unknown/invalid property (registry schema), read-only given, tags on a type without `tag_on_create`, composite property outside the `create` step, unknown parent. `AlreadyExists`: natural key taken. Same `client_token` on a `client_token` type → the existing object (different parameters → `Invalid`/`IdempotentParameterMismatch`) |
 | `read` | `instance, type, identifier` | View; `NotFound` |
 | `update` | `instance, type, identifier, properties, step?, etag?` | mutation result. Patch semantics: given keys set, `null` removes (back to the registry default if any). Composites: `step` required and `properties` ⊆ the step's `covers`; an absent covered property is reset. `Invalid` on create-only change, read-only given, tags on a `tag_api: separate` non-composite type. `PreconditionFailed` on etag mismatch; `OperationInProgress` during an LRO |
 | `delete` | `instance, type, identifier, step?` | mutation result (`done: {pid, deleted}`); `step: "empty"` for composites with that optional delete step (`done: {pid, emptied}`). `DependencyViolation` while collection children exist |
 | `tag` / `untag` | `instance, type, identifier, tags` / `keys` | mutation result; tag rules of the instance's profile |
-| `list` | `instance, type, selector` | `{items: [View], absent: [identifier], done: true}`; exactly one selector among the type's `observe.selectors`: `by_ids: [identifier]`, `by_owner: {tags: {k: v}}`, `children_of: {parent_id, parent_type?}`, `by_natural_key: [{prop: value}]`, `unowned_since: {since, marker_prefixes?}` (objects without any tag key starting with `buldoz:`/`buldoz-` created at or after `since`). Types with `observe.bulk: false` → `Invalid`/`NoListApi` |
+| `list` | `instance, type, selector` | `{items: [View], absent: [identifier], done: true}`; exactly one selector among the type's `observe.selectors`: `by_ids: [identifier]`, `by_owner: {tags: {k: v}}`, `children_of: {parent_id, parent_type?}`, `by_natural_key: [{prop: value}]`, `unowned_since: {since, marker_prefixes?}` (objects without any tag key starting with `buldoz:`/`buldoz-` created at or after `since`), `inventory: {by_ids?, tags?}` (any bulk type: objects without those markers, step 12). Types with `observe.bulk: false` → `Invalid`/`NoListApi` |
 | `poll` | `token` | `{"pending": {..., polls_left}}` until the configured number of polls is consumed, then `{"done": View}` (or `{"done": {pid, deleted}}`) — repeated polls keep answering the result |
 | `put_secret` | `uri, value, tags?` | `{version}` (sinks, 15 § Sinks) |
 | `get_secret` | `uri` | `{value, tags, version}`; `NotFound` |
@@ -79,7 +80,9 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `extension` | `on, instance?` | the flag `cloud.config` reports (whole daemon or one instance) |
 | `stable_computed` | `type, on?=true` | provider-computed attributes of `type` stop changing on writes (by default they change on every write, PL-09; stable: PL-08) |
 | `events_expire` | — | drop the change history: every cursor handed out so far is expired |
-| `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at}]` (out-of-band and control calls are not logged) |
+| `deny_credentials` | `principal` | every later call with that principal → `Forbidden`/`AccessDenied` |
+| `expire_credentials` | `session, after?=0` | credentials carrying `session` expire after `after` more calls → `Transient`/`ExpiredToken` |
+| `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at, principal, phase, error?}]` (out-of-band and control calls are not logged) |
 | `objects` | `type?` | every object with hidden fields (`write_only`, `all_properties`) — inspection only |
 | `reset` | — | empty cloud, rules, log; held responses are abandoned |
 | `ping` | — | `{pid}` |

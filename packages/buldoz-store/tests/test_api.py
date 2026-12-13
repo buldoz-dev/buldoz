@@ -36,3 +36,29 @@ def test_terminal_states_have_no_way_out():
 def test_lease_wire_round_trip():
     lease = Lease("demo", "net", "exclusive", 7, {"run_id": "01X"}, 1.5, 60.0)
     assert Lease.from_wire(lease.to_wire()) == lease
+
+
+def test_read_only_store_denies_every_write_and_passes_reads():
+    from buldoz_store.api import Denied, ReadOnlyStore
+
+    class Fake:
+        closed = False
+
+        def meta(self):
+            return {"store_id": "s"}, 1
+
+        def put_resource(self, *args, **kwargs):  # pragma: no cover - must never be reached
+            raise AssertionError("write reached the store")
+
+        def close(self):
+            self.closed = True
+
+    inner = Fake()
+    store = ReadOnlyStore(inner)
+    assert store.meta() == ({"store_id": "s"}, 1)
+    for name in ("put_meta", "put_resource", "delete_resource", "append_journal", "update_journal", "acquire",
+                 "renew", "release", "begin_run", "end_run", "put_exports", "put_readers"):
+        with pytest.raises(Denied):
+            getattr(store, name)()
+    store.close()
+    assert inner.closed

@@ -56,6 +56,7 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import Lease, Row, Store, StoreError, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
+from .credentials import CredentialError, CredentialsExpired
 from .diff import diff_node
 from .faults import FaultyStore, faults
 from .knowledge import contains_unknown, hmac_value
@@ -195,7 +196,9 @@ class Executor:
         self.registries = registries
         self.store_id = store_id
         self.stack = stack
-        self.secrets = dict(secrets or {})
+        # A Mapping, possibly lazy (credentials.SecretValues: read through the
+        # provider under the secrets phase on first use, step 12).
+        self.secrets: Mapping[str, Any] = secrets if secrets is not None else {}
         settings = dict(settings or {})
         key = settings.get("hmac_key", b"buldoz-plan-hmac")
         self.hmac_key = (settings.get("hmac_key_id", "plan"), key.encode() if isinstance(key, str) else key)
@@ -220,6 +223,8 @@ class Executor:
         self.retry_cap = float(settings.get("retry_cap", 2.0))
         self.max_inflight: Mapping[str, int] = settings.get("max_inflight") or {}
         self.refresh_credentials: Callable[..., None] | None = settings.get("refresh_credentials")
+        # 10 § Identity check: principals per phase, recorded in runs.actor.
+        self.principals: Callable[[], Mapping[str, Any]] | None = settings.get("principals")
         self.limits = RateLimits()
         self._inflight: dict[str, _Inflight] = {}
         self._created_at: dict[str, float] = {}  # address -> monotonic time of its create in this run
@@ -256,7 +261,7 @@ class Executor:
             "run_id": self.run_id, "stack": self.stack, "kind": "apply", "status": "running",
             "plan_hash": plan_hash or digest(plan), "subtrees": list(plan.get("subtrees") or [""]),
             "started_at": _iso(),
-            "actor": {"host": socket.gethostname(), "pid": os.getpid(), "engine": "buldoz-engine (python)"},
+            "actor": self._actor(),
         })
         result = ExecutionResult(self.run_id, "finished")
         try:
@@ -295,9 +300,18 @@ class Executor:
                                 "peak_inflight": {k: v.peak for k, v in self._inflight.items()},
                                 "rates": self.limits.stats()}
             # runs.status has no `stale`: an aborted run is `failed`, its summary says why
-            self.store.end_run(self.run_id, "failed" if result.status == "stale" else result.status,
-                               result.summary)
+            summary = dict(result.summary)
+            if self.principals is not None:
+                summary["principals"] = dict(self.principals())  # incl. phases first used during the run
+            self.store.end_run(self.run_id, "failed" if result.status == "stale" else result.status, summary)
         return result
+
+    def _actor(self) -> dict[str, Any]:
+        actor: dict[str, Any] = {"host": socket.gethostname(), "pid": os.getpid(),
+                                 "engine": "buldoz-engine (python)"}
+        if self.principals is not None:
+            actor["principals"] = dict(self.principals())
+        return actor
 
     # ------------------------------------------------------------------ leases
 
@@ -410,13 +424,19 @@ class Executor:
         except ProviderError as exc:
             outcome.status = "failed"
             outcome.error = exc.to_dict()
-        except (LeaseExpired, StoreError) as exc:
-            # Lease gone, or a conditional write failed despite the lease (03 §
-            # Write protocol: a store consistency error): abort the run. Entries
-            # stay open for recover, which reconciles from the cloud.
+        except (LeaseExpired, StoreError, CredentialError) as exc:
+            # Lease gone, a conditional write failed despite the lease (03 §
+            # Write protocol: a store consistency error), or the apply
+            # credentials cannot be renewed (10 § Expiry): abort the run.
+            # Entries stay open for recover, which reconciles from the cloud.
             self._abort.set()
             outcome.status = "failed"
-            code = "LeaseExpired" if isinstance(exc, LeaseExpired) else f"Store{exc.code}"
+            if isinstance(exc, LeaseExpired):
+                code = "LeaseExpired"
+            elif isinstance(exc, CredentialError):
+                code = "CredentialsExpired"
+            else:
+                code = f"Store{exc.code}"
             outcome.error = {"class": "Fatal", "code": code, "message": f"{exc} (run aborted; run `bdz recover`)"}
             return
         except Exception as exc:  # noqa: BLE001 - recorded on the action, the run goes on
@@ -488,6 +508,13 @@ class Executor:
         if not isinstance(value, Mapping):
             return value
         tag = value.get("$t")
+        if tag == "unknown" and value.get("secret"):
+            # a secret the plan did not resolve (--no-secrets, 10): resolved now
+            # with the secrets phase; stored as its HMAC like any given secret
+            ref = value["secret"]
+            if ref not in self.secrets:
+                raise ExecutionError(f"secret {ref} is not resolved for this apply")
+            return self.secrets[ref] if for_send else hmac_value(*self.hmac_key, self.secrets[ref], ref)
         if tag == "unknown":
             src = value["from"]
             with self._lock:
@@ -658,13 +685,20 @@ class Executor:
                         limiter.on_success()
                     return result
             cls = error.error_class
-            if error.refresh_credentials and not refreshed:
-                # 10 § Expiry: refresh the phase's credentials, retry once.
+            if error.refresh_credentials:
+                # 10 § Expiry: refresh the phase's credentials, retry once with
+                # the same client_token. A refresh that fails, or credentials
+                # still expired after it, stop the run cleanly: the journal
+                # entry stays open for `recover`.
+                if refreshed:
+                    raise CredentialsExpired(action["backend"], "apply",
+                                             f"still expired after a refresh ({error.code or cls})")
                 refreshed = True
                 if self.refresh_credentials is not None:
                     self.refresh_credentials(kind, action["backend"], "apply")
                 with self._lock:
                     self._stats["credential_refreshes"] += 1
+                continue
             elif cls == "Throttled":
                 if limiter is not None:
                     limiter.on_throttle(error.retry_after)

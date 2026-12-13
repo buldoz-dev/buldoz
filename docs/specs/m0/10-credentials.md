@@ -1,6 +1,8 @@
 # 10 — Credentials per phase
 
-Answers open question 4. **(proposal)** — whole doc.
+Answers open question 4. **(proposal)** — whole doc. Implemented in the
+prototype by step 12 ([plan](../../plan/step12-credentials.md)): the AWS
+sources (STS) come with M2.
 
 ## Principles
 
@@ -30,6 +32,9 @@ Answers open question 4. **(proposal)** — whole doc.
 Consequence for state: **`bdz plan` writes nothing** — no lease, no cache
 update. It reads a snapshot, and the plan's row preconditions
 ([08](08-plan.md#preconditions)) catch anything that changes before apply.
+The engine plans against a read-only view of the store: a write would fail
+with `Denied` ([04](04-state-store.md#operations)) before reaching it
+**(proposal, step 12)**, and `apply` credentials are never fetched.
 (This replaces the shared lease for plans in [03](03-state.md#locks--authoritative-while-held-disposable-after-expiry);
 `refresh` takes an exclusive lease since it writes rows.)
 
@@ -39,9 +44,16 @@ update. It reads a snapshot, and the plan's row preconditions
 forks): secret values are not resolved and the HMAC key is not read; every
 path compared through an HMAC becomes an unknown with `certain: false`, so
 its action's envelope includes an update of that path
-([15](15-secrets.md#plan-without-secrets)). At apply, the `secrets` phase resolves them and the envelope rule
+([15](15-secrets.md#plan-without-secrets)). The unknown names the secret
+ref it stands for (`{"$t":"unknown","from":…,"secret":R}`, plan schema;
+**(proposal, step 12)**), so the apply knows what to resolve. At apply, the
+`secrets` phase resolves them and the envelope rule
 of [08](08-plan.md#envelope-rule-the-answer-to-q1) applies: same HMAC →
 narrowed to no change; different → the planned update.
+
+Secret refs served by a cloud secret store (`ssm:`, `secretsmanager:`) are
+read through the provider of their backend: `GetSecret(phase=SECRETS)`
+([05](05-backend.md#operation-mapping); **(proposal, step 12)**).
 
 ## Configuration
 
@@ -71,6 +83,12 @@ CI), `assume_role` (with `base`, optional `external_id`, `session_name`
 default `buldoz-<run_id>`, `duration`). Other kinds define their own
 (Azure: managed identity, workload identity federation; GCP: ADC,
 impersonation).
+
+Kind-independent sources **(proposal, step 12)**: `static` (a `credentials`
+table handed as is; tests) and `file` (`path` to a JSON object re-read at
+every fetch, so a refresh sees a new session; a CI job can drop short-lived
+credentials there). Both are what the engine hands through
+`UpdateCredentials`; `ambient` hands nothing (the provider's own chain).
 
 The engine holds credentials in memory only. It never writes them to state,
 journal, plan, logs or the lock file.
@@ -103,8 +121,10 @@ partition + account, Azure tenant + subscription, GCP project.
 - A provider error meaning "credentials expired" (`ExpiredToken`,
   `RequestExpired`) is mapped by the backend to `Transient` with
   `refresh_credentials: true`: the engine refreshes, retries once with the
-  same `client_token`. If refresh fails, the run stops cleanly (journal is
-  consistent at every point, `recover` finishes later).
+  same `client_token`. If refresh fails — or the credentials are still
+  expired after it — the run stops cleanly (journal is consistent at every
+  point, `recover` finishes later). Reads (observe, identify, events,
+  secrets) are retried once after a refresh as well.
 - LROs survive this: `poll` uses the refreshed credentials; the `lro_token`
   is not tied to a session.
 

@@ -47,7 +47,9 @@ every implementation.
 | `put_readers(producer_stack, consumer_stack, entries)` / `list_readers(producer_stack)` | Replace one consumer's entries for one producer (one object per pair; no lease needed: only that consumer writes it). | `Conflict` |
 
 Errors are a closed set: `NotFound`, `Conflict`, `LeaseLost`, `Locked`,
-`IllegalTransition`, `Unavailable` (retryable), `VersionTooNew`, `Corrupt`.
+`IllegalTransition`, `Unavailable` (retryable), `VersionTooNew`, `Corrupt`,
+`Denied` (the credentials in use may not do this, e.g. a write with
+`state_read` credentials only, [10](10-credentials.md#phases); **(proposal)**, step 12).
 
 ### Store harness
 

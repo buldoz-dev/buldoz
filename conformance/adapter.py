@@ -195,28 +195,34 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
         config: dict[str, Any] | None = None, secrets: dict[str, Any] | None = None,
         answers: dict[str, Any] | None = None, plan_only: bool = False, project: str = "shop",
         settings: dict[str, Any] | None = None, strict: bool = False, recover_only: bool = False,
-        refresh: str = "auto", refresh_only: bool = False) -> dict[str, Any]:
+        refresh: str = "auto", refresh_only: bool = False, no_secrets: bool = False,
+        store_read_only: bool = False) -> dict[str, Any]:
     """One engine run (synth → observe → plan → execute) against a SQLite
     store at ``store_path`` (created if missing). ``providers``: kind ->
     ``{"command": [...], "env": {...}}``. ``refresh``: auto | full | none (09);
-    ``refresh_only``: ``bdz refresh``. Returns plain data:
+    ``refresh_only``: ``bdz refresh``; ``no_secrets``: ``--no-secrets`` (10);
+    ``store_read_only``: the store is handed with read access only (CR-03:
+    state_write credentials absent). ``settings["credentials"]``: 13's
+    ``[credentials]`` table. Returns plain data:
     ``{status, plan_hash, run_id, actions, outcomes, summary, message, …}``."""
     from buldoz_engine.run import run as _run
+    from buldoz_store.api import ReadOnlyStore
     from buldoz_store.sqlite import SQLiteStore
 
-    store = SQLiteStore.open(store_path, auto_init=True)
+    opened = SQLiteStore.open(store_path, auto_init=True)
+    store = ReadOnlyStore(opened) if store_read_only else opened
     try:
         result = _run(program, stack=stack, store=store, providers=providers, registries=registries,
                       project=project, config=config, secrets=secrets, answers=answers, settings=settings,
                       plan_only=plan_only, strict=strict, recover_only=recover_only, refresh=refresh,
-                      refresh_only=refresh_only)
+                      refresh_only=refresh_only, no_secrets=no_secrets)
     finally:
-        store.close()
+        opened.close()
     return {"status": result.status, "plan_hash": result.plan_hash, "run_id": result.run_id,
             "actions": result.actions, "outcomes": result.outcomes, "summary": result.plan["summary"],
             "stats": result.execution.stats if result.execution is not None else {},
             "message": result.message, "refresh": result.plan.get("inputs", {}).get("refresh"),
-            "preconditions": result.plan.get("preconditions", {}),
+            "preconditions": result.plan.get("preconditions", {}), "inputs": result.plan.get("inputs", {}),
             "recovery": result.recovery.to_dict() if result.recovery is not None else None}
 
 

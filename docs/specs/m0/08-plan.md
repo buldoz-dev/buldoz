@@ -164,7 +164,10 @@ A plan value can be `{"$t":"unknown","from":{"address":A,"path":P}}`
 (plan-only tag, never in IR or state). It appears only where partial
 evaluation could not compute the value: provider-assigned identifiers of
 objects created or replaced in this plan, and attributes the registry marks
-as provider-computed.
+as provider-computed — and secrets a `--no-secrets` plan did not resolve:
+those carry the ref, `{"$t":"unknown","from":…,"secret":R}`, resolved at
+apply with the `secrets` phase ([10](10-credentials.md#plan-without-secrets);
+**(proposal, step 12)**).
 
 Each entry of `unknowns`:
 

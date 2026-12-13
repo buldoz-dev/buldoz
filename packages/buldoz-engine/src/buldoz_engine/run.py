@@ -25,6 +25,18 @@ change feed invalidate cached rows. ``strict`` turns strict findings into
 observations back (observation-only writes, 03), then advance the event
 cursors.
 
+Credentials (step 12, docs/plan/step12-credentials.md): ``settings["credentials"]``
+is 13's ``[credentials]`` table (``buldoz.toml`` parsing comes with the CLI,
+step 18). ``PhaseAuth`` hands each (backend, phase) its credentials and checks
+``WhoAmI`` before the first call of that phase: ``resolve`` for provider
+inventories during synth, ``observe`` before observation and recover,
+``secrets`` before the first secret read, ``apply`` before execution. A wrong
+account or unobtainable credentials stop the run before any call of that
+phase (``status="refused"``). A plan runs against a ``ReadOnlyStore``
+(``state_read`` only) and never asks for ``apply`` credentials;
+``no_secrets`` plans without the ``secrets`` phase (secret-fed paths are
+unknowns with an update in their envelope, 08).
+
 Not here yet: exports (16) and cross-stack moves (15).
 """
 
@@ -40,9 +52,10 @@ from pathlib import Path
 from typing import Any
 
 from buldoz_core.registry import Bundle
-from buldoz_store.api import Conflict, Store
+from buldoz_store.api import Conflict, ReadOnlyStore, Store
 
-from .backend import BackendClient
+from .backend import BackendClient, IdentityMismatch
+from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .execute import ExecutionResult, Executor, new_run_id
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
@@ -159,15 +172,21 @@ def run(
     plan_dir: str | Path | None = None,
     refresh: str = "auto",
     refresh_only: bool = False,
+    no_secrets: bool = False,
 ) -> RunResult:
     """Run ``program`` (a file, or a directory with ``main.py``/``__main__.py``)
     against ``stack``. ``registries``: ns -> bundle directory. ``backends``:
     extra backend instances ``{id: {kind, config}}`` for rows whose backend
     is no longer in the program. ``answers``: StaticResolver answers for
-    lookups (data sources through providers come with step 13)."""
+    lookups (data sources through providers come with step 13). ``no_secrets``
+    (plans only): no ``secrets`` phase, secret refs stay unresolved."""
     settings = dict(settings or {})
     if refresh not in ("auto", "full", "none"):
         raise ValueError(f"refresh mode {refresh!r}: auto, full or none")
+    if no_secrets and not plan_only:
+        raise ValueError("no_secrets is for plans: an apply resolves the secrets it sends")
+    if plan_only:
+        store = ReadOnlyStore(store)  # 10: a plan holds state_read only
     if strict and refresh == "none":
         # 09 § --strict: drift cannot be asserted from the cache.
         return RunResult("refused", {"actions": [], "summary": {}}, "", {},
@@ -187,22 +206,34 @@ def run(
                        for ns, p in registries.items()},
     }
 
+    # Providers start before synth: inventories are read through them (resolve phase).
+    clients, started = _clients(providers)
+    all_backends: dict[str, Any] = dict(backends or {})
+    auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
+    for kind, client in clients.items():
+        client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+    settings.setdefault("refresh_credentials", auth.refresh)
+    settings["principals"] = auth.principals
+    secret_values = None if no_secrets else SecretValues(secrets, auth=auth)
+
     def do_synth() -> tuple[list[Any], dict[str, Any], dict[str, Any]]:
         """synth (06): `known` answered from the current rows."""
         rows = store.list_resources(stack, include_gone=True)
         row_data = {r.address: r.data for r in rows}
-        knowledge = _SynthKnowledge(bundles, rows=row_data, store_id=store_id, stack=stack, secrets=secrets,
+        knowledge = _SynthKnowledge(bundles, rows=row_data, store_id=store_id, stack=stack, secrets=secret_values,
                                     hmac_key=hmac_key)
-        resolver = KnowledgeResolver(StaticResolver(answers=dict(answers or {})), knowledge)
+        base = ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients, auth=auth)
+        resolver = KnowledgeResolver(base, knowledge)
         lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
         synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
         return rows, row_data, synth.ir
 
-    rows, row_data, ir = do_synth()
+    def refused(message: str, ir: dict[str, Any] | None = None) -> RunResult:
+        return RunResult("refused", {"actions": [], "summary": {}}, "", ir or {}, message=message)
 
-    clients, started = _clients(providers)
     try:
-        all_backends = {**dict(backends or {}), **ir.get("backends", {})}
+        rows, row_data, ir = do_synth()
+        all_backends.update(ir.get("backends", {}))
         used = {n["backend"] for n in ir.get("resources", [])}
         used |= {d["backend"] for d in row_data.values()
                  if d.get("status") in ("live", "partial", "tainted") and isinstance(d.get("backend"), str)}
@@ -210,14 +241,13 @@ def run(
         if missing:
             raise ValueError(f"state rows use backends that are not configured: {', '.join(missing)} "
                              "(pass them in `backends=`)")
-        # ---- whoami per (backend, phase) first (10): identity check + ownership codec
+        # ---- observe credentials + whoami first (10): identity check + ownership codec
         codecs = {}
-        for backend_id in sorted(used):
-            spec = all_backends[backend_id]
-            if spec["kind"] not in clients:
-                raise ValueError(f"no provider for backend kind {spec['kind']!r} ({backend_id})")
-            who = clients[spec["kind"]].whoami(backend_id, spec.get("config", {}), phase="observe")
-            codecs[backend_id] = who["ownership_codec"]
+        try:
+            for backend_id in sorted(used):
+                codecs[backend_id] = auth.ensure(backend_id, "observe")["ownership_codec"]
+        except (IdentityMismatch, CredentialError) as exc:
+            return refused(str(exc), ir)
         settings["ownership_codecs"] = {**codecs, **settings.get("ownership_codecs", {})}
 
         if refresh_only:
@@ -268,7 +298,7 @@ def run(
                 ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
                 observations=observations, open_entries=store.open_journal(stack), children=children,
                 settings=settings,
-                secrets=secrets, strict=strict, refresh=refresh,
+                secrets=secret_values, strict=strict, refresh=refresh,
                 providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
             )
         except PlanError as exc:
@@ -289,13 +319,15 @@ def run(
         if not artifact["actions"]:
             return RunResult("finished", artifact, digest_, ir, observations, recovery=recovery)
 
-        for backend_id in sorted(used):
-            spec = all_backends[backend_id]
-            clients[spec["kind"]].whoami(backend_id, spec.get("config", {}), phase="apply")
+        try:
+            for backend_id in sorted(used):  # 10: apply credentials only now, checked before any mutation
+                auth.ensure(backend_id, "apply")
+        except (IdentityMismatch, CredentialError) as exc:
+            return RunResult("refused", artifact, digest_, ir, observations, message=str(exc))
         run_id = new_run_id()
         executor = Executor(
             store=store, clients=clients, backends=all_backends, ir=resolved, registries=bundles,
-            store_id=store_id, stack=stack, secrets=secrets, settings=settings, run_id=run_id,
+            store_id=store_id, stack=stack, secrets=secret_values, settings=settings, run_id=run_id,
             lease_ttl=float(settings.get("lease_ttl", 60.0)), observations=observations, children=children,
         )
         hook = settings.get("_before_execute")

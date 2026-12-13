@@ -21,6 +21,11 @@ per-phase credentials, in memory.
   daemon's *default* profile (Describe carries no backend; the codec of a
   backend instance comes from WhoAmI). Op families `fake:mutate`
   (50/s) and `fake:read` (200/s).
+- **Credentials** (step 12): every daemon call carries `auth = {phase,
+  credentials}` — what `UpdateCredentials` handed for the request's
+  (backend, phase), or `null` (ambient). The daemon logs the principal and
+  phase, applies `deny_credentials` / `expire_credentials` and refuses another
+  account's credentials; the credentials are never logged.
 - **WhoAmI**: credentials from `UpdateCredentials` for (backend, phase), else
   the ambient identity named by the backend config. Returns the **ownership
   codec of that backend instance** (the daemon profile set by
@@ -28,7 +33,9 @@ per-phase credentials, in memory.
 - **ObserveBatch**: `by_ids`/`by_natural_key` use the daemon's `list` when the
   type has bulk observe and the selector, else one `read` per value (`via`
   READ, misses → `Absent`). `children_of` decodes the parent pid. `inventory`
-  is not served (→ `Partial`). Every request ends with `Done`; a daemon error
+  (06, `resolve` phase) lists the type's objects without `buldoz:`/`buldoz-`
+  markers matching the filter `{by_ids: [identifier]}` or `{tags: {k: v}}`
+  (step 12). Every request ends with `Done`; a daemon error
   becomes `Partial` then `Done`. Sensitive attributes (registry `sensitive`)
   are listed in `sensitive_paths`.
 - **Identify**: PLAN → `found` for `derived` identities (same pid format as
@@ -137,3 +144,5 @@ WP-08 runs OpenTofu (and, locally, Terraform) against this surface.
 - **Attribute names** are the registry's (`Name`, `Tags`): OpenTofu validates
   block type names but not attribute names (`configschema/internal_validate.go`,
   check commented out), so `Name = "…"` works in HCL.
+- **GetSecret** (step 12): `cloud.get_secret(uri)` → the value (bytes, UTF-8) and
+  version; absent → `NOT_FOUND`. `secrets` phase.

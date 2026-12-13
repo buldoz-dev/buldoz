@@ -403,3 +403,46 @@ def test_whoami_config_secrets_reset(c):
 
 def test_unknown_method(c):
     assert error_of(c.call, "cloud.nope").code == "BadRequest"
+
+
+def test_credentials_principal_logged_denied_and_expiring(c):
+    """Step 12: the call log names who called (principal, phase); denied
+    principals get Forbidden; an expiring session answers ExpiredToken."""
+    creds = {"principal": "fake:111111111111:role/apply", "account": "111111111111", "session": "s1"}
+    auth = {"phase": "apply", "credentials": creds}
+    c.cloud("create", instance=PARIS, type="fake:Opaque", properties={"Payload": "p"}, auth=auth)
+    c.cloud("list", instance=PARIS, type="fake:Tagged", selector={"by_ids": []},
+                 auth={"phase": "observe", "credentials": None})
+    log = c.control("calls")
+    assert [(c["op"], c["principal"], c["phase"]) for c in log] == [
+        ("create", "fake:111111111111:role/apply", "apply"), ("list", "ambient", "observe")]
+
+    c.control("expire_credentials", session="s1", after=1)
+    with pytest.raises(CloudError) as exc:
+        for _ in range(2):
+            c.cloud("create", instance=PARIS, type="fake:Opaque", properties={"Payload": "q"}, auth=auth)
+    assert exc.value.error_class == "Transient" and exc.value.code == "ExpiredToken"
+    fresh = {**creds, "session": "s2"}
+    c.cloud("create", instance=PARIS, type="fake:Opaque", properties={"Payload": "r"},
+                 auth={"phase": "apply", "credentials": fresh})
+
+    other = {"phase": "apply", "credentials": {**fresh, "account": "999999999999"}}
+    with pytest.raises(CloudError) as exc:
+        c.cloud("create", instance=PARIS, type="fake:Opaque", properties={"Payload": "s"}, auth=other)
+    assert exc.value.error_class == "Forbidden"
+    c.control("deny_credentials", principal=creds["principal"])
+    with pytest.raises(CloudError) as exc:
+        c.cloud("create", instance=PARIS, type="fake:Opaque", properties={"Payload": "t"},
+                     auth={"phase": "apply", "credentials": fresh})
+    assert exc.value.error_class == "Forbidden" and exc.value.code == "AccessDenied"
+    refused = [c for c in c.control("calls") if c.get("error")]
+    assert [c["error"] for c in refused] == ["ExpiredToken", "AccessDenied", "AccessDenied"]
+
+
+def test_inventory_lists_unowned_objects_only(c):
+    c.control("create", instance=PARIS, type="fake:Tagged",
+                   properties={"Name": "legacy", "Tags": [{"Key": "legacy", "Value": "yes"}]})
+    c.control("create", instance=PARIS, type="fake:Tagged",
+                   properties={"Name": "owned", "Tags": [{"Key": "legacy", "Value": "yes"}, *MARKERS]})
+    found = c.cloud("list", instance=PARIS, type="fake:Tagged", selector={"inventory": {"tags": {"legacy": "yes"}}})
+    assert [i["properties"]["Name"] for i in found["items"]] == ["legacy"]

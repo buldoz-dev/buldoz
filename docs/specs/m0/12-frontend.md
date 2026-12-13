@@ -353,6 +353,10 @@ exists (generated table in the registry bundle).
   declaring nothing and not emitting fails with `NoEmit`.
 - `buldoz.lookup(kind, args, provider=None)` is the low-level lock-backed
   lookup provider modules wrap as `get_*` functions.
+- `buldoz.inventory(type, filter=None, provider=None)` is the low-level
+  lock-backed `inventory` read ([06](06-synth-rpc.md)): `[{pid, properties,
+  tags}]` of existing resources no stack manages; `Resource.get` builds on
+  it. **(proposal, step 12)**
 
 ## B9. Differences from Pulumi
 

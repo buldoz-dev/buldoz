@@ -35,6 +35,7 @@ CLOUD_METHODS = {
 CONTROL_METHODS = {
     "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "throttle", "lro",
     "profile", "extension", "stable_computed", "calls", "objects", "reset", "events_expire",
+    "deny_credentials", "expire_credentials",
 }
 DAEMON_CONTROL = {"wait_event", "release", "abandon", "ping"}
 
@@ -61,8 +62,13 @@ class Daemon:
         group, _, name = method.partition(".")
         try:
             if group == "cloud" and name in CLOUD_METHODS:
+                auth = params.pop("auth", None)
                 with self.cloud.lock:
-                    result = getattr(self.cloud, name)(**params)
+                    try:
+                        self.cloud.check_auth(name, auth, params)
+                        result = getattr(self.cloud, name)(**params)
+                    finally:
+                        self.cloud.current_auth = None
                     rule = self.cloud.crash_rule_for(name, params.get("type"), result if isinstance(result, dict) else {})
                 hold = self._hold(rule, name, params, result) if rule else None
                 return {"result": result}, hold

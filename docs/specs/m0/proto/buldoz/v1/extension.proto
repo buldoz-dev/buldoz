@@ -64,6 +64,12 @@ service Extension {
   // 03 § Recover, `sink` row: the tags of the secret at a sink URI (pid,
   // generation), never its value. `observe` phase.
   rpc SecretMeta(SecretMetaRequest) returns (SecretMetaResponse);
+
+  // 10 § Phases, 15: the value of a secret ref served by this provider
+  // (ssm:, secretsmanager:), `secrets` phase. The engine holds it in memory
+  // only (HMAC for diffs, plaintext for the call that needs it). Settled in
+  // step 12 (docs/plan/step12-credentials.md).
+  rpc GetSecret(GetSecretRequest) returns (GetSecretResponse);
 }
 
 // ───────────────────────────── common ─────────────────────────────
@@ -455,4 +461,16 @@ message SecretMetaResponse {
   uint64 generation = 3;
   string version = 4;
   Error error = 5;
+}
+
+message GetSecretRequest {
+  Phase phase = 1;                 // PHASE_SECRETS
+  BackendConfig backend = 2;
+  string uri = 3;                  // store-ref without its backend id (01 § Secret refs)
+}
+
+message GetSecretResponse {
+  bytes value = 1;                 // sensitive: never logged or persisted by either side
+  string version = 2;
+  Error error = 3;                 // NOT_FOUND when the secret does not exist
 }

@@ -129,6 +129,11 @@ class FakeCloud:
         # cursors below `changes_floor` have lost their history.
         self.changes: list[dict[str, Any]] = []
         self.changes_floor = 0
+        # Credentials (10, step 12): principals refused, sessions expiring.
+        self.denied: set[str] = set()
+        self.expiring: dict[str, int] = {}  # session -> calls it may still make
+        self.expired: set[str] = set()
+        self.current_auth: dict[str, Any] | None = None
         return {}
 
     def _spec(self, type_name: str) -> TypeSpec:
@@ -288,10 +293,54 @@ class FakeCloud:
 
     def _log(self, op: str, params: dict[str, Any]) -> None:
         digest = hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()[:16]
+        auth = self.current_auth or {}
         self.calls_log.append({
             "seq": len(self.calls_log) + 1, "op": op, "type": params.get("type"), "step": params.get("step"),
             "client_token": params.get("client_token"), "args_digest": digest, "at": self.clock(),
+            "principal": auth.get("principal"), "phase": auth.get("phase"),
         })
+
+    # ================================================================ credentials (10)
+
+    def check_auth(self, op: str, auth: dict[str, Any] | None, params: dict[str, Any]) -> None:
+        """Who makes this call (step 12). ``auth`` is what the provider forwards:
+        ``{phase, credentials}`` — the credentials the engine handed it for that
+        phase (``UpdateCredentials``), or None (ambient: the account the backend
+        config names). Refusals are logged like any call, with their error."""
+        self.current_auth = None
+        if auth is None:
+            return
+        creds = auth.get("credentials")
+        if creds is None:
+            principal = "ambient"
+        else:
+            principal = str(creds.get("principal") or f"fake:{creds.get('account')}:user/default")
+        self.current_auth = {"principal": principal, "phase": auth.get("phase")}
+        if creds is None:
+            return
+        error: FakeError | None = None
+        session = creds.get("session")
+        instance = params.get("instance")
+        if principal in self.denied:
+            error = FakeError("Forbidden", "AccessDenied", f"{principal} is not authorized to perform {op}")
+        elif session and session in self.expired:
+            error = FakeError("Transient", "ExpiredToken", "The security token included in the request is expired")
+        elif session and session in self.expiring:
+            if self.expiring[session] <= 0:
+                del self.expiring[session]
+                self.expired.add(session)
+                error = FakeError("Transient", "ExpiredToken",
+                                  "The security token included in the request is expired")
+            else:
+                self.expiring[session] -= 1
+        if error is None and isinstance(instance, dict) and creds.get("account") is not None \
+                and str(instance.get("account")) != str(creds["account"]):
+            error = FakeError("Forbidden", "AccessDenied",
+                              f"credentials of account {creds['account']} cannot act on account {instance.get('account')}")
+        if error is not None:
+            self._log(op, {k: params.get(k) for k in ("type", "step", "client_token") if params.get(k) is not None})
+            self.calls_log[-1]["error"] = error.code
+            raise error
 
     @staticmethod
     def _address_of(tags: list[dict[str, Any]] | None) -> str | None:
@@ -566,7 +615,7 @@ class FakeCloud:
         if len(selector) != 1:
             raise FakeError("Invalid", "BadSelector", "exactly one selector")
         (kind, arg), = selector.items()
-        if kind not in spec.selectors:
+        if kind not in spec.selectors and kind != "inventory":
             raise FakeError("Invalid", "UnsupportedSelector", f"{type} does not support {kind}")
         scope = self._scope(spec, inst)
         pool = [o for o in self.objects.values() if o.type == type and o.instance == scope]
@@ -586,6 +635,21 @@ class FakeCloud:
             chosen = [o for o in pool if prop and o.props.get(prop) == arg.get("parent_id")]
         elif kind == "by_natural_key":
             chosen = [o for o in pool if any(all(o.props.get(k) == v for k, v in key.items()) for key in arg)]
+        elif kind == "inventory":
+            # 06 `inventory`: existing resources NOT managed by any stack, filtered
+            # by `by_ids: [identifier]` or `tags: {k: v}` (step 12).
+            arg = arg or {}
+            wanted_ids = [_ident(spec, i) for i in arg.get("by_ids", [])]
+            want_tags = arg.get("tags", {})
+
+            def unowned(o: Obj) -> bool:
+                return not any(str(t.get("Key", "")).startswith(("buldoz:", "buldoz-"))
+                               for t in o.props.get(spec.tag_property, []) or []) if spec.tag_property else True
+
+            chosen = [o for o in pool if unowned(o)
+                      and (not wanted_ids or o.identifier in wanted_ids)
+                      and all({t["Key"]: t["Value"] for t in o.props.get(spec.tag_property, []) or []}.get(k) == v
+                              for k, v in want_tags.items())]
         elif kind == "unowned_since":
             since = float(arg.get("since", 0))
             prefixes = tuple(arg.get("marker_prefixes", ["buldoz:", "buldoz-"]))
@@ -690,6 +754,17 @@ class FakeCloud:
     def _change(self, pid: str, kind: str) -> None:
         self.changes.append({"seq": self.changes_floor + len(self.changes) + 1, "pid": pid, "kind": kind,
                              "at": self.clock()})
+
+    def control_deny_credentials(self, principal: str) -> dict[str, Any]:
+        """Every later call made with ``principal``'s credentials → ``Forbidden``."""
+        self.denied.add(principal)
+        return {}
+
+    def control_expire_credentials(self, session: str, after: int = 0) -> dict[str, Any]:
+        """Credentials carrying ``session`` expire after ``after`` more calls:
+        then every call with them → ``Transient``/``ExpiredToken`` (10 § Expiry)."""
+        self.expiring[session] = int(after)
+        return {}
 
     def control_events_expire(self) -> dict[str, Any]:
         """Drop the change history: every cursor handed out so far is expired."""
