@@ -34,7 +34,7 @@ CLOUD_METHODS = {
 }
 CONTROL_METHODS = {
     "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "throttle", "lro",
-    "profile", "extension", "calls", "objects", "reset",
+    "profile", "extension", "stable_computed", "calls", "objects", "reset",
 }
 DAEMON_CONTROL = {"wait_event", "release", "abandon", "ping"}
 

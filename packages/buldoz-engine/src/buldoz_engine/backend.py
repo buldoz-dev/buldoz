@@ -16,6 +16,7 @@ reaction (05 § Error taxonomy).
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
 import json
 import os
 import shutil
@@ -40,6 +41,7 @@ __all__ = [
     "ProviderError",
     "Pending",
     "Done",
+    "binary_hash",
 ]
 
 ERROR_CLASSES = {
@@ -196,13 +198,26 @@ def _operation(result: pb.OperationResult) -> Done | Pending:
 # --------------------------------------------------------------------------- client
 
 
+def binary_hash(command: Sequence[str], binary: str | None = None) -> str:
+    """sha256 of the provider binary a command starts: ``binary`` if given
+    (a provider run through an interpreter names its entry file), else the
+    command's executable as ``PATH`` resolves it."""
+    path = binary or shutil.which(command[0]) or command[0]
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return "sha256:" + h.hexdigest()
+
+
 class BackendClient:
     """One provider process serving one backend kind."""
 
     def __init__(self, kind: str, command: Sequence[str], *, env: Mapping[str, str] | None = None,
-                 timeout: float = 30.0):
+                 timeout: float = 30.0, binary: str | None = None):
         self.kind = kind
         self._command = list(command)
+        self._binary = binary
         self._env = dict(env) if env is not None else None
         self._timeout = timeout
         self._client: PluginClient | None = None
@@ -211,6 +226,11 @@ class BackendClient:
         self.description: dict[str, Any] | None = None
         self._identities: dict[tuple[str, str], dict[str, Any]] = {}
         self._lock = threading.Lock()
+
+    @property
+    def binary_hash(self) -> str:
+        """The pin of 08 § Artifact ``inputs.providers`` (13 § Providers)."""
+        return binary_hash(self._command, self._binary)
 
     # ------------------------------------------------------------------ lifecycle
 

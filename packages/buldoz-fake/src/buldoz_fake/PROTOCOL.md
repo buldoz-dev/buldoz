@@ -76,6 +76,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `lro` | `type, polls` | polls before an LRO completes (default 2) |
 | `profile` | `instance, name` (`aws`\|`azure`\|`gcp`) | tag rules (03 § Ownership codec): count, key/value length and charset |
 | `extension` | `on, instance?` | the flag `cloud.config` reports (whole daemon or one instance) |
+| `stable_computed` | `type, on?=true` | provider-computed attributes of `type` stop changing on writes (by default they change on every write, PL-09; stable: PL-08) |
 | `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at}]` (out-of-band and control calls are not logged) |
 | `objects` | `type?` | every object with hidden fields (`write_only`, `all_properties`) — inspection only |
 | `reset` | — | empty cloud, rules, log; held responses are abandoned |

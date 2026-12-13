@@ -1,0 +1,176 @@
+"""Plan files (docs/plan/step10-planfile.md; 08 § Artifact, 15).
+
+A plan file is the artifact's JCS bytes, named ``<stack>.<hash12>.bdz-plan``
+where ``hash12`` is the first 12 hex digits of ``plan_hash`` (the hash of
+the whole document). Applying one needs nothing but the file, the store,
+the providers and the secrets: the registry entries come from the artifact
+(``EmbeddedRegistry``), the backend instances and node facts from its
+``backends`` and ``nodes``.
+
+Errors (``PlanFileError.code``):
+
+==============================  ==============================================
+planfile.unreadable             not a file, or not JSON
+planfile.not_canonical          the bytes are not the JCS form (modified by hand
+                                or by a tool): the hash would not identify them
+planfile.invalid                fails plan.schema.json
+planfile.hash_mismatch          the name's hash12 or ``--expect-hash`` differs
+                                from the hash of the content
+planfile.registry               an embedded entry differs from its entry hash,
+                                fails the entry schema, or names another type
+planfile.sensitive_literal      (write) the plan sends sensitive literal values:
+                                a file cannot carry them before encrypted fields
+                                (step 14); apply without a plan file, or use secret()
+==============================  ==============================================
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Mapping
+from functools import cache
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from referencing import Registry, Resource
+
+from buldoz_core import CanonicalizationError, canonicalize, digest
+from buldoz_core.registry import registry_entry_schema
+
+__all__ = ["EmbeddedRegistry", "PlanFileError", "load_plan", "plan_file_name", "write_plan"]
+
+_NAME = re.compile(r"^(?P<stack>.+)\.(?P<hash12>[0-9a-f]{12})\.bdz-plan$")
+
+
+class PlanFileError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.message = message
+
+
+@cache
+def _plan_validator() -> Draft202012Validator:
+    files = resources.files("buldoz_core").joinpath("schemas")
+    schemas = [json.loads(files.joinpath(n).read_text("utf-8"))
+               for n in ("plan.schema.json", "ir.schema.json")] + [registry_entry_schema()]
+    registry = Registry().with_resources([(s["$id"], Resource.from_contents(s)) for s in schemas])
+    return Draft202012Validator(schemas[0], registry=registry)
+
+
+def plan_file_name(artifact: Mapping[str, Any]) -> str:
+    return f"{artifact['stack']}.{digest(artifact).split(':', 1)[1][:12]}.bdz-plan"
+
+
+def _sensitive_literals(value: Any, path: tuple = ()) -> list[tuple]:
+    """HMACs without a ``ref``: values the executor can only send if it holds
+    their plaintext (sensitive literals of the program)."""
+    if isinstance(value, list):
+        return [p for i, v in enumerate(value) for p in _sensitive_literals(v, path + (i,))]
+    if not isinstance(value, Mapping):
+        return []
+    if value.get("$t") == "hmac":
+        return [] if value.get("ref") else [path]
+    return [p for k, v in value.items() for p in _sensitive_literals(v, path + (k,))]
+
+
+def write_plan(artifact: Mapping[str, Any], directory: str | Path) -> Path:
+    """Write the artifact as ``<stack>.<hash12>.bdz-plan`` in ``directory``."""
+    found = [(a["address"], p) for a in artifact.get("actions", []) for p in _sensitive_literals(a.get("after"))]
+    if found:
+        where = ", ".join(f"{address} {'/'.join(map(str, path))}" for address, path in found[:5])
+        raise PlanFileError("planfile.sensitive_literal",
+                            f"the plan sends sensitive literal values ({where}): a plan file cannot carry them "
+                            "until encrypted fields (step 14); apply without a plan file, or use secret()")
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / plan_file_name(artifact)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_bytes(canonicalize(artifact))
+    tmp.replace(path)
+    return path
+
+
+def load_plan(path: str | Path, *, expect_hash: str | None = None) -> tuple[dict[str, Any], str]:
+    """Read and verify a plan file: canonical bytes, schema, the name's
+    ``hash12`` and ``expect_hash`` (08 § Apply step 1). Returns
+    ``(artifact, plan_hash)``."""
+    path = Path(path)
+    try:
+        raw = path.read_bytes()
+        artifact = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise PlanFileError("planfile.unreadable", f"{path}: {exc}") from None
+    try:
+        canonical = canonicalize(artifact)
+    except CanonicalizationError as exc:
+        raise PlanFileError("planfile.not_canonical", f"{path}: {exc}") from None
+    if canonical != raw.rstrip(b"\n"):
+        raise PlanFileError("planfile.not_canonical", f"{path} is not stored as its JCS bytes (modified?)")
+    plan_hash = digest(artifact)
+    match = _NAME.match(path.name)
+    if match and not plan_hash.split(":", 1)[1].startswith(match["hash12"]):
+        raise PlanFileError("planfile.hash_mismatch", f"{path.name}: content hash is {plan_hash} (modified?)")
+    if expect_hash is not None and expect_hash != plan_hash:
+        raise PlanFileError("planfile.hash_mismatch", f"plan hash is {plan_hash}, expected {expect_hash}")
+    if not isinstance(artifact, dict):
+        raise PlanFileError("planfile.invalid", "not a JSON object")
+    errors = sorted(_plan_validator().iter_errors(artifact), key=lambda e: list(e.absolute_path))
+    if errors:
+        e = errors[0]
+        raise PlanFileError("planfile.invalid", f"{list(e.absolute_path)}: {e.message[:300]}"
+                            + (f" (and {len(errors) - 1} more)" if len(errors) > 1 else ""))
+    return artifact, plan_hash
+
+
+class EmbeddedRegistry:
+    """One namespace's registry entries as embedded in a plan (08 § Artifact
+    ``registry``): the ``Bundle`` interface the engine uses (``entry``, ``in``,
+    ``index``), each entry checked against its entry hash on load."""
+
+    def __init__(self, ns: str, root: str, embedded: Mapping[str, Mapping[str, Any]]):
+        self.ns = ns
+        self.root = root
+        self.index: dict[str, str] = {}
+        self._entries: dict[str, dict[str, Any]] = {}
+        validator = Draft202012Validator(registry_entry_schema())
+        for type_name, item in sorted(embedded.items()):
+            entry = item["entry"]
+            if digest(entry) != item["entry_hash"]:
+                raise PlanFileError("planfile.registry",
+                                    f"{type_name}: embedded entry does not match its hash {item['entry_hash']}")
+            errors = list(validator.iter_errors(entry))
+            if errors:
+                raise PlanFileError("planfile.registry", f"{type_name}: {errors[0].message[:200]}")
+            if entry.get("type") != type_name:
+                raise PlanFileError("planfile.registry", f"{type_name}: the entry is {entry.get('type')!r}")
+            self.index[type_name] = item["entry_hash"]
+            self._entries[type_name] = dict(entry)
+
+    @classmethod
+    def from_plan(cls, artifact: Mapping[str, Any]) -> dict[str, EmbeddedRegistry]:
+        by_ns: dict[str, dict[str, Any]] = {}
+        for type_name, item in (artifact.get("registry") or {}).items():
+            by_ns.setdefault(type_name.split(":", 1)[0], {})[type_name] = item
+        roots = (artifact.get("inputs") or {}).get("registries") or {}
+        out = {}
+        for ns, items in sorted(by_ns.items()):
+            if ns not in roots:
+                raise PlanFileError("planfile.registry", f"entries of namespace {ns!r}, which the plan does not pin")
+            out[ns] = cls(ns, roots[ns], items)
+        return out
+
+    def __contains__(self, type_name: str) -> bool:
+        return type_name in self._entries
+
+    def types(self) -> list[str]:
+        return sorted(self._entries)
+
+    def entry(self, type_name: str) -> dict[str, Any]:
+        try:
+            return self._entries[type_name]
+        except KeyError:
+            raise PlanFileError("planfile.registry", f"{type_name} is not embedded in the plan") from None

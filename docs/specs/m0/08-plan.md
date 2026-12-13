@@ -24,7 +24,15 @@ something bigger than what was planned.
 
 One JSON document (JCS), optionally zstd-compressed. File name
 `<stack>.<hash12>.bdz-plan`. Its identity is `plan_hash` = hash of the whole
-document.
+document. Apply refuses a file that is not stored as its JCS bytes, whose
+name's `hash12` does not match its content, or (with `--expect-hash`) whose
+hash differs — all before starting anything.
+
+Until encrypted fields (15, build step 14), a plan whose actions send
+**sensitive literals** of the program (HMACs without a `ref`: the
+executor needs their plaintext) cannot be written to a file
+(`planfile.sensitive_literal`); `bdz apply` without a plan file still
+applies it, or the program uses `secret()`.
 
 | Field | Meaning |
 |---|---|
@@ -32,7 +40,9 @@ document.
 | `nonce` | Random 128-bit value, base32. Used as associated data by `enc` fields in the plan ([15](15-secrets.md#everything-else-that-persists)); `plan_hash` cannot be, since it covers those fields. |
 | `store_id`, `stack`, `subtrees` | Where it applies. Apply refuses any other store. |
 | `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, `providers` (binary hash per backend kind, from the lock file, [13](13-cli-config.md#providers)), engine version, `strict`, `refresh` mode, `no_secrets` (planned with `--no-secrets`: empty secret preconditions are intended). Apply refuses to start a provider binary whose hash differs. |
-| `registry` | The registry entries this plan uses (types of its actions and of the rows it read, their normalizers), each with its entry hash; apply checks them against `inputs.registries` and never needs the bundle or overlays on disk ([11](11-registry-format.md#build-output-bundle)). |
+| `registry` | The registry entries this plan uses (types of its actions and of the rows it read, their normalizers), each with its entry hash; apply checks each entry against its hash (and the entry schema), only namespaces pinned in `inputs.registries`, and never needs the bundle or overlays on disk ([11](11-registry-format.md#build-output-bundle)). |
+| `backends` | The backend instances of the actions and state rows, `{id: {kind, config}}` as in the IR: apply has no program to read them from. |
+| `nodes` | Per acted IR node, what the executor needs **without property values**: `type`, `lifecycle` (without `replace_on`), `replace_on` resolved to plan values (its hash is the row's `replace_on_hash`), `deps`, `refs` (addresses referenced per property, for registry consistency pairs), `sinks`, `adopt`. |
 | `created_at`, `expires_at?` | `expires_at` optional (org policy); staleness does not depend on it. |
 | `preconditions` | See below. |
 | `actions` | The DAG. |
@@ -182,9 +192,19 @@ that one resource with concrete values ("late binding"):
 
 | Concrete result vs envelope | Behaviour |
 |---|---|
-| Smaller (noop, fewer paths) | Do the smaller thing. Report "narrowed". |
+| Smaller (noop, fewer paths) | Do the smaller thing. Report "narrowed" (a noop makes no call). |
 | Equal | Proceed. |
 | **Larger** (replace not in envelope, or a path not in `diff`) | **Stop this action**, mark it `exceeded`, block its dependents, continue independent branches. The run ends `failed` with "re-plan needed". |
+
+A possible replace (`envelope: replace`) that does resolve to a replace is
+also stopped as `exceeded` **(proposal)**: the action is an `update`, and a
+replace needs the `replace.create`/`replace.delete` pair with its dependents
+ordered between them, which only a plan can build. Approval made the
+replace visible; the next plan carries it out. "Larger" is judged by
+re-diffing the resource with the concrete values (same `diff_node` as the
+planner) against the row; paths are compared by prefix with the plan's
+`diff`. A `replace_on` value that was unknown is compared with the row's
+`replace_on_hash`.
 
 Consequences:
 
@@ -201,8 +221,12 @@ bdz apply <plan> [--expect-hash sha256:…]
 ```
 
 1. Verify `plan_hash` (and `--expect-hash` if given — lets a PR comment pin
-   the hash a reviewer approved). Verify `store_id`, `stack`.
-2. Refuse if a `runs` row already applied this `plan_hash` ("already applied").
+   the hash a reviewer approved). Verify `store_id`, `stack`, the embedded
+   registry entries, and each provider binary against `inputs.providers`
+   (before starting it).
+2. Refuse if a `runs` row already applied this `plan_hash` ("already applied",
+   exit 4). A run that stopped at step 4 (`summary.aborted: stale plan`)
+   does not count; re-applying it is stale again anyway.
 3. Acquire exclusive leases on `subtrees`, plus each move source address in
    its own stack, in `(stack, subtree)` order, releasing all on conflict
    ([14](14-stack-moves.md#locking)); run `recover` on them.
@@ -224,7 +248,13 @@ bdz apply <plan> [--expect-hash sha256:…]
    `exceeded`, `stale`, `failed`, `blocked`).
 
 `bdz apply` without a plan file = plan, show, confirm, apply in one process,
-same artifact in memory, same checks (step 4 trivially passes).
+same artifact in memory. Steps 4–6 are skipped there **(proposal)**: the
+rows and observations are those just read under the same process, and the
+call-time etag precondition (05) covers the gap; the envelope rule applies
+the same way.
+
+Implementation: `buldoz_engine.planfile` (write, load, `EmbeddedRegistry`),
+`buldoz_engine.apply.apply_plan`, `python -m buldoz_engine plan|apply`.
 
 ## Replace and deposed objects
 

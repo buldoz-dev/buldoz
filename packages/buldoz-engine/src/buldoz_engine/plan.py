@@ -153,6 +153,7 @@ def plan(
     strict: bool = False,
     refresh: str = "auto",
     providers: Mapping[str, str] | None = None,
+    backends: Mapping[str, Mapping[str, Any]] | None = None,
     subtrees: list[str] | None = None,
     now: _dt.datetime | None = None,
     nonce: str | None = None,
@@ -304,8 +305,11 @@ def plan(
             lifecycle=node.get("lifecycle", {}), ctx=ctx[address], knowledge=knowledge,
             applied_unknown=bool(row.get("applied_unknown")),
         )
-        if _replace_on_changed(node, row, knowledge):
+        replace_on = _replace_on_changed(node, row, knowledge)
+        if replace_on is True:
             result.replace_reasons.append("replace_on value changed")
+        elif replace_on:  # an uncertain unknown: may replace (08 § Unknowns)
+            result.uncertain_replace.append({"path": ["lifecycle", "replace_on"], "from": replace_on})
         diffs[address] = result
         if address in decisions:  # tainted
             continue
@@ -313,7 +317,8 @@ def plan(
             decisions[address] = {"kind": "replace", "reasons": result.replace_reasons}
             knowledge.replaced.add(address)
             knowledge.invalidate()
-        elif result.entries or result.record or result.stop_managing or row.get("status") == "partial":
+        elif result.entries or result.record or result.stop_managing or result.uncertain_replace \
+                or row.get("status") == "partial":
             decisions[address] = {"kind": "existing"}
             if result.config or result.drift:
                 knowledge.updated.add(address)
@@ -393,7 +398,7 @@ def plan(
                                     f"(depends on {result.uncertain_replace[0]['from']['address']})",
                                     node.get("origin"))
             steps = _steps(entry, result.changed_props, row)
-            config_like = result.config or result.unknown_paths
+            config_like = result.config or result.unknown_paths or result.uncertain_replace
             if config_like or (result.drift and result.config):
                 kind, reason = "update", "config change" + (" (and drift)" if result.drift else "")
             elif result.drift:
@@ -493,6 +498,9 @@ def plan(
     preconditions = _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_exports or {},
                                    observations, actions, knowledge)
     registry = _embed_registry(actions, state, registries)
+    used_backends = {a["backend"] for a in actions} | {_backend_id(r["data"]) for r in state.values()
+                                                        if r["data"].get("backend")}
+    all_backends = {**dict(backends or {}), **resolved.get("backends", {})}
     now = now or _dt.datetime.now(_dt.UTC)
     artifact = {
         "plan_version": 1,
@@ -513,6 +521,8 @@ def plan(
         "created_at": _iso(now),
         "preconditions": preconditions,
         "registry": registry,
+        "backends": {b: copy.deepcopy(dict(all_backends[b])) for b in sorted(used_backends) if b in all_backends},
+        "nodes": _apply_nodes(actions, nodes, knowledge),
         "actions": actions,
         "unknowns": unknowns,
         "exports": exports,
@@ -685,7 +695,9 @@ def _sendable(after: Mapping[str, Any], entry: Mapping[str, Any], knowledge: Kno
     return out
 
 
-def _replace_on_changed(node: Mapping[str, Any], row: Mapping[str, Any], knowledge: Knowledge) -> bool:
+def _replace_on_changed(node: Mapping[str, Any], row: Mapping[str, Any], knowledge: Knowledge) -> Any:
+    """True: the replace_on value changed. An unknown's source when it may
+    change (``certain: false``): the envelope is raised to replace. False otherwise."""
     values = node.get("lifecycle", {}).get("replace_on")
     if not values:
         return False
@@ -693,7 +705,9 @@ def _replace_on_changed(node: Mapping[str, Any], row: Mapping[str, Any], knowled
                 for i, v in enumerate(values)]
     unk = first_unknown(resolved)
     if unk:
-        return knowledge.certain(unk["from"]["address"], tuple(unk["from"]["path"]))
+        if knowledge.certain(unk["from"]["address"], tuple(unk["from"]["path"])):
+            return True
+        return dict(unk["from"])
     previous = row.get("replace_on_hash")
     return previous is not None and previous != digest(resolved)
 
@@ -896,6 +910,34 @@ def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_export
     }
     if foreign_exports:
         out["foreign_exports"] = dict(foreign_exports)
+    return out
+
+
+def _apply_nodes(actions, nodes, knowledge) -> dict[str, Any]:
+    """08 § Artifact ``nodes``: what the executor needs of each acted node,
+    without property values (a plan file carries no program): lifecycle
+    (``replace_on`` resolved to plan values), dependency addresses, addresses
+    referenced per property (registry consistency pairs), sinks, adopt."""
+    out: dict[str, Any] = {}
+    for address in sorted({a["address"] for a in actions} & set(nodes)):
+        node = nodes[address]
+        lifecycle = {k: copy.deepcopy(v) for k, v in (node.get("lifecycle") or {}).items() if k != "replace_on"}
+        item: dict[str, Any] = {"type": node["type"], "deps": sorted(_deps_of(node))}
+        if lifecycle:
+            item["lifecycle"] = lifecycle
+        replace_on = (node.get("lifecycle") or {}).get("replace_on")
+        if replace_on:
+            item["replace_on"] = [knowledge.resolve_value(v, address, ("lifecycle", "replace_on", i))
+                                  for i, v in enumerate(replace_on)]
+        refs = {prop: sorted(found) for prop, value in sorted((node.get("properties") or {}).items())
+                if (found := _refs_of(value) - {address})}
+        if refs:
+            item["refs"] = refs
+        if node.get("sinks"):
+            item["sinks"] = dict(node["sinks"])
+        if node.get("adopt"):
+            item["adopt"] = copy.deepcopy(node["adopt"])
+        out[address] = item
     return out
 
 

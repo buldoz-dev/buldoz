@@ -225,13 +225,13 @@ fallback from M1, long before a real Terraform provider is plugged in.
 | PL-06 | Same plan applied twice → second refused "already applied". |
 | PL-07 | Replace of a dependency with provider-assigned ID → dependent with that ID in a create-only path is planned `replace` (`certain: true`), not "may replace". |
 | PL-08 | `certain: false` unknown resolving to the same value → action narrowed to noop, reported. |
-| PL-09 | Fake provider-computed attribute resolving to a value that requires replace, envelope = update → action `exceeded`, dependents blocked, run `failed` with "re-plan needed"; no replace call made. |
+| PL-09 | Fake provider-computed attribute resolving to a value that requires replace, envelope = update → action `exceeded`, dependents blocked, run `failed` with "re-plan needed"; no replace call made. The planner raises such an envelope to `replace`, so the test narrows it in the artifact by hand (the guard must not trust the planner); with the honest `replace` envelope the action is `exceeded` too (08 § Envelope rule). |
 | PL-10 | Possible replace (envelope) of a `protect`ed resource → plan error. |
 | PL-11 | CBD replace: crash after `replace.create` → row has new pid + one `deposed`; next plan deletes the deposed object only. |
 | PL-12 | No secret plaintext anywhere in the artifact (grep). |
 | PL-13 | Apply with the registry bundle and overlays deleted from disk and cache → succeeds from the entries embedded in the plan; a tampered embedded entry → refused. |
 | PL-14 | Provider binary replaced between plan and apply (different hash) → refused before any call. |
-| PL-15 | `bdz refresh` between plan and apply → plan not stale (`content_version` unchanged); an observation that actually changed is caught by the observation check. |
+| PL-15 | `bdz refresh` between plan and apply → plan not stale (`content_version` unchanged); an observation that actually changed is caught by the observation check. (Until `bdz refresh`, step 11, the test writes the observation-only row itself.) |
 
 ### Drift & freshness ([09](09-drift.md))
 

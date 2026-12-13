@@ -14,6 +14,8 @@
     "created_at",
     "preconditions",
     "registry",
+    "backends",
+    "nodes",
     "actions",
     "unknowns",
     "exports",
@@ -235,6 +237,83 @@
           },
           "entry": {
             "$ref": "https://buldoz.dev/schemas/registry-entry/0.1.json"
+          }
+        }
+      }
+    },
+    "backends": {
+      "type": "object",
+      "description": "Backend instances the plan touches (actions and state rows): id -> {kind, config}, as in the IR. Apply needs them without the program (08 § Artifact).",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "https://buldoz.dev/schemas/ir/0.1.json#/$defs/backend"
+      }
+    },
+    "nodes": {
+      "type": "object",
+      "description": "Apply-time facts of each acted IR node, without property values (08 § Artifact): lifecycle, dependency addresses, addresses referenced per property (registry consistency pairs), sinks, adopt identifier.",
+      "propertyNames": {
+        "$ref": "#/$defs/address"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "type",
+          "deps"
+        ],
+        "properties": {
+          "type": {
+            "$ref": "#/$defs/type_ref"
+          },
+          "lifecycle": {
+            "$ref": "https://buldoz.dev/schemas/ir/0.1.json#/$defs/lifecycle",
+            "description": "The IR lifecycle without replace_on."
+          },
+          "replace_on": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/plan_value"
+            },
+            "description": "lifecycle.replace_on resolved to plan values (refs resolved or unknown); its hash is the row's replace_on_hash."
+          },
+          "deps": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/$defs/address"
+            }
+          },
+          "refs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/address"
+              }
+            }
+          },
+          "sinks": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "https://buldoz.dev/schemas/ir/0.1.json#/$defs/secret_ref"
+            }
+          },
+          "adopt": {
+            "type": "object",
+            "required": [
+              "identifier"
+            ],
+            "properties": {
+              "identifier": {
+                "type": "object"
+              }
+            },
+            "additionalProperties": true
           }
         }
       }

@@ -20,7 +20,7 @@ provenance.json          side table: every entry is layer "curated", hand-writte
 
 | Type | Exercises | Used by |
 |---|---|---|
-| `fake:Tagged` | tags on create, provider-assigned `Id`, autonamed create-only `Name`, set-typed `Labels` (`set_key: []`), `case_insensitive@1` on `Mode`, **provider-computed** `Endpoint` | EN-01/02/04, EN-15/16, MV-01/02, FE-16, PL-08, PL-09 (as the source), WP-08 |
+| `fake:Tagged` | tags on create, provider-assigned `Id`, autonamed create-only `Name`, set-typed `Labels` (`set_key: []`), `case_insensitive@1` on `Mode`, **provider-computed** `Endpoint` (changes on every write; the daemon's `stable_computed` control keeps it, PL-08) | EN-01/02/04, EN-15/16, MV-01/02, FE-16, PL-08, PL-09 (as the source), WP-08 |
 | `fake:TaggedLate` | create then tag, **idempotency none** (non-idempotent create), `unowned_since` | EN-21, EN-20 (tag-after-create row) |
 | `fake:Named` | natural key + **derived identity** (`derive` Arn), autonamed `Name`, **create-only `Target`** to wire to `fake:Tagged.Endpoint`, `json_semantic@1` on `Policy` | EN-03, EN-12/13, PL-07, PL-09, FE-21 |
 | `fake:Composite` | 4 steps (create, tags, versioning, encryption with `reset`), delete steps with optional `empty`, tags not accepted by create | EN-22, EN-23, WP-04 |

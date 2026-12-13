@@ -13,8 +13,11 @@ answers see the recovered state); ``recover_only`` stops there (``bdz
 recover``). ``plan_only`` never recovers: it writes nothing and plans the
 resources concerned as blocked.
 
-Not here yet: plan files and their apply-time checks (step 10), refresh
-modes and freshness (step 11), exports (16) and cross-stack moves (15).
+``plan_dir`` (with ``plan_only``) writes the plan file (step 10,
+``planfile``); ``apply_plan`` applies one without the program.
+
+Not here yet: refresh modes and freshness (step 11), exports (16) and
+cross-stack moves (15).
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from .lock import LockFile
 from .observe import observe, observe_children
 from .plan import plan as make_plan
 from .plan import plan_hash
+from .planfile import write_plan
 from .recover import RecoverReport, recover
 from .resolve import resolve
 from .resolver import StaticResolver
@@ -47,7 +51,7 @@ _DEFAULT_HMAC = ("plan", b"buldoz-plan-hmac")
 
 @dataclass
 class RunResult:
-    status: str  # planned | finished | failed
+    status: str  # planned | finished | failed | stale | refused
     plan: dict[str, Any]
     plan_hash: str
     ir: dict[str, Any]
@@ -55,6 +59,8 @@ class RunResult:
     execution: ExecutionResult | None = None
     run_id: str | None = None
     recovery: RecoverReport | None = None
+    plan_path: str | None = None  # the plan file written (plan_dir) or applied
+    message: str = ""  # refused / stale: why
 
     @property
     def actions(self) -> list[dict[str, Any]]:
@@ -109,7 +115,8 @@ def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], li
                 continue
             command = spec["command"] if isinstance(spec, Mapping) else list(spec)
             env = spec.get("env") if isinstance(spec, Mapping) else None
-            client = BackendClient(kind, command, env=env).start()
+            binary = spec.get("binary") if isinstance(spec, Mapping) else None
+            client = BackendClient(kind, command, env=env, binary=binary).start()
             started.append(client)
             clients[kind] = client
     except BaseException:
@@ -138,6 +145,7 @@ def run(
     lock_path: str | Path | None = None,
     synth_timeout: float = 120.0,
     recover_only: bool = False,
+    plan_dir: str | Path | None = None,
 ) -> RunResult:
     """Run ``program`` (a file, or a directory with ``main.py``/``__main__.py``)
     against ``stack``. ``registries``: ns -> bundle directory. ``backends``:
@@ -222,11 +230,12 @@ def run(
             observations=observations, open_entries=store.open_journal(stack), children=children,
             settings=settings,
             secrets=secrets, strict=strict,
-            providers={kind: (c.description or {}).get("contract", "") for kind, c in clients.items()},
+            providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
         )
         digest_ = plan_hash(artifact)
         if plan_only:
-            return RunResult("planned", artifact, digest_, ir, observations)
+            path = str(write_plan(artifact, plan_dir)) if plan_dir is not None else None
+            return RunResult("planned", artifact, digest_, ir, observations, plan_path=path)
         if not artifact["actions"]:
             return RunResult("finished", artifact, digest_, ir, observations, recovery=recovery)
 

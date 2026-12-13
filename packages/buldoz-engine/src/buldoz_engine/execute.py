@@ -27,8 +27,12 @@ Step 9: crash points (``faults``) at every step of the write protocol, the
 lease stop rule (04 § Time: no cloud call after ``deadline − margin``,
 counted on ``CLOCK_BOOTTIME`` from before the acquire/renew), composite steps
 written to the row one by one (``substeps``, status ``partial`` until the
-last), sinks (15 § Sinks). Plan-file preconditions and the envelope rule are
-step 10.
+last), sinks (15 § Sinks). Step 10 (08 § Apply): the plan's ``nodes`` and ``backends`` are all the
+executor knows of the program (a plan file has no IR); ``preflight`` runs
+under the leases before any call (row, observation and secret checks of a
+plan file); the envelope rule re-diffs an action whose inputs had unknowns
+once they are known: smaller → ``narrowed``, larger → ``exceeded``. Outcomes:
+``done`` · ``narrowed`` · ``exceeded`` · ``stale`` · ``failed`` · ``blocked``.
 """
 
 from __future__ import annotations
@@ -52,17 +56,19 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import Lease, Row, Store, StoreError, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
+from .diff import diff_node
 from .faults import FaultyStore, faults
-from .knowledge import hmac_value
+from .knowledge import contains_unknown, hmac_value
 from .markers import marker_tags
 from .ratelimit import FamilyLimiter, RateLimits
 
-__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "boottime",
-           "new_run_id"]
+__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "StalePlan",
+           "boottime", "new_run_id"]
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _DEFAULT_TIMEOUT = 1800.0
 _LIVE = ("live", "partial", "tainted")
+_NOT_DONE = ("failed", "blocked", "stale", "exceeded")
 # 05 § Error taxonomy: classes retried with backoff (same client_token).
 _RETRIED = frozenset({"Transient", "Throttled", "OperationInProgress"})
 
@@ -88,6 +94,21 @@ class LeaseExpired(ExecutionError):
     cloud call is issued by this run."""
 
 
+class StalePlan(Exception):
+    """08 § Apply step 4: state the plan relied on changed since; the run
+    stops before any cloud call. ``changed``: ``{kind, stack?, address|name,
+    planned, now}`` per precondition that no longer holds."""
+
+    def __init__(self, changed: list[dict[str, Any]]):
+        super().__init__(f"stale plan: {len(changed)} precondition(s) changed since plan")
+        self.changed = changed
+
+
+class Exceeded(Exception):
+    """08 § Envelope rule: with its inputs known, the action would do more
+    than the plan shows."""
+
+
 def boottime() -> float:
     """A clock that keeps running during suspend (04 § Time)."""
     try:
@@ -101,23 +122,29 @@ class ActionOutcome:
     id: str
     address: str
     kind: str
-    status: str = "pending"  # done | failed | blocked | skipped
+    status: str = "pending"  # done | narrowed | exceeded | stale | failed | blocked
     error: dict[str, Any] | None = None
     calls: int = 0
+    note: str = ""  # narrowed: what the action came down to
 
     def to_dict(self) -> dict[str, Any]:
         out = {"id": self.id, "address": self.address, "kind": self.kind, "status": self.status,
                "calls": self.calls}
         if self.error:
             out["error"] = self.error
+        if self.note:
+            out["note"] = self.note
         return out
 
 
 @dataclass
 class ExecutionResult:
     run_id: str
-    status: str  # finished | failed
+    status: str  # finished | failed (some action not done/narrowed) | stale (aborted before any call)
     outcomes: dict[str, ActionOutcome] = field(default_factory=dict)
+    # stale: the preconditions that no longer hold (08 § Apply step 4)
+    stale: list[dict[str, Any]] = field(default_factory=list)
+    aborted: bool = False  # lease lost or store consistency error: the run stopped early
     # retries, throttles, credential refreshes, peak in-flight calls per kind,
     # final rate of each op family (05 § Error taxonomy, EN-30/31)
     stats: dict[str, Any] = field(default_factory=dict)
@@ -127,8 +154,18 @@ class ExecutionResult:
         counts: dict[str, int] = {}
         for outcome in self.outcomes.values():
             counts[outcome.status] = counts.get(outcome.status, 0) + 1
-        return {"counts": counts, "failed": [o.to_dict() for o in self.outcomes.values() if o.status == "failed"],
-                "stats": self.stats}
+        out = {"counts": counts, "stats": self.stats,
+               "failed": [o.to_dict() for o in self.outcomes.values() if o.status == "failed"]}
+        for status in ("narrowed", "exceeded", "stale"):
+            found = [o.to_dict() for o in self.outcomes.values() if o.status == status]
+            if found:
+                out[status] = found
+        if any(o.status == "exceeded" for o in self.outcomes.values()):
+            out["message"] = "re-plan needed: some actions would do more than the plan shows"
+        if self.stale:
+            out["aborted"] = "stale plan"
+            out["changed"] = self.stale
+        return out
 
 
 class Executor:
@@ -138,7 +175,7 @@ class Executor:
         store: Store,
         clients: Mapping[str, BackendClient],
         backends: Mapping[str, Mapping[str, Any]],
-        ir: Mapping[str, Any],
+        ir: Mapping[str, Any] | None,
         registries: Mapping[str, Bundle],
         store_id: str,
         stack: str,
@@ -153,7 +190,8 @@ class Executor:
         self.faults = faults
         self.clients = clients
         self.backends = backends
-        self.nodes = {n["address"]: n for n in ir.get("resources", [])}
+        # Apply-time facts of the acted nodes: the plan's ``nodes`` (08), set by execute().
+        self.nodes: dict[str, Mapping[str, Any]] = {}
         self.registries = registries
         self.store_id = store_id
         self.stack = stack
@@ -198,7 +236,7 @@ class Executor:
         # HMAC value -> plaintext, for sensitive literals of the program (the
         # plan replaced them by HMACs, 15) and sensitive results of this run.
         self._plain: dict[str, Any] = {}
-        for node in self.nodes.values():
+        for node in (ir or {}).get("resources", []):
             for value in (node.get("properties") or {}).values():
                 plain = _literal(value)
                 if plain is not _NOT_LITERAL:
@@ -206,7 +244,14 @@ class Executor:
 
     # ------------------------------------------------------------------ entry point
 
-    def execute(self, plan: Mapping[str, Any], *, plan_hash: str | None = None) -> ExecutionResult:
+    def execute(self, plan: Mapping[str, Any], *, plan_hash: str | None = None,
+                preflight: Callable[[Executor, Mapping[str, Any]], Mapping[str, str]] | None = None
+                ) -> ExecutionResult:
+        """``preflight(executor, plan)``, if given, runs under the leases with
+        the rows loaded and before any cloud mutation (08 § Apply steps 4–6): it
+        raises ``StalePlan`` to abort the run, or returns ``{action id: reason}``
+        for actions to stop as ``stale``."""
+        self.nodes = {a: dict(n) for a, n in (plan.get("nodes") or {}).items()}
         self.store.begin_run({
             "run_id": self.run_id, "stack": self.stack, "kind": "apply", "status": "running",
             "plan_hash": plan_hash or digest(plan), "subtrees": list(plan.get("subtrees") or [""]),
@@ -228,19 +273,30 @@ class Executor:
                     limit = min(limit, int(self.max_inflight[kind]))
                 self._inflight[kind] = _Inflight(max(1, limit))
                 self.limits.add_backend(kind, concurrency)
-            self._run_dag(plan, result)
-            if any(o.status in ("failed", "blocked") for o in result.outcomes.values()):
+            stops: Mapping[str, str] = {}
+            if preflight is not None:
+                try:
+                    stops = preflight(self, plan)
+                except StalePlan as exc:
+                    result.status = "stale"
+                    result.stale = list(exc.changed)
+                    return result
+            self._run_dag(plan, result, stops)
+            if any(o.status not in ("done", "narrowed") for o in result.outcomes.values()):
                 result.status = "failed"
         except BaseException:
             result.status = "failed"
             raise
         finally:
             self._release()
+            result.aborted = self._abort.is_set()
             with self._lock:
                 result.stats = {**self._stats,
                                 "peak_inflight": {k: v.peak for k, v in self._inflight.items()},
                                 "rates": self.limits.stats()}
-            self.store.end_run(self.run_id, result.status, result.summary)
+            # runs.status has no `stale`: an aborted run is `failed`, its summary says why
+            self.store.end_run(self.run_id, "failed" if result.status == "stale" else result.status,
+                               result.summary)
         return result
 
     # ------------------------------------------------------------------ leases
@@ -294,10 +350,14 @@ class Executor:
 
     # ------------------------------------------------------------------ DAG
 
-    def _run_dag(self, plan: Mapping[str, Any], result: ExecutionResult) -> None:
+    def _run_dag(self, plan: Mapping[str, Any], result: ExecutionResult,
+                 stops: Mapping[str, str] | None = None) -> None:
         actions = {a["id"]: a for a in plan.get("actions", [])}
         for action_id, action in actions.items():
             result.outcomes[action_id] = ActionOutcome(action_id, action["address"], action["kind"])
+            if action_id in (stops or {}):
+                result.outcomes[action_id].status = "stale"
+                result.outcomes[action_id].error = {"message": stops[action_id]}
         done: set[str] = set()
         running: dict[Future, str] = {}
         workers = max(1, min(16, sum(int(((c.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
@@ -314,9 +374,11 @@ class Executor:
                         outcome.error = {"message": "run aborted (lease or store consistency error)"}
                         done.add(action_id)
                         continue
-                    if any(result.outcomes[d].status in ("failed", "blocked") for d in deps):
+                    bad = [d for d in deps if result.outcomes[d].status in _NOT_DONE]
+                    if bad:
                         outcome.status = "blocked"
-                        outcome.error = {"message": "a dependency failed"}
+                        outcome.error = {"message": f"a dependency is {result.outcomes[bad[0]].status} "
+                                                    f"({bad[0]} {result.outcomes[bad[0]].address})"}
                         done.add(action_id)
                         continue
                     if all(d in done for d in deps):
@@ -339,7 +401,12 @@ class Executor:
         self._local.open = []
         try:
             handler(action, outcome)
-            outcome.status = "done"
+            if outcome.status == "pending":
+                outcome.status = "done"
+        except Exceeded as exc:
+            # 08 § Envelope rule: nothing was sent for this action.
+            outcome.status = "exceeded"
+            outcome.error = {"message": f"{exc} — re-plan needed"}
         except ProviderError as exc:
             outcome.status = "failed"
             outcome.error = exc.to_dict()
@@ -638,8 +705,7 @@ class Executor:
         """EN-32: a property of the action declares a consistency pair with the
         type it references, that resource was created in this run within the
         pair's window, and the error class is one the pair retries."""
-        node = self.nodes.get(action["address"]) or {}
-        props = node.get("properties") or {}
+        refs = (self.nodes.get(action["address"]) or {}).get("refs") or {}
         meta_by_path = self._entry(action["type"]).get("properties") or {}
         now = time.monotonic()
         for pointer, meta in meta_by_path.items():
@@ -647,7 +713,7 @@ class Executor:
             if not pair or error_class not in pair.get("retry", []):
                 continue
             name = pointer.strip("/").split("/")[0]
-            for target in _refs(props.get(name)):
+            for target in refs.get(name, []):
                 created = self._created_at.get(target)
                 target_type = (self.nodes.get(target) or {}).get("type")
                 if created is not None and target_type == pair.get("after") \
@@ -740,8 +806,8 @@ class Executor:
             "observed_at": _iso(),
             "observed_via": "apply",
             "lifecycle": copy.deepcopy(node.get("lifecycle", data.get("lifecycle", {}))),
-            "deps": sorted(_deps(node)) if node else data.get("deps", []),
-            "origin": dict(node.get("origin") or data.get("origin") or {"file": "<state>", "line": 1}),
+            "deps": list(node["deps"]) if node else data.get("deps", []),
+            "origin": dict(action.get("origin") or data.get("origin") or {"file": "<state>", "line": 1}),
             "owned_tags": sorted(owned | set(data.get("owned_tags") or [])),
             "generation": generation,
             "row_schema": 1,
@@ -750,7 +816,7 @@ class Executor:
             data["observed_etag"] = done.etag
         if done.private:
             data["private"] = base64.b64encode(done.private).decode()
-        replace_on = (node.get("lifecycle") or {}).get("replace_on")
+        replace_on = node.get("replace_on")
         if replace_on:
             data["replace_on_hash"] = digest(self._fill(replace_on, address, for_send=False))
         if substeps is not None:
@@ -838,6 +904,16 @@ class Executor:
             # created (the tag call failed). Then the row keeps the object.
             kept = self._created_before_failure(action, outcome, seq, exc, send=send, applied=applied,
                                                 base=base, generation=generation, finalize=finalize)
+            if not kept and exc.error_class in _RETRIED and self._idempotency(action["type"]) == "none":
+                # Every attempt failed retryably (gave up, or the deadline): one of
+                # them may have created the object, and this type has nothing to
+                # prove it did not (no client token, no natural key; identify
+                # found nothing). The entry stays open with the transitional row:
+                # recover looks again and reports orphan suspects (03 § Recover).
+                if (address, seq) in self._local.open:
+                    self._local.open.remove((address, seq))
+                raise ProviderError(exc.error_class, f"{exc.message}; the object may exist: its journal entry "
+                                    "stays open for `bdz recover`", code=exc.code) from None
             if not kept:
                 undo()
             raise
@@ -996,6 +1072,8 @@ class Executor:
             raise ExecutionError(f"{op_name} of {address}, which has no row")
         entry = self._entry(action["type"])
         send, applied = self._prepare(action)
+        if not self._within_envelope(action, row, applied, outcome):
+            return
         if entry.get("composite"):
             steps = list(action.get("steps") or [])
             if steps:
@@ -1023,6 +1101,48 @@ class Executor:
         self._put(address, data)
         self.faults.hit("C5")
         self._journal_update(address, seq, {"status": "done"})
+
+    def _within_envelope(self, action: Mapping[str, Any], row: Row, applied: Mapping[str, Any],
+                         outcome: ActionOutcome) -> bool:
+        """08 § Envelope rule, for an action whose inputs had unknowns: re-diff
+        the resource with the concrete values. Larger than planned (a replace,
+        or a path the plan does not show) → ``Exceeded``, nothing sent. Smaller
+        → ``narrowed``; False when nothing is left to do (no call)."""
+        address = action["address"]
+        node = self.nodes.get(address) or {}
+        if not contains_unknown(action.get("after")) and not contains_unknown(node.get("replace_on")):
+            return True
+        config = (self.backends.get(action["backend"]) or {}).get("config") or {}
+        result = diff_node(
+            address=address, desired=applied, applied=row.data.get("applied_inputs") or {},
+            observed=self._now(row)[0], entry=self._entry(action["type"]), lifecycle=node.get("lifecycle") or {},
+            ctx={k: config.get(k, "") for k in ("partition", "account", "region")},
+            knowledge=_Keyed(self.hmac_key), applied_unknown=bool(row.data.get("applied_unknown")),
+        )
+        if node.get("replace_on"):
+            previous = row.data.get("replace_on_hash")
+            if previous is not None and previous != digest(self._fill(node["replace_on"], address, for_send=False)):
+                result.replace_reasons.append("replace_on value changed")
+        if result.replace:
+            why = "; ".join(result.replace_reasons)
+            if action.get("envelope") == "replace":
+                raise Exceeded(f"{address} needs a replace ({why}): the plan showed it as possible, "
+                               "a new plan carries it out")
+            raise Exceeded(f"{address} needs a replace ({why}), the plan allows an in-place change only")
+        planned = [list(d["path"]) for d in action.get("diff") or []]
+        concrete = [list(e["path"]) for e in result.entries] + [list(p) for p in result.record + result.stop_managing]
+        extra = [p for p in concrete if not any(p[:len(q)] == q or q[:len(p)] == p for q in planned)]
+        if extra:
+            raise Exceeded(f"{address} would change {', '.join('/'.join(map(str, p)) for p in extra)}, "
+                           "which the plan does not show")
+        if not concrete:
+            outcome.status = "narrowed"
+            outcome.note = "noop: the unknown values resolved to what is applied"
+            return False
+        if len(concrete) < len(planned):
+            outcome.status = "narrowed"
+            outcome.note = "fewer paths: " + ", ".join("/".join(map(str, p)) for p in concrete)
+        return True
 
     def _do_update(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         self._update(action, outcome, "update")
@@ -1325,7 +1445,7 @@ class Executor:
         that update sent, as for a create: properties the program leaves out
         are not managed."""
         address = action["address"]
-        node = self.nodes[address]
+        node = self.nodes.get(address) or {}
         client, config = self._backend(action["backend"])
         identifier = (node.get("adopt") or {}).get("identifier")
         intent: dict[str, Any] = {"identifier": identifier}
@@ -1373,40 +1493,15 @@ def _sink_target(uri: str, default_backend: str) -> tuple[str, str]:
     return backend, f"{scheme}:{path}"
 
 
-def _deps(node: Mapping[str, Any]) -> set[str]:
-    out: set[str] = set()
+class _Keyed:
+    """What ``diff_node`` needs of the planner's knowledge once every value is
+    concrete: the HMAC key (sensitive values compare as HMACs)."""
 
-    def walk(value: Any) -> None:
-        if isinstance(value, Mapping):
-            if value.get("$t") == "ref":
-                out.add(value["address"])
-            elif value.get("$t") != "lit":
-                for sub in value.values():
-                    walk(sub)
-        elif isinstance(value, list):
-            for sub in value:
-                walk(sub)
+    def __init__(self, hmac_key: tuple[str, bytes]):
+        self.hmac_key = hmac_key
 
-    walk(node.get("properties", {}))
-    walk((node.get("lifecycle") or {}).get("replace_on", []))
-    out |= set((node.get("lifecycle") or {}).get("depends_on", []))
-    out.discard(node.get("address"))
-    return out
-
-
-def _refs(value: Any) -> set[str]:
-    """Addresses referenced by an IR value."""
-    out: set[str] = set()
-    if isinstance(value, Mapping):
-        if value.get("$t") == "ref":
-            out.add(value["address"])
-        elif value.get("$t") != "lit":
-            for sub in value.values():
-                out |= _refs(sub)
-    elif isinstance(value, list):
-        for sub in value:
-            out |= _refs(sub)
-    return out
+    def certain(self, address: str, path: tuple) -> bool:  # no unknown is left at apply
+        return True
 
 
 def _tag_map(value: Any) -> dict[str, Any] | None:

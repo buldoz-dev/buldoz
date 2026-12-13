@@ -235,6 +235,23 @@ def engine_process(command: str, job: dict[str, Any], job_path: str, fault: str 
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 
 
+def engine_command(command: str, job: dict[str, Any], job_path: str, *args: str,
+                   timeout: float = 300) -> tuple[int, dict[str, Any], str]:
+    """Run ``python -m buldoz_engine <command> --job <job_path> <args…>`` to
+    completion in a fresh process (step 10: ``plan`` writes a plan file,
+    ``apply --plan`` applies one). Returns ``(exit status, JSON result, stderr)``."""
+    import os
+    import subprocess
+    import sys
+
+    Path(job_path).write_text(json.dumps(job), "utf-8")
+    env = {k: v for k, v in os.environ.items() if k not in ("BULDOZ_FAULT", "BULDOZ_TEST_FAULTS")}
+    proc = subprocess.run([sys.executable, "-m", "buldoz_engine", command, "--job", job_path, *args],
+                          env=env, capture_output=True, timeout=timeout, cwd=str(Path(job_path).parent))
+    out = proc.stdout.decode().strip().splitlines()
+    return proc.returncode, (json.loads(out[-1]) if out else {}), proc.stderr.decode()
+
+
 def journal(store_path: str, run_id: str) -> list[dict[str, Any]]:
     """Every journal entry of a run, in order."""
     from buldoz_store.api import NotFound

@@ -1058,6 +1058,78 @@
       }
     }
   },
+  "backends": {
+    "aws.paris": {
+      "kind": "aws",
+      "config": {
+        "partition": "aws",
+        "account": "123456789012",
+        "region": "eu-west-3"
+      }
+    }
+  },
+  "nodes": {
+    "net/dns:ssm": {
+      "type": "aws:AWS::Route53::RecordSet",
+      "deps": [
+        "net/endpoint:ssm"
+      ],
+      "refs": {
+        "ResourceRecords": [
+          "net/endpoint:ssm"
+        ]
+      }
+    },
+    "net/endpoint:ssm": {
+      "type": "aws:AWS::EC2::VPCEndpoint",
+      "deps": [
+        "net/subnet:a",
+        "net/vpc"
+      ],
+      "refs": {
+        "SubnetIds": [
+          "net/subnet:a"
+        ],
+        "VpcId": [
+          "net/vpc"
+        ]
+      }
+    },
+    "net/flowlogs": {
+      "type": "aws:AWS::S3::Bucket",
+      "deps": [],
+      "lifecycle": {
+        "protect": true
+      }
+    },
+    "net/fn:dns-sync": {
+      "type": "aws:AWS::Lambda::Function",
+      "deps": [],
+      "lifecycle": {
+        "timeouts": {
+          "update": "PT10M"
+        }
+      }
+    },
+    "net/subnet:a": {
+      "type": "aws:AWS::EC2::Subnet",
+      "deps": [
+        "net/vpc"
+      ],
+      "lifecycle": {
+        "create_before_destroy": true
+      },
+      "refs": {
+        "VpcId": [
+          "net/vpc"
+        ]
+      }
+    },
+    "net/vpc": {
+      "type": "aws:AWS::EC2::VPC",
+      "deps": []
+    }
+  },
   "actions": [
     {
       "id": "a1",
