@@ -70,7 +70,7 @@ ready, engine still empty.
 | 8 | Executor + write protocol + journal, no crashes yet | EN-01, EN-06…13, EN-15, EN-16, EN-30…34 |
 | 9 ✅ | Fault hooks + crash injection + `recover`, replace protocol (done 2026-12-12; plan: [step9-recover.md](step9-recover.md)) | EN-20…29, EN-35, PL-11 |
 | 10 | Apply from artifact: preconditions, embedded registry, provider pins, observation/secret checks, envelope rule | PL-01…06, PL-08, PL-09, PL-12…15 |
-| 11 | Refresh modes, drift, `--strict` | EN-40…42, DR-* |
+| 11 ✅ | Refresh modes, drift, `--strict`, `bdz refresh`, event invalidation (done 2026-12-12; plan: [step11-drift.md](step11-drift.md)) | EN-40…42, DR-* |
 | 12 | Credentials per phase (fake identities), `whoami` | CR-* |
 | 13 | `state rebuild` | RB-* |
 | 14 | Secrets: sensitivity marks, HMAC, encrypted fields, per-stack keys, sinks, redaction, `full` mode; migrations | SE-*, SC-*, MG-01 |

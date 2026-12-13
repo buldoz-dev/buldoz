@@ -57,6 +57,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `put_secret` | `uri, value, tags?` | `{version}` (sinks, 15 § Sinks) |
 | `get_secret` | `uri` | `{value, tags, version}`; `NotFound` |
 | `secret_meta` | `uri` | `{exists, tags?, version?}`, never the value (recover of a `sink` entry) |
+| `events` | `instance, cursor?="", types?` | `{events: [{seq, pid, kind: changed\|deleted, at}], cursor, cursor_expired}`: **out-of-band** changes (`control.mutate`/`control.delete`) of the instance's objects after `cursor` (05 § events); empty cursor → the current cursor, no events; a cursor older than `events_expire` → `cursor_expired: true` |
 | `find_by_token` | `instance, type, client_token` | `{items}`: objects created with that idempotency token (client-token types; EC2's `client-token` filter) |
 
 ## control.*
@@ -77,6 +78,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `profile` | `instance, name` (`aws`\|`azure`\|`gcp`) | tag rules (03 § Ownership codec): count, key/value length and charset |
 | `extension` | `on, instance?` | the flag `cloud.config` reports (whole daemon or one instance) |
 | `stable_computed` | `type, on?=true` | provider-computed attributes of `type` stop changing on writes (by default they change on every write, PL-09; stable: PL-08) |
+| `events_expire` | — | drop the change history: every cursor handed out so far is expired |
 | `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at}]` (out-of-band and control calls are not logged) |
 | `objects` | `type?` | every object with hidden fields (`write_only`, `all_properties`) — inspection only |
 | `reset` | — | empty cloud, rules, log; held responses are abandoned |

@@ -194,11 +194,13 @@ def known(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: 
 def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any], registries: dict[str, str],
         config: dict[str, Any] | None = None, secrets: dict[str, Any] | None = None,
         answers: dict[str, Any] | None = None, plan_only: bool = False, project: str = "shop",
-        settings: dict[str, Any] | None = None, strict: bool = False, recover_only: bool = False) -> dict[str, Any]:
+        settings: dict[str, Any] | None = None, strict: bool = False, recover_only: bool = False,
+        refresh: str = "auto", refresh_only: bool = False) -> dict[str, Any]:
     """One engine run (synth → observe → plan → execute) against a SQLite
     store at ``store_path`` (created if missing). ``providers``: kind ->
-    ``{"command": [...], "env": {...}}``. Returns plain data:
-    ``{status, plan_hash, run_id, actions, outcomes}``."""
+    ``{"command": [...], "env": {...}}``. ``refresh``: auto | full | none (09);
+    ``refresh_only``: ``bdz refresh``. Returns plain data:
+    ``{status, plan_hash, run_id, actions, outcomes, summary, message, …}``."""
     from buldoz_engine.run import run as _run
     from buldoz_store.sqlite import SQLiteStore
 
@@ -206,12 +208,15 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
     try:
         result = _run(program, stack=stack, store=store, providers=providers, registries=registries,
                       project=project, config=config, secrets=secrets, answers=answers, settings=settings,
-                      plan_only=plan_only, strict=strict, recover_only=recover_only)
+                      plan_only=plan_only, strict=strict, recover_only=recover_only, refresh=refresh,
+                      refresh_only=refresh_only)
     finally:
         store.close()
     return {"status": result.status, "plan_hash": result.plan_hash, "run_id": result.run_id,
             "actions": result.actions, "outcomes": result.outcomes, "summary": result.plan["summary"],
             "stats": result.execution.stats if result.execution is not None else {},
+            "message": result.message, "refresh": result.plan.get("inputs", {}).get("refresh"),
+            "preconditions": result.plan.get("preconditions", {}),
             "recovery": result.recovery.to_dict() if result.recovery is not None else None}
 
 
@@ -291,5 +296,39 @@ def store_info(store_path: str, stack: str, run_id: str | None = None) -> dict[s
     try:
         return {"store_id": store.meta()[0]["store_id"], "open_journal": store.open_journal(stack),
                 "run": store.get_run(run_id) if run_id else None}
+    finally:
+        store.close()
+
+
+def patch_row(store_path: str, stack: str, address: str, patch: dict[str, Any]) -> dict[str, Any]:
+    """Overwrite fields of a row's data under an exclusive lease (test seeding:
+    e.g. the ``applied_unknown`` rows `rebuild` leaves, before step 13 exists).
+    Returns the row (wire form) after the write."""
+    import os
+    import socket
+
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path)
+    try:
+        lease = store.acquire(stack, "", "exclusive", {"run_id": "test-seed", "host": socket.gethostname(),
+                                                       "pid": os.getpid()}, 30.0)
+        try:
+            row = store.get_resource(stack, address)
+            data = {**row.data, **patch}
+            return store.put_resource(stack, address, data, row.row_version, lease.fence).to_wire()
+        finally:
+            store.release(lease)
+    finally:
+        store.close()
+
+
+def store_meta(store_path: str) -> dict[str, Any]:
+    """The store's ``meta`` record."""
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path)
+    try:
+        return store.meta()[0]
     finally:
         store.close()

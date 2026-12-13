@@ -39,9 +39,9 @@ def test_en10_exclusive_collection_extra_child_is_drift(engine, control):
     [action] = plan["actions"]
     assert action["kind"] == "delete" and action["type"] == "fake:Rule"
     assert action["address"].startswith("parent/rules:") and action["reason"].startswith("drift")
-    with pytest.raises(ValidationFailed) as exc:
-        engine.run("lifecycle.py", plan_only=True, strict=True)
-    assert codes(exc) == {"plan.strict_findings"}
+    strict = engine.run("lifecycle.py", plan_only=True, strict=True)  # step 11: a result, not an error
+    assert strict["status"] == "strict"
+    assert [f["kind"] for f in strict["summary"]["strict_findings"]] == ["drift"]
     result = engine.run("lifecycle.py")
     assert_done(result)
     rules = control.control("objects", type="fake:Rule")
@@ -138,8 +138,7 @@ def test_marker_drift_is_reverted(engine, control):
     control.control("mutate", pid=kept["pid"], patch={"Tags": swapped})
     plan = engine.plan("lifecycle.py")
     assert kinds(plan) == {"tags": "revert", "kept": "revert"}
-    with pytest.raises(ValidationFailed):
-        engine.run("lifecycle.py", plan_only=True, strict=True)
+    assert engine.run("lifecycle.py", plan_only=True, strict=True)["status"] == "strict"
     assert_done(engine.run("lifecycle.py"))
     assert tags_of(by_name(control, "tags-1"))["buldoz:stack"] == STACK
     assert tags_of(by_name(control, "kept-1"))["buldoz:address"] == "kept"

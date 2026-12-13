@@ -112,6 +112,7 @@ Each table is marked **authoritative** (cannot be rebuilt from the cloud) or
 | `hmac_keys` | List of `{key_id, location, status: active|retired}`. Location is an SSM parameter or a KMS-encrypted blob reference — **never the key**. |
 | `encryption` | `{mode: fields|full, keys: [{key_id, stack, wrapped, kek, status}]}` — per-stack data keys, wrapped ([15](15-secrets.md#keys)). |
 | `settings` | Store-level settings (S3 shard count, tombstone retention). |
+| `event_cursors` | **(proposal)** `{"<stack>/<backend id>": cursor}`: the change-feed cursor of each backend instance per stack ([09 § Freshness](09-drift.md#freshness)); a hint, written with a CAS retry loop by `bdz refresh` (and by the first apply). |
 
 ### `resources`
 

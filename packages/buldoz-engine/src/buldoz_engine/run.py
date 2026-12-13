@@ -16,28 +16,39 @@ resources concerned as blocked.
 ``plan_dir`` (with ``plan_only``) writes the plan file (step 10,
 ``planfile``); ``apply_plan`` applies one without the program.
 
-Not here yet: refresh modes and freshness (step 11), exports (16) and
-cross-stack moves (15).
+Refresh and drift (step 11, docs/plan/step11-drift.md): ``refresh``
+(``auto``/``full``/``none``) chooses which rows are read and which are served
+from their cached observation (09 § Freshness); events from providers with a
+change feed invalidate cached rows. ``strict`` turns strict findings into
+``status="strict"`` (exit 3): no plan file, no lease, no mutation.
+``refresh_only`` is ``bdz refresh``: observe everything and write the
+observations back (observation-only writes, 03), then advance the event
+cursors.
+
+Not here yet: exports (16) and cross-stack moves (15).
 """
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
+import os
+import socket
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from buldoz_core.registry import Bundle
-from buldoz_store.api import Store
+from buldoz_store.api import Conflict, Store
 
 from .backend import BackendClient
 from .execute import ExecutionResult, Executor, new_run_id
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
-from .observe import observe, observe_children
+from .observe import DEFAULT_MAX_AGE, observe, observe_children, parse_duration
+from .plan import PlanError, plan_hash
 from .plan import plan as make_plan
-from .plan import plan_hash
 from .planfile import write_plan
 from .recover import RecoverReport, recover
 from .resolve import resolve
@@ -51,7 +62,7 @@ _DEFAULT_HMAC = ("plan", b"buldoz-plan-hmac")
 
 @dataclass
 class RunResult:
-    status: str  # planned | finished | failed | stale | refused
+    status: str  # planned | finished | failed | stale | refused | strict | refreshed
     plan: dict[str, Any]
     plan_hash: str
     ir: dict[str, Any]
@@ -146,6 +157,8 @@ def run(
     synth_timeout: float = 120.0,
     recover_only: bool = False,
     plan_dir: str | Path | None = None,
+    refresh: str = "auto",
+    refresh_only: bool = False,
 ) -> RunResult:
     """Run ``program`` (a file, or a directory with ``main.py``/``__main__.py``)
     against ``stack``. ``registries``: ns -> bundle directory. ``backends``:
@@ -153,6 +166,12 @@ def run(
     is no longer in the program. ``answers``: StaticResolver answers for
     lookups (data sources through providers come with step 13)."""
     settings = dict(settings or {})
+    if refresh not in ("auto", "full", "none"):
+        raise ValueError(f"refresh mode {refresh!r}: auto, full or none")
+    if strict and refresh == "none":
+        # 09 § --strict: drift cannot be asserted from the cache.
+        return RunResult("refused", {"actions": [], "summary": {}}, "", {},
+                         message="--strict with --refresh=none: drift cannot be asserted from the cache")
     entry = _entry_file(program)
     bundles = {ns: Bundle.open(str(path)) for ns, path in registries.items()}
     meta, _ = store.meta()
@@ -201,6 +220,11 @@ def run(
             codecs[backend_id] = who["ownership_codec"]
         settings["ownership_codecs"] = {**codecs, **settings.get("ownership_codecs", {})}
 
+        if refresh_only:
+            return _refresh(store=store, stack=stack, rows=row_data, backends=all_backends, used=used,
+                            clients=clients, registries=bundles, codecs=settings["ownership_codecs"],
+                            store_id=store_id, hmac_key=hmac_key, settings=settings, ir=ir)
+
         # ---- recover (03 § Recover): before planning, never for a plan
         recovery = None
         if not plan_only:
@@ -216,22 +240,48 @@ def run(
             if recovery.entries or recovery.rows:
                 rows, row_data, ir = do_synth()
 
-        # ---- observe → plan
+        # ---- events (05 § events) → observe → plan
         resolved, _ = resolve(ir, bundles)
         nodes = {n["address"]: n for n in resolved.get("resources", [])}
+        invalidated: dict[str, _dt.datetime] = {}
+        stale_backends: set[str] = set()
+        if refresh == "auto":
+            cursors = _pull_events(store, stack, sorted(used), all_backends, clients, invalidated, stale_backends,
+                                   initialise=not plan_only)
+            if cursors:
+                _save_cursors(store, stack, cursors)
+        report: dict[str, Any] = {}
         observations = observe(
             nodes=nodes, rows=row_data, backends=all_backends, clients=clients, registries=bundles,
             codecs=settings["ownership_codecs"], store_id=store_id, stack=stack, hmac_key=hmac_key,
+            refresh=refresh, max_age=_max_age(settings), invalidated=invalidated, stale_backends=stale_backends,
+            report=report,
         )
+        if strict and report["partial"]:
+            incomplete = ", ".join(sorted({f"{p['backend']} {p['type']}" for p in report["partial"]}))
+            return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations,
+                             message=f"--strict: incomplete observation ({incomplete}): drift cannot be asserted")
         children = observe_children(rows=row_data, backends=all_backends, clients=clients, registries=bundles,
-                                    hmac_key=hmac_key)
-        artifact = make_plan(
-            ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
-            observations=observations, open_entries=store.open_journal(stack), children=children,
-            settings=settings,
-            secrets=secrets, strict=strict,
-            providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
-        )
+                                    hmac_key=hmac_key, refresh=refresh)
+        try:
+            artifact = make_plan(
+                ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
+                observations=observations, open_entries=store.open_journal(stack), children=children,
+                settings=settings,
+                secrets=secrets, strict=strict, refresh=refresh,
+                providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
+            )
+        except PlanError as exc:
+            if exc.artifact is None or {d.code for d in exc.diagnostics} != {"plan.strict_findings"}:
+                raise
+            findings = exc.artifact["summary"]["strict_findings"]
+            return RunResult("strict", exc.artifact, plan_hash(exc.artifact), ir, observations,
+                             message=f"--strict: {len(findings)} strict finding(s): "
+                                     + "; ".join(f"{f['kind']}: {f['message']}" for f in findings))
+        for item in report["partial"]:
+            artifact["summary"]["warnings"].append({
+                "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}): "
+                           "no absence concluded, cached observations used"})
         digest_ = plan_hash(artifact)
         if plan_only:
             path = str(write_plan(artifact, plan_dir)) if plan_dir is not None else None
@@ -259,3 +309,124 @@ def run(
         for client in started:
             client.close()
 
+
+
+# --------------------------------------------------------------------------- freshness (09)
+
+
+def _max_age(settings: Mapping[str, Any]):
+    """``settings["refresh"]``: ``{max_age, types: {type: {max_age}}}`` (13 ``[refresh]``)."""
+    conf = settings.get("refresh") or {}
+    default = parse_duration(conf["max_age"]) if "max_age" in conf else DEFAULT_MAX_AGE
+    per_type = {t: parse_duration(v["max_age"]) for t, v in (conf.get("types") or {}).items() if "max_age" in v}
+    return lambda type_name: per_type.get(type_name, default)
+
+
+def _cursor_key(stack: str, backend_id: str) -> str:
+    return f"{stack}/{backend_id}"
+
+
+def _pull_events(store: Store, stack: str, backend_ids: list[str], backends: Mapping[str, Mapping[str, Any]],
+                 clients: Mapping[str, BackendClient], invalidated: dict[str, _dt.datetime],
+                 stale_backends: set[str], *, initialise: bool, advance: bool = False) -> dict[str, str]:
+    """Read the change feed of every backend instance since its stored cursor
+    (05 § events). Fills ``invalidated`` (pid → latest event time) and
+    ``stale_backends`` (history lost). Returns the cursors to store: a new one
+    where none was stored (``initialise``), every new one with ``advance``
+    (``bdz refresh``, which has just rewritten every row it observed)."""
+    meta, _ = store.meta()
+    stored = meta.get("event_cursors") or {}
+    out: dict[str, str] = {}
+    for backend_id in backend_ids:
+        spec = backends[backend_id]
+        client = clients[spec["kind"]]
+        key = _cursor_key(stack, backend_id)
+        cursor = stored.get(key, "")
+        feed = client.events(backend_id, spec.get("config", {}), cursor)
+        if feed is None:
+            continue
+        if not cursor:
+            # no history yet: every cached row is only as fresh as max_age says
+            if initialise or advance:
+                out[key] = feed["cursor"]
+            continue
+        if feed["expired"]:
+            stale_backends.add(backend_id)
+        for event in feed["events"]:
+            at = event["at"]
+            if event["pid"] not in invalidated or invalidated[event["pid"]] < at:
+                invalidated[event["pid"]] = at
+        if advance:
+            out[key] = feed["cursor"]
+    return out
+
+
+def _save_cursors(store: Store, stack: str, cursors: Mapping[str, str]) -> None:
+    """``meta.event_cursors`` (docs/plan/step11-drift.md): a CAS retry loop; the
+    cursor is a freshness hint, so losing a race to another stack only costs reads."""
+    for _ in range(10):
+        meta, version = store.meta()
+        merged = {**(meta.get("event_cursors") or {}), **cursors}
+        if merged == meta.get("event_cursors"):
+            return
+        try:
+            store.put_meta({**meta, "event_cursors": merged}, version)
+            return
+        except Conflict:
+            continue
+
+
+def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
+             backends: Mapping[str, Mapping[str, Any]], used: set[str], clients: Mapping[str, BackendClient],
+             registries: Mapping[str, Bundle], codecs: Mapping[str, Any], store_id: str,
+             hmac_key: tuple[str, bytes], settings: Mapping[str, Any], ir: dict[str, Any]) -> RunResult:
+    """``bdz refresh`` (13): observe every live row and write the observation
+    back (observation-only writes: ``content_version`` unchanged, so approved
+    plans stay valid, 08), under an exclusive lease, then advance the event
+    cursors. No cloud mutation; an absent object is left to the next plan."""
+    run_id = new_run_id()
+    holder = {"run_id": run_id, "host": socket.gethostname(), "pid": os.getpid()}
+    lease = store.acquire(stack, "", "exclusive", holder, float(settings.get("lease_ttl", 60.0)))
+    try:
+        store.begin_run({"run_id": run_id, "stack": stack, "kind": "refresh", "status": "running",
+                         "subtrees": [""], "started_at": _now_iso(),
+                         "actor": {"host": holder["host"], "pid": holder["pid"],
+                                   "engine": "buldoz-engine (python)"}})
+        # cursors first: an event after this pull is newer than the rows written below
+        cursors = _pull_events(store, stack, sorted(used), backends, clients, {}, set(), initialise=True,
+                               advance=True)
+        live = {a: d for a, d in rows.items() if d.get("status") == "live"}
+        observations = observe(nodes={}, rows=live, backends=backends, clients=clients, registries=registries,
+                               codecs=codecs, store_id=store_id, stack=stack, hmac_key=hmac_key, refresh="full")
+        written = 0
+        for address in sorted(live):
+            obs = observations.get(address)
+            if obs is None or obs.get("absent") or obs.get("cached"):
+                continue
+            row = store.get_resource(stack, address)
+            data = {**row.data, "observed": dict(obs["properties"]), "observed_at": obs["at"],
+                    "observed_via": obs.get("via", "read")}
+            if obs.get("etag"):
+                data["observed_etag"] = obs["etag"]
+            store.put_resource(stack, address, data, row.row_version, lease.fence, observation_only=True)
+            written += 1
+        if cursors:
+            _save_cursors(store, stack, cursors)
+        summary = {"refreshed": written, "absent": sorted(a for a, o in observations.items() if o.get("absent"))}
+        store.end_run(run_id, "finished", summary)
+    except BaseException:
+        try:
+            store.end_run(run_id, "failed", {})
+        except Exception:  # noqa: BLE001 - the run record may not exist yet
+            pass
+        raise
+    finally:
+        try:
+            store.release(lease)
+        except Exception:  # noqa: BLE001 - expired: nothing to release
+            pass
+    return RunResult("refreshed", {"actions": [], "summary": summary}, "", ir, observations, run_id=run_id)
+
+
+def _now_iso() -> str:
+    return _dt.datetime.now(_dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")

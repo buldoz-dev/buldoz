@@ -79,7 +79,25 @@ default leans on bulk reads, which cost per type, not per resource.
 - `max_age` default **10 minutes**, overridable per stack and per type in the
   stack settings.
 - `events` (when a backend supports them, e.g. EventBridge/CloudTrail later)
-  only invalidate cache entries; they never replace a read.
+  only invalidate cache entries; they never replace a read. A row is
+  invalidated by an event on its pid at or after its `observed_at`; an
+  expired cursor makes every row of that backend stale.
+- **(proposal)** Event cursors are kept per stack and backend instance in
+  `meta.event_cursors` ([03](03-state.md#meta--authoritative-one-row-per-store)).
+  A plan reads events since the stored cursor and never writes it; only
+  `bdz refresh` advances it (after writing every row it observed), an apply
+  only initialises a missing one: an apply does not rewrite the rows it only
+  read, so advancing there could hide an invalidation from the next plan.
+- **(proposal)** Exclusive collections are read per owned parent
+  (`children_of`) in `auto` and `full`, not in `none`.
+- **(proposal)** An incomplete observation (a page failed, 05 `Partial`)
+  concludes no absence: the addresses it did not return keep their cached
+  observation and the plan carries a warning. Under `--strict` it is a
+  refusal (exit 1), like `--refresh=none`: drift cannot be asserted.
+- `bdz refresh` observes every live row (`full`) under an exclusive lease
+  and writes the observations back as observation-only writes
+  (`content_version` unchanged, so approved plans stay valid); an object
+  found absent is left to the next plan.
 - Apply always re-observes the resources it touches (step 5 of
   [08](08-plan.md#apply)), whatever the mode.
 - The plan records, per observation used, `observed_at` and `via`, so a

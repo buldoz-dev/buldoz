@@ -4,6 +4,7 @@
     python -m buldoz_engine recover --job <job.json>
     python -m buldoz_engine plan    --job <job.json>     writes the plan file
     python -m buldoz_engine apply   --job <job.json> --plan <file> [--expect-hash sha256:…]
+    python -m buldoz_engine refresh --job <job.json>     observe and write the cache rows (step 11)
 
 A test-and-internal entry point: crash tests ``SIGKILL`` it (no ``finally``,
 no flush), and the engine kills itself at the crash points of
@@ -15,15 +16,17 @@ The job file carries what ``run()`` takes::
     {"program": "...", "stack": "...", "store": "sqlite:<path>" | "<path>" | "s3://bucket/prefix?endpoint=…",
      "providers": {kind: {"command": [...], "env": {...}, "binary"?: path}}, "registries": {ns: dir},
      "config"?, "secrets"?, "answers"?, "settings"?, "backends"?, "project"?, "plan_only"?, "strict"?,
-     "plan_dir"?}
+     "plan_dir"?, "refresh"?: "auto"|"full"|"none", "detailed_exitcode"?}
 
 ``apply`` reads only ``store``, ``providers``, ``secrets`` and ``settings``
 from it: the plan file is the rest.
 
 The result is one JSON object on stdout:
 ``{status, run_id, plan_hash, plan_path, actions, outcomes, summary, recovery, message}``.
-Exit status (13 § Exit codes): 0 finished/planned, 1 error or refused,
-3 recover blocked, 4 stale plan or already applied, 6 some actions not done.
+Exit status (13 § Exit codes): 0 finished / planned / nothing to do, 1 error,
+refused or recover blocked, 2 changes planned (``detailed_exitcode``), 3 strict
+findings under ``strict``, 4 stale plan or already applied, 5 lease held by
+another run, 6 some actions not done.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from buldoz_store.api import Store
+from buldoz_store.api import Locked, Store
 
 from .apply import apply_plan
 from .planfile import PlanFileError
@@ -51,12 +54,14 @@ def open_store(url: str) -> Store:
     return SQLiteStore.open(Path(url.removeprefix("sqlite:")), auto_init=True)
 
 
-def _exit(result: RunResult) -> int:
-    if result.status in ("finished", "planned"):
+def _exit(result: RunResult, detailed: bool = False) -> int:
+    if result.status == "planned":
+        return 2 if detailed and result.actions else 0
+    if result.status in ("finished", "refreshed"):
         return 0
     if result.status in ("stale", "already_applied"):
         return 4
-    if result.status == "blocked":
+    if result.status == "strict":
         return 3
     execution = result.execution
     if result.status == "failed" and execution is not None and not execution.aborted:
@@ -64,34 +69,40 @@ def _exit(result: RunResult) -> int:
     return 1
 
 
+def _dispatch(args: argparse.Namespace, job: dict[str, Any], store: Store) -> RunResult:
+    if args.command == "apply":
+        return apply_plan(args.plan, store=store, providers=job["providers"], secrets=job.get("secrets"),
+                          settings=job.get("settings"), expect_hash=args.expect_hash)
+    return run(
+        job["program"], stack=job["stack"], store=store, providers=job["providers"],
+        registries=job["registries"], project=job.get("project", "default"), config=job.get("config"),
+        secrets=job.get("secrets"), settings=job.get("settings"), answers=job.get("answers"),
+        backends=job.get("backends"), plan_only=args.command == "plan" or bool(job.get("plan_only")),
+        strict=bool(job.get("strict")), recover_only=args.command == "recover",
+        plan_dir=job.get("plan_dir", ".") if args.command == "plan" else None,
+        refresh=job.get("refresh", "auto"), refresh_only=args.command == "refresh",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m buldoz_engine")
-    parser.add_argument("command", choices=("run", "recover", "plan", "apply"))
+    parser.add_argument("command", choices=("run", "recover", "plan", "apply", "refresh"))
     parser.add_argument("--job", required=True, help="job file (JSON)")
     parser.add_argument("--plan", help="plan file (apply)")
     parser.add_argument("--expect-hash", help="refuse a plan whose hash differs (apply)")
     args = parser.parse_args(argv)
     job: dict[str, Any] = json.loads(Path(args.job).read_text("utf-8"))
+    if args.command == "apply" and not args.plan:
+        parser.error("apply needs --plan")
     store = open_store(job["store"])
     try:
-        if args.command == "apply":
-            if not args.plan:
-                parser.error("apply needs --plan")
-            try:
-                result = apply_plan(args.plan, store=store, providers=job["providers"], secrets=job.get("secrets"),
-                                    settings=job.get("settings"), expect_hash=args.expect_hash)
-            except PlanFileError as exc:
-                sys.stdout.write(json.dumps({"status": "refused", "code": exc.code, "message": exc.message}) + "\n")
-                return 1
-        else:
-            result = run(
-                job["program"], stack=job["stack"], store=store, providers=job["providers"],
-                registries=job["registries"], project=job.get("project", "default"), config=job.get("config"),
-                secrets=job.get("secrets"), settings=job.get("settings"), answers=job.get("answers"),
-                backends=job.get("backends"), plan_only=args.command == "plan" or bool(job.get("plan_only")),
-                strict=bool(job.get("strict")), recover_only=args.command == "recover",
-                plan_dir=job.get("plan_dir", ".") if args.command == "plan" else None,
-            )
+        result = _dispatch(args, job, store)
+    except Locked as exc:
+        sys.stdout.write(json.dumps({"status": "locked", "message": str(exc)}) + "\n")
+        return 5
+    except PlanFileError as exc:
+        sys.stdout.write(json.dumps({"status": "refused", "code": exc.code, "message": exc.message}) + "\n")
+        return 1
     finally:
         store.close()
     execution = result.execution
@@ -103,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         "recovery": result.recovery.to_dict() if result.recovery is not None else None,
     }
     sys.stdout.write(json.dumps(out, sort_keys=True, default=str) + "\n")
-    return _exit(result)
+    return _exit(result, detailed=bool(job.get("detailed_exitcode")))
 
 
 if __name__ == "__main__":
