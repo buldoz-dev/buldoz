@@ -133,6 +133,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `applied_hash` | hash | Hash of `applied_inputs`. |
 | `applied_unknown` | bool | True after a rebuild: `applied_inputs` and `applied_hash` are null, the next plan diffs desired vs observed only ([§ Rebuild](#rebuild)). |
 | `applied_at`, `applied_run` | | |
+| `registry` | hash | Root of the namespace's registry bundle the row was last written under by an apply. `bdz plan` prints a banner when the pinned registry differs ([11 § Pinning](11-registry-format.md#pinning-and-distribution)). **(proposal)** |
 | `observed` | object? | Last observed properties **as received**, tags included — except sensitive attributes, persisted as `hmac`/`enc` per [15](15-secrets.md#storage-classes). |
 | `observed_at` | timestamp? | Freshness. |
 | `observed_via` | enum | `bulk` · `event` · `read` · `apply` (response of the write call) |
@@ -231,7 +232,7 @@ they write (the whole stack unless `--target`).
 | `ir_hash`, `lock_hash`, `registries` | Inputs, for reproducibility. |
 | `actor` | User / CI identity, engine version, host, and the principal used per (backend, phase) from `whoami`. |
 | `started_at`, `finished_at` | |
-| `summary` | Counts per action, drift found, errors. |
+| `summary` | Counts per action, drift found, errors; for applies, the post-apply `perpetual_diff_suspects` ([11 § Finding missing normalizers](11-registry-format.md#finding-missing-normalizers-feeds-m4)). |
 
 **(proposal, M6)** The reconciler adds run kind `reconcile`, status
 `yielded`, columns `trigger`, `source_revision`, `continues`,

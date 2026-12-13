@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import ipaddress
 import json
 import re
 import secrets
@@ -124,6 +125,8 @@ class FakeCloud:
         self.extension: bool = True
         self.extension_by_instance: dict[Instance, bool] = {}
         self.stable_computed: set[str] = set()  # types whose provider-computed values ignore writes
+        # (type, property) -> spelling the provider returns (control.respell, RG-07)
+        self.respellings: dict[tuple[str, str], str] = {}
         # Change feed (05 § events): out-of-band changes only, like a CloudTrail
         # filter excluding the engine's principal. Cursor = last seq seen;
         # cursors below `changes_floor` have lost their history.
@@ -162,11 +165,38 @@ class FakeCloud:
             "pid": obj.pid,
             "type": obj.type,
             "identifier": dict(obj.identifier),
-            "properties": {k: copy.deepcopy(v) for k, v in obj.props.items() if k not in hidden},
+            "properties": {k: self._spelled(obj.type, k, copy.deepcopy(v)) for k, v in obj.props.items()
+                           if k not in hidden},
             "etag": f'"{obj.version}"',
             "created_at": obj.created_at,
             "status": obj.status,
         }
+
+    def _spelled(self, type_name: str, prop: str, value: Any) -> Any:
+        """An equivalent value spelled the provider's way (control.respell):
+        what real APIs do with case, CIDR host bits, set order or DNS dots."""
+        how = self.respellings.get((type_name, prop))
+        if how is None or value is None:
+            return value
+        if how == "upper" and isinstance(value, str):
+            return value.upper()
+        if how == "lower" and isinstance(value, str):
+            return value.lower()
+        if how == "cidr" and isinstance(value, str):
+            try:
+                return str(ipaddress.ip_network(value, strict=False))
+            except ValueError:
+                return value
+        if how == "reverse" and isinstance(value, list):
+            return list(reversed(value))
+        if how == "trailing_dot" and isinstance(value, str):
+            return value if value.endswith(".") else value + "."
+        if how == "json_spaced" and isinstance(value, str):
+            try:
+                return json.dumps(json.loads(value), indent=1, sort_keys=False)
+            except ValueError:
+                return value
+        return value
 
     def _visible(self, obj: Obj) -> dict[str, Any] | None:
         """Read through eventual consistency (control.lag)."""
@@ -830,6 +860,20 @@ class FakeCloud:
         """Provider-computed attributes of ``type`` keep their value across
         writes (PL-08: a may-change value that does not)."""
         (self.stable_computed.add if on else self.stable_computed.discard)(type)
+        return {}
+
+    def control_respell(self, type: str, property: str, how: str | None = None) -> dict[str, Any]:
+        """Reads (and mutation results) return ``property`` of ``type`` spelled
+        ``how`` (upper | lower | cidr | reverse | trailing_dot | json_spaced);
+        the stored value is unchanged. ``how: null`` clears."""
+        self._spec(type)
+        allowed = ("upper", "lower", "cidr", "reverse", "trailing_dot", "json_spaced")
+        if how is None:
+            self.respellings.pop((type, property), None)
+        elif how not in allowed:
+            raise FakeError("Fatal", "BadRequest", f"respell {how!r}: one of {', '.join(allowed)}")
+        else:
+            self.respellings[(type, property)] = how
         return {}
 
     def control_reset(self) -> dict[str, Any]:

@@ -1,0 +1,404 @@
+"""Registry build: layers → merged entries → bundle (11 § Layers, § Build output).
+
+Layers, merged in order (later wins): ``generated`` → ``curated`` →
+``extracted`` → ``project``. A layer is a directory of overlay files, one
+type per file (YAML or JSON, any sub-directory layout, e.g.
+``curated/aws/AWS/S3/Bucket.yaml``), plus optional normalizer test vectors
+in ``normalizers/vectors.(json|yaml)``. The ``generated`` layer can also be
+a directory of CloudFormation resource schemas (``cfn_layer``).
+
+Merge rules (11 § Overlay files):
+
+- Merge points are the top-level fields of an entry (``schema``,
+  ``identity``, …) and each property block under ``properties`` (keyed by
+  JSON Pointer; the YAML shorthand ``A/B`` means ``/A/B``). A merge point is
+  replaced whole.
+- Setting a merge point a lower layer already set needs an ``override``
+  ``{base, reason}``: ``base`` = ``digest`` of the lower value it replaces.
+  Missing → ``registry.build.override_required``; ``base`` no longer the
+  lower value → ``registry.build.stale_override`` (the upstream changed: a
+  human must look again). For a property block the override sits inside the
+  block; for a top-level field, or to remove a property block (value
+  ``null``), it goes in the overlay's ``overrides`` map, keyed by the field
+  name or by ``properties/<pointer>``.
+- ``null`` with an override removes the lower layer's value.
+- ``names`` is derived by the build from the merged schema (``snake_case`` of
+  each path's last segment); layers only list the exceptions. **(proposal)**
+- Every merge point records ``{layer, source}`` in ``provenance.json``
+  (pointer into the entry; ``"/"`` = the layer that introduced the type).
+
+After the merge the nine semantic rules of registry-entry.schema.json are
+checked (``checks.py``) and every entry is validated against the schema;
+all diagnostics are reported together (``BuildError``).
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path as FsPath
+from typing import Any
+
+import yaml
+
+from buldoz_core import Diagnostic, ValidationFailed, canonicalize, digest
+from buldoz_core.registry import registry_entry_schema, write_bundle
+
+from .cfn import load_cfn_dir
+from .checks import check_entries
+from .paths import parse_pointer, pointer, schema_paths, snake_case
+
+__all__ = [
+    "LAYER_ORDER",
+    "BuildError",
+    "BuildResult",
+    "Layer",
+    "Overlay",
+    "base_of",
+    "build",
+    "cfn_layer",
+    "layer_from_docs",
+    "load_layer",
+    "merge",
+]
+
+LAYER_ORDER = ("generated", "curated", "extracted", "project")
+_SPECIAL = ("type", "properties", "overrides")
+
+
+class BuildError(ValidationFailed):
+    """The layers cannot be merged into a valid bundle. Codes:
+
+    registry.build.layer_order          layers not in generated → curated → extracted → project order
+    registry.build.overlay_invalid      an overlay file is not a mapping with a ``type``
+    registry.build.duplicate_overlay    two overlays of the same type in one layer
+    registry.build.override_required    a merge point set by a lower layer, without override
+    registry.build.stale_override       override.base is not the hash of the lower value
+    registry.build.override_reason      override without a reason
+    registry.build.unknown_path         a path that is not a property/attribute of the schema (rule 1)
+    registry.build.read_only_overlap    read_only ∩ (create_only ∪ write_only) (rule 2)
+    registry.build.composite_coverage   a property covered by zero or several steps (rule 3)
+    registry.build.collection_mismatch  collection mode vs child ownership (rule 4)
+    registry.build.natural_key_missing  natural_key needed (rule 5)
+    registry.build.autoname             several autonamed properties, or not create-only/natural key (rule 6)
+    registry.build.unknown_normalizer   normalizer ref not in the engine catalog (rule 7)
+    registry.build.missing_vectors      normalizer ref without test vectors (rule 7)
+    registry.build.vector_failed        a vector the engine's normalizer does not reproduce (rule 7)
+    registry.build.derive_not_read_only derive key that is not a read_only attribute (rule 8)
+    registry.build.name_collision       two sibling paths with the same snake_case name (rule 9)
+    registry.entry_invalid              merged entry fails registry-entry.schema.json
+    """
+
+
+@dataclass
+class Overlay:
+    doc: dict[str, Any]
+    source: str  # file path relative to the layer root (provenance)
+
+
+@dataclass
+class Layer:
+    name: str  # one of LAYER_ORDER
+    overlays: list[Overlay]
+    vectors: dict[str, Any] = field(default_factory=dict)  # {ref: [vector]}, "cel": [{ref, …}]
+    source: str = ""  # where it came from (manifest.layers)
+    notes: list[str] = field(default_factory=list)  # importer notes (dropped upstream data)
+
+    def hash(self) -> str:
+        return digest({"overlays": {o.source: o.doc for o in self.overlays}, "vectors": self.vectors})
+
+
+@dataclass
+class BuildResult:
+    root: str
+    entries: dict[str, dict[str, Any]]
+    provenance: dict[str, Any]
+    vectors: dict[str, Any]
+    layers: list[dict[str, Any]]
+    notes: list[str]
+
+
+# --------------------------------------------------------------------------- loading layers
+
+
+def _read(file: FsPath) -> Any:
+    text = file.read_text("utf-8")
+    return json.loads(text) if file.suffix == ".json" else yaml.safe_load(text)
+
+
+def _vectors_of(data: Any) -> dict[str, Any]:
+    if not isinstance(data, Mapping):
+        return {}
+    table = data.get("normalizers", data)
+    return {k: copy.deepcopy(v) for k, v in table.items() if isinstance(v, list)}
+
+
+def load_layer(name: str, directory: str | FsPath) -> Layer:
+    """A layer directory: every ``*.yaml``/``*.yml``/``*.json`` file is one
+    type overlay, except ``normalizers/vectors.*`` (test vectors) and
+    ``README``/``SOURCES`` files."""
+    root = FsPath(directory)
+    overlays: list[Overlay] = []
+    vectors: dict[str, Any] = {}
+    for file in sorted(p for p in root.rglob("*") if p.suffix in (".yaml", ".yml", ".json") and p.is_file()):
+        rel = file.relative_to(root).as_posix()
+        if rel.startswith("normalizers/vectors."):
+            vectors = _merge_vectors(vectors, _vectors_of(_read(file)))
+            continue
+        if file.stem in ("SOURCES", "README"):
+            continue
+        overlays.append(Overlay(_read(file), rel))
+    return Layer(name, overlays, vectors, source=str(root))
+
+
+def layer_from_docs(name: str, docs: Iterable[tuple[Mapping[str, Any], str]],
+                    vectors: Mapping[str, Any] | None = None, source: str = "") -> Layer:
+    """In-memory layer (tests, generated content)."""
+    return Layer(name, [Overlay(copy.deepcopy(dict(d)), s) for d, s in docs], _vectors_of(dict(vectors or {})),
+                 source=source)
+
+
+def cfn_layer(directory: str | FsPath, *, ns: str = "aws") -> Layer:
+    """The ``generated`` layer from a directory of CloudFormation schemas."""
+    root = FsPath(directory)
+    overlays, notes = [], []
+    for overlay, source, type_notes in load_cfn_dir(root, ns=ns):
+        overlays.append(Overlay(overlay, source))
+        notes += [f"{overlay['type']}: {n}" for n in type_notes]
+    return Layer("generated", overlays, {}, source=str(root), notes=notes)
+
+
+def _merge_vectors(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
+    out = {k: list(v) for k, v in a.items()}
+    for ref, items in b.items():
+        seen = {canonicalize(v) for v in out.get(ref, [])}
+        for item in items:
+            if canonicalize(item) not in seen:
+                out.setdefault(ref, []).append(copy.deepcopy(item))
+                seen.add(canonicalize(item))
+    return out
+
+
+# --------------------------------------------------------------------------- merging
+
+
+def _point(field_name: str) -> str:
+    return pointer((field_name,))
+
+
+def _prop_point(prop_pointer: str) -> str:
+    return pointer(("properties", prop_pointer))
+
+
+def _canonical_prop_key(key: str) -> str:
+    return pointer(parse_pointer(key))
+
+
+@dataclass
+class _State:
+    fields: dict[str, dict[str, Any]] = field(default_factory=dict)  # type -> field -> value
+    blocks: dict[str, dict[str, Any]] = field(default_factory=dict)  # type -> pointer -> block
+    provenance: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
+    diagnostics: list[Diagnostic] = field(default_factory=list)
+
+
+def _set(state: _State, store: dict[str, Any], key: str, value: Any, override: Any, *, type_name: str,
+         point: str, layer: Layer, overlay: Overlay) -> None:
+    where = (type_name, point)
+    present = key in store
+    if present:
+        if override is None:
+            prev = state.provenance.get(type_name, {}).get(point, {})
+            state.diagnostics.append(Diagnostic(
+                "registry.build.override_required",
+                f"{type_name} {point}: set by {prev.get('layer')} ({prev.get('source')}) and again by "
+                f"{layer.name} ({overlay.source}) without override {{base, reason}}; base = {digest(store[key])}",
+                where))
+            return
+        if not isinstance(override, Mapping) or override.get("base") != digest(store[key]):
+            state.diagnostics.append(Diagnostic(
+                "registry.build.stale_override",
+                f"{type_name} {point}: override in {layer.name} ({overlay.source}) has base "
+                f"{(override or {}).get('base') if isinstance(override, Mapping) else override!r}, the lower value "
+                f"is now {digest(store[key])}: the upstream changed, look again", where))
+            return
+        if not override.get("reason"):
+            state.diagnostics.append(Diagnostic(
+                "registry.build.override_reason", f"{type_name} {point}: override without a reason", where))
+            return
+    elif override is not None:
+        state.diagnostics.append(Diagnostic(
+            "registry.build.stale_override",
+            f"{type_name} {point}: override in {layer.name} ({overlay.source}) but no lower layer sets it", where))
+        return
+    prov = state.provenance.setdefault(type_name, {})
+    if value is None:
+        store.pop(key, None)
+        prov.pop(point, None)
+        return
+    store[key] = copy.deepcopy(value)
+    prov[point] = {"layer": layer.name, "source": overlay.source}
+
+
+def _merge_into(state: _State, layers: Sequence[Layer]) -> None:
+    last = -1
+    for layer in layers:
+        if layer.name not in LAYER_ORDER:
+            state.diagnostics.append(Diagnostic("registry.build.layer_order", f"unknown layer {layer.name!r}"))
+            continue
+        rank = LAYER_ORDER.index(layer.name)
+        if rank < last:
+            state.diagnostics.append(Diagnostic(
+                "registry.build.layer_order", f"layer {layer.name} after {LAYER_ORDER[last]}: order is "
+                + " → ".join(LAYER_ORDER)))
+        last = max(last, rank)
+        seen: set[str] = set()
+        for overlay in layer.overlays:
+            doc = overlay.doc
+            if not isinstance(doc, Mapping) or not isinstance(doc.get("type"), str):
+                state.diagnostics.append(Diagnostic(
+                    "registry.build.overlay_invalid", f"{layer.name} {overlay.source}: not a mapping with a type"))
+                continue
+            type_name = doc["type"]
+            if type_name in seen:
+                state.diagnostics.append(Diagnostic(
+                    "registry.build.duplicate_overlay", f"{type_name}: two overlays in layer {layer.name}",
+                    (type_name,)))
+                continue
+            seen.add(type_name)
+            fields = state.fields.setdefault(type_name, {})
+            blocks = state.blocks.setdefault(type_name, {})
+            prov = state.provenance.setdefault(type_name, {})
+            prov.setdefault("/", {"layer": layer.name, "source": overlay.source})
+            overrides = dict(doc.get("overrides") or {})
+            for key, value in doc.items():
+                if key in _SPECIAL:
+                    continue
+                _set(state, fields, key, value, overrides.get(key), type_name=type_name, point=_point(key),
+                     layer=layer, overlay=overlay)
+            for raw_key, block in (doc.get("properties") or {}).items():
+                key = _canonical_prop_key(raw_key)
+                override = None
+                if isinstance(block, Mapping) and "override" in block:
+                    block = {k: v for k, v in block.items() if k != "override"}
+                    override = dict(doc["properties"][raw_key]["override"])
+                else:
+                    override = overrides.get(f"properties{key}") or overrides.get(f"properties/{raw_key}")
+                _set(state, blocks, key, block, override, type_name=type_name, point=_prop_point(key),
+                     layer=layer, overlay=overlay)
+
+
+def merge(layers: Sequence[Layer]) -> tuple[dict[str, dict[str, Any]], dict[str, Any], list[Diagnostic]]:
+    """(entries before names/finalization, provenance, merge diagnostics)."""
+    state = _State()
+    _merge_into(state, layers)
+    entries: dict[str, dict[str, Any]] = {}
+    for type_name in sorted(state.fields):
+        entry: dict[str, Any] = {"type": type_name, **state.fields[type_name]}
+        if state.blocks.get(type_name):
+            entry["properties"] = dict(sorted(state.blocks[type_name].items()))
+        entries[type_name] = entry
+    provenance = {"provenance_version": 1,
+                  "entries": {t: dict(sorted(p.items())) for t, p in sorted(state.provenance.items())}}
+    return entries, provenance, state.diagnostics
+
+
+def base_of(layers: Sequence[Layer], type_name: str, point: str) -> str | None:
+    """``override.base`` to write for ``point`` (``schema``, ``identity``,
+    ``properties/A/B``) of ``type_name`` on top of ``layers``."""
+    entries, _, _ = merge(layers)
+    entry = entries.get(type_name)
+    if entry is None:
+        return None
+    if point.startswith("properties"):
+        key = _canonical_prop_key(point[len("properties"):] or "/")
+        value = (entry.get("properties") or {}).get(key)
+    else:
+        value = entry.get(point.lstrip("/"))
+    return None if value is None else digest(value)
+
+
+# --------------------------------------------------------------------------- finalizing
+
+
+def _with_names(entry: dict[str, Any], diagnostics: list[Diagnostic]) -> dict[str, Any]:
+    """``names`` = derived snake_case for every schema path, overlaid with the
+    layers' exceptions (rule 9 coverage holds by construction)."""
+    schema = entry.get("schema") or {}
+    derived = {pointer(p): snake_case(str(p[-1])) for p in schema_paths(schema)}
+    given = entry.get("names") or {}
+    for key in given:
+        if key not in derived:
+            diagnostics.append(Diagnostic(
+                "registry.build.unknown_path", f"{entry['type']}: names lists {key}, not a path of the schema",
+                (entry["type"], "names", key)))
+    names = {**derived, **{k: v for k, v in given.items() if k in derived}}
+    out = dict(entry)
+    out["names"] = dict(sorted(names.items()))
+    out.setdefault("entry_version", "0.1")
+    return out
+
+
+def _referenced(entries: Mapping[str, Mapping[str, Any]]) -> tuple[set[str], list[str]]:
+    named: set[str] = set()
+    cel: list[str] = []
+    for entry in entries.values():
+        for meta in (entry.get("properties") or {}).values():
+            for ref in meta.get("normalize") or []:
+                if isinstance(ref, str):
+                    named.add(ref)
+                elif isinstance(ref, Mapping) and isinstance(ref.get("cel"), str):
+                    if ref["cel"] not in cel:
+                        cel.append(ref["cel"])
+    return named, cel
+
+
+def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPath | None = None,
+          check_vectors: bool = True) -> BuildResult:
+    """Merge ``layers``, check, and (with ``out_dir``) write the bundle.
+
+    Deterministic: the same layers give the same entries, root and files
+    (RG-01). Raises ``BuildError`` with every diagnostic found."""
+    raw, provenance, diagnostics = merge(layers)
+    entries = {t: _with_names(e, diagnostics) for t, e in raw.items()}
+    for type_name in list(entries):
+        if not type_name.startswith(f"{ns}:"):
+            diagnostics.append(Diagnostic("registry.build.overlay_invalid",
+                                          f"{type_name} is not in namespace {ns!r}", (type_name,)))
+
+    vectors: dict[str, Any] = {}
+    for layer in layers:
+        vectors = _merge_vectors(vectors, layer.vectors)
+
+    from jsonschema import Draft202012Validator  # local: only the build needs it
+
+    validator = Draft202012Validator(registry_entry_schema())
+    valid: dict[str, dict[str, Any]] = {}
+    for type_name, entry in entries.items():
+        errors = sorted(validator.iter_errors(entry), key=lambda e: [str(x) for x in e.absolute_path])
+        for err in errors:
+            diagnostics.append(Diagnostic("registry.entry_invalid", f"{type_name}: {err.message}",
+                                          (type_name, *err.absolute_path)))
+        if not errors:
+            valid[type_name] = entry
+    diagnostics += check_entries(valid, ns=ns, vectors=vectors, check_vectors=check_vectors)
+    if diagnostics:
+        raise BuildError(diagnostics)
+
+    named, cel = _referenced(entries)
+    out_vectors: dict[str, Any] = {ref: vectors[ref] for ref in sorted(named) if ref in vectors}
+    cel_vectors = [v for v in vectors.get("cel", []) if isinstance(v, Mapping) and
+                   isinstance(v.get("ref"), Mapping) and v["ref"].get("cel") in cel]
+    if cel_vectors:
+        out_vectors["cel"] = cel_vectors
+    vectors_doc = {"vectors_version": 1, "normalizers": out_vectors}
+    layer_meta = [{"layer": layer.name, "source": layer.source, "hash": layer.hash()} for layer in layers]
+    notes = [n for layer in layers for n in layer.notes]
+    if out_dir is not None:
+        root = write_bundle(out_dir, ns=ns, version=version, entries=entries.values(), vectors=vectors_doc,
+                            provenance=provenance, layers=layer_meta)
+    else:
+        root = digest(dict(sorted((t, digest(e)) for t, e in entries.items())))
+    return BuildResult(root, entries, provenance, vectors_doc, layer_meta, notes)

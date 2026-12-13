@@ -64,6 +64,7 @@ from .plan import PlanError, plan_hash
 from .plan import plan as make_plan
 from .planfile import write_plan
 from .recover import RecoverReport, recover
+from .registry_pins import RegistryNotPinned, pin_registries
 from .resolve import resolve
 from .resolver import StaticResolver
 from .synth import run_synth
@@ -225,6 +226,7 @@ def run(
         base = ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients, auth=auth)
         resolver = KnowledgeResolver(base, knowledge)
         lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
+        pin_registries(lock, bundles, mode)  # 11 § Pinning: strict refuses an unpinned bundle
         synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
         return rows, row_data, synth.ir
 
@@ -232,7 +234,10 @@ def run(
         return RunResult("refused", {"actions": [], "summary": {}}, "", ir or {}, message=message)
 
     try:
-        rows, row_data, ir = do_synth()
+        try:
+            rows, row_data, ir = do_synth()
+        except RegistryNotPinned as exc:
+            return refused(str(exc))
         all_backends.update(ir.get("backends", {}))
         used = {n["backend"] for n in ir.get("resources", [])}
         used |= {d["backend"] for d in row_data.values()

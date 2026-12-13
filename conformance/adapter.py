@@ -84,6 +84,35 @@ def build_bundle(out_dir: str, ns: str, version: str, entries: list[dict[str, An
     return write_bundle(out_dir, ns=ns, version=version, entries=entries)
 
 
+class RegistryBuildFailed(Exception):
+    """The registry build tool refused the layers; ``codes`` are its diagnostic codes."""
+
+    def __init__(self, codes: list[str], messages: list[str]):
+        super().__init__("\n".join(messages))
+        self.codes, self.messages = codes, messages
+
+
+def registry_build(layers: list[tuple[str, str]], *, ns: str, version: str, out_dir: str) -> str:
+    """``bdz-registry build`` (11 § Layers): ``layers`` = [(layer name, directory)],
+    a directory being overlay files (YAML/JSON) or, for ``generated:cfn``,
+    CloudFormation schemas. Returns the bundle root; raises RegistryBuildFailed."""
+    from buldoz_registry import BuildError, build, cfn_layer, load_layer
+
+    loaded = [cfn_layer(d, ns=ns) if name == "generated:cfn" else load_layer(name, d) for name, d in layers]
+    try:
+        return build(loaded, ns=ns, version=version, out_dir=out_dir).root
+    except BuildError as exc:
+        raise RegistryBuildFailed([d.code for d in exc.diagnostics], [str(d) for d in exc.diagnostics]) from exc
+
+
+def registry_base(layers: list[tuple[str, str]], *, ns: str, type_name: str, point: str) -> str | None:
+    """The ``override.base`` an overlay must carry to replace ``point`` (``bdz-registry base``)."""
+    from buldoz_registry import base_of, cfn_layer, load_layer
+
+    loaded = [cfn_layer(d, ns=ns) if name == "generated:cfn" else load_layer(name, d) for name, d in layers]
+    return base_of(loaded, type_name, point)
+
+
 # ---------------------------------------------------------------------------- synth (06, SY-*)
 
 
@@ -196,7 +225,8 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
         answers: dict[str, Any] | None = None, plan_only: bool = False, project: str = "shop",
         settings: dict[str, Any] | None = None, strict: bool = False, recover_only: bool = False,
         refresh: str = "auto", refresh_only: bool = False, no_secrets: bool = False,
-        store_read_only: bool = False) -> dict[str, Any]:
+        store_read_only: bool = False, mode: str = "resolve",
+        lock_path: str | None = None) -> dict[str, Any]:
     """One engine run (synth → observe → plan → execute) against a SQLite
     store at ``store_path`` (created if missing). ``providers``: kind ->
     ``{"command": [...], "env": {...}}``. ``refresh``: auto | full | none (09);
@@ -215,7 +245,7 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
         result = _run(program, stack=stack, store=store, providers=providers, registries=registries,
                       project=project, config=config, secrets=secrets, answers=answers, settings=settings,
                       plan_only=plan_only, strict=strict, recover_only=recover_only, refresh=refresh,
-                      refresh_only=refresh_only, no_secrets=no_secrets)
+                      refresh_only=refresh_only, no_secrets=no_secrets, mode=mode, lock_path=lock_path)
     finally:
         opened.close()
     return {"status": result.status, "plan_hash": result.plan_hash, "run_id": result.run_id,
@@ -223,7 +253,8 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
             "stats": result.execution.stats if result.execution is not None else {},
             "message": result.message, "refresh": result.plan.get("inputs", {}).get("refresh"),
             "preconditions": result.plan.get("preconditions", {}), "inputs": result.plan.get("inputs", {}),
-            "recovery": result.recovery.to_dict() if result.recovery is not None else None}
+            "recovery": result.recovery.to_dict() if result.recovery is not None else None,
+            "suspects": result.execution.suspects if result.execution is not None else []}
 
 
 def engine_process(command: str, job: dict[str, Any], job_path: str, fault: str | None = None,

@@ -149,6 +149,20 @@ class LockFile:
             self.changed = True
         return key
 
+    # ------------------------------------------------------------------ registries (11 § Pinning)
+
+    def registry_pin(self, ns: str) -> dict[str, Any] | None:
+        """``{version, root}`` pinned for namespace ``ns``, if any."""
+        pin = (self.data.get("registries") or {}).get(ns)
+        return dict(pin) if pin else None
+
+    def pin_registry(self, ns: str, version: str, root: str) -> None:
+        """Record (resolve mode) the bundle a namespace resolved to."""
+        pins = self.data.setdefault("registries", {})
+        if pins.get(ns) != {"version": version, "root": root}:
+            pins[ns] = {"version": version, "root": root}
+            self.changed = True
+
     def lock_hash(self, consumed: Iterable[str]) -> str:
         """``sha256(JCS({key: value}))`` over the consumed keys (01 § lock_hash)."""
         return digest({key: self.entries[key]["value"] for key in consumed})

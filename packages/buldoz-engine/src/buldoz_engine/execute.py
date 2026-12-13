@@ -62,6 +62,7 @@ from .faults import FaultyStore, faults
 from .knowledge import contains_unknown, hmac_value
 from .markers import marker_tags
 from .ratelimit import FamilyLimiter, RateLimits
+from .suspects import perpetual_diff_suspects
 
 __all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "StalePlan",
            "boottime", "new_run_id"]
@@ -149,6 +150,8 @@ class ExecutionResult:
     # retries, throttles, credential refreshes, peak in-flight calls per kind,
     # final rate of each op family (05 § Error taxonomy, EN-30/31)
     stats: dict[str, Any] = field(default_factory=dict)
+    # post-apply perpetual-diff suspects (11 § Finding missing normalizers, RG-07)
+    suspects: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -166,6 +169,8 @@ class ExecutionResult:
         if self.stale:
             out["aborted"] = "stale plan"
             out["changed"] = self.stale
+        if self.suspects:
+            out["perpetual_diff_suspects"] = self.suspects
         return out
 
 
@@ -230,6 +235,7 @@ class Executor:
         self._created_at: dict[str, float] = {}  # address -> monotonic time of its create in this run
         self._stats = {"retries": 0, "throttled": 0, "credential_refreshes": 0, "precondition_retries": 0,
                        "identified_existing": 0}
+        self._suspects: list[dict[str, Any]] = []  # post-apply perpetual-diff suspects (step 16)
         self._rows: dict[str, Row] = {}
         self._results: dict[str, dict[str, Any]] = {}  # address -> {"props", "sensitive"}
         self._lock = threading.Lock()
@@ -299,6 +305,7 @@ class Executor:
                 result.stats = {**self._stats,
                                 "peak_inflight": {k: v.peak for k, v in self._inflight.items()},
                                 "rates": self.limits.stats()}
+                result.suspects = sorted(self._suspects, key=lambda s: (s["address"], s["path"]))
             # runs.status has no `stale`: an aborted run is `failed`, its summary says why
             summary = dict(result.summary)
             if self.principals is not None:
@@ -857,7 +864,27 @@ class Executor:
             data["substeps"] = dict(substeps)
         for transient in ("replacing", "move", "tombstone", "applied_unknown"):
             data.pop(transient, None)
+        self._post_apply(action, entry, done, applied, data)
         return data
+
+    def _post_apply(self, action: Mapping[str, Any], entry: Mapping[str, Any], done: Done,
+                    applied: Mapping[str, Any], data: dict[str, Any]) -> None:
+        """After a successful write (step 16): record the registry revision the
+        row was applied under (``registry``, the plan banner of 11 § Pinning),
+        and compare sent vs returned (perpetual-diff suspects, 11 § Finding
+        missing normalizers) when the provider returned the object."""
+        bundle = self.registries.get(action["type"].split(":", 1)[0])
+        if bundle is not None:
+            data["registry"] = bundle.root
+        if done.properties is None:
+            return
+        config = (self.backends.get(action["backend"]) or {}).get("config", {})
+        ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
+        found = perpetual_diff_suspects(address=action["address"], type_name=action["type"], entry=entry,
+                                        sent=applied, returned=done.properties, ctx=ctx)
+        if found:
+            with self._lock:
+                self._suspects.extend(found)
 
     def _composite_steps(self, entry: Mapping[str, Any], send: Mapping[str, Any]) -> list[str]:
         """Steps after `create`, in registry order, whose covered properties are set."""

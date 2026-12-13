@@ -76,7 +76,7 @@ ready, engine still empty.
 | 14 | Secrets: sensitivity marks, HMAC, encrypted fields, per-stack keys, sinks, redaction, `full` mode; migrations | SE-*, SC-*, MG-01 |
 | 14b | Exports, `remote()` reads, `stack_reads`, readers | RV-* |
 | 15 | Moves (within stack, then between stacks) | EN-14, MV-* |
-| 16 | Registry build tool (layers, overrides, provenance), post-apply perpetual-diff check | RG-02, RG-07, RG-08 |
+| 16 ✅ | Registry build tool (layers, overrides, provenance, CloudFormation-generated layer), post-apply perpetual-diff check, registry pins + banner (done 2026-12-13: `packages/buldoz-registry`; plan: [step16-registry-build.md](step16-registry-build.md)) | RG-02, RG-07, RG-08 |
 | 17 | Plain-provider mode: fallback layer per operation, diagnostic pattern table | WP-02…07, WP-09, whole suite with `extension(off)` |
 | 18 | CLI surface: precedence, environments, `--target`, exit codes, `[providers]` | CL-* |
 
