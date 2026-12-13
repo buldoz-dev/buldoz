@@ -119,13 +119,13 @@ stdout for CI), `-v`.
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
 | `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either stack. | 03, 14 |
 | `bdz whoami` | Principal per (backend, phase), checked against backend config. | 10 |
-| `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n]` | Create the store's `meta`. | 03, 04, 15 |
+| `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n] [--store-id id]` | Create the store's `meta`. **(proposal)** `--store-id` reuses the id of a lost store (the managed-by marker of any owned object), so `state rebuild` can find its objects. | 03, 04, 15 |
 | `bdz state list \| show <a> [--reveal] \| history <a>` | Inspect rows; `--reveal` decrypts sensitive fields (`secrets` phase). | 03, 15 |
 | `bdz state keys list \| rotate [--stack s] [--hmac] \| delete <key_id>` | Data and HMAC key management; deletion rules in 15. | 15 |
 | `bdz state rekey [-s stack]` | Re-encrypt fields under the active data key. | 15 |
 | `bdz state readers [<address>\|export:<name>] [--prune]` | Which stacks read this stack's rows and exports. | 16 |
 | `bdz output [name]` | Evaluate the stack's exports now from current rows; sensitive ones shown as `(sensitive)`. | 16 |
-| `bdz state rebuild [--dry-run] [--prune]` | Rebuild rows from the cloud. | 03 |
+| `bdz state rebuild [--dry-run] [--prune]` | Rebuild rows from the cloud; with the program when it is available (digest addresses, natural keys), else from markers and exclusive collections only. Exit 0 whether or not conflicts or vanished rows were reported (they are in the report), 1 refused, 5 lease held. | 03 |
 | `bdz state release <a>` | Remove markers and tombstone, leave the object (manual `retain_on_delete`). | 03 |
 | `bdz state forget <a>` | Drop a row without touching the cloud. Requires typing the address. | |
 | `bdz state migrate \| hmac-audit` | Eager migration; key rotation audit. | 03 |

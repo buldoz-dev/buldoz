@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import os
 import socket
+from pathlib import Path
 
 import pytest
+from backend.conftest import REGISTRY
 
 import adapter
-from drift.conftest import INSTANCE, MUTATING, SECRETS, STACK, assert_done, kinds, tags_of
+from drift.conftest import CONFIG, INSTANCE, MUTATING, PROGRAM, SECRETS, STACK, assert_done, kinds, tags_of
 from buldoz_store.sqlite import SQLiteStore
 
 # --------------------------------------------------------------------------- DR-01
@@ -158,14 +160,25 @@ def test_dr04_marker_removed_found_by_pid_and_reverted(drift):
 
 def test_dr07_unverified_rows_update_without_strict_failure(drift):
     assert_done(drift.run())
-    # what `state rebuild` (step 13) leaves: applied inputs unknown
-    adapter.patch_row(drift.store_path, STACK, "app",
-                      {"applied_unknown": True, "applied_inputs": None, "applied_hash": None})
+    # state lost, then `bdz state rebuild` (step 13): applied inputs unknown
+    store_id = adapter.store_meta(drift.store_path)["store_id"]
+    pids = {a: r["data"]["pid"] for a, r in drift.state().items()}
+    for suffix in ("", "-wal", "-shm"):
+        Path(drift.store_path + suffix).unlink(missing_ok=True)
+    report = adapter.rebuild(
+        str(drift.program_dir / PROGRAM), stack=STACK, store_path=drift.store_path, providers=drift.providers,
+        registries={"fake": str(REGISTRY)}, config=CONFIG, secrets=SECRETS, answers={"secrets": list(SECRETS)},
+        store_id=store_id)
+    assert report["status"] == "rebuilt", report["message"]
+    assert all(r["data"]["applied_unknown"] for r in drift.state().values())
+    assert {a: r["data"]["pid"] for a, r in drift.state().items()} == {a: p for a, p in pids.items() if a != "opaque"}
     drift.mutate("app", Size=5)
     plan = drift.plan()
-    [action] = plan["actions"]
-    assert action["address"] == "app" and action["kind"] == "update"
-    assert {e["class"] for e in action["diff"]} == {"unverified"}
+    by = {a["address"]: a for a in plan["actions"]}
+    assert by.pop("opaque")["kind"] == "create"  # state_only: not recoverable (03 § Rebuild)
+    assert by["app"]["kind"] == "update" and {e["class"] for e in by["app"]["diff"]} == {"unverified"}
+    assert by["secret"]["kind"] == "update" and {e["class"] for e in by["secret"]["diff"]} == {"unverified"}
+    assert set(by) == {"app", "secret"}
     assert plan["summary"]["strict_findings"] == []
     assert drift.plan(strict=True)["status"] == "planned"
     assert_done(drift.run(strict=True))

@@ -95,7 +95,7 @@ event cursors advanced, lease released. No cloud mutation; a row observed
 | DR-04 | ownership marker removed → found by pid, markers reverted |
 | DR-05 | `auto`: bulk types one call per type; non-bulk read only past `max_age` |
 | DR-06 | `none`: no backend call; with `--strict` refused |
-| DR-07 | `unverified` rows (seeded through the store: `rebuild` is step 13) → `update`, not drift, `--strict` passes |
+| DR-07 | `unverified` rows (after a real `state rebuild` since step 13; seeded through the store before) → `update`, not drift, `--strict` passes |
 
 ## Status
 
