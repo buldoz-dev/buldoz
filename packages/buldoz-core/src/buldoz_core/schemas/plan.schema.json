@@ -1261,7 +1261,8 @@
                   "deleting",
                   "moving",
                   "replacing",
-                  "open_journal_entry"
+                  "open_journal_entry",
+                  "outside_target"
                 ]
               },
               "run": {
@@ -1269,6 +1270,34 @@
               },
               "message": {
                 "type": "string"
+              }
+            }
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "description": "--target (13): actions outside the targets that a targeted action needs first (proposal)",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "action",
+              "address",
+              "kind",
+              "reason"
+            ],
+            "properties": {
+              "action": {
+                "type": "string"
+              },
+              "address": {
+                "$ref": "#/$defs/address"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "reason": {
+                "const": "outside target"
               }
             }
           }

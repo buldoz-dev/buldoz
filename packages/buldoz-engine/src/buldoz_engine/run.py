@@ -59,10 +59,10 @@ from pathlib import Path
 from typing import Any
 
 from buldoz_core.registry import Bundle
-from buldoz_store.api import Conflict, ReadOnlyStore, Store
+from buldoz_store.api import Conflict, ReadOnlyStore, Store, covers
 
 from .backend import BackendClient, IdentityMismatch
-from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
+from .credentials import PROVIDER_PHASES, CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import (
     EncryptionError,
     Keys,
@@ -108,6 +108,7 @@ class RunResult:
     plan_path: str | None = None  # the plan file written (plan_dir) or applied
     message: str = ""  # refused / stale: why
     redactor: Any = None  # 15 § Redaction: every sensitive plaintext of the run (Redactor)
+    synth: Any = None  # the SynthResult of the run's (last) synth: `bdz synth`, `bdz lock …`
 
     @property
     def actions(self) -> list[dict[str, Any]]:
@@ -199,13 +200,27 @@ def _run(
     refresh: str = "auto",
     refresh_only: bool = False,
     no_secrets: bool = False,
+    targets: list[str] | None = None,
+    destroy: bool = False,
+    synth_only: bool = False,
+    whoami_only: bool = False,
 ) -> RunResult:
     """Run ``program`` (a file, or a directory with ``main.py``/``__main__.py``)
     against ``stack``. ``registries``: ns -> bundle directory. ``backends``:
     extra backend instances ``{id: {kind, config}}`` for rows whose backend
     is no longer in the program. ``answers``: StaticResolver answers for
     lookups (data sources through providers come with step 13). ``no_secrets``
-    (plans only): no ``secrets`` phase, secret refs stay unresolved."""
+    (plans only): no ``secrets`` phase, secret refs stay unresolved.
+
+    CLI modes (13, step 18): ``targets`` (``--target``: address prefixes; the
+    plan acts only under them, apply leases only them, ``refresh`` observes
+    only them); ``destroy`` (``--destroy``: planned as if the program declared
+    nothing); ``synth_only`` (``bdz synth``, ``bdz lock …``: stop after synth,
+    status ``synthesized``); ``whoami_only`` (``bdz whoami``: the principal of
+    every (backend, phase), status ``whoami``). ``settings["_confirm"]``
+    (``bdz apply`` without a plan file): called with the artifact before any
+    apply credential or mutation; False → status ``declined``."""
+    targets = [t for t in (targets or []) if t] or None
     settings = dict(settings or {})
     if refresh not in ("auto", "full", "none"):
         raise ValueError(f"refresh mode {refresh!r}: auto, full or none")
@@ -270,6 +285,7 @@ def _run(
     if secret_values is not None:
         secret_values.remote = remote
     synth_readers: list[StackReader] = []
+    last_synth: list[Any] = []
 
     def do_synth() -> tuple[list[Any], dict[str, Any], dict[str, Any]]:
         """synth (06): `known` answered from the current rows, `stack_read`
@@ -285,7 +301,14 @@ def _run(
         lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
         pin_registries(lock, bundles, mode)  # 11 § Pinning: strict refuses an unpinned bundle
         synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
-        return rows, row_data, synth.ir
+        last_synth[:] = [synth]
+        ir = synth.ir
+        if destroy:  # 13 § --destroy: as if the program declared nothing (protect still applies)
+            ir = {k: v for k, v in ir.items() if k not in ("stack_reads", "known_reads")}
+            ir["resources"] = []
+            if "outputs" in ir:
+                ir["outputs"] = {}
+        return rows, row_data, ir
 
     def refused(message: str, ir: dict[str, Any] | None = None) -> RunResult:
         return RunResult("refused", {"actions": [], "summary": {}}, "", ir or {}, message=message)
@@ -295,7 +318,11 @@ def _run(
             rows, row_data, ir = do_synth()
         except RegistryNotPinned as exc:
             return refused(str(exc))
+        if synth_only:
+            return RunResult("synthesized", {"actions": [], "summary": {}}, "", ir, synth=last_synth[0])
         all_backends.update(ir.get("backends", {}))
+        if whoami_only:
+            return _whoami(auth, sorted(ir.get("backends", {})), ir)
         foreign_rows = _alias_sources(store, ir, stack, known_stacks)
         used = {n["backend"] for n in ir.get("resources", [])}
         used |= {r["data"]["backend"] for rows_ in foreign_rows.values() for r in rows_
@@ -319,7 +346,7 @@ def _run(
         if refresh_only:
             return _refresh(store=store, stack=stack, rows=row_data, backends=all_backends, used=used,
                             clients=clients, registries=bundles, codecs=settings["ownership_codecs"],
-                            store_id=store_id, hmac_key=hmac_key, settings=settings, ir=ir)
+                            store_id=store_id, hmac_key=hmac_key, settings=settings, ir=ir, targets=targets)
 
         # ---- recover (03 § Recover): before planning, never for a plan
         recovery = None
@@ -373,7 +400,7 @@ def _run(
                 exports_current=store.get_exports(stack)[0], readers=store.list_readers(stack),
                 secrets=secret_values, strict=strict, refresh=refresh,
                 providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
-                known_stacks=known_stacks,
+                known_stacks=known_stacks, subtrees=targets,
             )
         except RemoteSecretError as exc:  # 16: another stack's secret this run may not read
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations, message=str(exc))
@@ -397,6 +424,10 @@ def _run(
             return RunResult("planned", artifact, digest_, ir, observations, plan_path=path)
         if not artifact["actions"] and not needs_bookkeeping(artifact, store):
             return RunResult("finished", artifact, digest_, ir, observations, recovery=recovery)
+        confirm = settings.get("_confirm")
+        if confirm is not None and not confirm(artifact):
+            return RunResult("declined", artifact, digest_, ir, observations, recovery=recovery,
+                             message="apply declined: nothing changed")
 
         try:
             for backend_id in sorted(used):  # 10: apply credentials only now, checked before any mutation
@@ -420,6 +451,24 @@ def _run(
         for client in started:
             client.close()
 
+
+
+def _whoami(auth: PhaseAuth, backend_ids: list[str], ir: dict[str, Any]) -> RunResult:
+    """``bdz whoami`` (10, 13): every (backend, phase) handed its credentials
+    and checked with ``WhoAmI``; a failure is reported per pair, not raised."""
+    rows: list[dict[str, Any]] = []
+    for backend_id in backend_ids:
+        for phase in PROVIDER_PHASES:
+            item: dict[str, Any] = {"backend": backend_id, "phase": phase}
+            try:
+                who = auth.ensure(backend_id, phase)
+                item.update(ok=True, principal=who.get("principal", ""), identity=who.get("identity", {}))
+            except (IdentityMismatch, CredentialError) as exc:
+                item.update(ok=False, error=str(exc))
+            rows.append(item)
+    status = "whoami" if all(r["ok"] for r in rows) else "refused"
+    failed = [f"{r['backend']} {r['phase']}: {r['error']}" for r in rows if not r["ok"]]
+    return RunResult(status, {"actions": [], "summary": {"whoami": rows}}, "", ir, message="; ".join(failed))
 
 
 def _merge_foreign(*sources: Mapping[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
@@ -523,24 +572,41 @@ def _save_cursors(store: Store, stack: str, cursors: Mapping[str, str]) -> None:
 def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
              backends: Mapping[str, Mapping[str, Any]], used: set[str], clients: Mapping[str, BackendClient],
              registries: Mapping[str, Bundle], codecs: Mapping[str, Any], store_id: str,
-             hmac_key: tuple[str, bytes], settings: Mapping[str, Any], ir: dict[str, Any]) -> RunResult:
+             hmac_key: tuple[str, bytes], settings: Mapping[str, Any], ir: dict[str, Any],
+             targets: list[str] | None = None) -> RunResult:
     """``bdz refresh`` (13): observe every live row and write the observation
     back (observation-only writes: ``content_version`` unchanged, so approved
     plans stay valid, 08), under an exclusive lease, then advance the event
-    cursors. No cloud mutation; an absent object is left to the next plan."""
+    cursors. No cloud mutation; an absent object is left to the next plan.
+    ``targets`` (``--target``, 13): only the rows under them, under leases on
+    those subtrees; the event cursors are then left alone (they cover the
+    whole backend)."""
     keys = settings.get("_keys")
     run_id = new_run_id()
     holder = {"run_id": run_id, "host": socket.gethostname(), "pid": os.getpid()}
-    lease = store.acquire(stack, "", "exclusive", holder, float(settings.get("lease_ttl", 60.0)))
+    subtrees = sorted(set(targets or [""]))
+    leases: list[Any] = []
+    for subtree in subtrees:
+        try:
+            leases.append(store.acquire(stack, subtree, "exclusive", holder, float(settings.get("lease_ttl", 60.0))))
+        except BaseException:
+            for held in leases:
+                store.release(held)
+            raise
+
+    def fence(address: str) -> int:
+        return max(lease.fence for lease in leases if covers(lease.subtree, address))
+
     try:
         store.begin_run({"run_id": run_id, "stack": stack, "kind": "refresh", "status": "running",
-                         "subtrees": [""], "started_at": _now_iso(),
+                         "subtrees": subtrees, "started_at": _now_iso(),
                          "actor": {"host": holder["host"], "pid": holder["pid"],
                                    "engine": "buldoz-engine (python)"}})
         # cursors first: an event after this pull is newer than the rows written below
-        cursors = _pull_events(store, stack, sorted(used), backends, clients, {}, set(), initialise=True,
-                               advance=True)
-        live = {a: d for a, d in rows.items() if d.get("status") == "live"}
+        cursors = {} if targets else _pull_events(store, stack, sorted(used), backends, clients, {}, set(),
+                                                  initialise=True, advance=True)
+        live = {a: d for a, d in rows.items() if d.get("status") == "live"
+                and any(covers(s, a) for s in subtrees)}
         observations = observe(nodes={}, rows=live, backends=backends, clients=clients, registries=registries,
                                codecs=codecs, store_id=store_id, stack=stack, hmac_key=hmac_key, refresh="full")
         written = 0
@@ -560,7 +626,7 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
             if keys is not None and enc_fields(data):  # 15 § Keys: retired keys re-encrypted on write
                 data = reencrypt(keys, data, store_id=store_id, src=(stack, address), dst=(stack, address),
                                  only_retired=True)
-            store.put_resource(stack, address, data, row.row_version, lease.fence, observation_only=True)
+            store.put_resource(stack, address, data, row.row_version, fence(address), observation_only=True)
             written += 1
         if cursors:
             _save_cursors(store, stack, cursors)
@@ -573,10 +639,11 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
             pass
         raise
     finally:
-        try:
-            store.release(lease)
-        except Exception:  # noqa: BLE001 - expired: nothing to release
-            pass
+        for lease in leases:
+            try:
+                store.release(lease)
+            except Exception:  # noqa: BLE001 - expired: nothing to release
+                pass
     return RunResult("refreshed", {"actions": [], "summary": summary}, "", ir, observations, run_id=run_id)
 
 

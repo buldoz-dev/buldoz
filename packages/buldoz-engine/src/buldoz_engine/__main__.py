@@ -89,6 +89,7 @@ def _dispatch(args: argparse.Namespace, job: dict[str, Any], store: Store) -> Ru
         plan_dir=job.get("plan_dir", ".") if args.command == "plan" else None,
         refresh=job.get("refresh", "auto"), refresh_only=args.command == "refresh",
         no_secrets=bool(job.get("no_secrets")), lock_path=job.get("lock_path"),
+        targets=job.get("targets"),
     )
 
 

@@ -214,7 +214,9 @@ def _check_rows(executor: Executor, plan: Mapping[str, Any], store: Store) -> No
     loaded them under its leases), foreign rows and foreign export sets."""
     pre = plan["preconditions"]
     subtrees = plan.get("subtrees") or [""]
-    current = {a: r.content_version for a, r in executor._rows.items() if any(covers(s, a) for s in subtrees)}
+    # --target (13): the leased subtrees plus the dependency rows the plan read
+    current = {a: r.content_version for a, r in executor._rows.items()
+               if any(covers(s, a) for s in subtrees) or a in pre["rows"]}
     changed: list[dict[str, Any]] = []
     for address in sorted(set(pre["rows"]) | set(current)):
         planned, now = pre["rows"].get(address, "absent"), current.get(address, "absent")
