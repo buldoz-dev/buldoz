@@ -319,3 +319,45 @@ def test_state_hmac_audit_lists_rows_on_a_retired_key(project):
     assert audit.code == 0, audit.stderr
     [retired] = audit.event("hmac_audit")["keys"]
     assert retired["status"] == "retired" and any(r.endswith("/secret") for r in retired["references"])
+
+
+# --------------------------------------------------------------------------- CL-06
+
+
+def test_cl06_config_overrides_are_text(project):
+    """-c / BULDOZ_CONFIG_* values stay text (Pulumi-like): a 12-digit account id
+    must not become a number; inline tables still parse (secret refs)."""
+    (project.root / "echo.py").write_text(
+        "from buldoz import Config, export\n"
+        "c = Config()\n"
+        "export('account', c.require('account'))\n"
+        "export('kind', type(c.require('account')).__name__)\n"
+        "export('n', c.require_int('n') + 1)\n"
+        "export('table', c.require_object('table'))\n", "utf-8")
+    project.write_toml(entry="echo.py")
+    ir = _synth(project, "-c", "n=41", "-c", 'table={ a = 1 }', env={"BULDOZ_CONFIG_ACCOUNT": "123456789012"})
+
+    def out(name):
+        value = ir["outputs"][name]
+        return value["v"] if isinstance(value, dict) and "v" in value else value
+
+    assert out("account") == "123456789012" and out("kind") == "str"
+    assert out("n") == 42
+    assert out("table") == {"a": 1}
+
+
+def test_cl06_failed_program_shows_its_stderr(project):
+    (project.root / "boom.py").write_text("raise RuntimeError('boom: missing setting xyz')\n", "utf-8")
+    project.write_toml(entry="boom.py")
+    result = project.bdz("synth")
+    assert result.code == 1
+    assert "boom: missing setting xyz" in result.stderr
+    as_json = project.bdz("synth", "--json")
+    assert "boom: missing setting xyz" in as_json.event("program_output")["stderr"]
+
+
+def test_cl06_state_init_refuses_a_malformed_store_id(project):
+    bad = project.bdz("state", "init", "--store-id", "buldoz-test-infra")
+    assert bad.code == 1 and "26 characters" in bad.stderr
+    good = project.bdz("state", "init", "--store-id", "a" * 26)
+    assert good.code == 0, good.stderr

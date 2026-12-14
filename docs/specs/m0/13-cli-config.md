@@ -104,6 +104,12 @@ CLI flag > environment variable > `[env.<name>]` > top level > built-in default.
 | store | `--store <url>` | `BULDOZ_STORE` |
 | strict lock file | `--locked` | `BULDOZ_LOCKED=1` (CI) |
 
+Config values from `-c` and `BULDOZ_CONFIG_<KEY>` are **text** (programs
+convert with `get_int`, `get_bool`…); only an inline TOML array or table is
+parsed, e.g. `{ secret = "env:X" }`. `__` in a variable name stands for `:`
+(`BULDOZ_CONFIG_AWS__ACCOUNT` → `aws:account`). When synth fails, the CLI
+prints the end of the program's stderr (redacted) **(proposal)**.
+
 ## Commands
 
 Global: `-C`, `-e`, `-c`, `-s`, `--store`, `--json` (JSON-lines events on

@@ -467,6 +467,11 @@ def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
     project = _project(args)
     options: dict[str, Any] = {}
     if args.store_id:
+        # the plan schema's store_id format: 26 lowercase base32 characters (the ids
+        # `state init` generates); anything else would only fail later, at plan time
+        if not re.fullmatch(r"[a-z2-7]{26}", args.store_id):
+            raise CliError(f"--store-id {args.store_id!r}: a store id is 26 characters of a-z and 2-7, "
+                           "as printed by `bdz state init`")
         options["store_id"] = args.store_id
     if args.hmac_key:
         raise CliError("--hmac-key: an external HMAC key location is not supported yet; the store creates its own "
@@ -996,11 +1001,36 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
         code = 130
     except Exception as exc:  # noqa: BLE001 - every engine error is a clean exit 1 with its message
         out.error(f"{exc.__class__.__name__}: {exc}")
+        program_output(out, exc)
         if (args.verbose or 0) > 1:
             raise
         code = EXIT_ERROR
     out.event("exit", code=code)
     return code
+
+
+PROGRAM_OUTPUT_LINES = 40
+
+
+def program_output(out: Output, exc: BaseException) -> None:
+    """A failed synth carries what the program said: its error logs (an
+    uncaught exception arrives as a structured ``log`` with its traceback, 06)
+    and its stderr. Show their end, redacted, or the user only sees "exited
+    with code 1"."""
+    logs = [entry for entry in getattr(exc, "logs", None) or [] if entry.get("level") in ("error", "warning")]
+    parts = [str(entry.get("message", "")) for entry in logs]
+    stderr = getattr(exc, "stderr", "") or ""
+    if stderr.strip():
+        parts.append(stderr)
+    text = "\n".join(p.rstrip() for p in parts if p.strip())
+    if not text:
+        return
+    tail = "\n".join(text.splitlines()[-PROGRAM_OUTPUT_LINES:])
+    if out.json:
+        out.event("program_output", stderr=out.redactor(tail))
+    else:
+        print("program output (last lines):", file=sys.stderr)
+        print(out.redactor(tail), file=sys.stderr, flush=True)
 
 
 def entry() -> None:  # console scripts `buldoz` and `bdz`
