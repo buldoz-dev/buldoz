@@ -59,6 +59,9 @@ SKIPS: dict[str, str] = {
     "conformance/crash/test_crash.py::test_en24_rejected_token_falls_back_to_the_journaled_identifier": LRO,
     "conformance/crash/test_crash.py::test_en25_lro_resumed_from_the_journaled_token": LRO,
     "conformance/crash/test_crash.py::test_en26_no_cloud_call_after_the_lease_deadline": LEASE,
+    "conformance/engine/test_lifecycle_only.py::test_en39_delete_timeout_of_a_removed_resource_comes_from_its_row":
+        "a plain provider polls a long-running delete inside its call: the engine's delete deadline cannot stop "
+        "it (the provider's own LRO limit does)",
     "conformance/crash/test_crash.py::test_en29_": SINKS,
     "conformance/backend/test_contract_kit.py::test_cf02_extension_mode": "tests the extension itself (CF-02)",
     "conformance/backend/test_contract_kit.py::test_extension_off_makes_every_extension_rpc_unimplemented":

@@ -117,8 +117,8 @@ def _deps_of(node: Mapping[str, Any]) -> set[str]:
 
 # Lifecycle fields a row keeps for deletion (03 `lifecycle`): once the node
 # leaves the IR, the planner reads them from the row (protect → plan error,
-# retain_on_delete → release). The others only matter while the node is in
-# the IR, where its own copy is used.
+# retain_on_delete → release) and the executor its `timeouts.delete`. The
+# others only matter while the node is in the IR, where its own copy is used.
 _DELETION_LIFECYCLE = ("protect", "retain_on_delete")
 
 
@@ -126,11 +126,20 @@ def _lifecycle_changes(node: Mapping[str, Any], row: Mapping[str, Any]) -> list[
     """Diff entries (class ``lifecycle``) where the row's deletion-relevant
     lifecycle or ``deps`` (delete ordering after removal) differ from the
     node's: a state-only ``record`` brings the row up to date
-    (docs/plan/fix-lifecycle-only.md)."""
+    (docs/plan/fix-lifecycle-only.md, docs/plan/fix-engine-followups.md)."""
     stored, wanted = row.get("lifecycle") or {}, node.get("lifecycle") or {}
     out = [{"path": ["lifecycle", key], "class": "lifecycle", "before": bool(stored.get(key)),
             "after": bool(wanted.get(key))}
            for key in _DELETION_LIFECYCLE if bool(stored.get(key)) != bool(wanted.get(key))]
+    old_timeout = (stored.get("timeouts") or {}).get("delete")
+    new_timeout = (wanted.get("timeouts") or {}).get("delete")
+    if old_timeout != new_timeout:
+        entry: dict[str, Any] = {"path": ["lifecycle", "timeouts", "delete"], "class": "lifecycle"}
+        if old_timeout is not None:
+            entry["before"] = old_timeout
+        if new_timeout is not None:
+            entry["after"] = new_timeout
+        out.append(entry)
     before, after = sorted(row.get("deps") or []), sorted(_deps_of(node))
     if before != after:
         out.append({"path": ["deps"], "class": "lifecycle", "before": before, "after": after})

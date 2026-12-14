@@ -112,6 +112,7 @@ Each table is marked **authoritative** (cannot be rebuilt from the cloud) or
 | `hmac_keys` | List of `{key_id, location, status: active|retired}`. Location is an SSM parameter or a KMS-encrypted blob reference — **never the key**. |
 | `encryption` | `{mode: fields|full, keys: [{key_id, stack, wrapped, kek, status}]}` — per-stack data keys, wrapped ([15](15-secrets.md#keys)). |
 | `settings` | Store-level settings (S3 shard count, tombstone retention). |
+| `copy` | **(proposal)** `{status: in_progress, run_id, stacks, started_at}` while `bdz state copy` fills this store ([13](13-cli-config.md#commands)); every command refuses a store so flagged. Replaced by `copied: {run_id, stacks, at}` once the copy is verified. |
 | `event_cursors` | **(proposal)** `{"<stack>/<backend id>": cursor}`: the change-feed cursor of each backend instance per stack ([09 § Freshness](09-drift.md#freshness)); a hint, written with a CAS retry loop by `bdz refresh` (and by the first apply). |
 
 ### `resources`
@@ -138,7 +139,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `observed_at` | timestamp? | Freshness. |
 | `observed_via` | enum | `bulk` · `event` · `read` · `apply` (response of the write call) |
 | `observed_etag` | string? | Provider version/etag if the API gives one; used as precondition on update. |
-| `lifecycle` | Lifecycle | Copy at last apply (any action writing the row, a lifecycle-only `record` included: [08](08-plan.md#planner-rules)). |
+| `lifecycle` | Lifecycle | Copy at last apply (any action writing the row, a lifecycle-only `record` included: [08](08-plan.md#planner-rules)). Once the node leaves the IR, its `protect`, `retain_on_delete` and **(proposal)** `timeouts.delete` (the deadline of the delete call and its polling) come from here. |
 | `deps` | address[] | Addresses this resource depended on at last apply (ref and `depends_on` edges). Used to order deletes after removal from IR. |
 | `private` | bytes? | Opaque backend blob, returned to the backend unchanged. |
 | `substeps` | map name → `{status, applied_hash, at}` | Composites only. `status`: `pending` · `done` · `failed`. |
@@ -444,7 +445,12 @@ Details settled by the prototype (step 13, **(proposal)**,
 
 What rebuild cannot restore and says so: `private` blobs, write-only applied
 values (HMACs), `state_only` rows, tombstones (except `moved` ones, re-derived
-from other stacks' rows, [14](14-stack-moves.md#rebuild)).
+from other stacks' rows, [14](14-stack-moves.md#rebuild)), and **(proposal)**
+`exports`: never restored, even with the program (they are written by a
+reviewed apply, [16](16-remote-values.md#b-exports-producer-side)); the
+report lists the program's export changes and the next apply writes them.
+Moving a stack's state between stores without the cloud: `bdz state copy`
+([13](13-cli-config.md#commands)).
 
 ## Three-way diff
 

@@ -555,6 +555,36 @@ def test_st17_every_protocol_method_is_reachable(store):
     assert documented - offered == set()
 
 
+# --------------------------------------------------------------------------- ST-18
+
+
+def test_st18_creates_with_given_versions(store):
+    """`bdz state copy` (proposal): a created row / export set can take the
+    source's versions, so plans pinned on the source judge the copy alike."""
+    p = store()
+    created = p.call("put_resource", stack=STACK, address="a", data=row(), expected_version=None, fence=0,
+                     versions=[7, 4])
+    assert (created["row_version"], created["content_version"]) == (7, 4)
+    got = p.call("get_resource", stack=STACK, address="a")
+    assert (got["row_version"], got["content_version"]) == (7, 4)
+    nxt = p.call("put_resource", stack=STACK, address="a", data=row(note="x"), expected_version=7, fence=0)
+    assert (nxt["row_version"], nxt["content_version"]) == (8, 5)
+    assert code_of(p.call, "put_resource", stack=STACK, address="a", data=row(), expected_version=8, fence=0,
+                   versions=[9, 9]) == "BadRequest"  # creates only
+    assert code_of(p.call, "put_resource", stack=STACK, address="b", data=row(pid="fake/b"), expected_version=None,
+                   fence=0, versions=[2, 3]) == "BadRequest"  # content_version <= row_version
+    assert code_of(p.call, "put_resource", stack=STACK, address="a", data=row(), expected_version=None, fence=0,
+                   versions=[1, 1]) == "Conflict"
+
+    exports = {"x": {"definition": {"$t": "lit", "v": 1}, "sensitive": False}}
+    assert p.call("put_exports", stack=STACK, exports=exports, expected_version=None, fence=0,
+                  version=5)["version"] == 5
+    assert p.call("get_exports", stack=STACK) == {"exports": exports, "version": 5}
+    assert p.call("put_exports", stack=STACK, exports={}, expected_version=5, fence=0)["version"] == 6
+    assert code_of(p.call, "put_exports", stack=STACK, exports={}, expected_version=6, fence=0,
+                   version=9) == "BadRequest"
+
+
 # --------------------------------------------------------------------------- runs, exports, readers, stacks
 
 

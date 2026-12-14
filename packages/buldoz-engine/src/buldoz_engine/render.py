@@ -12,7 +12,8 @@ import json
 from collections.abc import Mapping
 from typing import Any
 
-__all__ = ["fmt_value", "render_plan", "render_outcomes", "render_row", "plan_counts_line"]
+__all__ = ["export_changes", "fmt_value", "plan_counts_line", "render_exports_written", "render_outcomes",
+           "render_plan", "render_row"]
 
 _SYMBOLS = {
     "create": "+", "update": "~", "revert": "~", "delete": "-", "release": "-", "record": "=",
@@ -47,12 +48,35 @@ def _path(path: Any) -> str:
     return out or "(root)"
 
 
+def export_changes(plan: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The export changes an apply of ``plan`` writes (16): all of them for a
+    whole-stack plan, none under ``--target`` (exports need the whole-stack
+    lease, so a targeted apply leaves them untouched and says so)."""
+    if list(plan.get("subtrees") or [""]) != [""]:
+        return []
+    return list(plan.get("exports") or [])
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
+
+
 def plan_counts_line(plan: Mapping[str, Any]) -> str:
+    """``Plan: 1 create, 2 update.`` — export changes count as changes too
+    (``Plan: 0 resource changes, 1 export change.``, fix-engine-followups)."""
     counts = (plan.get("summary") or {}).get("counts") or {}
-    if not counts:
+    exports = export_changes(plan)
+    if not counts and not exports:
         return "No changes."
-    parts = [f"{n} {kind}" for kind, n in sorted(counts.items())]
+    parts = [f"{n} {kind}" for kind, n in sorted(counts.items())] or ["0 resource changes"]
+    if exports:
+        parts.append(_plural(len(exports), "export change"))
     return "Plan: " + ", ".join(parts) + "."
+
+
+def render_exports_written(exports: list[Mapping[str, Any]]) -> str:
+    """What an apply wrote to the stack's export set (16)."""
+    return "Exports written: " + ", ".join(f"{e['name']} ({e['change']})" for e in exports) + "."
 
 
 def render_plan(plan: Mapping[str, Any], *, plan_hash: str = "", plan_path: str | None = None) -> str:
@@ -91,9 +115,12 @@ def render_plan(plan: Mapping[str, Any], *, plan_hash: str = "", plan_path: str 
     unknowns = plan.get("unknowns") or []
     if unknowns:
         lines.append(f"  {len(unknowns)} value(s) known only after apply")
+    targeted = subtrees != [""]
     for change in plan.get("exports") or []:
-        readers = f" (read by {', '.join(change['readers'])})" if change.get("readers") else ""
-        lines.append(f"  export {change['name']}: {change['change']}{readers}")
+        names = sorted({r["stack"] if isinstance(r, Mapping) else str(r) for r in change.get("readers") or []})
+        readers = f" (read by {', '.join(names)})" if names else ""
+        skipped = " (not written: --target)" if targeted else ""
+        lines.append(f"  export {change['name']}: {change['change']}{readers}{skipped}")
     for warning in summary.get("warnings") or []:
         lines.append(f"  warning: {warning.get('message', warning)}")
     for finding in summary.get("strict_findings") or []:
@@ -106,7 +133,9 @@ def render_plan(plan: Mapping[str, Any], *, plan_hash: str = "", plan_path: str 
     return "\n".join(lines)
 
 
-def render_outcomes(outcomes: Mapping[str, Mapping[str, Any]], status: str) -> str:
+def render_outcomes(outcomes: Mapping[str, Mapping[str, Any]], status: str,
+                    exports: list[Mapping[str, Any]] | None = None) -> str:
+    """Per-action outcomes, the export changes written (16), then the run's status."""
     lines = []
     for outcome in sorted(outcomes.values(), key=lambda o: (o.get("address", ""), o.get("action", ""))):
         line = f"  {outcome.get('status', '?'):<9} {outcome.get('kind', '')} {outcome.get('address', '')}"
@@ -116,6 +145,8 @@ def render_outcomes(outcomes: Mapping[str, Mapping[str, Any]], status: str) -> s
         elif outcome.get("message"):
             line += f": {outcome['message']}"
         lines.append(line)
+    if exports:
+        lines.append(render_exports_written(exports))
     lines.append(f"Apply {status}.")
     return "\n".join(lines)
 

@@ -88,6 +88,7 @@ from .registry_pins import RegistryNotPinned, pin_registries
 from .remote import RemoteSecretError, RemoteSecrets, StackReader, needs_bookkeeping
 from .resolve import resolve
 from .resolver import StaticResolver
+from .state_copy import PartialCopy, refuse_partial
 from .synth import run_synth
 
 __all__ = ["RunResult", "run"]
@@ -236,6 +237,10 @@ def _run(
     bundles = {ns: Bundle.open(str(path)) for ns, path in registries.items()}
     harden_process(dumpable=False)  # 15 § Process hygiene: RLIMIT_CORE=0, inherited by providers
     meta, _ = store.meta()
+    try:
+        refuse_partial(meta)  # an unfinished `bdz state copy` target (fix-engine-followups)
+    except PartialCopy as exc:
+        return RunResult("refused", {"actions": [], "summary": {}}, "", {}, message=str(exc))
     store_id = meta["store_id"]
     redactor = settings.setdefault("_redactor", Redactor())
 

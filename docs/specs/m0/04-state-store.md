@@ -32,7 +32,7 @@ every implementation.
 | `list_stacks()` | Stacks present in the store. | |
 | `list_resources(stack, subtree?, include_gone?)` | Consistent snapshot of rows under a prefix (S3: as of the shard versions read). | |
 | `get_resource(stack, address)` → row + version | | `NotFound` |
-| `put_resource(row, expected_version, fence)` | CAS write. | `Conflict`, `LeaseLost` |
+| `put_resource(row, expected_version, fence, versions?)` | CAS write. **(proposal)** `versions = [row_version, content_version]`, creates only: the created row takes them instead of `[1, 1]` (`bdz state copy` keeps the versions plans pin). | `Conflict`, `LeaseLost` |
 | `delete_resource(stack, address, expected_version, fence)` | Removes a row (recover's "row back to absent", `state forget`, tombstone purge). | `Conflict`, `LeaseLost` |
 | `find_by_pid(pid)` → rows | All rows with that pid, all stacks (several only during a move, or in a corrupt store). | |
 | `verify(stack?)` → findings | Full scan: duplicate live pids, rows `moving` without an open move entry, orphan journal entries. The only operation that reports `Corrupt`. | |
@@ -43,7 +43,7 @@ every implementation.
 | `acquire(stack, subtree, mode, holder)` → lease | Atomic check-and-insert in the stack's lease record ([§ Leases](#leases-and-fencing)). | `Locked(holder)` |
 | `renew(lease)` / `release(lease)` | | `LeaseLost` |
 | `begin_run(run)` / `end_run(run_id, status, summary)` / `find_run(plan_hash)` | | |
-| `put_exports(stack, exports, fence)` / `get_exports(stack)` | Replace the stack's whole export set (one object, CAS). | `Conflict`, `LeaseLost` |
+| `put_exports(stack, exports, fence, version?)` / `get_exports(stack)` | Replace the stack's whole export set (one object, CAS). **(proposal)** `version`, creates only: the created set's version instead of 1 (`bdz state copy`; on S3 the copy creates generation `version` directly). | `Conflict`, `LeaseLost` |
 | `put_readers(producer_stack, consumer_stack, entries)` / `list_readers(producer_stack)` | Replace one consumer's entries for one producer (one object per pair; no lease needed: only that consumer writes it). | `Conflict` |
 
 Errors are a closed set: `NotFound`, `Conflict`, `LeaseLost`, `Locked`,

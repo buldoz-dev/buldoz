@@ -151,10 +151,12 @@ implementation settled:
   default → `update` with class `reset`.
 - **Drift on a create-only path** → replace (reverting needs a new object).
 - **Lifecycle-only changes** **(proposal)**: when no property differs but the
-  row's `lifecycle.protect`, `lifecycle.retain_on_delete` or `deps` (03:
-  kept to plan the deletion once the node leaves the IR) differ from the
-  node's, the planner emits a `record` (reason `lifecycle change`, diff
-  entries of class `lifecycle`, envelope `record`). The executor writes the
+  row's `lifecycle.protect`, `lifecycle.retain_on_delete`,
+  `lifecycle.timeouts.delete` or `deps` (03: kept to plan and run the
+  deletion once the node leaves the IR) differ from the node's, the planner
+  emits a `record` (reason `lifecycle change`, diff entries of class
+  `lifecycle`, path `["lifecycle", <field>]`, `["lifecycle", "timeouts",
+  "delete"]` or `["deps"]`, envelope `record`). The executor writes the
   node's `lifecycle` and `deps` (from the artifact's `nodes`) without any
   call, journaled like every `record`. Every other action writing the row
   also refreshes both, an empty lifecycle included. The other lifecycle
@@ -263,7 +265,8 @@ bdz apply <plan> [--expect-hash sha256:…]
    re-read right before late binding uses them; a changed `content_version`
    stops the action as `stale` (the step-4 check alone would leave a window).
 8. Record the run with `plan_hash`, per-action outcome (`done`, `narrowed`,
-   `exceeded`, `stale`, `failed`, `blocked`).
+   `exceeded`, `stale`, `failed`, `blocked`) and **(proposal)** the export
+   changes written (`summary.exports: [{name, change}]`).
 
 `bdz apply` without a plan file = plan, show, confirm, apply in one process,
 same artifact in memory. Steps 4–6 are skipped there **(proposal)**: the
@@ -295,5 +298,10 @@ rules are in [03 § Replace](03-state.md#replace); in the plan:
 
 `bdz show <plan>` renders deterministically from the artifact: grouped by
 action kind, drift separate from config changes, unknowns with their
-envelope, `origin` file:line for every action. The renderer is not part of
+envelope, `origin` file:line for every action. **(proposal)** The summary
+line counts the `exports` changes with the actions (`Plan: 0 resource
+changes, 1 export change.`): a plan changing only exports is a planned
+change ([13](13-cli-config.md#exit-codes-all-commands)), and its apply runs
+the executor for them (whole-stack plans only, [16](16-remote-values.md)).
+`summary.counts` stays per action kind. The renderer is not part of
 the contract; the artifact is.

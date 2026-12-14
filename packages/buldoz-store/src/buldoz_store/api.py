@@ -211,9 +211,12 @@ class Store(Protocol):
         expected_version: int | None,
         fence: int,
         observation_only: bool = False,
+        versions: list[int] | None = None,
     ) -> Row:
         """CAS write. ``row_version`` always increments; ``content_version``
-        increments unless ``observation_only`` (03 § resources)."""
+        increments unless ``observation_only`` (03 § resources). ``versions``
+        (creates only, ``bdz state copy``, proposal): the ``[row_version,
+        content_version]`` the created row takes instead of ``[1, 1]``."""
         ...
 
     def delete_resource(self, stack: str, address: str, expected_version: int, fence: int) -> None: ...
@@ -265,9 +268,12 @@ class Store(Protocol):
     # exports / readers (16)
     def get_exports(self, stack: str) -> tuple[dict[str, Any], int | None]: ...
     def put_exports(
-        self, stack: str, exports: dict[str, Any], expected_version: int | None, fence: int
+        self, stack: str, exports: dict[str, Any], expected_version: int | None, fence: int,
+        version: int | None = None,
     ) -> int:
-        """Whole export set of a stack; fenced against every floor of the stack."""
+        """Whole export set of a stack; fenced against every floor of the stack.
+        ``version`` (creates only, ``bdz state copy``, proposal): the created
+        set's version instead of 1."""
         ...
 
     def put_readers(self, producer: str, consumer: str, entries: list[dict[str, Any]]) -> None: ...

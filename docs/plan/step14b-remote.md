@@ -86,6 +86,10 @@ readers. A plan with only export or readers changes still runs the executor
    refused by the front-end: the stored definition would hold the plaintext.
 8. **`nonsensitive()` in an export** is evaluated in plaintext at the
    consumer's synth, which then needs its secrets phase.
+9. (Later, [fix-engine-followups](fix-engine-followups.md) § 1.) **Export
+   changes are changes**: counted in the plan summary, `--detailed-exitcode`
+   2, reported by the apply that writes them. Readers bookkeeping alone is
+   still not a change (the table is a cache).
 
 ## Status — done (2026-12-13)
 

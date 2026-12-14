@@ -3,7 +3,7 @@
 ``BULDOZ_TEST_FAULTS=1`` enables ``BULDOZ_FAULT``::
 
     BULDOZ_FAULT=<point>[@<n>][,<point>[@<n>]…]
-      point = C1 | C4 | C5 | X1…X6 | R1…R7 | D1…D4 | step:<name>   SIGKILL self the n-th time reached
+      point = C1 | C4 | C5 | X1…X6 | R1…R7 | D1…D4 | Y1 | step:<name>   SIGKILL self the n-th time reached
             | store:renew_fail | store:pause=<s> | store:412@<n>  lease and store faults
             | pause:<point>=<s>                                  sleep <s> seconds at a crash point
 
@@ -17,6 +17,8 @@ Where each point is reached (docs/plan/step9-recover.md § Crash points):
 - ``R1…R7`` / ``D1…D4``: after the replace step of that number (03 §
   Replace); ``R7``/``D3`` sit between their row write and the journal close.
 - ``X1…X6``: after the move step of that number (14 § Move protocol).
+- ``Y1``: ``bdz state copy``, after a row is written to the target
+  (fix-engine-followups).
 - ``step:<name>``: after composite step ``<name>`` is complete (row written,
   entry closed), before the next step's intent.
 - ``pause:<point>=<s>``: sleep instead of dying at ``<point>`` (MV-06: the

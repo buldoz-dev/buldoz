@@ -157,6 +157,8 @@ class ExecutionResult:
     suspects: list[dict[str, Any]] = field(default_factory=list)
     # exports / readers bookkeeping that could not be written (16, step 14b)
     warnings: list[dict[str, Any]] = field(default_factory=list)
+    # export changes written to the stack's export set, ``{name, change}`` (16)
+    exports: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -178,6 +180,8 @@ class ExecutionResult:
             out["perpetual_diff_suspects"] = self.suspects
         if self.warnings:
             out["warnings"] = self.warnings
+        if self.exports:
+            out["exports"] = self.exports
         return out
 
 
@@ -764,7 +768,16 @@ class Executor:
         return send, applied
 
     def _deadline(self, address: str, op: str) -> float:
-        timeouts = (self.nodes.get(address, {}).get("lifecycle") or {}).get("timeouts") or {}
+        """``lifecycle.timeouts[op]`` of the node (the plan's ``nodes``), else —
+        a resource removed from the program has no node — of its state row,
+        which keeps the lifecycle of its last apply (03; fix-engine-followups)."""
+        node = self.nodes.get(address)
+        if node is not None:
+            lifecycle = node.get("lifecycle") or {}
+        else:
+            row = self._rows.get(address)
+            lifecycle = (row.data.get("lifecycle") if row is not None else None) or {}
+        timeouts = lifecycle.get("timeouts") or {}
         iso = timeouts.get(op)
         seconds = _DEFAULT_TIMEOUT
         if iso:

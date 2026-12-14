@@ -46,7 +46,7 @@ are JSON forms:
 | `list_stacks` | — | `[stack]` |
 | `list_resources` | `stack, subtree?="", include_gone?=false` | `[Row]` |
 | `get_resource` | `stack, address` | `Row` |
-| `put_resource` | `stack, address, data, expected_version (int\|null), fence, observation_only?=false` | `Row` |
+| `put_resource` | `stack, address, data, expected_version (int\|null), fence, observation_only?=false, versions?` | `Row` |
 | `delete_resource` | `stack, address, expected_version, fence` | `null` |
 | `find_by_pid` | `pid, include_gone?=false` | `[Row]` |
 | `verify` | `stack?` | `[{code, message, stack, address?}]` |
@@ -62,9 +62,14 @@ are JSON forms:
 | `get_run` | `run_id` | `run` |
 | `find_run` | `plan_hash` | `run \| null` |
 | `get_exports` | `stack` | `{exports, version}` (`version` null if none) |
-| `put_exports` | `stack, exports, expected_version (int\|null), fence` | `{version}` |
+| `put_exports` | `stack, exports, expected_version (int\|null), fence, version?` | `{version}` |
 | `put_readers` | `producer, consumer, entries` | `null` |
 | `list_readers` | `producer` | `{consumer: [entry]}` |
+
+**(proposal, `bdz state copy`)** `versions` = `[row_version, content_version]`
+and `version` give a **created** row / export set (`expected_version` null)
+those versions instead of `[1, 1]` / `1`, so a copied store keeps the versions
+plans pin (08 § Preconditions); with `expected_version` set → `BadRequest`.
 
 `Row` = `{stack, address, data, row_version, content_version}`;
 `Lease` = `{stack, subtree, mode, fence, holder, granted_at, ttl_s}`.

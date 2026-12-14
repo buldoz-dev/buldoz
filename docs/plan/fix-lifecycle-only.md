@@ -70,4 +70,6 @@ drift or a `--strict` finding.
 
 When a removed resource is deleted, the executor doesn't use the row's
 `lifecycle.timeouts.delete`: the artifact's `nodes` only cover nodes still in
-the IR. That's a separate small gap, not fixed here.
+the IR. That's a separate small gap, not fixed here — fixed by
+[fix-engine-followups](fix-engine-followups.md) § 3 (and `timeouts.delete`
+joined the lifecycle-only fields).
