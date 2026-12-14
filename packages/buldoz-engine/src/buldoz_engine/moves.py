@@ -209,8 +209,8 @@ def moved_dest_row(source: Mapping[str, Any], *, src: tuple[str, str], node: Map
         data["backend"] = backend_id
     if node:
         data["deps"] = list(node.get("deps") or [])
-        if node.get("lifecycle") is not None:
-            data["lifecycle"] = dict(node["lifecycle"])
+        # the node's copy, even when empty (08 § Artifact nodes omits an empty lifecycle)
+        data["lifecycle"] = dict(node.get("lifecycle") or {})
         if node.get("origin"):
             data["origin"] = dict(node["origin"])
     return data

@@ -115,6 +115,28 @@ def _deps_of(node: Mapping[str, Any]) -> set[str]:
     return deps
 
 
+# Lifecycle fields a row keeps for deletion (03 `lifecycle`): once the node
+# leaves the IR, the planner reads them from the row (protect → plan error,
+# retain_on_delete → release). The others only matter while the node is in
+# the IR, where its own copy is used.
+_DELETION_LIFECYCLE = ("protect", "retain_on_delete")
+
+
+def _lifecycle_changes(node: Mapping[str, Any], row: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Diff entries (class ``lifecycle``) where the row's deletion-relevant
+    lifecycle or ``deps`` (delete ordering after removal) differ from the
+    node's: a state-only ``record`` brings the row up to date
+    (docs/plan/fix-lifecycle-only.md)."""
+    stored, wanted = row.get("lifecycle") or {}, node.get("lifecycle") or {}
+    out = [{"path": ["lifecycle", key], "class": "lifecycle", "before": bool(stored.get(key)),
+            "after": bool(wanted.get(key))}
+           for key in _DELETION_LIFECYCLE if bool(stored.get(key)) != bool(wanted.get(key))]
+    before, after = sorted(row.get("deps") or []), sorted(_deps_of(node))
+    if before != after:
+        out.append({"path": ["deps"], "class": "lifecycle", "before": before, "after": after})
+    return out
+
+
 def _topo(nodes: Mapping[str, Mapping[str, Any]]) -> list[str]:
     deps = {a: {d for d in _deps_of(n) if d in nodes} for a, n in nodes.items()}
     order: list[str] = []
@@ -330,6 +352,7 @@ def plan(
 
     # ---- pass 2: diff existing objects, in dependency order
     diffs: dict[str, NodeDiff] = {}
+    lifecycle_diffs: dict[str, list[dict[str, Any]]] = {}
     for address in order:
         if address in decisions and decisions[address]["kind"] != "replace":
             continue
@@ -352,6 +375,8 @@ def plan(
         elif replace_on:  # an uncertain unknown: may replace (08 § Unknowns)
             result.uncertain_replace.append({"path": ["lifecycle", "replace_on"], "from": replace_on})
         diffs[address] = result
+        # a move writes the node's lifecycle and deps into the destination row (14 § X4)
+        lifecycle_diffs[address] = [] if address in moves else _lifecycle_changes(node, row)
         if address in decisions:  # tainted
             continue
         if result.replace:
@@ -359,7 +384,7 @@ def plan(
             knowledge.replaced.add(address)
             knowledge.invalidate()
         elif result.entries or result.record or result.stop_managing or result.uncertain_replace \
-                or row.get("status") == "partial":
+                or row.get("status") == "partial" or lifecycle_diffs[address]:
             decisions[address] = {"kind": "existing"}
             if result.config or result.drift:
                 knowledge.updated.add(address)
@@ -452,10 +477,14 @@ def plan(
                      "reason": "unfinished composite steps"}, "main")
                 continue
             else:
-                kind, reason = "record", "converged outside" if result.record else "stop managing removed properties"
+                kind = "record"
+                reason = ("converged outside" if result.record else "stop managing removed properties"
+                          if result.stop_managing else "lifecycle change")
             action = {**base, "kind": kind, "after": after, "reason": reason, "diff": result.entries or [
                 {"path": list(p), "class": "config"} for p in (result.record + result.stop_managing)
             ]}
+            if kind == "record":  # the row's lifecycle and deps follow the node (written by every apply)
+                action["diff"] = action["diff"] + lifecycle_diffs.get(address, [])
             action["envelope"] = (
                 "record" if kind == "record" else "replace" if result.uncertain_replace else "update"
             )

@@ -1,7 +1,8 @@
 """PL-* (step 10): plan files. Config keys: `size` (a, b), `csize` (c),
 `bsize` (b only), `rev` (a tag of s), `case` (computed8 | computed9 adds the
-provider-computed chains), `srcsize` (their source)."""
-from buldoz import Config
+provider-computed chains), `srcsize` (their source), `cprotect` (protect on
+c, a lifecycle-only change)."""
+from buldoz import Config, ResourceOptions
 from buldoz.providers import fake
 
 config = Config()
@@ -10,7 +11,8 @@ size = int(config.get("size") or "1")
 
 a = fake.Tagged("a", name="pf-a", size=size)
 fake.Tagged("b", name="pf-b", size=int(config.get("bsize") or size), labels=[a.id])  # after a
-fake.Tagged("c", name="pf-c", size=int(config.get("csize") or "1"))  # independent
+c_opts = ResourceOptions(protect=True) if config.get("cprotect") == "1" else None
+fake.Tagged("c", name="pf-c", size=int(config.get("csize") or "1"), opts=c_opts)  # independent
 fake.Secretive("s", owner="owner-1", password=config.require_secret("db_password"),
                tags={"rev": config.get("rev") or "1"})
 

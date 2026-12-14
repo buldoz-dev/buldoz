@@ -213,6 +213,9 @@ extension-only tests are skipped with their reason from
 | EN-28 | Replace × crash at each of R1–R7 (CBD) and D1–D4 (DBR) × {provider-assigned, autonamed} → `recover` → the row tracks exactly one live object, deposed list correct, no object leaked or deleted twice; two candidate new objects → `Ambiguous`, nothing changed. |
 | EN-29 | Generated secret without sink, crash at C4 → recover marks the row `tainted`; with a sink holding the new generation → `live`; sink holding an older generation → `tainted`. |
 | EN-35 | `plan` meeting a `creating`/`moving` row or an open journal entry → those resources blocked and listed, nothing written; `--strict` fails. |
+| EN-36 | `protect` added with no other change → a state-only `record` (reason `lifecycle change`, diff class `lifecycle`), no cloud call, row `lifecycle.protect` true; the resource then removed from the program → `plan.protected`, not a delete. Removing `protect` is recorded the same way. **(proposal)** |
+| EN-37 | `retain_on_delete` added with no other change → `record`; then removed from the program → `release`, no delete call. **(proposal)** |
+| EN-38 | A `depends_on` edge added with no other change → `record` updating the row's `deps`; both resources then removed → the dependency's delete runs after the dependent's. A lifecycle `record` is never a `--strict` finding; it applies from a plan file (PL). **(proposal)** |
 
 ### Errors & executor
 

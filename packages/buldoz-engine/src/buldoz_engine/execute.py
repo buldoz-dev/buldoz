@@ -1062,7 +1062,8 @@ class Executor:
             "observed": dict(stored_observed),
             "observed_at": _iso(),
             "observed_via": "apply",
-            "lifecycle": copy.deepcopy(node.get("lifecycle", data.get("lifecycle", {}))),
+            # the node's copy, even when empty (08 § Artifact nodes omits an empty lifecycle)
+            "lifecycle": copy.deepcopy(node.get("lifecycle") or {}) if node else data.get("lifecycle", {}),
             "deps": list(node["deps"]) if node else data.get("deps", []),
             "origin": dict(action.get("origin") or data.get("origin") or {"file": "<state>", "line": 1}),
             "owned_tags": sorted(owned | set(data.get("owned_tags") or [])),
@@ -1447,6 +1448,10 @@ class Executor:
         data = dict(row.data)
         data.update({"applied_inputs": applied, "applied_hash": digest(applied), "applied_at": _iso(),
                      "applied_run": self.run_id, "status": "live"})
+        node = self.nodes.get(address)
+        if node is not None:  # lifecycle-only changes are recorded here (fix-lifecycle-only)
+            data["lifecycle"] = copy.deepcopy(node.get("lifecycle") or {})
+            data["deps"] = list(node.get("deps") or [])
         self._put(address, data)
         self._journal_update(address, seq, {"status": "done"})
 

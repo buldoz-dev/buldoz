@@ -710,7 +710,8 @@
             "config",
             "drift",
             "unverified",
-            "reset"
+            "reset",
+            "lifecycle"
           ]
         },
         "before": {
