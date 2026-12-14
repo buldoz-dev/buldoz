@@ -1,0 +1,321 @@
+"""CL-01…05 and the exit codes of 13 (step 18), through the real `bdz`."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+
+import pytest
+
+import adapter
+from cli.conftest import BDZ
+
+STACK = "demo-dev"
+
+
+def _synth(project, *args: str, env: dict[str, str] | None = None) -> dict:
+    result = project.bdz("synth", "--json", *args, env=env)
+    assert result.code == 0, result.stderr + result.stdout
+    return result.event("synth")["ir"]
+
+
+def _stage(ir: dict) -> str:
+    value = ir["outputs"]["stage"]
+    return value["v"] if isinstance(value, dict) and "v" in value else value
+
+
+# --------------------------------------------------------------------------- CL-01
+
+
+PRECEDENCE_ENV = """
+[env.prod]
+config = { stage = "prod" }
+store = { url = "sqlite:.buldoz/prod.db" }
+[env.prod.project]
+stack = "envstack-{stage}"
+"""
+
+
+def test_cl01_precedence_flag_variable_env_top_default(project):
+    project.write_toml(PRECEDENCE_ENV)
+    variables = {"BULDOZ_ENV": "prod", "BULDOZ_CONFIG_STAGE": "var", "BULDOZ_STACK": "varstack",
+                 "BULDOZ_STORE": "sqlite:.buldoz/var.db"}
+    flags = ["-e", "prod", "-c", "stage=flag", "-s", "flagstack", "--store", "sqlite:.buldoz/flag.db"]
+
+    # config value and stack: flag > variable > [env.prod] > top level
+    ir = _synth(project, *flags, env=variables)
+    assert (_stage(ir), ir["stack"]) == ("flag", "flagstack")
+    ir = _synth(project, env=variables)
+    assert (_stage(ir), ir["stack"]) == ("var", "varstack")
+    ir = _synth(project, "-e", "prod")
+    assert (_stage(ir), ir["stack"]) == ("prod", "envstack-prod")
+    ir = _synth(project)
+    assert (_stage(ir), ir["stack"]) == ("dev", "demo-dev")
+
+    # store: flag > variable > [env.prod] > top level > default
+    def store_url(*args: str, env: dict[str, str] | None = None) -> str:
+        for db in (project.root / ".buldoz").glob("*.db"):  # synth above created the local stores
+            db.unlink()
+        result = project.bdz("state", "init", "--json", *args, env=env)
+        assert result.code == 0, result.stderr
+        return result.event("state_init")["url"]
+
+    root = project.root
+    assert store_url("--store", "sqlite:.buldoz/flag.db", env=variables) == f"sqlite:{root}/.buldoz/flag.db"
+    assert store_url(env=variables) == f"sqlite:{root}/.buldoz/var.db"
+    assert store_url("-e", "prod") == f"sqlite:{root}/.buldoz/prod.db"
+    assert store_url() == f"sqlite:{root}/.buldoz/state.db"  # the top level names the default here
+    project.write_toml(PRECEDENCE_ENV.replace('store = { url = "sqlite:.buldoz/prod.db" }\n', ""))
+    text = (root / "buldoz.toml").read_text().replace('[store]\nurl = "sqlite:.buldoz/state.db"\n', "")
+    (root / "buldoz.toml").write_text(text)
+    assert store_url() == f"sqlite:{root}/.buldoz/state.db"  # built-in default
+
+
+# --------------------------------------------------------------------------- CL-02
+
+
+def test_cl02_env_overlay_key_by_key_and_config_flag(project):
+    project.write_toml('\n[env.prod]\nconfig = { stage = "prod" }\n')
+    ir = _synth(project, "-e", "prod")
+    # [env.prod] config replaced stage only: the provider keys of [config] stay
+    assert _stage(ir) == "prod"
+    [backend] = ir["backends"].values()
+    assert backend["config"]["region"] == "eu-west-3"
+    # -c overrides one [config] key, typed when it is a TOML value
+    ir = _synth(project, "-e", "prod", "-c", "stage=cli", "-s", "demo-dev")
+    assert _stage(ir) == "cli"
+    unknown = project.bdz("synth", "-e", "staging")
+    assert unknown.code == 1 and "staging" in unknown.stderr
+
+
+# --------------------------------------------------------------------------- CL-03
+
+
+def test_cl03_target(project):
+    assert project.bdz("apply", "--yes").code == 0
+    before = {a: r["data"]["observed"] for a, r in project.state().items()}
+    exports_before = adapter.exports(project.store_path, STACK)
+
+    plan = project.bdz("plan", "--json", "--target", "net", "-c", "v=2", "-c", "stage=qa", "-s", STACK)
+    assert plan.code == 0, plan.stderr
+    event = plan.event("plan")
+    assert {(a["kind"], a["address"]) for a in event["actions"]} == {("update", "net/other")}
+    assert event["subtrees"] == ["net"]
+    assert [(s["address"], s["reason"]) for s in event["summary"]["skipped"]] == [("base", "outside target")]
+    assert [(b["address"], b["cause"]) for b in event["summary"]["blocked"]] == [("net/named", "outside_target")]
+
+    applied = project.bdz("apply", "--yes", "--json", "--target", "net", "-c", "v=2", "-c", "stage=qa",
+                          "-s", STACK)
+    assert applied.code == 0, applied.stderr + applied.stdout
+    result = applied.event("apply")
+    assert {o["address"]: o["status"] for o in result["outcomes"].values()} == {"net/other": "done"}
+    after = {a: r["data"]["observed"] for a, r in project.state().items()}
+    assert after["net/other"]["Size"] == 2
+    assert after["base"] == before["base"] and after["net/named"] == before["net/named"]
+    # leases on the target subtree only
+    run = adapter.store_info(project.store_path, STACK, result["run_id"])["run"]
+    assert run["subtrees"] == ["net"]
+    # exports not written, and said so
+    assert adapter.exports(project.store_path, STACK) == exports_before
+    assert any("exports" in w["message"] for w in event["summary"]["warnings"])
+
+    # a targeted plan file: preconditions cover the target and its dependencies (base), outside the lease
+    planned = project.bdz("plan", "--json", "--target", "net", "-c", "v=3", "-s", STACK).event("plan")
+    applied = project.bdz("apply", planned["plan_path"], "--json")
+    assert applied.code == 0, applied.stderr + applied.stdout
+    assert project.state()["net/other"]["data"]["observed"]["Size"] == 3
+
+
+# --------------------------------------------------------------------------- CL-04
+
+
+def test_cl04_exit_0_1_2(project):
+    assert project.bdz("plan").code == 0  # changes, no --detailed-exitcode
+    assert project.bdz("plan", "--detailed-exitcode").code == 2
+    assert project.bdz("apply", "--yes").code == 0
+    assert project.bdz("apply", "--yes").code == 0  # nothing to do
+    assert project.bdz("plan", "--detailed-exitcode").code == 0
+    assert project.bdz("plan", "-e", "nope").code == 1
+    # apply without a terminal and without --yes: refused before any mutation
+    declined = project.bdz("apply", "-c", "v=3", "-s", STACK)
+    assert declined.code == 1 and "--yes" in declined.stderr
+    assert project.state()["base"]["data"]["observed"]["Size"] == 1
+
+
+def test_cl04_exit_3_strict(project, control):
+    assert project.bdz("apply", "--yes").code == 0
+    control.control("mutate", pid=project.state()["base"]["data"]["pid"], patch={"Size": 9})
+    result = project.bdz("plan", "--strict", "--json")
+    assert result.code == 3
+    assert any(f["kind"] == "drift" for f in result.event("plan")["summary"]["strict_findings"])
+    assert project.bdz("plan").code == 0  # without --strict the drift is planned for revert
+
+
+def test_cl04_exit_4_stale_and_already_applied(project):
+    assert project.bdz("apply", "--yes").code == 0
+    plan = project.bdz("plan", "--json", "-c", "v=2", "-s", STACK)
+    path = plan.event("plan")["plan_path"]
+    digest = plan.event("plan")["plan_hash"]
+    assert project.bdz("apply", path, "--expect-hash", "sha256:" + "0" * 64).code == 1
+    assert project.bdz("apply", path, "--expect-hash", digest).code == 0
+    again = project.bdz("apply", path)
+    assert again.code == 4 and "already applied" in again.stderr
+
+    stale = project.bdz("plan", "--json", "-c", "v=3", "-s", STACK).event("plan")["plan_path"]
+    assert project.bdz("apply", "--yes", "-c", "v=4", "-s", STACK).code == 0  # rows change under the plan
+    result = project.bdz("apply", stale, "--json")
+    assert result.code == 4
+    assert result.event("apply")["status"] == "stale"
+
+    # in-process apply pinned to an expected hash that no longer matches: nothing applied
+    mismatch = project.bdz("apply", "--yes", "--expect-hash", digest, "-c", "v=5", "-s", STACK)
+    assert mismatch.code == 4
+    assert project.state()["base"]["data"]["observed"]["Size"] == 4
+
+
+def test_cl04_exit_5_lease_held(project):
+    assert project.bdz("apply", "--yes").code == 0
+    release = adapter.hold_lease(project.store_path, STACK)
+    try:
+        result = project.bdz("apply", "--yes", "--lock-timeout", "PT1S", "-c", "v=2", "-s", STACK)
+        assert result.code == 5, result.stderr
+        assert "lease" in result.stderr
+    finally:
+        release()
+
+
+def test_cl04_exit_6_partial(project, control):
+    assert project.bdz("apply", "--yes").code == 0
+    control.control("fail", op="update", type="fake:Named", error="Invalid", times=1)
+    result = project.bdz("apply", "--yes", "--json", "-c", "v=2", "-s", STACK)
+    assert result.code == 6, result.stderr
+    statuses = {o["address"]: o["status"] for o in result.event("apply")["outcomes"].values()}
+    assert statuses["net/named"] == "failed"
+    assert statuses["base"] == "done" and statuses["net/other"] == "done"
+
+
+# --------------------------------------------------------------------------- CL-05
+
+
+def test_cl05_provider_kind_twice_is_an_error(project):
+    text = (project.root / "buldoz.toml").read_text()
+    (project.root / "buldoz.toml").write_text(
+        text + '\n[providers.fake]\ncommand = ["python", "-m", "buldoz_fake.provider"]\n')
+    result = project.bdz("synth")
+    assert result.code == 1 and "fake" in result.stderr
+
+    project.write_toml(
+        'tfa = { source = "registry.opentofu.org/hashicorp/random", version = "3.6.3" }\n'
+        'tfb = { source = "registry.opentofu.org/hashicorp/random", version = "3.6.3" }\n')
+    result = project.bdz("synth")
+    assert result.code == 1 and "already declared" in result.stderr
+
+
+def test_cl05_plain_provider_coexists_with_native_kind(project):
+    from buldoz_engine.config import load_project
+
+    project.write_toml('tfrandom = { source = "registry.opentofu.org/hashicorp/random", version = "3.6.3" }\n')
+    resolved = load_project(project.root, environ={})
+    assert set(resolved.provider_specs) == {"fake", "tfrandom"}
+    if os.environ.get("BULDOZ_TEST_REAL_PROVIDERS") != "1":
+        pytest.skip("plain provider install needs BULDOZ_TEST_REAL_PROVIDERS=1 (network)")
+    providers = resolved.providers()
+    assert providers["fake"]["command"][-1] == "buldoz_fake.provider"
+    assert providers["tfrandom"]["binary"] and providers["tfrandom"]["command"] == [providers["tfrandom"]["binary"]]
+
+
+# --------------------------------------------------------------------------- other commands
+
+
+def test_commands_end_to_end(project):
+    assert project.bdz("apply", "--yes").code == 0
+
+    show = project.bdz("show", "net/named")
+    assert show.code == 0 and "fake:Named" in show.stdout and "origin: main.py" in show.stdout
+    listed = project.bdz("state", "list", "--json").event("rows")["rows"]
+    assert {r["address"] for r in listed} == {"base", "net/named", "net/other"}
+    plan = project.bdz("plan", "--json", "-c", "v=2", "-s", STACK).event("plan")
+    shown = project.bdz("show", plan["plan_path"])
+    assert shown.code == 0 and "update" in shown.stdout and plan["plan_hash"] in shown.stdout
+
+    outputs = project.bdz("output", "--json").event("outputs")["outputs"]
+    assert outputs["stage"] == "dev" and outputs["base_id"] == project.state()["base"]["data"]["observed"]["Id"]
+    assert project.bdz("output", "stage").stdout.strip() == "dev"
+
+    whoami = project.bdz("whoami", "--json")
+    assert whoami.code == 0
+    assert {p["phase"] for p in whoami.event("whoami")["principals"]} == {"resolve", "observe", "secrets", "apply"}
+
+    assert project.bdz("refresh", "--json").event("refresh")["refreshed"] == 3
+    assert project.bdz("refresh", "--target", "net", "--json").event("refresh")["refreshed"] == 2
+    assert project.bdz("recover").code == 0
+    assert project.bdz("state", "readers").code == 0
+    assert project.bdz("state", "keys", "list").code == 0
+    assert project.bdz("lock", "verify").code == 0
+    assert project.bdz("lock", "prune").code == 0
+    rebuilt = project.bdz("state", "rebuild", "--dry-run", "--json")
+    assert rebuilt.code == 0 and rebuilt.event("rebuild")["status"] == "dry_run"
+
+    assert project.bdz("registry", "upgrade", "fake").code == 0
+    lock = json.loads((project.root / "buldoz.lock").read_text())
+    assert "fake" in lock["registries"]
+
+    stubs = project.bdz("sdk", "stubs", "--json")
+    assert stubs.code == 0
+    stub = (project.root / "typings" / "buldoz" / "providers" / "fake" / "__init__.pyi").read_text()
+    assert "class Tagged(Resource):" in stub and "size: Any = ..." in stub
+
+    refused = project.bdz("state", "forget", "net/other", "--confirm", "net/othr")
+    assert refused.code == 1
+    assert project.bdz("state", "forget", "net/other", "--confirm", "net/other").code == 0
+    assert "net/other" not in project.state()
+
+    destroy = project.bdz("apply", "--yes", "--destroy", "--json")
+    assert destroy.code == 0, destroy.stderr
+    assert {a["kind"] for a in destroy.event("plan")["actions"]} == {"delete"}
+    assert project.state() == {}
+
+
+def test_init_creates_a_project(tmp_path):
+    root = tmp_path / "newinfra"
+    result = subprocess.run([str(BDZ), "-C", str(root), "init"], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert (root / "buldoz.toml").is_file() and (root / "main.py").is_file()
+    assert ".buldoz/" in (root / ".gitignore").read_text()
+    again = subprocess.run([str(BDZ), "-C", str(root), "init"], capture_output=True, text=True)
+    assert again.returncode == 1
+
+
+def test_redaction_of_secrets(project):
+    project.write_toml('', entry="secret.py")
+    text = (project.root / "buldoz.toml").read_text().replace(
+        '[config]\n', '[config]\ndb_password = { secret = "env:DB_PASSWORD" }\n')
+    (project.root / "buldoz.toml").write_text(text)
+    secret = "very-secret-password-0123"
+    env = {"DB_PASSWORD": secret}
+    for args in (("plan", "--json"), ("apply", "--yes"), ("apply", "--yes", "--json"), ("state", "show", "secret"),
+                 ("plan",)):
+        result = project.bdz(*args, env=env)
+        assert result.code == 0, (args, result.stderr)
+        assert secret not in result.stdout + result.stderr, args
+
+
+def test_state_hmac_audit_lists_rows_on_a_retired_key(project):
+    """SE-03 (03 § HMAC key): after `state keys rotate --hmac`, rows still hold
+    HMACs under the retired key until their next apply."""
+    project.write_toml('', entry="secret.py")
+    text = (project.root / "buldoz.toml").read_text().replace(
+        '[config]\n', '[config]\ndb_password = { secret = "env:DB_PASSWORD" }\n')
+    (project.root / "buldoz.toml").write_text(text)
+    env = {"DB_PASSWORD": "another-secret-password-42", "BULDOZ_PASSPHRASE": "audit-passphrase"}
+    init = project.bdz("state", "init", "--kek", "passphrase", env=env)
+    assert init.code == 0, init.stderr
+    applied = project.bdz("apply", "--yes", env=env)
+    assert applied.code == 0, applied.stderr
+    assert project.bdz("state", "hmac-audit", "--json").event("hmac_audit")["keys"] == []
+    assert project.bdz("state", "keys", "rotate", "--hmac", env=env).code == 0
+    audit = project.bdz("state", "hmac-audit", "--json")
+    assert audit.code == 0, audit.stderr
+    [retired] = audit.event("hmac_audit")["keys"]
+    assert retired["status"] == "retired" and any(r.endswith("/secret") for r in retired["references"])

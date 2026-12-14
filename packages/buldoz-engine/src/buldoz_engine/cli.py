@@ -1,0 +1,1011 @@
+"""``buldoz`` / ``bdz``: the command line (13, step 18, docs/plan/step18-cli.md).
+
+Every command resolves the project (``config.load_project``: ``buldoz.toml``,
+``[env.<name>]``, variables, flags), opens the store and calls the engine's
+Python API (``run``, ``apply_plan``, ``rebuild``, ``state_cmd``, ``remote``).
+Human output by default; ``--json`` prints JSON-lines events on stdout, the
+last one ``{"event": "exit", "code": N}``. Everything printed goes through
+the run's ``Redactor`` (15 § Redaction).
+
+Exit codes (13): 0 success / nothing to do · 1 error · 2 changes planned
+(``plan --detailed-exitcode``) · 3 strict findings · 4 stale plan or plan
+already applied · 5 lease held by another run · 6 apply finished with some
+actions failed, stale, exceeded or blocked.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from buldoz_store.api import Conflict, Locked, NotFound, Store
+
+from .config import CONFIG_FILE, ConfigError, Project, load_project
+from .crypto import Redactor
+
+__all__ = ["main"]
+
+EXIT_OK, EXIT_ERROR, EXIT_CHANGES, EXIT_STRICT, EXIT_STALE, EXIT_LOCKED, EXIT_PARTIAL = range(7)
+
+
+class CliError(Exception):
+    def __init__(self, message: str, code: int = EXIT_ERROR):
+        super().__init__(message)
+        self.code = code
+
+
+# --------------------------------------------------------------------------- output
+
+
+class Output:
+    """Human text or JSON-lines events, both redacted."""
+
+    def __init__(self, as_json: bool, verbose: int = 0):
+        self.json = as_json
+        self.verbose = verbose
+        self.redactor: Callable[[str], str] = Redactor()
+
+    def use(self, redactor: Any) -> None:
+        if redactor is not None:
+            self.redactor = redactor
+
+    def text(self, message: str) -> None:
+        if not self.json and message:
+            print(self.redactor(message), flush=True)
+
+    def event(self, kind: str, **data: Any) -> None:
+        if self.json:
+            line = json.dumps({"event": kind, **data}, ensure_ascii=False, sort_keys=True, default=str)
+            print(self.redactor(line), flush=True)
+
+    def error(self, message: str) -> None:
+        if self.json:
+            self.event("error", message=message)
+        else:
+            print(f"error: {self.redactor(message)}", file=sys.stderr, flush=True)
+
+    def warn(self, message: str) -> None:
+        if self.json:
+            self.event("warning", message=message)
+        else:
+            print(f"warning: {self.redactor(message)}", file=sys.stderr, flush=True)
+
+
+# --------------------------------------------------------------------------- helpers
+
+
+def _project(args: argparse.Namespace) -> Project:
+    overrides: dict[str, str] = {}
+    for item in args.config or []:
+        key, sep, value = item.partition("=")
+        if not sep or not key:
+            raise ConfigError(f"-c {item!r}: expected key=value")
+        overrides[key] = value
+    return load_project(args.directory, env=args.env, config=overrides, stack=args.stack, store=args.store,
+                        locked=True if args.locked else None)
+
+
+def open_store(url: str, *, create: bool = True) -> Store:
+    """``sqlite:<path>`` (created on first use: a local store **(proposal)**)
+    or ``s3://bucket/prefix?…`` (needs ``bdz state init``)."""
+    if url.startswith("s3://"):
+        from buldoz_store.s3 import S3Store
+
+        try:
+            return S3Store.open(url, auto_init=False)
+        except NotFound as exc:
+            raise CliError(str(exc)) from None
+    from buldoz_store.sqlite import SQLiteStore
+
+    path = Path(url.removeprefix("sqlite:"))
+    if create:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        return SQLiteStore.open(path, auto_init=create)
+    except NotFound as exc:
+        raise CliError(str(exc)) from None
+
+
+def env_secrets(environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """``env:NAME`` secret refs (01) of local runs, from this process's
+    environment. Only the values a run uses are read (and redacted)."""
+    environ = os.environ if environ is None else environ
+    return {f"env:{name}": value for name, value in environ.items()}
+
+
+def _engine_args(project: Project, args: argparse.Namespace) -> dict[str, Any]:
+    secrets = env_secrets()
+    settings = project.settings()
+    if getattr(args, "lock_timeout", None):
+        from .observe import parse_duration
+
+        settings["lock_timeout"] = parse_duration(args.lock_timeout)
+    return {
+        "stack": project.stack, "providers": project.providers(), "registries": project.registries,
+        "project": project.name, "config": project.config, "secrets": secrets, "settings": settings,
+        # synth's secret() checks a ref exists: env refs and the refs [config] declares
+        "answers": {"secrets": sorted(set(secrets) | set(project.secret_refs()))},
+        "mode": project.mode, "lock_path": project.lock_path, "synth_timeout": project.synth_timeout,
+    }
+
+
+def _run(project: Project, args: argparse.Namespace, out: Output, store: Store, **kwargs: Any) -> Any:
+    from .run import run
+
+    engine = _engine_args(project, args)
+    engine["settings"].update(kwargs.pop("settings_extra", None) or {})
+    result = run(project.entry, store=store, **engine, **kwargs)
+    out.use(result.redactor)
+    return result
+
+
+def _action_brief(action: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: action[k] for k in ("id", "kind", "address", "type", "reason") if k in action}
+
+
+def _plan_event(out: Output, result: Any) -> None:
+    out.event("plan", status=result.status, plan_hash=result.plan_hash, plan_path=result.plan_path,
+              stack=result.plan.get("stack"), subtrees=result.plan.get("subtrees"),
+              actions=[_action_brief(a) for a in result.actions], summary=result.plan.get("summary", {}),
+              exports=result.plan.get("exports", []))
+
+
+def _show_plan(out: Output, result: Any) -> None:
+    from .render import render_plan
+
+    _plan_event(out, result)
+    out.text(render_plan(result.plan, plan_hash=result.plan_hash, plan_path=result.plan_path))
+
+
+def _apply_exit(result: Any) -> int:
+    status = result.status
+    if status in ("finished", "refreshed", "planned"):
+        return EXIT_OK
+    if status in ("stale", "already_applied"):
+        return EXIT_STALE
+    if status == "strict":
+        return EXIT_STRICT
+    if status == "failed" and result.execution is not None and not result.execution.aborted:
+        return EXIT_PARTIAL
+    return EXIT_ERROR
+
+
+def _report_apply(out: Output, result: Any) -> int:
+    from .render import render_outcomes
+
+    code = _apply_exit(result)
+    warnings = list(result.execution.warnings) if result.execution is not None else []
+    out.event("apply", status=result.status, run_id=result.run_id, plan_hash=result.plan_hash,
+              outcomes=result.outcomes, stale=result.execution.stale if result.execution is not None else [],
+              warnings=warnings, message=result.message)
+    if result.outcomes:
+        out.text(render_outcomes(result.outcomes, result.status))
+    elif result.status == "finished":
+        out.text("No changes. Nothing to apply.")
+    for warning in warnings:
+        out.warn(warning.get("message", str(warning)))
+    if result.execution is not None and result.execution.stale:
+        out.text("Stale plan: " + "; ".join(f"{c.get('kind')} {c.get('address', c.get('stack', ''))}"
+                                            for c in result.execution.stale))
+    if result.message and code != EXIT_OK:
+        out.error(result.message)
+    return code
+
+
+def _with_store(project: Project, create: bool = True) -> Store:
+    return open_store(project.store_url, create=create)
+
+
+# --------------------------------------------------------------------------- commands
+
+
+INIT_TOML = """\
+[project]
+name = "{name}"
+runtime = "python"
+entry = "main.py"
+stack = "{name}-{{stage}}"
+
+[config]
+stage = "dev"
+
+[store]
+url = "sqlite:.buldoz/state.db"
+
+[registries]
+# aws = "2026.12"
+
+[providers]
+# aws = {{ source = "buldoz/aws" }}
+"""
+
+INIT_MAIN = '''\
+"""Buldoz program: declare resources here (12)."""
+from buldoz import Config
+
+config = Config()
+'''
+
+
+def cmd_init(args: argparse.Namespace, out: Output) -> int:
+    root = Path(args.directory or ".").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    toml = root / CONFIG_FILE
+    if toml.exists():
+        raise CliError(f"{toml} already exists")
+    name = args.name or re.sub(r"[^a-z0-9-]", "-", root.name.lower()).strip("-") or "infra"
+    toml.write_text(INIT_TOML.format(name=name), "utf-8")
+    created = [CONFIG_FILE]
+    main = root / "main.py"
+    if not main.exists():
+        main.write_text(INIT_MAIN, "utf-8")
+        created.append("main.py")
+    ignore = root / ".gitignore"
+    lines = ignore.read_text("utf-8").splitlines() if ignore.exists() else []
+    if ".buldoz/" not in lines:
+        ignore.write_text("\n".join([*lines, ".buldoz/"]) + "\n", "utf-8")
+        created.append(".gitignore")
+    out.event("init", root=str(root), created=created)
+    out.text(f"Initialized {name} in {root} ({', '.join(created)})")
+    return EXIT_OK
+
+
+def cmd_synth(args: argparse.Namespace, out: Output) -> int:
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        result = _run(project, args, out, store, synth_only=True)
+    finally:
+        store.close()
+    if result.status != "synthesized":
+        raise CliError(result.message or f"synth {result.status}")
+    text = json.dumps(result.ir, indent=2, sort_keys=True, ensure_ascii=False)
+    if args.out:
+        Path(args.out).write_text(text + "\n", "utf-8")
+        out.text(f"IR written to {args.out}")
+    elif not out.json:
+        out.text(text)
+    out.event("synth", ir_hash=result.synth.ir_hash, lock_hash=result.synth.lock_hash, out=args.out,
+              ir=None if args.out else result.ir)
+    return EXIT_OK
+
+
+def _targets(args: argparse.Namespace) -> list[str] | None:
+    return list(args.target) if getattr(args, "target", None) else None
+
+
+def cmd_plan(args: argparse.Namespace, out: Output) -> int:
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        result = _run(project, args, out, store, plan_only=True, strict=args.strict, refresh=args.refresh,
+                      no_secrets=args.no_secrets, plan_dir=args.out or project.plans_dir,
+                      targets=_targets(args), destroy=args.destroy)
+    finally:
+        store.close()
+    if result.status == "refused":
+        raise CliError(result.message)
+    _show_plan(out, result)
+    if result.status == "strict":
+        out.error(result.message)
+        return EXIT_STRICT
+    return EXIT_CHANGES if args.detailed_exitcode and result.actions else EXIT_OK
+
+
+def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> Callable[[Mapping[str, Any]], bool]:
+    from .plan import plan_hash
+    from .render import render_plan
+
+    def confirm(artifact: Mapping[str, Any]) -> bool:
+        digest_ = plan_hash(artifact)
+        state["plan_hash"] = digest_
+        out.event("plan", status="planned", plan_hash=digest_, stack=artifact.get("stack"),
+                  subtrees=artifact.get("subtrees"), actions=[_action_brief(a) for a in artifact.get("actions", [])],
+                  summary=artifact.get("summary", {}), exports=artifact.get("exports", []))
+        out.text(render_plan(artifact, plan_hash=digest_))
+        if args.expect_hash and args.expect_hash != digest_:
+            state["stale"] = f"the plan is {digest_}, not the expected {args.expect_hash}: nothing applied"
+            return False
+        if args.yes:
+            return True
+        if out.json or not sys.stdin.isatty():
+            state["declined"] = "no terminal to confirm: pass --yes (or apply a plan file)"
+            return False
+        answer = input("Apply these changes? Type 'yes' to confirm: ")
+        if answer.strip() != "yes":
+            state["declined"] = "apply declined: nothing changed"
+            return False
+        return True
+
+    return confirm
+
+
+def cmd_apply(args: argparse.Namespace, out: Output) -> int:
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        if args.plan:
+            from .apply import apply_plan
+
+            if args.target or args.destroy or args.strict:
+                raise CliError("--target, --destroy and --strict are fixed when the plan is made, not at apply")
+            engine = _engine_args(project, args)
+            result = apply_plan(args.plan, store=store, providers=engine["providers"], secrets=engine["secrets"],
+                                settings=engine["settings"], expect_hash=args.expect_hash)
+            out.use(result.redactor)
+            return _report_apply(out, result)
+        state: dict[str, Any] = {}
+        result = _run(project, args, out, store, strict=args.strict, refresh=args.refresh, targets=_targets(args),
+                      destroy=args.destroy, settings_extra={"_confirm": _confirm(out, args, state)})
+    finally:
+        store.close()
+    if result.status == "declined":
+        if "stale" in state:
+            out.error(state["stale"])
+            return EXIT_STALE
+        out.error(state.get("declined") or result.message)
+        return EXIT_ERROR
+    if result.status == "strict":
+        _show_plan(out, result)
+        out.error(result.message)
+        return EXIT_STRICT
+    if result.status == "refused":
+        raise CliError(result.message)
+    if result.status == "finished" and not result.actions and "plan_hash" not in state:
+        _show_plan(out, result)
+    return _report_apply(out, result)
+
+
+def cmd_show(args: argparse.Namespace, out: Output) -> int:
+    from .render import render_plan, render_row
+
+    path = Path(args.what)
+    if path.is_file():
+        from .planfile import load_plan
+
+        artifact, digest_ = load_plan(path)
+        out.event("plan", plan_hash=digest_, plan_path=str(path), stack=artifact.get("stack"),
+                  actions=[_action_brief(a) for a in artifact.get("actions", [])], summary=artifact.get("summary"))
+        out.text(render_plan(artifact, plan_hash=digest_, plan_path=str(path)))
+        return EXIT_OK
+    return _state_show(args, out, args.what, reveal=False, render=render_row)
+
+
+def cmd_refresh(args: argparse.Namespace, out: Output) -> int:
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        result = _run(project, args, out, store, refresh_only=True, targets=_targets(args))
+    finally:
+        store.close()
+    if result.status != "refreshed":
+        raise CliError(result.message or f"refresh {result.status}")
+    summary = result.plan.get("summary", {})
+    out.event("refresh", run_id=result.run_id, **summary)
+    out.text(f"Refreshed {summary.get('refreshed', 0)} row(s)"
+             + (f"; absent in the cloud: {', '.join(summary['absent'])}" if summary.get("absent") else ""))
+    return EXIT_OK
+
+
+def cmd_recover(args: argparse.Namespace, out: Output) -> int:
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        result = _run(project, args, out, store, recover_only=True)
+    finally:
+        store.close()
+    report = result.recovery.to_dict() if result.recovery is not None else {}
+    out.event("recover", status=result.status, run_id=result.run_id, report=report)
+    if result.status == "refused":
+        raise CliError(result.message)
+    entries = len(report.get("entries") or [])
+    rows = len(report.get("rows") or [])
+    out.text(f"Recover {result.status}: {entries} journal entr{'y' if entries == 1 else 'ies'}, {rows} row(s)")
+    for item in report.get("ambiguous") or []:
+        out.warn(f"ambiguous: {item.get('address')}: {item.get('message', '')}")
+    return EXIT_OK if result.status == "finished" else EXIT_ERROR
+
+
+def cmd_whoami(args: argparse.Namespace, out: Output) -> int:
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        result = _run(project, args, out, store, whoami_only=True)
+    finally:
+        store.close()
+    rows = (result.plan.get("summary") or {}).get("whoami") or []
+    out.event("whoami", status=result.status, principals=rows)
+    for row in rows:
+        detail = row.get("principal") if row["ok"] else f"FAILED: {row.get('error')}"
+        out.text(f"  {row['backend']:<20} {row['phase']:<8} {detail}")
+    if result.status not in ("whoami",):
+        if result.message:
+            out.error(result.message)
+        return EXIT_ERROR
+    return EXIT_OK
+
+
+# ---- state
+
+
+def _keys_session(project: Project, store: Store, args: argparse.Namespace, secrets: bool = True):
+    from .state_cmd import keys_session
+
+    return keys_session(store, settings=project.settings(), providers=project.providers(), secrets=secrets)
+
+
+def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: bool, render: Callable) -> int:
+    from .state_cmd import state_show
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        with _keys_session(project, store, args, secrets=reveal) as (keys, view):
+            try:
+                row = state_show(keys, view, project.stack, address, reveal=reveal)
+            except NotFound:
+                raise CliError(f"no row {address} in stack {project.stack}") from None
+            if reveal:  # the plaintexts shown are this command's own output, not redacted
+                out.event("row", **row)
+                if not out.json:
+                    print(render(row), flush=True)
+                return EXIT_OK
+            out.event("row", **row)
+            out.text(render(row))
+    finally:
+        store.close()
+    return EXIT_OK
+
+
+def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
+    project = _project(args)
+    options: dict[str, Any] = {}
+    if args.store_id:
+        options["store_id"] = args.store_id
+    if args.hmac_key:
+        raise CliError("--hmac-key: an external HMAC key location is not supported yet; the store creates its own "
+                       "HMAC key (15)")
+    url = project.store_url
+    try:
+        if url.startswith("s3://"):
+            from buldoz_store.s3 import S3Store
+
+            if args.shards:
+                options["settings"] = {"shards": args.shards}
+            store: Any = S3Store.init(url, options)
+        else:
+            from buldoz_store.sqlite import SQLiteStore
+
+            if args.shards:
+                raise CliError("--shards applies to S3 stores only")
+            path = Path(url.removeprefix("sqlite:"))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            store = SQLiteStore.init(path, options)
+    except Conflict as exc:
+        raise CliError(str(exc)) from None
+    try:
+        meta, _ = store.meta()
+        if args.kek:
+            if args.kek != "passphrase":
+                raise CliError("--kek: only `passphrase` (BULDOZ_PASSPHRASE) from the CLI so far; a kms: KEK needs "
+                               "its backend instance (see docs/plan/step18-cli.md)")
+            from .crypto import new_passphrase_kek
+            from .state_cmd import keys_init, keys_session
+
+            # a fresh salt per store: the KEK reference recorded in meta is passphrase:argon2id:<salt>
+            settings = {**project.settings(), "encryption": {"kek": new_passphrase_kek(), "mode": args.encryption}}
+            with keys_session(store, settings=settings) as (keys, _view):
+                keys_init(keys, mode=args.encryption)
+        out.event("state_init", store_id=meta["store_id"], url=url)
+        out.text(f"Store initialized: {url} (store id {meta['store_id']})")
+    finally:
+        store.close()
+    return EXIT_OK
+
+
+def cmd_state_list(args: argparse.Namespace, out: Output) -> int:
+    from .state_cmd import state_list
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        with _keys_session(project, store, args, secrets=False) as (_keys, view):
+            rows = state_list(view, project.stack)
+    finally:
+        store.close()
+    out.event("rows", stack=project.stack, rows=rows)
+    for row in rows:
+        out.text(f"  {row['address']:<40} {row.get('status') or '':<9} {row.get('type') or '(sealed)'}  "
+                 f"{row.get('pid') or ''}")
+    if not rows:
+        out.text(f"Stack {project.stack} has no rows.")
+    return EXIT_OK
+
+
+def cmd_state_show(args: argparse.Namespace, out: Output) -> int:
+    from .render import render_row
+
+    return _state_show(args, out, args.address, reveal=args.reveal, render=render_row)
+
+
+def cmd_state_keys(args: argparse.Namespace, out: Output) -> int:
+    from .state_cmd import delete_key, keys_init, rotate_key
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        with _keys_session(project, store, args, secrets=args.keys_command != "list") as (keys, _view):
+            if args.keys_command == "list":
+                meta, _ = store.meta()
+                enc = meta.get("encryption") or {}
+                listed = [{k: v for k, v in item.items() if k not in ("wrapped", "material")}
+                          for item in [*(enc.get("keys") or []), *(meta.get("hmac_keys") or [])]]
+                out.event("keys", mode=enc.get("mode"), keys=listed)
+                out.text(f"mode: {enc.get('mode', 'fields')}")
+                for item in listed:
+                    out.text("  " + "  ".join(f"{k}={v}" for k, v in sorted(item.items())))
+            elif args.keys_command == "init":
+                keys_init(keys, mode=args.mode, stacks=[project.stack])
+                out.event("keys_init", mode=args.mode)
+                out.text(f"Keys initialized ({args.mode})")
+            elif args.keys_command == "rotate":
+                stack = None if args.hmac else project.stack  # -s/--stack picks the stack (13)
+                key_id = rotate_key(keys, stack)
+                out.event("key_rotated", key_id=key_id, stack=stack)
+                out.text(f"New active key {key_id}" + (f" for stack {stack}" if stack else " (HMAC)"))
+            else:
+                delete_key(keys, args.key_id)
+                out.event("key_deleted", key_id=args.key_id)
+                out.text(f"Key {args.key_id} deleted")
+    finally:
+        store.close()
+    return EXIT_OK
+
+
+def cmd_state_rekey(args: argparse.Namespace, out: Output) -> int:
+    from .state_cmd import rekey
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        with _keys_session(project, store, args) as (keys, view):
+            written = rekey(keys, view, project.stack)
+    finally:
+        store.close()
+    out.event("rekey", stack=project.stack, rows=written)
+    out.text(f"Re-encrypted {written} row(s) of {project.stack}")
+    return EXIT_OK
+
+
+def cmd_state_readers(args: argparse.Namespace, out: Output) -> int:
+    from .remote import prune_readers, readers_of
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        pruned = prune_readers(store, project.stack) if args.prune else []
+        entries = readers_of(store, project.stack)
+    finally:
+        store.close()
+    if args.target:
+        want = args.target if args.target.startswith(("export:", "address:")) else f"address:{args.target}"
+        entries = [e for e in entries if e.get("target") == want]
+    out.event("readers", stack=project.stack, readers=entries, pruned=pruned)
+    for consumer in pruned:
+        out.text(f"  pruned {consumer} (stack no longer exists)")
+    for entry in entries:
+        out.text(f"  {entry['consumer']:<24} {entry.get('target')}  (run {entry.get('run', '?')}, {entry.get('at', '')})")
+    if not entries:
+        out.text(f"No stack reads {project.stack}" + (f" {args.target}" if args.target else ""))
+    return EXIT_OK
+
+
+def cmd_output(args: argparse.Namespace, out: Output) -> int:
+    from buldoz_core.registry import Bundle
+
+    from .remote import output_values
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        bundles = {ns: Bundle.open(path) for ns, path in project.registries.items()}
+        with _keys_session(project, store, args, secrets=args.reveal) as (keys, view):
+            meta, _ = store.meta()
+            try:
+                values = output_values(view, project.stack, bundles=bundles, store_id=meta["store_id"], keys=keys,
+                                       reveal=args.reveal, secrets=env_secrets(), name=args.name)
+            except Exception as exc:  # noqa: BLE001 - ResolveFailed and friends: a clean error
+                raise CliError(str(exc)) from None
+    finally:
+        store.close()
+    out.event("outputs", stack=project.stack, outputs=values)
+    if args.name is not None and not out.json:
+        value = values[args.name]
+        print(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False), flush=True)
+    else:
+        for name, value in values.items():
+            out.text(f"  {name} = {value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}")
+    return EXIT_OK
+
+
+def cmd_state_rebuild(args: argparse.Namespace, out: Output) -> int:
+    from .rebuild import rebuild
+
+    project = _project(args)
+    store = _with_store(project)
+    engine = _engine_args(project, args)
+    program = None if args.no_program or not project.entry.is_file() else project.entry
+    try:
+        report = rebuild(program, stack=project.stack, store=store, providers=engine["providers"],
+                         registries=project.registries, project=project.name, config=project.config,
+                         secrets=engine["secrets"], settings=engine["settings"], answers=engine["answers"],
+                         mode=project.mode, lock_path=project.lock_path, synth_timeout=project.synth_timeout,
+                         dry_run=args.dry_run, prune=args.prune)
+    finally:
+        store.close()
+    data = report.to_dict()
+    out.event("rebuild", **data)
+    if report.status == "refused":
+        raise CliError(report.message or "rebuild refused")
+    out.text(f"Rebuild {report.status}: {len(report.rows)} row(s) {'would be ' if args.dry_run else ''}written, "
+             f"{len(report.kept)} kept, {len(report.conflicts)} conflict(s), {len(report.vanished)} vanished")
+    for item in report.conflicts:
+        out.warn(f"conflict: {item.get('address')}: {item.get('message', '')}")
+    for item in report.vanished:
+        out.warn(f"vanished: {item.get('address')}")
+    return EXIT_OK
+
+
+def cmd_state_forget(args: argparse.Namespace, out: Output) -> int:
+    import socket
+
+    from .execute import new_run_id
+
+    project = _project(args)
+    typed = args.confirm
+    if typed is None:
+        if out.json or not sys.stdin.isatty():
+            raise CliError("state forget needs the address typed: pass --confirm <address>")
+        typed = input(f"Type the address to forget ({args.address}): ").strip()
+    if typed != args.address:
+        raise CliError("the typed address does not match: nothing forgotten")
+    store = _with_store(project)
+    try:
+        try:
+            row = store.get_resource(project.stack, args.address)
+        except NotFound:
+            raise CliError(f"no row {args.address} in stack {project.stack}") from None
+        holder = {"run_id": new_run_id(), "host": socket.gethostname(), "pid": os.getpid()}
+        lease = store.acquire(project.stack, args.address, "exclusive", holder, 60.0)
+        try:
+            store.delete_resource(project.stack, args.address, row.row_version, lease.fence)
+        finally:
+            store.release(lease)
+    finally:
+        store.close()
+    out.event("forgotten", stack=project.stack, address=args.address, pid=row.data.get("pid"))
+    out.text(f"Forgot {args.address} (object {row.data.get('pid')} left in the cloud with its markers: "
+             "a rebuild would find it again)")
+    return EXIT_OK
+
+
+def cmd_state_migrate(args: argparse.Namespace, out: Output) -> int:
+    import socket
+
+    from .execute import new_run_id
+    from .migrate import migrate_all
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        holder = {"run_id": new_run_id(), "host": socket.gethostname(), "pid": os.getpid()}
+        lease = store.acquire(project.stack, "", "exclusive", holder, 60.0)
+        try:
+            written = migrate_all(store, project.stack, lease.fence)
+        finally:
+            store.release(lease)
+    finally:
+        store.close()
+    out.event("migrated", stack=project.stack, rows=written)
+    out.text(f"Migrated {written} row(s) of {project.stack}")
+    return EXIT_OK
+
+
+def cmd_state_hmac_audit(args: argparse.Namespace, out: Output) -> int:
+    """03 § HMAC key: which rows (and open journal entries) still reference a
+    retired HMAC key; a key is deleted only when nothing references it."""
+    from .crypto import key_references
+
+    project = _project(args)
+    store = _with_store(project, create=False)
+    try:
+        meta, _ = store.meta()
+        report = []
+        for key in meta.get("hmac_keys") or []:
+            if key.get("status") == "active":
+                continue
+            users = key_references(store, key["key_id"])
+            report.append({"key_id": key["key_id"], "status": key.get("status"), "references": users})
+    finally:
+        store.close()
+    out.event("hmac_audit", keys=report)
+    if not report:
+        out.text("No retired HMAC key")
+    for item in report:
+        users = item["references"]
+        out.text(f"{item['key_id']} ({item['status']}): " + (f"{len(users)} reference(s)" if users
+                                                               else "unreferenced, can be deleted"))
+        for user in users:
+            out.text(f"  {user}")
+    return EXIT_OK
+
+
+def cmd_not_yet(what: str, spec: str) -> Callable[[argparse.Namespace, Output], int]:
+    def command(args: argparse.Namespace, out: Output) -> int:
+        raise CliError(f"`bdz {what}` is not implemented yet ({spec}; docs/plan/step18-cli.md § Not done)")
+    return command
+
+
+# ---- lock file, registries, stubs
+
+
+def cmd_lock(args: argparse.Namespace, out: Output) -> int:
+    from .lock import LockFile
+
+    project = _project(args)
+    if args.lock_command == "refresh":
+        lock = LockFile.load(project.lock_path)
+        dropped = [k for k, e in list(lock.entries.items()) if args.kind is None or e.get("kind") == args.kind]
+        for key in dropped:
+            del lock.entries[key]
+        if dropped:
+            lock.changed = True
+            lock.save()
+        project.locked = False  # re-resolve what was dropped
+    elif args.lock_command == "verify":
+        project.locked = True
+    store = _with_store(project)
+    try:
+        result = _run(project, args, out, store, synth_only=True)
+    finally:
+        store.close()
+    if result.status != "synthesized":
+        raise CliError(result.message or f"synth {result.status}")
+    lock = LockFile.load(project.lock_path)
+    unused = lock.unused(result.synth.consumed)
+    if args.lock_command == "prune":
+        for key in unused:
+            del lock.entries[key]
+        if unused:
+            lock.changed = True
+            lock.save()
+        out.event("lock_pruned", removed=unused)
+        out.text(f"Removed {len(unused)} unused entr{'y' if len(unused) == 1 else 'ies'}")
+        return EXIT_OK
+    if args.lock_command == "refresh":
+        out.event("lock_refreshed", dropped=dropped, consumed=result.synth.consumed)
+        out.text(f"Re-resolved {len(dropped)} entr{'y' if len(dropped) == 1 else 'ies'}")
+        return EXIT_OK
+    out.event("lock_verified", consumed=len(result.synth.consumed), unused=unused)
+    out.text(f"Lock file complete: {len(result.synth.consumed)} entr{'y' if len(result.synth.consumed) == 1 else 'ies'}"
+             f" used, {len(unused)} unused")
+    return EXIT_OK
+
+
+def cmd_registry_upgrade(args: argparse.Namespace, out: Output) -> int:
+    from buldoz_core.registry import Bundle
+
+    from .lock import LockFile
+
+    project = _project(args)
+    if args.ns not in project.registries:
+        raise CliError(f"[registries] has no {args.ns}")
+    toml = project.root / CONFIG_FILE
+    if args.version and args.version != project.registry_versions.get(args.ns):
+        text = toml.read_text("utf-8")
+        section = re.search(r"(?ms)^\[registries\]\s*$(.*?)(?=^\[|\Z)", text)
+        line = re.compile(rf'(?m)^(\s*"?{re.escape(args.ns)}"?\s*=\s*)"[^"\n]*"')
+        if section is None or not line.search(section.group(1)):
+            raise CliError(f"cannot rewrite [registries] {args.ns} in {toml}: edit it to {args.version!r} by hand")
+        body = line.sub(lambda m: f'{m.group(1)}"{args.version}"', section.group(1), count=1)
+        new_text = text[:section.start(1)] + body + text[section.end(1):]
+        toml.write_text(new_text, "utf-8")
+        project = _project(args)
+    bundle = Bundle.open(project.registries[args.ns])
+    lock = LockFile.load(project.lock_path)
+    before = lock.registry_pin(args.ns)
+    lock.pin_registry(args.ns, bundle.version, bundle.root)
+    lock.save()
+    out.event("registry_pinned", ns=args.ns, version=bundle.version, root=bundle.root, previous=before)
+    out.text(f"{args.ns}: pinned {bundle.version} ({bundle.root})"
+             + (f", was {before['version']} ({before['root']})" if before else ""))
+    return EXIT_OK
+
+
+def cmd_sdk_stubs(args: argparse.Namespace, out: Output) -> int:
+    from .stubs import write_stubs
+
+    project = _project(args)
+    target = Path(args.out) if args.out else project.root / "typings"
+    written = write_stubs(project.registries, target)
+    out.event("stubs", files=[str(p) for p in written])
+    out.text(f"Wrote {len(written)} stub file(s) under {target}")
+    return EXIT_OK
+
+
+# --------------------------------------------------------------------------- parser
+
+
+def _global_options(parser: argparse.ArgumentParser, *, sub: bool) -> None:
+    """The global options, accepted before and after the command (13)."""
+    default: Any = argparse.SUPPRESS if sub else None
+    parser.add_argument("-C", dest="directory", metavar="DIR", default=default, help="program root")
+    parser.add_argument("-e", "--env", dest="env", default=default, help="environment ([env.<name>])")
+    parser.add_argument("-c", dest="config", action="append", metavar="KEY=VALUE", default=default,
+                        help="config value (repeatable)")
+    parser.add_argument("-s", "--stack", dest="stack", default=default)
+    parser.add_argument("--store", dest="store", metavar="URL", default=default)
+    parser.add_argument("--locked", dest="locked", action="store_true", default=default,
+                        help="strict lock file (BULDOZ_LOCKED=1)")
+    parser.add_argument("--json", dest="json", action="store_true", default=default, help="JSON-lines events")
+    parser.add_argument("-v", dest="verbose", action="count", default=default)
+
+
+def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description="Buldoz: infrastructure as code")
+    _global_options(parser, sub=False)
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND")
+    commands.required = True
+
+    def add(name: str, func: Callable, help_text: str, parent: Any = commands) -> argparse.ArgumentParser:
+        p = parent.add_parser(name, help=help_text)
+        _global_options(p, sub=True)
+        p.set_defaults(func=func)
+        return p
+
+    def plan_options(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--strict", action="store_true", help="fail on drift and other strict findings (exit 3)")
+        p.add_argument("--refresh", choices=("auto", "full", "none"), default="auto")
+        p.add_argument("--target", action="append", metavar="PREFIX", help="address prefix (repeatable)")
+        p.add_argument("--destroy", action="store_true", help="plan as if the program declared nothing")
+
+    p = add("init", cmd_init, "create buldoz.toml and main.py")
+    p.add_argument("--name")
+    p = add("synth", cmd_synth, "run synth, print or write the IR")
+    p.add_argument("--out", metavar="FILE")
+    p = add("plan", cmd_plan, "synth + observe + plan (writes nothing to the store)")
+    plan_options(p)
+    p.add_argument("--out", metavar="DIR", help="directory of the plan file (default .buldoz/plans)")
+    p.add_argument("--no-secrets", action="store_true", help="plan without the secrets phase")
+    p.add_argument("--detailed-exitcode", action="store_true", help="exit 2 when the plan has actions")
+    p = add("apply", cmd_apply, "apply a plan file, or plan + confirm + apply")
+    p.add_argument("plan", nargs="?", help="plan file")
+    plan_options(p)
+    p.add_argument("--expect-hash", metavar="HASH")
+    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    p.add_argument("--lock-timeout", metavar="DURATION", help="lease wait before exit 5 (default PT5M)")
+    p = add("show", cmd_show, "render a plan file or a resource")
+    p.add_argument("what", metavar="PLAN|ADDRESS")
+    p = add("refresh", cmd_refresh, "observe and update the cached observations")
+    p.add_argument("--target", action="append", metavar="PREFIX")
+    add("recover", cmd_recover, "finish or roll back interrupted operations")
+    add("whoami", cmd_whoami, "principal per (backend, phase)")
+    p = add("output", cmd_output, "evaluate the stack's exports now")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--reveal", action="store_true")
+
+    state = commands.add_parser("state", help="inspect and maintain the state store")
+    _global_options(state, sub=True)
+    st = state.add_subparsers(dest="state_command", metavar="COMMAND")
+    st.required = True
+    p = add("init", cmd_state_init, "create the store's meta", st)
+    p.add_argument("--store-id")
+    p.add_argument("--shards", type=int)
+    p.add_argument("--kek", metavar="passphrase")
+    p.add_argument("--encryption", choices=("fields", "full"), default="fields")
+    p.add_argument("--hmac-key", metavar="REF")
+    add("list", cmd_state_list, "list the stack's rows", st)
+    p = add("show", cmd_state_show, "show a row", st)
+    p.add_argument("address")
+    p.add_argument("--reveal", action="store_true", help="decrypt sensitive fields (secrets phase)")
+    p = add("history", cmd_not_yet("state history", "03"), "history of a row", st)
+    p.add_argument("address")
+    keys = add("keys", cmd_state_keys, "data and HMAC keys", st)
+    kc = keys.add_subparsers(dest="keys_command", metavar="COMMAND")
+    kc.required = True
+    p = kc.add_parser("list")
+    _global_options(p, sub=True)
+    p = kc.add_parser("init")
+    _global_options(p, sub=True)
+    p.add_argument("--mode", choices=("fields", "full"), default="fields")
+    p = kc.add_parser("rotate")
+    _global_options(p, sub=True)
+    p.add_argument("--hmac", action="store_true")
+    p = kc.add_parser("delete")
+    _global_options(p, sub=True)
+    p.add_argument("key_id")
+    add("rekey", cmd_state_rekey, "re-encrypt fields under the active data key", st)
+    p = add("readers", cmd_state_readers, "which stacks read this stack", st)
+    p.add_argument("target", nargs="?", metavar="ADDRESS|export:NAME")
+    p.add_argument("--prune", action="store_true")
+    p = add("rebuild", cmd_state_rebuild, "rebuild rows from the cloud", st)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--prune", action="store_true")
+    p.add_argument("--no-program", action="store_true", help="rebuild from markers only")
+    p = add("release", cmd_not_yet("state release", "03"), "remove markers, keep the object", st)
+    p.add_argument("address")
+    p = add("forget", cmd_state_forget, "drop a row without touching the cloud", st)
+    p.add_argument("address")
+    p.add_argument("--confirm", metavar="ADDRESS", help="the address, typed again")
+    add("migrate", cmd_state_migrate, "eager row migration", st)
+    add("hmac-audit", cmd_state_hmac_audit, "retired HMAC keys still referenced", st)
+
+    lock = commands.add_parser("lock", help="lock file maintenance")
+    _global_options(lock, sub=True)
+    lc = lock.add_subparsers(dest="lock_command", metavar="COMMAND")
+    lc.required = True
+    p = add("refresh", cmd_lock, "re-resolve entries", lc)
+    p.add_argument("--kind")
+    add("prune", cmd_lock, "drop entries no synth uses", lc)
+    add("verify", cmd_lock, "synth in strict mode: every lookup is locked", lc)
+
+    registry = commands.add_parser("registry", help="registry pins")
+    _global_options(registry, sub=True)
+    rc = registry.add_subparsers(dest="registry_command", metavar="COMMAND")
+    rc.required = True
+    p = add("upgrade", cmd_registry_upgrade, "move a registry pin", rc)
+    p.add_argument("ns")
+    p.add_argument("version", nargs="?")
+
+    sdk = commands.add_parser("sdk", help="editor support")
+    _global_options(sdk, sub=True)
+    sc = sdk.add_subparsers(dest="sdk_command", metavar="COMMAND")
+    sc.required = True
+    p = add("stubs", cmd_sdk_stubs, "generate .pyi stubs for the pinned registries", sc)
+    p.add_argument("--out", metavar="DIR", help="default: typings/")
+    return parser
+
+
+def main(argv: list[str] | None = None, prog: str | None = None) -> int:
+    prog = prog or Path(sys.argv[0]).name or "bdz"
+    parser = build_parser("bdz" if prog not in ("buldoz",) else prog)
+    args = parser.parse_args(argv)
+    for name in ("directory", "env", "config", "stack", "store", "locked", "json", "verbose"):
+        if not hasattr(args, name):
+            setattr(args, name, None)
+    out = Output(bool(args.json), args.verbose or 0)
+    try:
+        code = args.func(args, out)
+    except CliError as exc:
+        out.error(str(exc))
+        code = exc.code
+    except ConfigError as exc:
+        out.error(str(exc))
+        code = EXIT_ERROR
+    except Locked as exc:
+        out.error(f"lease held by another run: {exc}")
+        code = EXIT_LOCKED
+    except KeyboardInterrupt:
+        out.error("interrupted")
+        code = 130
+    except Exception as exc:  # noqa: BLE001 - every engine error is a clean exit 1 with its message
+        out.error(f"{exc.__class__.__name__}: {exc}")
+        if (args.verbose or 0) > 1:
+            raise
+        code = EXIT_ERROR
+    out.event("exit", code=code)
+    return code
+
+
+def entry() -> None:  # console scripts `buldoz` and `bdz`
+    sys.exit(main())
+
+
+if __name__ == "__main__":
+    entry()

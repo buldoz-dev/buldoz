@@ -1,0 +1,381 @@
+"""Project configuration: ``buldoz.toml`` resolved with environments and
+precedence (13, step 18, docs/plan/step18-cli.md).
+
+Precedence, for every setting that has a flag or a variable:
+CLI flag > environment variable > ``[env.<name>]`` > top level > default.
+``[env.<name>]`` overlays the top level key by key (a leaf replaces, tables
+merge). ``project.stack`` and ``project.previous_stacks`` are templated with
+the resolved config values (``"demo-{stage}"``).
+
+``load_project`` only reads files and the environment; nothing here starts a
+provider or opens a store. ``Project.providers()`` resolves the
+``[providers]`` table into what ``run(providers=…)`` takes, installing plain
+Terraform providers from their registry on first use.
+
+Errors are ``ConfigError`` (the CLI exits 1 with the message).
+"""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import json
+import os
+import re
+import sys
+import tomllib
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from buldoz_core.ir import ir_schema
+
+from .observe import parse_duration
+
+__all__ = ["ConfigError", "Project", "load_project", "deep_merge", "CONFIG_FILE"]
+
+CONFIG_FILE = "buldoz.toml"
+DEFAULT_STORE = "sqlite:.buldoz/state.db"
+_KIND = re.compile(r"^[a-z][a-z0-9]*$")
+_TEMPLATE = re.compile(r"\{([^{}]+)\}")
+_SECTIONS = {"project", "config", "store", "registries", "providers", "refresh", "synth", "credentials", "env"}
+
+
+class ConfigError(ValueError):
+    """``buldoz.toml`` or a flag/variable is invalid."""
+
+
+def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str, Any]:
+    """Tables merge key by key, any other value (leaf, list) replaces (13)."""
+    out = copy.deepcopy(dict(base))
+    for key, value in overlay.items():
+        if isinstance(value, Mapping) and isinstance(out.get(key), Mapping):
+            out[key] = deep_merge(out[key], value)
+        else:
+            out[key] = copy.deepcopy(value)
+    return out
+
+
+def parse_value(raw: str) -> Any:
+    """``-c key=value`` / ``BULDOZ_CONFIG_*`` values: a TOML value when the text
+    is one (``3``, ``true``, ``["a"]``, ``{ secret = "env:X" }``), else the
+    text itself **(proposal)**."""
+    try:
+        return tomllib.loads(f"v = {raw}")["v"]
+    except tomllib.TOMLDecodeError:
+        return raw
+
+
+def _env_config_key(name: str, known: Mapping[str, Any]) -> str:
+    """``BULDOZ_CONFIG_AWS__REGION`` → ``aws:region`` **(proposal)**: lower
+    case, ``__`` stands for ``:``; an existing key spelled differently (case)
+    keeps its spelling."""
+    key = name.lower().replace("__", ":")
+    for existing in known:
+        if existing.lower() == key:
+            return existing
+    return key
+
+
+@dataclass
+class Project:
+    root: Path
+    env: str | None
+    name: str
+    runtime: str
+    entry: Path
+    stack: str
+    previous_stacks: list[str]
+    config: dict[str, Any]
+    store_url: str
+    registries: dict[str, str]  # ns -> bundle directory
+    registry_versions: dict[str, str]  # ns -> requested version (or path)
+    provider_specs: dict[str, dict[str, Any]]  # kind -> [providers] entry
+    refresh: dict[str, Any]
+    synth_timeout: float
+    credentials: dict[str, Any]
+    locked: bool
+    raw: dict[str, Any] = field(default_factory=dict)  # merged document
+
+    @property
+    def lock_path(self) -> Path:
+        return self.root / "buldoz.lock"
+
+    @property
+    def plans_dir(self) -> Path:
+        return self.root / ".buldoz" / "plans"
+
+    @property
+    def mode(self) -> str:
+        return "strict" if self.locked else "resolve"
+
+    def settings(self) -> dict[str, Any]:
+        """The ``settings`` a run takes from the configuration (the ad-hoc run
+        settings of steps 11–15 now come from here)."""
+        out: dict[str, Any] = {}
+        if self.refresh:
+            out["refresh"] = copy.deepcopy(self.refresh)
+        if self.credentials:
+            out["credentials"] = copy.deepcopy(self.credentials)
+        if self.previous_stacks:
+            out["previous_stacks"] = list(self.previous_stacks)
+        return out
+
+    def secret_refs(self) -> list[str]:
+        """Secret refs the configuration declares (``{ secret = "…" }`` values)."""
+        return sorted({v["secret"] for v in self.config.values()
+                       if isinstance(v, Mapping) and isinstance(v.get("secret"), str)})
+
+    def providers(self) -> dict[str, Any]:
+        """``[providers]`` → ``run(providers=…)``: kind → ``{command, env, binary?}``.
+
+        - ``command = [...]`` (+ ``env``): a local command **(proposal)**: for
+          development providers and tests.
+        - ``source = "buldoz/<name>"``: a Buldoz provider distributed as the
+          Python package ``buldoz_<name>`` (``python -m buldoz_<name>.provider``)
+          **(proposal)** until binaries are published.
+        - ``source = "<registry host>/<ns>/<name>"`` + exact ``version``: a plain
+          Terraform provider, installed and checksum-verified on first use
+          (``buldoz_plugin.install``)."""
+        out: dict[str, Any] = {}
+        for kind, spec in self.provider_specs.items():
+            env = {**os.environ, **{k: str(v) for k, v in (spec.get("env") or {}).items()}}
+            if "command" in spec:
+                command = [str(c) for c in spec["command"]]
+                if command and command[0] in ("python", "python3"):
+                    command[0] = sys.executable
+                item: dict[str, Any] = {"command": command, "env": env}
+                if spec.get("binary"):
+                    item["binary"] = str(self.root / spec["binary"])
+                out[kind] = item
+                continue
+            source = str(spec["source"])
+            if source.startswith("buldoz/"):
+                module = f"buldoz_{source.split('/', 1)[1].replace('-', '_')}.provider"
+                if importlib.util.find_spec(module.split(".")[0]) is None:
+                    raise ConfigError(f"[providers] {kind}: {source} is not installed (no Python package "
+                                      f"{module.split('.')[0]})")
+                out[kind] = {"command": [sys.executable, "-m", module], "env": env}
+                continue
+            from buldoz_plugin.install import InstallError, install
+
+            try:
+                path, _ = install(source, str(spec["version"]))
+            except InstallError as exc:
+                raise ConfigError(f"[providers] {kind}: {exc}") from None
+            out[kind] = {"command": [str(path)], "env": env, "binary": str(path)}
+        return out
+
+
+def _find_root(start: Path) -> Path:
+    for candidate in [start, *start.parents]:
+        if (candidate / CONFIG_FILE).is_file():
+            return candidate
+    raise ConfigError(f"no {CONFIG_FILE} in {start} or its parents (run `bdz init`)")
+
+
+def load_project(
+    root: str | Path | None = None,
+    *,
+    env: str | None = None,
+    config: Mapping[str, str] | None = None,
+    stack: str | None = None,
+    store: str | None = None,
+    locked: bool | None = None,
+    environ: Mapping[str, str] | None = None,
+    search: bool = True,
+) -> Project:
+    """Resolve the project at ``root`` (``-C``; else the current directory
+    and its parents). Keyword arguments are the CLI flags (None: not given)."""
+    environ = os.environ if environ is None else environ
+    start = Path(root or ".").resolve()
+    base = _find_root(start) if search else start
+    path = base / CONFIG_FILE
+    if not path.is_file():
+        raise ConfigError(f"no {CONFIG_FILE} in {base} (run `bdz init`)")
+    try:
+        doc = tomllib.loads(path.read_text("utf-8"))
+    except tomllib.TOMLDecodeError as exc:
+        # duplicate keys land here too: a [providers] kind used twice (13)
+        raise ConfigError(f"{path}: {exc}") from None
+    unknown = sorted(set(doc) - _SECTIONS)
+    if unknown:
+        raise ConfigError(f"{path}: unknown section(s): {', '.join(unknown)}")
+
+    # ---- environment overlay
+    env_name = env if env is not None else (environ.get("BULDOZ_ENV") or None)
+    envs = doc.get("env") or {}
+    merged = {k: v for k, v in doc.items() if k != "env"}
+    if env_name is not None:
+        if env_name not in envs:
+            known = ", ".join(sorted(envs)) or "none"
+            raise ConfigError(f"environment {env_name!r} is not defined in {CONFIG_FILE} (defined: {known})")
+        overlay = envs[env_name]
+        bad = sorted(set(overlay) - (_SECTIONS - {"env"}))
+        if bad:
+            raise ConfigError(f"[env.{env_name}]: unknown section(s): {', '.join(bad)}")
+        merged = deep_merge(merged, overlay)
+
+    proj = merged.get("project") or {}
+    # ---- config values: [config] < BULDOZ_CONFIG_* < -c
+    values: dict[str, Any] = dict(merged.get("config") or {})
+    for name in sorted(environ):
+        if name.startswith("BULDOZ_CONFIG_") and len(name) > len("BULDOZ_CONFIG_"):
+            values[_env_config_key(name[len("BULDOZ_CONFIG_"):], values)] = parse_value(environ[name])
+    for key, raw in (config or {}).items():
+        values[key] = parse_value(raw)
+
+    def template(text: str, what: str) -> str:
+        def sub(match: re.Match[str]) -> str:
+            key = match[1]
+            if key not in values:
+                raise ConfigError(f"{what} {text!r}: config value {key!r} is not set")
+            value = values[key]
+            if isinstance(value, (Mapping, list)):
+                raise ConfigError(f"{what} {text!r}: config value {key!r} is not a scalar")
+            return str(value).lower() if isinstance(value, bool) else str(value)
+        return _TEMPLATE.sub(sub, text)
+
+    stack_pattern = re.compile(ir_schema()["$defs"]["stack"]["pattern"])
+
+    def valid_stack(name: str, what: str) -> str:
+        if not stack_pattern.match(name):
+            raise ConfigError(f"{what} {name!r} is not a valid stack name (01)")
+        return name
+
+    if stack is not None:
+        stack_name = valid_stack(stack, "stack (-s)")
+    elif environ.get("BULDOZ_STACK"):
+        stack_name = valid_stack(environ["BULDOZ_STACK"], "stack (BULDOZ_STACK)")
+    elif proj.get("stack"):
+        stack_name = valid_stack(template(str(proj["stack"]), "project.stack"), "project.stack")
+    else:
+        raise ConfigError("no stack: set project.stack in buldoz.toml, BULDOZ_STACK or -s")
+    previous = [valid_stack(template(str(p), "project.previous_stacks"), "project.previous_stacks")
+                for p in proj.get("previous_stacks") or []]
+
+    # ---- store
+    store_url = store or environ.get("BULDOZ_STORE") or (merged.get("store") or {}).get("url") or DEFAULT_STORE
+    store_url = _absolute_store(str(store_url), base)
+
+    # ---- strict lock file
+    if locked is None:
+        locked = environ.get("BULDOZ_LOCKED", "") not in ("", "0", "false", "no")
+
+    runtime = str(proj.get("runtime", "python"))
+    if runtime != "python":
+        raise ConfigError(f"project.runtime {runtime!r}: only python is supported (12 § A1)")
+    entry = base / str(proj.get("entry", "main.py"))
+
+    registries, versions = _registries(merged.get("registries") or {}, base)
+    providers = _providers(merged.get("providers") or {})
+
+    refresh = dict(merged.get("refresh") or {})
+    try:
+        if "max_age" in refresh:
+            parse_duration(refresh["max_age"])
+        for type_name, conf in (refresh.get("types") or {}).items():
+            if not isinstance(conf, Mapping):
+                raise ConfigError(f"[refresh.types.{type_name!r}] must be a table")
+            if "max_age" in conf:
+                parse_duration(conf["max_age"])
+        synth_timeout = parse_duration((merged.get("synth") or {}).get("timeout", "PT2M"))
+    except ValueError as exc:
+        raise ConfigError(str(exc)) from None
+
+    return Project(
+        root=base, env=env_name, name=str(proj.get("name") or base.name), runtime=runtime, entry=entry,
+        stack=stack_name, previous_stacks=previous, config=values, store_url=store_url,
+        registries=registries, registry_versions=versions, provider_specs=providers, refresh=refresh,
+        synth_timeout=synth_timeout, credentials=dict(merged.get("credentials") or {}), locked=bool(locked),
+        raw=merged,
+    )
+
+
+def _absolute_store(url: str, base: Path) -> str:
+    """A relative SQLite path is relative to the project root."""
+    if url.startswith("s3://"):
+        return url
+    path = Path(url.removeprefix("sqlite:"))
+    if not path.is_absolute():
+        path = base / path
+    return f"sqlite:{path}"
+
+
+def _bundle_version(directory: Path) -> str | None:
+    try:
+        return json.loads((directory / "manifest.json").read_text("utf-8")).get("version")
+    except (OSError, ValueError):
+        return None
+
+
+def _registries(table: Mapping[str, Any], base: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """``[registries]`` ns → bundle directory. A value is a path (``{ path =
+    "…" }``, or a string naming an existing directory) **(proposal)**, or a
+    version: the bundle shipped by the provider package ``buldoz_<ns>``
+    (manifest version equal or starting with ``<version>.``), else
+    ``~/.cache/buldoz/registries/<ns>/<version>``."""
+    dirs: dict[str, str] = {}
+    versions: dict[str, str] = {}
+    for ns, value in table.items():
+        if isinstance(value, Mapping):
+            if "path" not in value:
+                raise ConfigError(f"[registries] {ns}: a table needs `path`")
+            directory = (base / str(value["path"])).resolve()
+            if not (directory / "manifest.json").is_file():
+                raise ConfigError(f"[registries] {ns}: {directory} is not a registry bundle")
+            dirs[ns], versions[ns] = str(directory), str(value["path"])
+            continue
+        text = str(value)
+        candidate = (base / text)
+        if (candidate / "manifest.json").is_file():
+            dirs[ns], versions[ns] = str(candidate.resolve()), text
+            continue
+        found = None
+        spec = importlib.util.find_spec(f"buldoz_{ns}")
+        if spec is not None and spec.submodule_search_locations:
+            shipped = Path(list(spec.submodule_search_locations)[0]) / "bundle"
+            version = _bundle_version(shipped)
+            if version is not None and (version == text or version.startswith(text + ".")):
+                found = shipped
+        cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "buldoz" / "registries" / ns / text
+        if found is None and (cache / "manifest.json").is_file():
+            found = cache
+        if found is None:
+            raise ConfigError(f"[registries] {ns} = {text!r}: no bundle found (not a directory, not shipped by "
+                              f"buldoz_{ns}, not in {cache})")
+        dirs[ns], versions[ns] = str(found), text
+    return dirs, versions
+
+
+def _providers(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    """``[providers]``: the key is the backend kind (13 § Providers)."""
+    out: dict[str, dict[str, Any]] = {}
+    seen_sources: dict[tuple[str, str], str] = {}
+    for kind, spec in table.items():
+        if not _KIND.match(kind):
+            raise ConfigError(f"[providers] {kind!r}: a backend kind is lower-case letters and digits")
+        if not isinstance(spec, Mapping):
+            raise ConfigError(f"[providers] {kind}: expected a table ({{ source = …, version = … }})")
+        if ("command" in spec) == ("source" in spec):
+            raise ConfigError(f"[providers] {kind}: exactly one of `source` or `command`")
+        if "command" in spec:
+            if not isinstance(spec["command"], list) or not spec["command"]:
+                raise ConfigError(f"[providers] {kind}: `command` is a non-empty list")
+        else:
+            source = str(spec["source"])
+            if not source.startswith("buldoz/"):
+                if source.count("/") != 2:
+                    raise ConfigError(f"[providers] {kind}: source {source!r} is `buldoz/<name>` or "
+                                      "`<registry host>/<namespace>/<name>`")
+                if "version" not in spec:
+                    raise ConfigError(f"[providers] {kind}: a Terraform provider needs an exact `version`")
+                key = (source, str(spec["version"]))
+                if key in seen_sources:
+                    # one binary, two kinds: its resources would be split between two namespaces
+                    raise ConfigError(f"[providers] {kind}: {source} {spec['version']} is already declared as "
+                                      f"{seen_sources[key]!r} (one kind per provider)")
+                seen_sources[key] = kind
+        out[kind] = dict(spec)
+    return out

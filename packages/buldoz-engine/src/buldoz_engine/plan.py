@@ -560,6 +560,22 @@ def plan(
 
     _wire_dag(actions, by_node, nodes, state, effective_rows, decisions)
 
+    # ---- --target (13): actions only under the target subtrees
+    targets = list(subtrees or [""])
+    read_scope: set[str] | None = None
+    skipped: list[dict[str, Any]] = []
+    if targets != [""]:
+        actions, skipped, target_blocked = _restrict_to_targets(actions, targets, stack)
+        kept_ids = {a["id"] for a in actions}
+        for roles in by_node.values():
+            for role in [r for r, i in roles.items() if i not in kept_ids]:
+                del roles[role]
+        blocked[:] = [b for b in blocked if any(_covers(t, b["address"]) for t in targets)]
+        blocked.extend(target_blocked)
+        read_scope = _target_scope(targets, nodes, state)
+        if resolved.get("outputs") or exports_current:
+            warnings.append({"message": "--target: exports are left untouched (they need a whole-stack apply)"})
+
     # ---- unknowns
     unknowns = _unknowns(actions, diffs, knowledge, by_node, nodes, entries)
 
@@ -595,7 +611,7 @@ def plan(
         counts[action["kind"]] = counts.get(action["kind"], 0) + 1
 
     preconditions = _preconditions(state, nodes, pinned, read_foreign, resolved, foreign_exports or {},
-                                   observations, actions, knowledge)
+                                   observations, actions, knowledge, read_scope)
     registry = _embed_registry(actions, state, registries)
     used_backends = {a["backend"] for a in actions} | {_backend_id(r["data"]) for r in state.values()
                                                         if r["data"].get("backend")}
@@ -634,6 +650,7 @@ def plan(
                 {**n, "origin": dict(nodes[n["address"]]["origin"])} for n in knowledge.nonsensitive
             ],
             "blocked": blocked,
+            **({"skipped": skipped} if skipped else {}),
         },
     }
     if strict and strict_findings:
@@ -863,6 +880,68 @@ def _steps(entry: Mapping[str, Any], changed: set[str], row: Mapping[str, Any]) 
     return steps
 
 
+def _covers(subtree: str, address: str) -> bool:
+    """Segment-wise prefix (04): ``""`` covers all, ``net`` covers ``net/vpc``."""
+    return subtree == "" or address == subtree or address.startswith(subtree + "/")
+
+
+def _restrict_to_targets(actions: list[dict[str, Any]], targets: list[str], stack: str
+                         ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """``--target`` (13): keep the actions under the targets (a same-stack move
+    needs both ends under them: the source row is written too). An action
+    outside that a kept action needs first is ``skipped: outside target``;
+    the kept actions depending on it, directly or through another blocked
+    one, are blocked (dropped from the plan, listed in ``summary.blocked``)."""
+    def inside(action: Mapping[str, Any]) -> bool:
+        addresses = [action["address"]]
+        src = action.get("from")
+        if action["kind"] == "move" and isinstance(src, Mapping) and src.get("stack") in (None, stack):
+            addresses.append(src.get("address", action["address"]))
+        return all(any(_covers(t, a) for t in targets) for a in addresses)
+
+    by_id = {a["id"]: a for a in actions}
+    outside = {a["id"] for a in actions if not inside(a)}
+    blocked_by: dict[str, str] = {}  # kept action id -> the outside action id it waits for
+    changed = True
+    while changed:
+        changed = False
+        for action in actions:
+            aid = action["id"]
+            if aid in outside or aid in blocked_by:
+                continue
+            for dep in action.get("after_actions") or []:
+                cause = dep if dep in outside else blocked_by.get(dep)
+                if cause is not None:
+                    blocked_by[aid] = cause
+                    changed = True
+                    break
+    needed = sorted(set(blocked_by.values()))
+    skipped = [{"action": i, "address": by_id[i]["address"], "kind": by_id[i]["kind"],
+                "reason": "outside target"} for i in needed]
+    blocked = [{"address": by_id[aid]["address"], "cause": "outside_target",
+                "message": f"{by_id[aid]['kind']} of {by_id[aid]['address']} waits for {by_id[cause]['kind']} of "
+                           f"{by_id[cause]['address']}, skipped: outside target"}
+               for aid, cause in sorted(blocked_by.items())]
+    kept = [a for a in actions if a["id"] not in outside and a["id"] not in blocked_by]
+    return kept, skipped, blocked
+
+
+def _target_scope(targets: list[str], nodes: Mapping[str, Mapping[str, Any]],
+                  state: Mapping[str, Mapping[str, Any]]) -> set[str]:
+    """The rows a targeted plan reads: addresses under the targets and the
+    transitive dependencies of the targeted nodes and rows (08 step 7)."""
+    scope = {a for a in set(nodes) | set(state) if any(_covers(t, a) for t in targets)}
+    todo = list(scope)
+    while todo:
+        address = todo.pop()
+        deps = _deps_of(nodes[address]) if address in nodes else set(
+            (state.get(address, {}).get("data") or {}).get("deps") or [])
+        for dep in deps - scope:
+            scope.add(dep)
+            todo.append(dep)
+    return scope
+
+
 def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None:
     ids = {a["id"]: a for a in actions}
 
@@ -1010,10 +1089,14 @@ def _readers_by_address(readers: Mapping[str, list[Mapping[str, Any]]]) -> dict[
 
 
 def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_exports, observations,
-                   actions, knowledge) -> dict[str, Any]:
-    rows: dict[str, Any] = {a: r["content_version"] for a, r in state.items()}
+                   actions, knowledge, read_scope: set[str] | None = None) -> dict[str, Any]:
+    """``read_scope`` (``--target``, 13): the rows read — targets and their
+    dependencies; None: the whole stack."""
+    rows: dict[str, Any] = {a: r["content_version"] for a, r in state.items()
+                            if read_scope is None or a in read_scope}
     for address in nodes:
-        rows.setdefault(address, "absent")
+        if read_scope is None or address in read_scope:
+            rows.setdefault(address, "absent")
     foreign_rows: dict[str, dict[str, Any]] = {s: dict(v) for s, v in read_foreign.items()}
     for other, other_rows in foreign.items():  # 08: every row behind stack_reads (exports' refs too, 16)
         for address, row in other_rows.items():

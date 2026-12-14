@@ -147,6 +147,8 @@ to keep retrying lease acquisition before exit 5 ([14](14-stack-moves.md#locking
   only produces actions under the targets. An action required outside the
   targets (a dependency needs an update first) is reported as `skipped:
   outside target`, and any targeted action depending on it is blocked.
+  **(proposal)** In the plan: `summary.skipped` lists them, the
+  blocked actions carry the blocker reason `outside_target`.
 - Apply takes leases on the target subtrees only; preconditions cover the
   rows read (targets + dependencies).
 

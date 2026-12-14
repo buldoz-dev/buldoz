@@ -421,3 +421,24 @@ def store_meta(store_path: str) -> dict[str, Any]:
         return store.meta()[0]
     finally:
         store.close()
+
+
+def hold_lease(store_path: str, stack: str, subtree: str = "", ttl: float = 120.0):
+    """Take an exclusive lease as another run would (CL-04, exit 5); returns a
+    callable releasing it."""
+    import os
+    import socket
+
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path, auto_init=True)
+    lease = store.acquire(stack, subtree, "exclusive", {"run_id": "other-run", "host": socket.gethostname(),
+                                                        "pid": os.getpid()}, ttl)
+
+    def release() -> None:
+        try:
+            store.release(lease)
+        finally:
+            store.close()
+
+    return release
