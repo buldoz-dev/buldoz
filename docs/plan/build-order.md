@@ -129,7 +129,10 @@ in-memory queue/scheduler and a local git repository.
 - M2 (AWS on Floci) can start in parallel with step 11 once 8–10 are green:
   the AWS provider only needs the wire protocol and the registry, not the
   rest. It is written as a provider process serving both services.
-  First slice (7 types on Floci 2.6.0): [m2-aws.md](m2-aws.md).
+  First slice (7 types on Floci 2.6.0) and M3 (Cloud Control, fault proxy):
+  in the provider's own repository, `buldoz-dev/buldoz-aws` (its
+  `docs/plan`). This repository keeps a local-only AWS smoke test
+  (`conformance/aws_smoke`) and never depends on a provider.
 - Plain-provider mode (17) could move earlier if a Terraform provider is
   needed sooner; it only depends on 8–10. The msgpack `DynamicValue` codec
   exists since step 4c, so M5 shrinks to curated overlays for the chosen

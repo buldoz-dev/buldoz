@@ -25,6 +25,27 @@ uvx ruff check packages conformance
 | `packages/buldoz-store` | state store: interface, SQLite, S3, store-rpc harness |
 | `packages/buldoz-plugin` | go-plugin client/server, tfplugin5/6 + extension stubs, provider installer, contract kit |
 | `packages/buldoz-fake` | fake cloud daemon and fake provider for the conformance suite |
+| `packages/buldoz-registry` | registry build tool (layers, CloudFormation import) |
+| `registry/upstream/cloudformation` | vendored CloudFormation schemas, input of the registry tool's tests |
 | `conformance/` | the suite every implementation must pass; reaches code only via `adapter.py` |
 | `conformance/fixtures/` | language-neutral test data (RFC 8785 vectors, IR cases) |
 | `docs/specs/m0` | the contracts |
+
+### Providers
+
+Real providers live in their own repositories and test themselves against a
+pinned commit of this one, plus nightly against `main`: the AWS provider is
+`buldoz-dev/buldoz-aws`. This repository never depends on them. When a real
+provider reveals a behaviour the engine must handle (an error path, a retry or
+consistency pattern), the fake provider learns to reproduce it and an engine
+test covers it here ([07 § Fake backend](docs/specs/m0/07-conformance.md#fake-backend)).
+
+`conformance/aws_smoke` (one SQS queue on Floci: create, empty plan, update,
+destroy) is for local runs only; it is skipped unless the provider is
+installed. With `buldoz-aws` checked out beside this repository:
+
+```sh
+podman run -d --name buldoz-floci -p 127.0.0.1:19566:4566 docker.io/floci/floci:2.6.0
+uv pip install --no-deps ../buldoz-aws/packages/buldoz-aws
+BULDOZ_TEST_FLOCI_ENDPOINT=http://127.0.0.1:19566 uv run --no-sync pytest conformance/aws_smoke
+```

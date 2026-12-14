@@ -18,8 +18,6 @@ buldoz-store = { workspace = true }
 buldoz-fake = { workspace = true }
 buldoz-plugin = { workspace = true }
 buldoz-registry = { workspace = true }
-buldoz-aws = { workspace = true }
-buldoz-faultproxy = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -30,8 +28,6 @@ dev = [
     "buldoz-fake",
     "buldoz-plugin",
     "buldoz-registry",
-    "buldoz-aws",
-    "buldoz-faultproxy",
     "pytest>=8.3",
     "hypothesis>=6.120",
     "jsonpatch>=1.33",
@@ -47,8 +43,8 @@ extend-exclude = ["packages/buldoz-plugin/src/buldoz_plugin/gen"]  # generated b
 select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["buldoz", "buldoz_core", "buldoz_engine", "buldoz_store", "buldoz_fake", "buldoz_plugin", "buldoz_registry", "buldoz_aws", "buldoz_faultproxy", "adapter", "conftest", "store_client"]
+known-first-party = ["buldoz", "buldoz_core", "buldoz_engine", "buldoz_store", "buldoz_fake", "buldoz_plugin", "buldoz_registry", "adapter", "conftest", "store_client"]
 
 [tool.pytest.ini_options]
-testpaths = ["packages/buldoz-engine/tests", "packages/buldoz-frontend/tests", "packages/buldoz-core/tests", "packages/buldoz-store/tests", "packages/buldoz-fake/tests", "conformance", "packages/buldoz-plugin/tests", "packages/buldoz-registry/tests", "packages/buldoz-aws/tests", "packages/buldoz-faultproxy/tests"]
+testpaths = ["packages/buldoz-engine/tests", "packages/buldoz-frontend/tests", "packages/buldoz-core/tests", "packages/buldoz-store/tests", "packages/buldoz-fake/tests", "conformance", "packages/buldoz-plugin/tests", "packages/buldoz-registry/tests"]
 addopts = "-ra"

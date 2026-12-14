@@ -15,7 +15,6 @@ jobs:
     env:
       BULDOZ_TEST_S3_ENDPOINT: http://127.0.0.1:19200
       BULDOZ_TEST_REAL_PROVIDERS: "1"
-      BULDOZ_TEST_FLOCI_ENDPOINT: http://127.0.0.1:19566
     steps:
       - uses: actions/checkout@v4
 
@@ -33,14 +32,6 @@ jobs:
             docker.io/versity/versitygw@sha256:5da5e2cd887eec7ae6ab1cd6f5099207c754964358ab6351da2a9d6b80507e4e \
             posix /tmp
           for i in $(seq 1 30); do curl -s -o /dev/null localhost:19200 && break; sleep 1; done
-
-      # Floci (MIT AWS emulator) for the native AWS provider (M2, docs/plan/m2-aws.md).
-      # 2.6.0, multi-arch index digest; starts in well under a second.
-      - name: Start Floci (AWS)
-        run: |
-          docker run -d --name floci -p 19566:4566 \
-            docker.io/floci/floci@sha256:8e4febf54c41f18b68d7970e81143fea68ed5f50c54688fae0f23a122587a7b5
-          for i in $(seq 1 30); do curl -s -o /dev/null localhost:19566 && break; sleep 1; done
 
       - run: uv sync --locked
       - run: uvx ruff check packages conformance
