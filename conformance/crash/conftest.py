@@ -28,8 +28,10 @@ import adapter
 from conftest import FIXTURES
 
 PROGRAM = FIXTURES / "crash" / "one.py"
-# A crashed engine's lease must expire before recover can take it over.
-CRASH_SETTINGS = {"lease_ttl": 0.6}
+# A crashed engine's lease must expire before recover can take it over. Not
+# shorter: on a slow CI runner the engine missed a 0.6 s renewal before
+# reaching its crash point (LeaseExpired instead of the crash; #23, #34).
+CRASH_SETTINGS = {"lease_ttl": 1.5}
 TYPES = {"tagged": "fake:Tagged", "named": "fake:Named", "named_auto": "fake:Named", "opaque": "fake:Opaque",
          "late": "fake:TaggedLate", "slow": "fake:Slow", "composite": "fake:Composite",
          "secretive": "fake:Secretive", "pair": "fake:Tagged"}
