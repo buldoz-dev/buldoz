@@ -135,7 +135,7 @@ composite:
     - name: create
       op: create                       # runs on create only. CreateBucket takes tags (CreateBucketConfiguration.Tags,
                                        # botocore 1.44 model; Floci accepts them): the AWS bundle sets
-                                       # tag_on_create: true (docs/plan/m2-aws.md; real AWS: M4). `tags` = later changes
+                                       # tag_on_create: true (buldoz-aws docs/plan/m2-aws.md; real AWS: M4). `tags` = later changes
       covers: [BucketName, ObjectLockEnabled]
     - name: tags                       # every later tag change, incl. ownership-marker rewrites (moves)
       covers: [Tags]

@@ -3,8 +3,10 @@
 The list of behaviours every implementation must exhibit. Each test has an
 ID that stays stable (tests may be added, never renumbered). The Python
 prototype and the Rust engine run the same suite; store tests run against
-every store; engine tests run against the fake backend, then (M2) against AWS
-on Floci where the type mapping allows.
+every store; engine tests run against the fake backend. Real providers have
+their own suites in their repositories (AWS on Floci: `buldoz-dev/buldoz-aws`,
+which runs against a pinned engine commit and nightly against `main`); the
+engine repository never depends on a provider.
 
 Format: **ID — given / when / then**, kept to one line where possible.
 
@@ -15,6 +17,14 @@ process speaking the [wire protocol](05-backend.md#wire-protocol) —
 tfplugin6 **and** the `buldoz.v1` extension — for the types in
 [02 § M0 type set](02-registry.md#m0-type-set). Both engines (Python, Rust)
 test against the same fake binary.
+
+**The fake follows real providers.** When a real provider shows a behaviour the
+engine must handle and the fake cannot produce (an error path, a consistency
+or retry pattern, an odd response shape), the fake grows a control or a type
+that reproduces it, with an engine test here; the provider's suite keeps the
+real-world case. Engine regressions are then caught in this repository, before
+any provider's nightly run. The provider-side finding names the engine test
+it led to.
 
 Control API (test-only, not part of the backend contract):
 

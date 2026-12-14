@@ -100,7 +100,7 @@ The generated entries are valid on their own (all seven build into a bundle
 the loader opens) but unreviewed: idempotency, natural keys, collections,
 composites, normalizers and observe selectors are the curated layer's job.
 
-**For M2 (AWS provider):** curated overlays go in `registry/aws/curated/`
+**For M2 (AWS provider, now in `buldoz-dev/buldoz-aws`):** curated overlays go in `registry/aws/curated/`
 (one YAML per type, e.g. `registry/aws/curated/AWS/SQS/Queue.yaml`, plus
 `normalizers/vectors.yaml`), built with
 `generated:cfn:registry/upstream/cloudformation curated:registry/aws/curated`.
