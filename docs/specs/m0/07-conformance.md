@@ -54,6 +54,7 @@ environment variable:
 ```
 BULDOZ_FAULT=<point>[@<n>][,<point>[@<n>]…]
   point = C1…C5 | X1…X6 | R1…R7 | D1…D4 | step:<name>      → SIGKILL self when reached (n-th time)
+        | Y1                                                → `bdz state copy`: after a row written to the target (proposal)
         | K1…K8                                             → reconcile iteration points (17, M6)
         | store:renew_fail | store:pause=<seconds>         → lease renewals fail / the next store write is delayed
         | store:412@<n>                                     → the n-th conditional write fails as if concurrent
@@ -169,7 +170,11 @@ extension-only tests are skipped with their reason from
 | ST-14 | Tombstones are listed only with `include_gone`, and purged after retention. |
 | ST-15 | 50 concurrent `acquire` of overlapping subtrees (`""`, `net`, `net/vpc`) on S3 → never two overlapping exclusive leases granted; `fence_counter` strictly increasing; releasing never resets it. |
 | ST-16 | Fences compare across subtrees: a write at address `a` with fence `f` is rejected iff a newer exclusive acquisition covers `a`. A stale `""` holder (fence 3) whose stack later saw `net/vpc` acquired (fence 4) can still write `other/x` but gets `LeaseLost` under `net/vpc`. |
-| ST-17 | Every operation of [04](04-state-store.md#operations) is reachable through `bdz internal store-rpc`; the ST-* suite uses nothing else. |
+| ST-17 | Every operation of [04](04-state-store.md#operations) is reachable through `bdz internal store-rpc`; ST-01…ST-18 use nothing else (ST-19…ST-21 drive `bdz state copy`). |
+| ST-18 | **(proposal)** A create with `versions: [rv, cv]` keeps them (the next write gives `rv+1`, `cv+1`); `versions` on an update, or `cv > rv` → `BadRequest`. An export set created with `version: n` reads back at `n`, the next write is `n+1`; `version` with `expected_version` set → `BadRequest`. |
+| ST-19 | **(proposal)** `bdz state copy --to` SQLite → SQLite (target not initialised), SQLite → S3 (target initialised with the same `--store-id`), S3 → SQLite, `--all` and one stack: every row (tombstones included) with its `row_version`/`content_version`, the export set with its version, the readers entries, the store id and the keys arrive unchanged; the source is unchanged; the copy plans no change, decrypts a generated secret, and applies a plan file made against the source. |
+| ST-20 | **(proposal)** Refusals, nothing written to the target: target with another store id; target holding rows (same id); `--to` = the source; unknown stack; a live lease on a copied stack (exit 5); an open journal entry (message: `bdz recover -s <stack>` first). |
+| ST-21 | **(proposal)** Crash point `Y1` (after the 2nd copied row): the target holds 2 rows and `meta.copy.status = in_progress`; `plan`, `state list`, the engine API and a new copy refuse it; the source is unchanged and applies once the dead copy's lease expires; after deleting the target a new copy succeeds. |
 
 ## D. Engine with the fake backend (`EN-`)
 
@@ -216,6 +221,7 @@ extension-only tests are skipped with their reason from
 | EN-36 | `protect` added with no other change → a state-only `record` (reason `lifecycle change`, diff class `lifecycle`), no cloud call, row `lifecycle.protect` true; the resource then removed from the program → `plan.protected`, not a delete. Removing `protect` is recorded the same way. **(proposal)** |
 | EN-37 | `retain_on_delete` added with no other change → `record`; then removed from the program → `release`, no delete call. **(proposal)** |
 | EN-38 | A `depends_on` edge added with no other change → `record` updating the row's `deps`; both resources then removed → the dependency's delete runs after the dependent's. A lifecycle `record` is never a `--strict` finding; it applies from a plan file (PL). **(proposal)** |
+| EN-39 | `lifecycle.timeouts.delete` changed with no other change → lifecycle `record` (diff path `["lifecycle","timeouts","delete"]`); the resource then removed from the program → its delete (a `fake:Slow` LRO that never ends) fails at that deadline, taken from the row (the plan has no node for it). **(proposal)** |
 
 ### Errors & executor
 
@@ -330,6 +336,7 @@ Spec: [13](13-cli-config.md).
 | CL-04 | Exit codes: one scenario per code of [13](13-cli-config.md#exit-codes-all-commands). |
 | CL-05 | `[providers]`: the same kind declared twice → error; a plain provider under a chosen kind coexists with the native `aws`. |
 | CL-06 | `-c` / `BULDOZ_CONFIG_*` values stay text (`123456789012` is not a number; `get_int` converts; inline tables parse); a failed program's stderr is shown (text and `--json`); `state init --store-id` refuses an id that is not 26 characters of `a-z2-7`. |
+| CL-07 | **(proposal)** Export-only changes are changes: `plan` lists them and counts them (`Plan: 0 resource changes, 1 export change.`), `--detailed-exitcode` → 2, `--json` `changes: {resources, exports}`; `apply` (in-process and from a plan file) writes them and reports `Exports written: …` (`--json`: `apply.exports`); under `--target` they are shown "not written" and not counted. `state rebuild` lists the exports it did not restore; the next apply writes them. |
 
 ## SC. Secrets and encryption
 

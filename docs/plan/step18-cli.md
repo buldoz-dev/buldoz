@@ -27,6 +27,7 @@ process (the suite never imports the CLI).
 | `refresh`, `recover`, `whoami` | `run(refresh)`, `recover`, `whoami` |
 | `output [name]` | exports evaluated from current rows (16) |
 | `state init \| list \| show [--reveal] \| keys … \| rekey \| readers \| rebuild \| forget \| migrate \| hmac-audit` | store + `state_cmd`, `rebuild`, `migrate`, `crypto` |
+| `state copy --to <url> [--all]` (added by [fix-engine-followups](fix-engine-followups.md)) | `state_copy.copy_state` |
 | `lock refresh \| prune \| verify` | `lock.LockFile` |
 | `registry upgrade <ns> [version]` | lock file `registries` pin |
 | `sdk stubs` | `stubs.py`: `.pyi` per pinned registry under `typings/` |

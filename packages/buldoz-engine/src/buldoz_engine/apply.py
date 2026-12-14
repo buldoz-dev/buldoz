@@ -39,6 +39,7 @@ from .planfile import EmbeddedRegistry, PlanFileError, load_plan
 from .recover import recover
 from .remote import RemoteSecrets
 from .run import _DEFAULT_HMAC, RunResult, _clients, _run_hmac_key, run_keys
+from .state_copy import PartialCopy, refuse_partial
 
 __all__ = ["apply_plan"]
 
@@ -93,6 +94,10 @@ def _apply_plan(
     settings = dict(settings or {})
     artifact, plan_hash = load_plan(path, expect_hash=expect_hash)
     meta, _ = store.meta()
+    try:
+        refuse_partial(meta)  # an unfinished `bdz state copy` target (fix-engine-followups)
+    except PartialCopy as exc:
+        return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=str(exc))
     store_id = meta["store_id"]
     if artifact["store_id"] != store_id:
         raise PlanFileError("planfile.other_store",

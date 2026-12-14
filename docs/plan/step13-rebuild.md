@@ -99,6 +99,9 @@ Per type: `strategy`, `found` (objects found), `rows` (rows written / would writ
   address and the program leaves the field unset (02, 03) — the "backend also writes" of 03 made
   concrete as an engine rule.
 - Existing live rows win over what markers say (a row already tracking the pid is kept).
+- Exports are not restored, even with the program; the report lists the program's export
+  changes (`exports`) and the next apply writes them
+  ([fix-engine-followups](fix-engine-followups.md) § 1).
 
 ## Limits (not done)
 

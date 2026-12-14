@@ -46,7 +46,7 @@ from .api import (
     covers,
     overlaps,
 )
-from .sqlite import new_store_id
+from .sqlite import _initial_export_version, _initial_versions, new_store_id
 
 __all__ = ["S3Store"]
 
@@ -316,8 +316,10 @@ class S3Store:
         expected_version: int | None,
         fence: int,
         observation_only: bool = False,
+        versions: list[int] | None = None,
     ) -> Row:
         result: dict[str, int] = {}
+        initial = _initial_versions(expected_version, versions)
 
         def mutate(doc: Any) -> Any:
             doc = doc or {"floors": {}, "rows": {}}
@@ -326,7 +328,7 @@ class S3Store:
             if expected_version is None:
                 if current is not None:
                     raise Conflict(f"row {stack}/{address} exists", current_version=current["row_version"])
-                rv, cv = 1, 1
+                rv, cv = initial
             else:
                 if current is None or current["row_version"] != expected_version:
                     raise Conflict(
@@ -627,8 +629,10 @@ class S3Store:
         return (exports, gen) if exports is not None else ({}, None)
 
     def put_exports(
-        self, stack: str, exports: dict[str, Any], expected_version: int | None, fence: int
+        self, stack: str, exports: dict[str, Any], expected_version: int | None, fence: int,
+        version: int | None = None,
     ) -> int:
+        _initial_export_version(expected_version, version)
         top = max((f for d in self._shards_of(stack) for f in d["floors"].values()), default=None)
         if top is not None and top > fence:
             raise LeaseLost(f"a newer lease (fence {top}) exists in stack {stack}")
@@ -636,12 +640,13 @@ class S3Store:
         gen, _, keys = self._latest(prefix)
         if gen != (expected_version or 0):
             raise Conflict(f"exports of {stack} are at version {gen or None}", current_version=gen or None)
+        new = version if version is not None else gen + 1  # a copy creates generation `version` directly
         try:
-            self._create(self._gen_key(prefix, gen + 1), exports)
+            self._create(self._gen_key(prefix, new), exports)
         except _Exists:
-            raise Conflict(f"exports of {stack} changed", current_version=gen + 1) from None
-        self._collect(keys, gen + 1)
-        return gen + 1
+            raise Conflict(f"exports of {stack} changed", current_version=new) from None
+        self._collect(keys, new)
+        return new
 
     def put_readers(self, producer: str, consumer: str, entries: list[dict[str, Any]]) -> None:
         self._update(f"stacks/{producer}/readers/{consumer}", lambda _current: list(entries))

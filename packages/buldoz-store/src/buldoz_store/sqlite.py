@@ -266,7 +266,9 @@ class SQLiteStore:
         expected_version: int | None,
         fence: int,
         observation_only: bool = False,
+        versions: list[int] | None = None,
     ) -> Row:
+        initial = _initial_versions(expected_version, versions)
         with self._tx() as db:
             db.check_fence(stack, address, fence)
             current = db.execute(
@@ -276,7 +278,7 @@ class SQLiteStore:
             if expected_version is None:
                 if current is not None:
                     raise Conflict(f"row {stack}/{address} exists", current_version=current[0])
-                rv, cv = 1, 1
+                rv, cv = initial
                 db.execute(
                     "INSERT INTO resources (stack, address, pid, status, row_version, content_version, data) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -543,8 +545,10 @@ class SQLiteStore:
         return (json.loads(row[0]), row[1]) if row else ({}, None)
 
     def put_exports(
-        self, stack: str, exports: dict[str, Any], expected_version: int | None, fence: int
+        self, stack: str, exports: dict[str, Any], expected_version: int | None, fence: int,
+        version: int | None = None,
     ) -> int:
+        _initial_export_version(expected_version, version)
         with self._tx() as db:
             # Exports need the whole-stack lease: any newer acquisition in the
             # stack supersedes the writer.
@@ -555,7 +559,7 @@ class SQLiteStore:
             current = row[0] if row else None
             if current != expected_version:
                 raise Conflict(f"exports of {stack} are at version {current}", current_version=current)
-            version = (current or 0) + 1
+            version = version if version is not None else (current or 0) + 1
             db.execute(
                 "INSERT INTO exports (stack, version, data) VALUES (?, ?, ?) "
                 "ON CONFLICT (stack) DO UPDATE SET version = excluded.version, data = excluded.data",
@@ -598,6 +602,31 @@ class SQLiteStore:
                 (stack, address, data.get("pid"), data.get("status"), rv, cv, _dump(data)),
             )
         return Row(stack, address, data, rv, cv)
+
+
+def _initial_versions(expected_version: int | None, versions: list[int] | None) -> tuple[int, int]:
+    """``versions`` (``bdz state copy``, proposal): the ``[row_version,
+    content_version]`` a created row takes instead of ``[1, 1]``, so a copy
+    keeps the versions plans pin (08 § Preconditions). Creates only."""
+    if versions is None:
+        return 1, 1
+    if expected_version is not None:
+        raise ValueError("versions: only for a create (expected_version null)")
+    rv, cv = (int(v) for v in versions)
+    if rv < 1 or not 1 <= cv <= rv:
+        raise ValueError(f"versions {list(versions)}: need 1 <= content_version <= row_version")
+    return rv, cv
+
+
+def _initial_export_version(expected_version: int | None, version: int | None) -> None:
+    """``version`` (``bdz state copy``, proposal): the version of a created
+    export set instead of 1. Creates only."""
+    if version is None:
+        return
+    if expected_version is not None:
+        raise ValueError("version: only when the stack has no export set yet (expected_version null)")
+    if int(version) < 1:
+        raise ValueError(f"version {version}: must be >= 1")
 
 
 def _is_move_pair(rows: list[tuple]) -> bool:

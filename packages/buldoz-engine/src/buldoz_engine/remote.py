@@ -437,6 +437,7 @@ def publish(executor: Any, plan: Mapping[str, Any], result: Any) -> None:
                         new[change["name"]] = {"definition": change["after"], "sensitive": bool(change["sensitive"]),
                                                "run": run_id}
                 store.put_exports(stack, new, version, executor._fence(""))
+                result.exports = [{"name": c["name"], "change": c["change"]} for c in changes]
             except (Conflict, Exception) as exc:  # noqa: BLE001 - reported, the run stands
                 warnings.append({"message": f"exports not written: {exc}"})
     if result.status == "stale":

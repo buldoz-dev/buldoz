@@ -52,6 +52,19 @@ export("db_url", cel("'postgres://' + h + ':5432/app'", h=db.endpoint_address))
   The plan shows export additions/removals/definition changes in their own
   section, and warns when a removed export is read by another stack
   ([§ Readers](#readers)).
+- **(proposal)** Export changes are changes: a plan whose only changes are
+  exports is not "No changes" — the summary counts them, `plan
+  --detailed-exitcode` exits 2, and the apply reports what it wrote
+  ([13](13-cli-config.md#commands)). Under `--target` they are listed as not
+  written and not counted.
+- **(proposal)** `bdz state rebuild` does not restore exports, even with the
+  program: rebuild only records what the cloud shows (rows `applied_unknown`,
+  no desired value written), while the export set is the stack's reviewed
+  public interface — written by an apply from a plan that showed it, its
+  version pinned by consumers. Restoring it from the program at hand would
+  publish definitions no plan showed (the program may have changed since the
+  last apply). Rebuild reports the program's export changes instead; the next
+  plan shows them and its apply writes them.
 
 ## B. Reading (consumer side)
 

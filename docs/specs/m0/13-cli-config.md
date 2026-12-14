@@ -115,6 +115,13 @@ prints the end of the program's stderr (redacted) **(proposal)**.
 Global: `-C`, `-e`, `-c`, `-s`, `--store`, `--json` (JSON-lines events on
 stdout for CI), `-v`.
 
+**(proposal)** Export changes are changes like resource actions: the plan's
+summary line counts them (`Plan: 1 update, 1 export change.`, `Plan: 0
+resource changes, 1 export change.`), the `plan` event carries `changes:
+{resources, exports}` next to `exports`, and `apply` reports what it wrote
+(`Exports written: vpc_id (added).`; event `apply.exports: [{name,
+change}]`).
+
 | Command | Does | Spec |
 |---|---|---|
 | `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |
@@ -131,10 +138,11 @@ stdout for CI), `-v`.
 | `bdz state rekey [-s stack]` | Re-encrypt fields under the active data key. | 15 |
 | `bdz state readers [<address>\|export:<name>] [--prune]` | Which stacks read this stack's rows and exports. | 16 |
 | `bdz output [name]` | Evaluate the stack's exports now from current rows; sensitive ones shown as `(sensitive)`. | 16 |
-| `bdz state rebuild [--dry-run] [--prune]` | Rebuild rows from the cloud; with the program when it is available (digest addresses, natural keys), else from markers and exclusive collections only. Exit 0 whether or not conflicts or vanished rows were reported (they are in the report), 1 refused, 5 lease held. | 03 |
+| `bdz state rebuild [--dry-run] [--prune]` | Rebuild rows from the cloud; with the program when it is available (digest addresses, natural keys), else from markers and exclusive collections only. Exit 0 whether or not conflicts or vanished rows were reported (they are in the report), 1 refused, 5 lease held. **(proposal)** Exports are not restored: the report lists the program's export changes, which the next apply writes ([16](16-remote-values.md#b-exports-producer-side)). | 03 |
 | `bdz state release <a>` | Remove markers and tombstone, leave the object (manual `retain_on_delete`). | 03 |
 | `bdz state forget <a>` | Drop a row without touching the cloud. Requires typing the address. | |
 | `bdz state migrate \| hmac-audit` | Eager migration; key rotation audit. | 03 |
+| `bdz state copy --to <url> [--all]` | **(proposal)** Copy the stack's state (`--all`: every stack's) into another store keeping the same store id: rows with their versions, tombstones, exports with their version, readers entries, and `meta` (store id, HMAC and wrapped data keys, settings, event cursors); encrypted fields travel as they are. The target must be empty: not initialised, or initialised with `state init --store-id <same id>` and holding nothing. Refused when a copied stack has open journal entries or transitional rows (`bdz recover` first) or a live lease (exit 5); holds an exclusive lease on each copied stack while copying; verifies by reading back (counts and content hashes); never writes or deletes anything else in the source. A copy that did not finish leaves the target flagged (`meta.copy`) and every command refuses it: delete the target and copy again. Runs and journal history are not copied. A relative SQLite path is relative to the project root. | 03, 04 |
 | `bdz lock refresh [--kind k] \| prune \| verify` | Lock file maintenance. | 06 |
 | `bdz registry upgrade <ns> [version]` | Move a registry pin. | 11 |
 | `bdz sdk stubs` | Generate `.pyi` stubs for the pinned registries. | 12 |
@@ -161,7 +169,8 @@ to keep retrying lease acquisition before exit 5 ([14](14-stack-moves.md#locking
 ### Exit codes (all commands)
 
 `0` success / nothing to do · `1` error · `2` changes planned (`plan
---detailed-exitcode`) · `3` strict findings under `--strict` (drift, a
+--detailed-exitcode`; resource actions or, **(proposal)**, export changes
+alone — not under `--target`, which leaves exports untouched) · `3` strict findings under `--strict` (drift, a
 change breaking another stack's reads, blocked resources) · `4` stale plan
 or plan already applied · `5` lease held by another run · `6` apply
 finished with some actions `failed`, `stale`, `exceeded` or `blocked` (the

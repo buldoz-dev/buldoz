@@ -93,23 +93,31 @@ def _project(args: argparse.Namespace) -> Project:
 
 def open_store(url: str, *, create: bool = True) -> Store:
     """``sqlite:<path>`` (created on first use: a local store **(proposal)**)
-    or ``s3://bucket/prefix?…`` (needs ``bdz state init``)."""
-    if url.startswith("s3://"):
-        from buldoz_store.s3 import S3Store
+    or ``s3://bucket/prefix?…`` (needs ``bdz state init``). A store left
+    partial by an unfinished ``bdz state copy`` is refused."""
+    from .state_copy import PartialCopy, refuse_partial
 
-        try:
-            return S3Store.open(url, auto_init=False)
-        except NotFound as exc:
-            raise CliError(str(exc)) from None
-    from buldoz_store.sqlite import SQLiteStore
-
-    path = Path(url.removeprefix("sqlite:"))
-    if create:
-        path.parent.mkdir(parents=True, exist_ok=True)
+    store: Store
     try:
-        return SQLiteStore.open(path, auto_init=create)
+        if url.startswith("s3://"):
+            from buldoz_store.s3 import S3Store
+
+            store = S3Store.open(url, auto_init=False)
+        else:
+            from buldoz_store.sqlite import SQLiteStore
+
+            path = Path(url.removeprefix("sqlite:"))
+            if create:
+                path.parent.mkdir(parents=True, exist_ok=True)
+            store = SQLiteStore.open(path, auto_init=create)
     except NotFound as exc:
         raise CliError(str(exc)) from None
+    try:
+        refuse_partial(store.meta()[0], url)
+    except PartialCopy as exc:
+        store.close()
+        raise CliError(str(exc)) from None
+    return store
 
 
 def env_secrets(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -149,11 +157,20 @@ def _action_brief(action: Mapping[str, Any]) -> dict[str, Any]:
     return {k: action[k] for k in ("id", "kind", "address", "type", "reason") if k in action}
 
 
+def _changes(plan: Mapping[str, Any]) -> dict[str, int]:
+    """What a plan changes: resource actions and the export changes its apply
+    writes (none under ``--target``). Either makes it a planned change (exit 2
+    with ``--detailed-exitcode``, 13)."""
+    from .render import export_changes
+
+    return {"resources": len(plan.get("actions") or []), "exports": len(export_changes(plan))}
+
+
 def _plan_event(out: Output, result: Any) -> None:
     out.event("plan", status=result.status, plan_hash=result.plan_hash, plan_path=result.plan_path,
               stack=result.plan.get("stack"), subtrees=result.plan.get("subtrees"),
               actions=[_action_brief(a) for a in result.actions], summary=result.plan.get("summary", {}),
-              exports=result.plan.get("exports", []))
+              exports=result.plan.get("exports", []), changes=_changes(result.plan))
 
 
 def _show_plan(out: Output, result: Any) -> None:
@@ -181,11 +198,12 @@ def _report_apply(out: Output, result: Any) -> int:
 
     code = _apply_exit(result)
     warnings = list(result.execution.warnings) if result.execution is not None else []
+    exports = list(result.execution.exports) if result.execution is not None else []
     out.event("apply", status=result.status, run_id=result.run_id, plan_hash=result.plan_hash,
               outcomes=result.outcomes, stale=result.execution.stale if result.execution is not None else [],
-              warnings=warnings, message=result.message)
-    if result.outcomes:
-        out.text(render_outcomes(result.outcomes, result.status))
+              warnings=warnings, exports=exports, message=result.message)
+    if result.outcomes or exports:
+        out.text(render_outcomes(result.outcomes, result.status, exports))
     elif result.status == "finished":
         out.text("No changes. Nothing to apply.")
     for warning in warnings:
@@ -295,7 +313,7 @@ def cmd_plan(args: argparse.Namespace, out: Output) -> int:
     if result.status == "strict":
         out.error(result.message)
         return EXIT_STRICT
-    return EXIT_CHANGES if args.detailed_exitcode and result.actions else EXIT_OK
+    return EXIT_CHANGES if args.detailed_exitcode and any(_changes(result.plan).values()) else EXIT_OK
 
 
 def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> Callable[[Mapping[str, Any]], bool]:
@@ -307,7 +325,8 @@ def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> Ca
         state["plan_hash"] = digest_
         out.event("plan", status="planned", plan_hash=digest_, stack=artifact.get("stack"),
                   subtrees=artifact.get("subtrees"), actions=[_action_brief(a) for a in artifact.get("actions", [])],
-                  summary=artifact.get("summary", {}), exports=artifact.get("exports", []))
+                  summary=artifact.get("summary", {}), exports=artifact.get("exports", []),
+                  changes=_changes(artifact))
         out.text(render_plan(artifact, plan_hash=digest_))
         if args.expect_hash and args.expect_hash != digest_:
             state["stale"] = f"the plan is {digest_}, not the expected {args.expect_hash}: nothing applied"
@@ -371,7 +390,8 @@ def cmd_show(args: argparse.Namespace, out: Output) -> int:
 
         artifact, digest_ = load_plan(path)
         out.event("plan", plan_hash=digest_, plan_path=str(path), stack=artifact.get("stack"),
-                  actions=[_action_brief(a) for a in artifact.get("actions", [])], summary=artifact.get("summary"))
+                  actions=[_action_brief(a) for a in artifact.get("actions", [])], summary=artifact.get("summary"),
+                  exports=artifact.get("exports", []), changes=_changes(artifact))
         out.text(render_plan(artifact, plan_hash=digest_, plan_path=str(path)))
         return EXIT_OK
     return _state_show(args, out, args.what, reveal=False, render=render_row)
@@ -664,6 +684,11 @@ def cmd_state_rebuild(args: argparse.Namespace, out: Output) -> int:
         out.warn(f"conflict: {item.get('address')}: {item.get('message', '')}")
     for item in report.vanished:
         out.warn(f"vanished: {item.get('address')}")
+    if report.exports:
+        # 16: exports are written by an apply (planned, reviewed), never by rebuild
+        out.text("Exports not restored by rebuild: " + ", ".join(f"{e['name']} ({e['change']})"
+                                                                  for e in report.exports)
+                 + ". The next `bdz apply` writes them (`bdz plan` lists them as export changes).")
     return EXIT_OK
 
 
@@ -719,6 +744,36 @@ def cmd_state_migrate(args: argparse.Namespace, out: Output) -> int:
         store.close()
     out.event("migrated", stack=project.stack, rows=written)
     out.text(f"Migrated {written} row(s) of {project.stack}")
+    return EXIT_OK
+
+
+def cmd_state_copy(args: argparse.Namespace, out: Output) -> int:
+    """``bdz state copy --to <url> [--all]`` (13, proposal): the stack's rows,
+    exports, readers and the store's meta into an empty store that keeps the
+    same store id (state_copy)."""
+    from .config import _absolute_store
+    from .state_copy import CopyError, PartialCopy, copy_state
+
+    project = _project(args)
+    to = _absolute_store(args.to, project.root)  # a relative SQLite path: from the project root, like --store
+    if to == project.store_url:
+        raise CliError("--to is the source store")
+    store = _with_store(project, create=False)
+    try:
+        report = copy_state(store, to, stacks=None if args.all else [project.stack])
+    except (CopyError, PartialCopy) as exc:
+        raise CliError(str(exc)) from None
+    finally:
+        store.close()
+    out.event("state_copy", **report.to_dict())
+    for stack, item in report.stacks.items():
+        out.text(f"Copied stack {stack}: {item['rows']} row(s) ({item['tombstones']} tombstone(s)), "
+                 f"{item['exports']} export(s)"
+                 + (f" (version {item['exports_version']})" if item["exports_version"] is not None else "")
+                 + f", {item['readers']} reader entr{'y' if item['readers'] == 1 else 'ies'}")
+    out.text(f"Store {report.store_id} copied to {to}{' (initialised)' if report.initialized else ''}; "
+             "verified by reading back (counts and content hashes). The source is unchanged: point the "
+             "project's store at the copy when ready.")
     return EXIT_OK
 
 
@@ -949,6 +1004,9 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     p.add_argument("address")
     p.add_argument("--confirm", metavar="ADDRESS", help="the address, typed again")
     add("migrate", cmd_state_migrate, "eager row migration", st)
+    p = add("copy", cmd_state_copy, "copy the stack's state into an empty store (same store id)", st)
+    p.add_argument("--to", required=True, metavar="URL", help="target store: sqlite:<path> or s3://…")
+    p.add_argument("--all", action="store_true", help="every stack of the store, not only the project's")
     add("hmac-audit", cmd_state_hmac_audit, "retired HMAC keys still referenced", st)
 
     lock = commands.add_parser("lock", help="lock file maintenance")

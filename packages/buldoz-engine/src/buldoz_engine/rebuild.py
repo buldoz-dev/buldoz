@@ -48,10 +48,11 @@ from .lock import LockFile
 from .markers import encode
 from .migrate import MigratingStore
 from .normalize import normalize_property
-from .plan import _deps_of
+from .plan import _deps_of, _export_changes
 from .resolve import resolve
 from .resolver import StaticResolver
 from .run import _clients, _entry_file, _run_hmac_key, _SynthKnowledge, run_keys
+from .state_copy import PartialCopy, refuse_partial
 from .synth import run_synth
 
 __all__ = ["RebuildReport", "rebuild"]
@@ -76,6 +77,10 @@ class RebuildReport:
     partial: list[dict[str, Any]] = field(default_factory=list)
     unproven: list[dict[str, Any]] = field(default_factory=list)
     coverage: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # export changes the program makes against the stored export set, ``{name,
+    # change}``: rebuild never writes exports, the next apply does (16;
+    # docs/plan/fix-engine-followups.md)
+    exports: list[dict[str, Any]] = field(default_factory=list)
     message: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -584,6 +589,11 @@ def rebuild(
     meta, _ = store.meta()
     store_id = meta["store_id"]
     report = RebuildReport("dry_run" if dry_run else "rebuilt")
+    try:
+        refuse_partial(meta)  # an unfinished `bdz state copy` target (fix-engine-followups)
+    except PartialCopy as exc:
+        report.status, report.message = "refused", str(exc)
+        return report
 
     clients, started = _clients(providers)
     all_backends: dict[str, Any] = dict(backends or {})
@@ -622,6 +632,8 @@ def rebuild(
                               timeout=synth_timeout)
             all_backends.update(synth.ir.get("backends", {}))
             resolved, _ = resolve(synth.ir, bundles)
+            report.exports = [{"name": c["name"], "change": c["change"]} for c in
+                              _export_changes(resolved.get("outputs") or {}, store.get_exports(stack)[0], {})]
         for data in (r.data for r in store.list_resources(stack)):
             backend_id = _backend_id(data)
             if data.get("status") in _LIVE and backend_id and backend_id not in all_backends:

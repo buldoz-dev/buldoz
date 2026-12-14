@@ -74,3 +74,37 @@ def test_lifecycle_only_change_is_not_a_strict_finding(engine):
     result = engine.plan(P, protect="1", strict=True)  # no plan.strict_findings error
     assert kinds(result) == {"guarded": "record"}
     assert result["summary"]["strict_findings"] == []
+
+
+def test_en39_delete_timeout_of_a_removed_resource_comes_from_its_row(engine, control):
+    """A resource removed from the program has no node in the plan: its delete
+    is bounded by the `timeouts.delete` its row kept (fix-engine-followups).
+    Changing only that timeout is a lifecycle `record`, so the row follows."""
+    import threading
+    import time
+
+    program = "delete_timeout.py"
+    assert_done(engine.run(program))
+    assert not (engine.state()["slow"]["data"].get("lifecycle") or {}).get("timeouts")
+    result = engine.run(program, delete_timeout="2s")
+    assert kinds(result) == {"slow": "record"}
+    action = lifecycle_record(result, "slow")
+    assert {"path": ["lifecycle", "timeouts", "delete"], "class": "lifecycle", "after": "PT2S"} in action["diff"]
+    assert_done(result)
+    assert engine.state()["slow"]["data"]["lifecycle"]["timeouts"] == {"delete": "PT2S"}
+    assert engine.plan(program, delete_timeout="2s")["actions"] == []
+
+    control.control("lro", type="fake:Slow", polls=1_000_000)  # the delete never finishes
+    box: dict = {}
+    started = time.monotonic()
+    worker = threading.Thread(target=lambda: box.update(result=engine.run(program, gone="slow")), daemon=True)
+    worker.start()
+    worker.join(90)  # without the row's timeout: the 30-minute default
+    assert not worker.is_alive(), "the delete ignored the row's timeouts.delete"
+    elapsed = time.monotonic() - started
+    result = box["result"]
+    assert kinds(result) == {"slow": "delete"}
+    [outcome] = result["outcomes"].values()
+    assert outcome["status"] == "failed"
+    assert "deadline" in str(outcome.get("error")), outcome
+    assert elapsed < 60

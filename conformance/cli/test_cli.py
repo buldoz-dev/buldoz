@@ -361,3 +361,79 @@ def test_cl06_state_init_refuses_a_malformed_store_id(project):
     assert bad.code == 1 and "26 characters" in bad.stderr
     good = project.bdz("state", "init", "--store-id", "a" * 26)
     assert good.code == 0, good.stderr
+
+
+# --------------------------------------------------------------------------- CL-07 (fix-engine-followups)
+
+EXPORTS_PROGRAM = """\
+from buldoz import Config, export
+from buldoz.providers import fake
+
+c = Config()
+base = fake.Tagged("base", size=1)
+export("base_id", base.id)
+if c.get("label"):
+    export("label", c.get("label"))
+"""
+
+
+def test_cl07_export_only_changes_are_changes(project):
+    (project.root / "exports.py").write_text(EXPORTS_PROGRAM, "utf-8")
+    project.write_toml(entry="exports.py")
+    assert project.bdz("apply", "--yes").code == 0
+
+    plan = project.bdz("plan", "--detailed-exitcode", "-c", "label=a")
+    assert plan.code == 2, plan.stderr
+    assert "export label: added" in plan.stdout
+    assert "Plan: 0 resource changes, 1 export change." in plan.stdout
+    event = project.bdz("plan", "--json", "-c", "label=a").event("plan")
+    assert event["changes"] == {"resources": 0, "exports": 1}
+
+    applied = project.bdz("apply", "--yes", "-c", "label=a")
+    assert applied.code == 0, applied.stderr
+    assert "Exports written: label (added)." in applied.stdout
+    assert "No changes" not in applied.stdout.split("Plan hash")[-1]
+    assert set(adapter.exports(project.store_path, STACK)[0]) == {"base_id", "label"}
+    again = project.bdz("plan", "--detailed-exitcode", "-c", "label=a")
+    assert again.code == 0 and "No changes." in again.stdout
+
+    # --json: the apply event carries what was written; from a plan file too
+    as_json = project.bdz("apply", "--yes", "--json", "-c", "label=b")
+    assert as_json.code == 0
+    assert as_json.event("apply")["exports"] == [{"name": "label", "change": "changed"}]
+    path = project.bdz("plan", "--json").event("plan")["plan_path"]  # label removed
+    from_file = project.bdz("apply", path, "--json")
+    assert from_file.code == 0, from_file.stderr
+    assert from_file.event("apply")["exports"] == [{"name": "label", "change": "removed"}]
+    assert set(adapter.exports(project.store_path, STACK)[0]) == {"base_id"}
+
+    # --target: exports are not written, so they are listed as such and not counted
+    targeted = project.bdz("plan", "--detailed-exitcode", "--target", "base", "-c", "label=c")
+    assert targeted.code == 0, targeted.stdout + targeted.stderr
+    assert "export label: added (not written: --target)" in targeted.stdout
+    assert "No changes." in targeted.stdout
+
+
+def test_cl07_rebuild_reports_exports_the_next_apply_writes(project):
+    from buldoz_store.sqlite import SQLiteStore
+
+    (project.root / "exports.py").write_text(EXPORTS_PROGRAM, "utf-8")
+    project.write_toml(entry="exports.py")
+    assert project.bdz("apply", "--yes", "-c", "label=a").code == 0
+    old = SQLiteStore.open(project.store_path)
+    store_id = old.meta()[0]["store_id"]
+    old.close()
+
+    new = ["--store", "sqlite:.buldoz/rebuilt.db"]
+    assert project.bdz("state", "init", "--store-id", store_id, *new).code == 0
+    rebuilt = project.bdz("state", "rebuild", *new, "-c", "label=a")
+    assert rebuilt.code == 0, rebuilt.stderr
+    assert "Exports not restored by rebuild: base_id (added), label (added)." in rebuilt.stdout
+    as_json = project.bdz("state", "rebuild", "--dry-run", "--json", *new, "-c", "label=a")
+    assert {e["name"] for e in as_json.event("rebuild")["exports"]} == {"base_id", "label"}
+
+    plan = project.bdz("plan", "--detailed-exitcode", *new, "-c", "label=a")
+    assert plan.code == 2 and "2 export changes" in plan.stdout, plan.stdout
+    applied = project.bdz("apply", "--yes", *new, "-c", "label=a")
+    assert applied.code == 0 and "Exports written: base_id (added), label (added)." in applied.stdout
+    assert set(adapter.exports(str(project.root / ".buldoz" / "rebuilt.db"), STACK)[0]) == {"base_id", "label"}
