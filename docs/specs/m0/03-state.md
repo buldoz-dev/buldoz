@@ -138,7 +138,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `observed_at` | timestamp? | Freshness. |
 | `observed_via` | enum | `bulk` · `event` · `read` · `apply` (response of the write call) |
 | `observed_etag` | string? | Provider version/etag if the API gives one; used as precondition on update. |
-| `lifecycle` | Lifecycle | Copy at last apply. |
+| `lifecycle` | Lifecycle | Copy at last apply (any action writing the row, a lifecycle-only `record` included: [08](08-plan.md#planner-rules)). |
 | `deps` | address[] | Addresses this resource depended on at last apply (ref and `depends_on` edges). Used to order deletes after removal from IR. |
 | `private` | bytes? | Opaque backend blob, returned to the backend unchanged. |
 | `substeps` | map name → `{status, applied_hash, at}` | Composites only. `status`: `pending` · `done` · `failed`. |

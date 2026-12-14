@@ -120,7 +120,7 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
 | `adopt` | Import + write markers. |
 | `resume` | Composite in `partial`: run the listed unfinished steps. |
-| `record` | State-only: "converged outside", write `A := D` without any call. |
+| `record` | State-only: "converged outside", write `A := D` without any call. Also a **lifecycle-only change** (reason `lifecycle change`): the fields the row keeps for deletion differ from the node's, and the row takes the node's `lifecycle` and `deps` (planner rules). |
 | `revert` | Drift reverted (the default; `--strict` fails instead, [09](09-drift.md)). |
 
 `envelope` exists only on `update`, `revert` and `record`; for the other kinds
@@ -128,7 +128,9 @@ the kind itself is the action. Drift diff entries also carry `observed`
 (applied → observed → sent, [09](09-drift.md#display)).
 
 `diff[].class` ∈ `config`, `drift`, `unverified` (after rebuild), `reset`
-(removed from config). `before`/`after` may be HMACs or unknowns.
+(removed from config), `lifecycle` (a row-only lifecycle change, paths
+`["lifecycle", <field>]` or `["deps"]`; **(proposal)**). `before`/`after`
+may be HMACs or unknowns.
 
 `after_actions` are the edges of the execution DAG (action IDs). The executor
 runs actions whose predecessors are done, under the backend's concurrency
@@ -148,6 +150,18 @@ implementation settled:
   managing: the next applied state no longer holds the path); with a
   default → `update` with class `reset`.
 - **Drift on a create-only path** → replace (reverting needs a new object).
+- **Lifecycle-only changes** **(proposal)**: when no property differs but the
+  row's `lifecycle.protect`, `lifecycle.retain_on_delete` or `deps` (03:
+  kept to plan the deletion once the node leaves the IR) differ from the
+  node's, the planner emits a `record` (reason `lifecycle change`, diff
+  entries of class `lifecycle`, envelope `record`). The executor writes the
+  node's `lifecycle` and `deps` (from the artifact's `nodes`) without any
+  call, journaled like every `record`. Every other action writing the row
+  also refreshes both, an empty lifecycle included. The other lifecycle
+  fields only matter while the node is in the IR, where its own copy is
+  used, so changing them alone plans nothing. A lifecycle `record` is a
+  planned change (`--detailed-exitcode` 2, [13](13-cli-config.md)), never a
+  drift or `--strict` finding.
 - **`after`** holds plan values only: refs resolved or `unknown`, autonames
   resolved, secrets and literal values of sensitive/write-only properties
   as HMACs. Ownership markers are part of the desired tags.

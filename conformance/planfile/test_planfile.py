@@ -271,3 +271,19 @@ def test_plan_file_refuses_sensitive_literals(tmp_path):
         write_plan(artifact, tmp_path)
     assert exc.value.code == "planfile.sensitive_literal" and "x Password" in exc.value.message
     assert digest(artifact) and canonicalize(artifact)
+
+
+def test_lifecycle_only_record_applies_from_a_plan_file(pf):
+    """fix-lifecycle-only: a protect-only change is a state-only `record`;
+    applied from a plan file (no program), the row takes the node's
+    lifecycle from the plan's `nodes`, with no cloud call."""
+    assert pf.apply()["status"] == "finished"
+    path, planned = pf.plan_file(cprotect=1)
+    [action] = planned["actions"]
+    assert (action["address"], action["kind"], action["reason"]) == ("c", "record", "lifecycle change")
+    since = pf.last_call()
+    code, out, _ = pf.apply_file(path)
+    assert code == 0, out
+    assert outcomes(out)["c"]["status"] == "done"
+    assert pf.mutations(since) == []
+    assert pf.state()["c"]["data"]["lifecycle"] == {"protect": True}
