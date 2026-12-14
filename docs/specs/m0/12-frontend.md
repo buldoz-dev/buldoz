@@ -217,8 +217,10 @@ export("orders_url", orders.queue_url)
   cloud daemon's package.
 - One class per registry type, by service: `aws.sqs.Queue` ↔
   `aws:AWS::SQS::Queue` (types `ns:Org::Service::Name` get a service
-  submodule; `fake:Tagged` is `fake.Tagged`). Every namespace module has a
-  `Provider` class. ◆ Built at runtime from the bundle the engine names in
+  submodule; `fake:Tagged` is `fake.Tagged`; a service that is a Python
+  keyword gets a trailing `_`: `aws.lambda_.Function`). Every namespace
+  module has a `Provider` class; service submodules are created on first
+  access (the AWS bundle has ~1,700 types). ◆ Built at runtime from the bundle the engine names in
   `hello.registries` ([06](06-synth-rpc.md#methods-synth--engine)), reading
   only the entries of the types used (no jsonschema in synth); `bdz sdk stubs`
   generates `.pyi` stubs for IDEs and type checkers.
@@ -228,7 +230,10 @@ export("orders_url", orders.queue_url)
 - **Property names: CloudFormation in snake_case** (`queue_name`,
   `vpc_id`, `bucket_name`), the same names as `pulumi_aws_native` and CDK L1.
   The mapping is generated into the bundle; collisions are registry build
-  errors. Pulumi-classic names that differ (`bucket` for `bucket_name`) get
+  errors. A top-level name that is a Python keyword or an argument/attribute
+  of `Resource` (`key`, `address`, `resource_name`, `args`, `opts`, `sinks`,
+  `self`, `props`) gets a trailing `_` (`key_`); the rule lives in
+  `buldoz_core.naming`, shared by the front-end, the stubs and the build. Pulumi-classic names that differ (`bucket` for `bucket_name`) get
   a "did you mean" error from a generated alias table.
 - Validation at construction with the origin: unknown property, missing
   required property, literal type and enum checks (strings carrying tokens

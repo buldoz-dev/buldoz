@@ -2,13 +2,16 @@
 
 ::
 
-    build --ns aws --version 2026.12.1 --out <dir> LAYER...
+    build --ns aws --version 2026.12.1 --out <dir> [--skip-invalid] LAYER...
     base  --type aws:AWS::SQS::Queue --point identity LAYER...
     show  --type aws:AWS::SQS::Queue LAYER...
 
 LAYER = ``<layer>:<dir>`` (``generated``, ``curated``, ``extracted``,
-``project``) or ``generated:cfn:<dir>`` for a directory of CloudFormation
-resource schemas. Exit 1 with one diagnostic per line when the build fails.
+``project``) or ``generated:cfn:<source>[,<source>…]`` for CloudFormation
+resource schemas: directories and/or ``CloudformationSchema.zip`` archives,
+the first source of a type wins. Exit 1 with one diagnostic per line when the
+build fails. ``--skip-invalid`` leaves generated-only types with diagnostics
+out of the bundle (printed as ``skipped:`` lines) instead of failing.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ def _layer(spec: str, ns: str) -> Layer:
     if rest.startswith("cfn:"):
         if name != "generated":
             raise SystemExit("cfn: schemas only feed the generated layer")
-        return cfn_layer(rest[4:], ns=ns)
+        return cfn_layer(*rest[4:].split(","), ns=ns)
     return load_layer(name, rest)
 
 
@@ -38,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--ns", required=True)
     p_build.add_argument("--version", required=True)
     p_build.add_argument("--out", required=True)
+    p_build.add_argument("--skip-invalid", action="store_true",
+                         help="leave generated-only types with diagnostics out instead of failing")
     p_build.add_argument("layers", nargs="+")
     p_base = sub.add_parser("base", help="print override.base for a merge point")
     p_base.add_argument("--ns", default="aws")
@@ -53,13 +58,16 @@ def main(argv: list[str] | None = None) -> int:
     layers = [_layer(spec, args.ns) for spec in args.layers]
     if args.command == "build":
         try:
-            result = build(layers, ns=args.ns, version=args.version, out_dir=args.out)
+            result = build(layers, ns=args.ns, version=args.version, out_dir=args.out,
+                           skip_invalid=args.skip_invalid)
         except BuildError as exc:
             for diag in exc.diagnostics:
                 print(diag, file=sys.stderr)
             return 1
         for note in result.notes:
             print(f"note: {note}", file=sys.stderr)
+        for type_name, reasons in result.skipped.items():
+            print(f"skipped: {type_name}: {'; '.join(reasons)}", file=sys.stderr)
         print(result.root)
         return 0
     if args.command == "base":

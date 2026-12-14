@@ -5,8 +5,14 @@ this synth (12 § B2)::
     from buldoz.providers import aws         # aws.s3.Bucket, aws.sqs.Queue, …
 
 Type ``ns:Name`` becomes ``<ns>.Name``; CloudFormation-style types
-``ns:Org::Service::Name`` become ``<ns>.<service>.Name``. Every namespace module
-also has a ``Provider`` class (12 § B6).
+``ns:Org::Service::Name`` become ``<ns>.<service>.Name`` (a keyword service
+gets a trailing ``_``: ``aws.lambda_.Function``; ``buldoz_core.naming``).
+Every namespace module also has a ``Provider`` class (12 § B6).
+
+Only the bundle's index is read here: a service module is created on its
+first attribute access and each class from its entry on first use, so
+``from buldoz.providers import aws`` costs one index line per type, not
+their schemas (thousands of AWS types).
 
 Naming note: 12 § B2 shows ``import buldoz_aws as aws`` (mirroring
 ``pulumi_aws``). Distributions named ``buldoz_<ns>`` will be thin shims
@@ -17,33 +23,40 @@ fake cloud daemon package.
 
 from __future__ import annotations
 
-import re
 import sys
 import types
 from typing import Any
 
 
 def _build(ns: str) -> types.ModuleType:
+    from buldoz_core.naming import binding
+
     from .._bundle import bundle
     from ..resource import Provider
 
     loaded = bundle(ns)
     module = types.ModuleType(f"buldoz.providers.{ns}", f"Resources of the {ns} registry ({loaded.root}).")
     module.Provider = type("Provider", (Provider,), {"ns": ns, "__module__": module.__name__})
-    services: dict[str, types.ModuleType] = {}
-    for type_name in loaded.types():
-        local = type_name.split(":", 1)[1].split("@")[0]
-        parts = local.split("::")
-        cls = _LazyType(type_name, loaded)
-        if len(parts) >= 3:  # e.g. AWS::S3::Bucket -> aws.s3.Bucket
-            service = re.sub(r"[^a-z0-9_]", "_", parts[-2].lower())
-            sub = services.get(service)
-            if sub is None:
-                sub = services[service] = types.ModuleType(f"{module.__name__}.{service}")
-                setattr(module, service, sub)
-            setattr(sub, parts[-1], cls)
-        else:
-            setattr(module, re.split(r"[/:]", local)[-1], cls)
+    services: dict[str, list[tuple[str, str]]] = {}
+    for type_name in loaded.index:
+        service, cls = binding(type_name)
+        if service is None:
+            setattr(module, cls, _LazyType(type_name, loaded))
+        else:  # e.g. AWS::S3::Bucket -> aws.s3.Bucket, built on first access to aws.s3
+            services.setdefault(service, []).append((cls, type_name))
+
+    def service_module(name: str) -> types.ModuleType:
+        members = services.get(name)
+        if members is None:
+            raise AttributeError(f"module {module.__name__!r} has no attribute {name!r}")
+        sub = types.ModuleType(f"{module.__name__}.{name}")
+        for cls, type_name in members:
+            setattr(sub, cls, _LazyType(type_name, loaded))
+        setattr(module, name, sub)
+        return sub
+
+    module.__getattr__ = service_module  # PEP 562
+    module.__dir__ = lambda: sorted({*vars(module), *services})
     return module
 
 

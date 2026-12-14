@@ -9,6 +9,8 @@ observe capabilities all come from here, never from per-type code.
 
 from __future__ import annotations
 
+import threading
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -148,22 +150,60 @@ class TypeSpec:
         return set(self.observe.get("selectors", []))
 
 
+class _Types(Mapping[str, TypeSpec]):
+    """``{type name: TypeSpec}`` over a bundle, loading each entry on first
+    access (11 § Build output: a provider of thousands of types starts in the
+    time it takes to read its index)."""
+
+    def __init__(self, bundle: Bundle):
+        self._bundle = bundle
+        self._specs: dict[str, TypeSpec] = {}
+        self._lock = threading.Lock()
+
+    def __getitem__(self, name: str) -> TypeSpec:
+        spec = self._specs.get(name)
+        if spec is not None:
+            return spec
+        if name not in self._bundle:
+            raise KeyError(name)
+        with self._lock:
+            spec = self._specs.get(name)
+            if spec is None:
+                entry = self._bundle.entry(name)
+                spec = self._specs[name] = TypeSpec(name, entry, Draft202012Validator(entry.get("schema", {})))
+        return spec
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._bundle.types())
+
+    def __len__(self) -> int:
+        return len(self._bundle.index)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._bundle.index
+
+
 class FakeRegistry:
     def __init__(self, bundle_dir: str | Path):
         # The engine's loader: root hash, entry hashes and entry schema are
-        # verified, so the fake never runs on a tampered fixture.
+        # verified (each entry on first use), so the fake never runs on a tampered fixture.
         self.bundle = Bundle.open(Path(bundle_dir))
-        self.types: dict[str, TypeSpec] = {}
-        for name in self.bundle.types():
-            entry = self.bundle.entry(name)
-            self.types[name] = TypeSpec(name, entry, Draft202012Validator(entry.get("schema", {})))
-        # Collections declared on parents, indexed by child type: child -> [(parent, parent_property, mode)].
-        self.collections: dict[str, list[tuple[str, str, str]]] = {}
-        for spec in self.types.values():
-            for collection in spec.entry.get("collections", {}).values():
-                self.collections.setdefault(collection["child"], []).append(
-                    (spec.name, str(collection["parent_property"][0]), collection["mode"])
-                )
+        self.types: Mapping[str, TypeSpec] = _Types(self.bundle)
+        self._collections: dict[str, list[tuple[str, str, str]]] | None = None
+
+    @property
+    def collections(self) -> dict[str, list[tuple[str, str, str]]]:
+        """Collections declared on parents, indexed by child type: child ->
+        [(parent, parent_property, mode)]. Reads every entry (first use only)."""
+        if self._collections is None:
+            collections: dict[str, list[tuple[str, str, str]]] = {}
+            for spec in self.types.values():
+                for collection in spec.entry.get("collections", {}).values():
+                    collections.setdefault(collection["child"], []).append(
+                        (spec.name, str(collection["parent_property"][0]), collection["mode"])
+                    )
+            self._collections = collections
+        return self._collections
 
     def get(self, type_name: str) -> TypeSpec:
         return self.types[type_name]

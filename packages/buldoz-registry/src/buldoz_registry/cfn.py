@@ -25,33 +25,47 @@ CloudFormation                  entry
                                 ``location: regional``
 ``createOnly/readOnly/writeOnlyProperties``  ``create_only``/``read_only``/``write_only``
 ``tagging``                     ``ownership``: ``tags`` strategy (``list_kv`` for
-                                a list, ``map`` for an object), ``tag_on_create``
+                                a list, ``map`` for an object or a
+                                ``patternProperties`` map), ``tag_on_create``
                                 from ``tagOnCreate``, ``tag_api: separate`` when
                                 tagging lists permissions, ``idempotency: none``;
-                                not taggable → ``state_only``
+                                not taggable, or tags nested deeper than a
+                                top-level property → ``natural_key`` when the
+                                identity is ``derived``, else ``state_only``
 ``handlers``                    ``api_calls`` (``create``, ``read``, ``delete``,
                                 ``observe`` = list, ``update:all`` = update) and
-                                ``observe`` (``bulk`` iff a list handler;
-                                selectors ``by_ids`` + ``by_owner`` when taggable
-                                and listable, ``tag_filter: client``)
+                                ``observe`` (``bulk`` iff a list handler that
+                                needs no parent property in its
+                                ``handlerSchema``; selectors ``by_ids`` +
+                                ``by_owner`` when taggable and bulk,
+                                ``tag_filter: client``)
 ==============================  ===============================================
 
 Upstream paths that do not resolve in the schema, and read-only paths also
 listed as create-only or write-only, are dropped and reported in
 ``notes`` so the importer never produces an entry the build rejects.
+
+Which schemas become entries (``provisionable``): only types with ``create``
+and ``read`` handlers (no handlers = ``NON_PROVISIONABLE``; without a read
+handler nothing can read the object back) and a top-level
+``primaryIdentifier`` (pids, ``TypeSpec`` and the front-end key on top-level
+properties). The others are *skipped* with a reason, never an error, so a
+whole archive imports (``load_cfn_sources``: directories of schemas and the
+public ``CloudformationSchema.zip`` itself, read in memory).
 """
 
 from __future__ import annotations
 
 import copy
 import json
+import zipfile
 from collections.abc import Mapping
 from pathlib import Path as FsPath
 from typing import Any
 
 from .paths import pointer, schema_node, schema_paths
 
-__all__ = ["cfn_overlay", "load_cfn_dir"]
+__all__ = ["cfn_overlay", "load_cfn_dir", "load_cfn_sources", "provisionable"]
 
 _KEEP = ("type", "enum", "pattern", "minLength", "maxLength", "minimum", "maximum", "minItems", "maxItems",
          "uniqueItems", "properties", "required", "additionalProperties", "items", "$ref", "format")
@@ -135,6 +149,28 @@ def _main_operation(perms: list[str], short: str, shapes: tuple[str, ...]) -> st
     return (named or perms)[0]
 
 
+def _tag_format(node: Mapping[str, Any]) -> str | None:
+    """``list_kv`` for a list of {Key, Value}, ``map`` for an object (a
+    ``patternProperties`` map has no ``type`` upstream), else None."""
+    kind = node.get("type")
+    if kind == "array" or "items" in node:
+        return "list_kv"
+    if kind == "object" or isinstance(node.get("additionalProperties"), Mapping) or "properties" in node:
+        return "map"
+    return None
+
+
+def provisionable(doc: Mapping[str, Any]) -> str | None:
+    """None when the schema describes a type Cloud Control can provision and
+    read back, else the reason it is skipped."""
+    handlers = doc.get("handlers") or {}
+    if not isinstance(handlers, Mapping) or "create" not in handlers:
+        return "no create handler (non-provisionable)"
+    if "read" not in handlers:
+        return "no read handler"
+    return None
+
+
 def cfn_overlay(doc: Mapping[str, Any], *, ns: str = "aws") -> tuple[dict[str, Any], list[str]]:
     """(overlay document for the generated layer, notes about dropped data)."""
     notes: list[str] = []
@@ -178,6 +214,9 @@ def cfn_overlay(doc: Mapping[str, Any], *, ns: str = "aws") -> tuple[dict[str, A
     primary = _paths(doc.get("primaryIdentifier"), schema, notes, "primaryIdentifier")
     if not primary:
         raise ValueError(f"{doc.get('typeName')}: no usable primaryIdentifier")
+    if any(len(p) != 1 for p in primary):
+        raise ValueError(f"{doc.get('typeName')}: nested primaryIdentifier {primary} (identities key on "
+                         "top-level properties)")
 
     identity: dict[str, Any] = {"primary": primary, "location": "regional"}
     if any(p in read_only for p in primary):
@@ -193,23 +232,38 @@ def cfn_overlay(doc: Mapping[str, Any], *, ns: str = "aws") -> tuple[dict[str, A
 
     tagging = doc.get("tagging") or {}
     tag_text = tagging.get("tagProperty") or ("/properties/Tags" if "Tags" in schema["properties"] else None)
-    taggable = bool(tagging.get("taggable", False)) and tag_text and tag_text.startswith("/properties/")
+    taggable = bool(tagging.get("taggable", False)) and bool(tag_text) and tag_text.startswith("/properties/")
+    fmt = None
     if taggable:
         tag_path = tag_text[len("/properties/"):].split("/")
         tag_node = schema_node(schema, tuple(tag_path)) or {}
-        fmt = "map" if tag_node.get("type") == "object" else "list_kv"
+        fmt = _tag_format(tag_node)
+        if len(tag_path) != 1:  # TagSpecifications/*/Tags: engine, front-end and providers tag one property
+            notes.append(f"tagging: tag property {tag_text} is not a top-level property, ownership without tags")
+            taggable = False
+        elif fmt is None:
+            notes.append(f"tagging: tag property {tag_text} is neither a list nor a map, ownership without tags")
+            taggable = False
+    if taggable:
         ownership: dict[str, Any] = {
             "strategy": "tags", "tag_property": tag_path, "tag_format": fmt,
             "tag_on_create": bool(tagging.get("tagOnCreate", True)),
             "tag_api": "separate" if tagging.get("permissions") else "inline",
             "idempotency": "none",
         }
+    elif identity["assigned"] == "derived":
+        # the user names the object (primary = natural key): the stack owns it by that name (02)
+        ownership = {"strategy": "natural_key", "idempotency": "none"}
     else:
         ownership = {"strategy": "state_only", "idempotency": "none"}
 
     listable = "list" in handlers
-    selectors = ["by_ids"] + (["by_owner"] if taggable and listable else [])
-    observe: dict[str, Any] = {"bulk": listable, "selectors": selectors,
+    needs = [str(r) for r in ((handlers.get("list") or {}).get("handlerSchema") or {}).get("required") or []]
+    bulk = listable and not needs
+    if listable and needs:
+        notes.append(f"handlers.list needs {needs}: no bulk observe without a parent (by_ids only)")
+    selectors = ["by_ids"] + (["by_owner"] if taggable and bulk else [])
+    observe: dict[str, Any] = {"bulk": bulk, "selectors": selectors,
                                "tag_filter": "client" if "by_owner" in selectors else "none"}
     short = str(doc["typeName"]).split("::")[-1]
     if perms("list"):
@@ -243,13 +297,55 @@ def cfn_overlay(doc: Mapping[str, Any], *, ns: str = "aws") -> tuple[dict[str, A
 
 def load_cfn_dir(directory: str | FsPath, *, ns: str = "aws") -> list[tuple[dict[str, Any], str, list[str]]]:
     """Every ``*.json`` CloudFormation schema of ``directory`` (sorted by
-    file name; ``SOURCES.json`` skipped) → [(overlay, source, notes)]."""
+    file name; ``SOURCES.json`` skipped) → [(overlay, source, notes)].
+    Non-provisionable schemas are left out (``load_cfn_sources`` reports them)."""
+    return load_cfn_sources(directory, ns=ns)[0]
+
+
+def _documents(source: FsPath) -> list[tuple[str, bytes]]:
+    """(source name, bytes) of every schema of a directory or a zip archive
+    (read in memory; member names must be flat ``*.json``)."""
+    if source.is_dir():
+        return [(f"{source.name}/{f.name}", f.read_bytes()) for f in sorted(source.glob("*.json"))
+                if f.name != "SOURCES.json"]
     out = []
-    root = FsPath(directory)
-    for file in sorted(root.glob("*.json")):
-        if file.name == "SOURCES.json":
-            continue
-        doc = json.loads(file.read_text("utf-8"))
-        overlay, notes = cfn_overlay(doc, ns=ns)
-        out.append((overlay, f"{root.name}/{file.name}", notes))
+    with zipfile.ZipFile(source) as archive:
+        for info in sorted(archive.infolist(), key=lambda i: i.filename):
+            name = info.filename
+            if info.is_dir() or not name.endswith(".json") or "/" in name or "\\" in name or name.startswith("."):
+                raise ValueError(f"{source.name}: unexpected member {name!r} (flat *.json schemas expected)")
+            out.append((f"{source.name}/{name}", archive.read(info)))
     return out
+
+
+def load_cfn_sources(*sources: str | FsPath, ns: str = "aws") -> tuple[list[tuple[dict[str, Any], str, list[str]]],
+                                                                        dict[str, str]]:
+    """Schemas from directories and/or ``CloudformationSchema.zip`` archives,
+    in priority order: a type found in an earlier source is not taken again
+    from a later one (pinned per-file schemas before a fresh archive).
+
+    Returns ([(overlay, source, notes)] sorted by type, {type: reason}) — the
+    second item lists the schemas that were skipped (``provisionable``,
+    unusable identity) instead of failing the import."""
+    seen: dict[str, str] = {}
+    out: list[tuple[dict[str, Any], str, list[str]]] = []
+    skipped: dict[str, str] = {}
+    for raw in sources:
+        for name, data in _documents(FsPath(raw)):
+            doc = json.loads(data)
+            type_name = f"{ns}:{doc.get('typeName')}"
+            if type_name in seen or type_name in skipped:
+                continue
+            reason = provisionable(doc)
+            if reason is None:
+                try:
+                    overlay, notes = cfn_overlay(doc, ns=ns)
+                except ValueError as exc:
+                    reason = str(exc).split(": ", 1)[-1]
+            if reason is not None:
+                skipped[type_name] = reason
+                continue
+            seen[type_name] = name
+            out.append((overlay, name, notes))
+    out.sort(key=lambda item: item[0]["type"])
+    return out, dict(sorted(skipped.items()))

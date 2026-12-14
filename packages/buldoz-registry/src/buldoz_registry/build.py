@@ -23,13 +23,23 @@ Merge rules (11 § Overlay files):
   name or by ``properties/<pointer>``.
 - ``null`` with an override removes the lower layer's value.
 - ``names`` is derived by the build from the merged schema (``snake_case`` of
-  each path's last segment); layers only list the exceptions. **(proposal)**
+  each path's last segment; at the top level a Python keyword or a name
+  ``Resource`` reserves gets a trailing ``_``, ``buldoz_core.naming``);
+  layers only list the exceptions. **(proposal)**
 - Every merge point records ``{layer, source}`` in ``provenance.json``
   (pointer into the entry; ``"/"`` = the layer that introduced the type).
 
 After the merge the nine semantic rules of registry-entry.schema.json are
-checked (``checks.py``) and every entry is validated against the schema;
-all diagnostics are reported together (``BuildError``).
+checked (``checks.py``), every entry is validated against the schema, and
+no two types may bind to the same Python class (``binding_collision``); all
+diagnostics are reported together (``BuildError``).
+
+``skip_invalid=True`` (generated layers of thousands of types): a type whose
+every diagnostic is its own and which only the ``generated`` layer defines
+is left out of the bundle and listed in ``BuildResult.skipped`` with its
+diagnostics, instead of failing the build; a type a curated (or later) layer
+touches still fails it. Types the importer skipped (``Layer.skipped``) are
+listed there too.
 """
 
 from __future__ import annotations
@@ -44,9 +54,10 @@ from typing import Any
 import yaml
 
 from buldoz_core import Diagnostic, ValidationFailed, canonicalize, digest
+from buldoz_core.naming import binding, property_name
 from buldoz_core.registry import registry_entry_schema, write_bundle
 
-from .cfn import load_cfn_dir
+from .cfn import load_cfn_sources
 from .checks import check_entries
 from .paths import parse_pointer, pointer, schema_paths, snake_case
 
@@ -88,6 +99,8 @@ class BuildError(ValidationFailed):
     registry.build.vector_failed        a vector the engine's normalizer does not reproduce (rule 7)
     registry.build.derive_not_read_only derive key that is not a read_only attribute (rule 8)
     registry.build.name_collision       two sibling paths with the same snake_case name (rule 9)
+    registry.build.reserved_name        a top-level name that is a Python keyword or reserved by Resource
+    registry.build.binding_collision    two types bound to the same Python module and class
     registry.entry_invalid              merged entry fails registry-entry.schema.json
     """
 
@@ -105,6 +118,7 @@ class Layer:
     vectors: dict[str, Any] = field(default_factory=dict)  # {ref: [vector]}, "cel": [{ref, …}]
     source: str = ""  # where it came from (manifest.layers)
     notes: list[str] = field(default_factory=list)  # importer notes (dropped upstream data)
+    skipped: dict[str, str] = field(default_factory=dict)  # importer: {type: reason} left out of the layer
 
     def hash(self) -> str:
         return digest({"overlays": {o.source: o.doc for o in self.overlays}, "vectors": self.vectors})
@@ -118,6 +132,7 @@ class BuildResult:
     vectors: dict[str, Any]
     layers: list[dict[str, Any]]
     notes: list[str]
+    skipped: dict[str, list[str]] = field(default_factory=dict)  # {type: reasons}, left out of the bundle
 
 
 # --------------------------------------------------------------------------- loading layers
@@ -160,14 +175,20 @@ def layer_from_docs(name: str, docs: Iterable[tuple[Mapping[str, Any], str]],
                  source=source)
 
 
-def cfn_layer(directory: str | FsPath, *, ns: str = "aws") -> Layer:
-    """The ``generated`` layer from a directory of CloudFormation schemas."""
-    root = FsPath(directory)
+def cfn_layer(*sources: str | FsPath, ns: str = "aws") -> Layer:
+    """The ``generated`` layer from directories of CloudFormation schemas
+    and/or ``CloudformationSchema.zip`` archives, in priority order (a type
+    of an earlier source is not taken from a later one). Non-provisionable
+    schemas are listed in ``Layer.skipped``."""
+    if not sources:
+        raise ValueError("cfn_layer needs at least one directory or archive")
+    imported, skipped = load_cfn_sources(*sources, ns=ns)
     overlays, notes = [], []
-    for overlay, source, type_notes in load_cfn_dir(root, ns=ns):
+    for overlay, source, type_notes in imported:
         overlays.append(Overlay(overlay, source))
         notes += [f"{overlay['type']}: {n}" for n in type_notes]
-    return Layer("generated", overlays, {}, source=str(root), notes=notes)
+    return Layer("generated", overlays, {}, source=" + ".join(str(FsPath(s)) for s in sources), notes=notes,
+                 skipped=skipped)
 
 
 def _merge_vectors(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
@@ -327,13 +348,19 @@ def _with_names(entry: dict[str, Any], diagnostics: list[Diagnostic]) -> dict[st
     """``names`` = derived snake_case for every schema path, overlaid with the
     layers' exceptions (rule 9 coverage holds by construction)."""
     schema = entry.get("schema") or {}
-    derived = {pointer(p): snake_case(str(p[-1])) for p in schema_paths(schema)}
+    derived = {pointer(p): snake_case(str(p[-1])) if len(p) > 1 else property_name(snake_case(str(p[0])))
+               for p in schema_paths(schema)}
     given = entry.get("names") or {}
-    for key in given:
+    for key, name in given.items():
         if key not in derived:
             diagnostics.append(Diagnostic(
                 "registry.build.unknown_path", f"{entry['type']}: names lists {key}, not a path of the schema",
                 (entry["type"], "names", key)))
+        elif key.count("/") == 1 and isinstance(name, str) and property_name(name) != name:
+            diagnostics.append(Diagnostic(
+                "registry.build.reserved_name",
+                f"{entry['type']}: names gives {key} the name {name!r}, a Python keyword or a name Resource "
+                f"reserves; use {property_name(name)!r}", (entry["type"], "names", key)))
     names = {**derived, **{k: v for k, v in given.items() if k in derived}}
     out = dict(entry)
     out["names"] = dict(sorted(names.items()))
@@ -355,12 +382,35 @@ def _referenced(entries: Mapping[str, Mapping[str, Any]]) -> tuple[set[str], lis
     return named, cel
 
 
+def _binding_collisions(entries: Mapping[str, Mapping[str, Any]]) -> list[Diagnostic]:
+    """Types bound to the same Python module + class (12 § B2): each one of
+    them gets a diagnostic (none wins by accident of ordering)."""
+    groups: dict[tuple[str | None, str], list[str]] = {}
+    for type_name in sorted(entries):
+        groups.setdefault(binding(type_name), []).append(type_name)
+    out = []
+    for (service, cls), names in groups.items():
+        if len(names) > 1:
+            where = f"{service}.{cls}" if service else cls
+            out += [Diagnostic("registry.build.binding_collision",
+                               f"{t}: binds to {where} like {', '.join(n for n in names if n != t)}", (t,))
+                    for t in names]
+    return out
+
+
+def _generated_only(type_name: str, layers: Sequence[Layer]) -> bool:
+    return not any(isinstance(o.doc, Mapping) and o.doc.get("type") == type_name
+                   for layer in layers if layer.name != "generated" for o in layer.overlays)
+
+
 def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPath | None = None,
-          check_vectors: bool = True) -> BuildResult:
+          check_vectors: bool = True, skip_invalid: bool = False) -> BuildResult:
     """Merge ``layers``, check, and (with ``out_dir``) write the bundle.
 
     Deterministic: the same layers give the same entries, root and files
-    (RG-01). Raises ``BuildError`` with every diagnostic found."""
+    (RG-01). Raises ``BuildError`` with every diagnostic found; with
+    ``skip_invalid``, a generated-only type's own diagnostics leave the type
+    out instead (``BuildResult.skipped``)."""
     raw, provenance, diagnostics = merge(layers)
     entries = {t: _with_names(e, diagnostics) for t, e in raw.items()}
     for type_name in list(entries):
@@ -384,8 +434,23 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
         if not errors:
             valid[type_name] = entry
     diagnostics += check_entries(valid, ns=ns, vectors=vectors, check_vectors=check_vectors)
+    diagnostics += _binding_collisions(entries)
+
+    skipped: dict[str, list[str]] = {t: [reason] for layer in layers for t, reason in layer.skipped.items()}
+    if skip_invalid and diagnostics:
+        own: dict[str, list[Diagnostic]] = {}
+        for diag in diagnostics:
+            if diag.path and diag.path[0] in entries:
+                own.setdefault(str(diag.path[0]), []).append(diag)
+        dropped = {t for t in own if _generated_only(t, layers)}
+        for type_name in sorted(dropped):
+            skipped[type_name] = [f"{d.code}: {d.message}" for d in own[type_name]]
+            entries.pop(type_name)
+            provenance["entries"].pop(type_name, None)
+        diagnostics = [d for d in diagnostics if not (d.path and d.path[0] in dropped)]
     if diagnostics:
         raise BuildError(diagnostics)
+    skipped = dict(sorted(skipped.items()))
 
     named, cel = _referenced(entries)
     out_vectors: dict[str, Any] = {ref: vectors[ref] for ref in sorted(named) if ref in vectors}
@@ -401,4 +466,4 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
                             provenance=provenance, layers=layer_meta)
     else:
         root = digest(dict(sorted((t, digest(e)) for t, e in entries.items())))
-    return BuildResult(root, entries, provenance, vectors_doc, layer_meta, notes)
+    return BuildResult(root, entries, provenance, vectors_doc, layer_meta, notes, skipped)

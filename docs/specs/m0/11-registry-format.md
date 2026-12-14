@@ -38,8 +38,11 @@ layer directory may also hold `normalizers/vectors.yaml` (`{normalizers:
 the normalizer bindings it adds. **(proposal)**
 
 The `generated` layer for AWS is built from the CloudFormation resource
-schemas themselves (vendored in `registry/upstream/cloudformation/`); the
-mapping is in [docs/plan/step16-registry-build.md](../../plan/step16-registry-build.md#generated-layer-from-cloudformation).
+schemas themselves (vendored in `registry/upstream/cloudformation/`, or the
+whole `CloudformationSchema.zip` archive); the mapping is in
+[docs/plan/step16-registry-build.md](../../plan/step16-registry-build.md#generated-layer-from-cloudformation),
+the at-scale rules (provisionable filter, `skip_invalid`) in
+[docs/plan/registry-at-scale.md](../../plan/registry-at-scale.md). **(proposal)**
 
 ```yaml
 type: aws:AWS::S3::Bucket
@@ -76,8 +79,10 @@ Merge rules:
   `overrides: {identity: {base: "sha256:…", reason: "…"}}`. `bdz-registry base`
   prints the `base` to write. **(proposal)**
 - `names` is derived by the build (snake_case of each path's last segment,
-  for every path of the merged schema); layers only list exceptions, and a
-  name for a path the schema does not have is a build error. **(proposal)**
+  for every path of the merged schema; a top-level name that is a Python
+  keyword or reserved by `Resource` gets a trailing `_`, [12 § B2](12-frontend.md#b2-modules-and-classes));
+  layers only list exceptions, and a name for a path the schema does not
+  have is a build error. **(proposal)**
 - Every field of the merged entry carries `provenance: layer + source file`
   (stored in a side table of the bundle, not in the entry, so it doesn't
   affect lookups).

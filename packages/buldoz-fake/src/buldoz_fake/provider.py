@@ -38,6 +38,7 @@ from .client import CloudError, FakeCloudClient
 from .cloud import make_pid
 from .plain import Provider, tf_schema, tf_type_name  # noqa: F401 - plain tfplugin6 surface (4b)
 from .registry import FakeRegistry, TypeSpec
+from .tags import tag_map, tags_in_format, tags_list
 
 SOCKET_ENV = "BULDOZ_FAKE_SOCKET"
 REGISTRY_ENV = "BULDOZ_FAKE_REGISTRY"
@@ -124,11 +125,12 @@ def identifier_from_pid(spec: TypeSpec, pid: str) -> dict[str, Any]:
 def tags_dict(view: dict[str, Any], spec: TypeSpec) -> dict[str, str]:
     if not spec.tag_property:
         return {}
-    return {t["Key"]: t["Value"] for t in view.get("properties", {}).get(spec.tag_property, []) or []}
+    return tag_map(view.get("properties", {}).get(spec.tag_property))
 
 
-def tags_list(tags: dict[str, str]) -> list[dict[str, str]]:
-    return [{"Key": k, "Value": v} for k, v in sorted(tags.items())]
+def tags_value(tags: dict[str, str], spec: TypeSpec) -> Any:
+    """``tags`` as the value of ``spec``'s tag property, in its ``tag_format``."""
+    return tags_in_format(tags, spec.ownership.get("tag_format"))
 
 
 PHASE_NAMES = {pb.PHASE_RESOLVE: "resolve", pb.PHASE_OBSERVE: "observe", pb.PHASE_SECRETS: "secrets",
@@ -165,6 +167,12 @@ class Extension(pb_grpc.ExtensionServicer):
 
     # -- plumbing ----------------------------------------------------------------
 
+    def _instance(self, backend: pb.BackendConfig) -> dict[str, Any]:
+        """The backend instance handed to the cloud operations (hook: a
+        provider adds the config keys its operations need, e.g. the AWS
+        provider's per-type API choice)."""
+        return instance_of(backend)
+
     def _cloud(self, request: Any = None) -> _Cloud:
         """The daemon client of this thread, acting with the credentials of
         ``request``'s (backend, phase) when given (10: one identity per phase)."""
@@ -179,7 +187,7 @@ class Extension(pb_grpc.ExtensionServicer):
 
     def _gate(self, context: grpc.ServicerContext, backend: pb.BackendConfig | None = None) -> None:
         """Plain-provider mode: every Extension RPC is UNIMPLEMENTED."""
-        instance = instance_of(backend) if backend is not None and backend.config.json else None
+        instance = self._instance(backend) if backend is not None and backend.config.json else None
         config = self._cloud().cloud("config", **({"instance": instance} if instance else {}))
         if not config["extension"]:
             context.abort(grpc.StatusCode.UNIMPLEMENTED, "buldoz.v1.Extension is switched off (plain mode)")
@@ -268,14 +276,14 @@ class Extension(pb_grpc.ExtensionServicer):
         with self._lock:
             credentials = self._credentials.get((request.backend.backend_id, request.phase))
         if credentials is None:  # ambient: the identity the backend config names
-            instance = instance_of(request.backend)
+            instance = self._instance(request.backend)
             credentials = {"account": instance.get("account"), "partition": instance.get("partition", "fake")}
         try:
             who = self._cloud(request).cloud("whoami", credentials=credentials)
         except CloudError as exc:
             return pb.WhoAmIResponse(error=error_pb(exc))
         return pb.WhoAmIResponse(principal=who["principal"], identity=who["identity"],
-                                 ownership_codec=self._codec(instance_of(request.backend)))
+                                 ownership_codec=self._codec(self._instance(request.backend)))
 
     def _codec(self, instance: dict[str, Any] | None) -> pb.OwnershipCodec:
         """Codec of the daemon profile of this backend instance (default profile without one)."""
@@ -291,7 +299,7 @@ class Extension(pb_grpc.ExtensionServicer):
 
     def ObserveBatch(self, request, context) -> Iterator[pb.ObserveBatchResponse]:  # noqa: N802
         self._gate(context, request.backend)
-        instance = instance_of(request.backend)
+        instance = self._instance(request.backend)
         for req in request.requests:
             spec = self._spec(req.type, context)
             rid = req.request_id
@@ -357,7 +365,7 @@ class Extension(pb_grpc.ExtensionServicer):
     def Identify(self, request, context):  # noqa: N802
         self._gate(context, request.backend)
         spec = self._spec(request.type, context)
-        instance = instance_of(request.backend)
+        instance = self._instance(request.backend)
         desired = from_jv(request.desired) or {}
         if request.mode == pb.IdentifyRequest.PLAN:
             if spec.assigned != "derived" or not all(k in desired for k in spec.primary):
@@ -418,7 +426,7 @@ class Extension(pb_grpc.ExtensionServicer):
         self._gate(context, request.backend)
         spec = self._spec(request.type, context)
         try:
-            view = self._cloud(request).cloud("read", instance=instance_of(request.backend), type=spec.name,
+            view = self._cloud(request).cloud("read", instance=self._instance(request.backend), type=spec.name,
                                               identifier=from_jv(request.identifier))
         except CloudError as exc:
             return pb.ImportResponse(error=error_pb(exc))
@@ -430,7 +438,7 @@ class Extension(pb_grpc.ExtensionServicer):
         self._gate(context, request.backend)
         spec = self._spec(request.type, context)
         try:
-            return self._apply(spec, instance_of(request.backend), request, self._cloud(request))
+            return self._apply(spec, self._instance(request.backend), request, self._cloud(request))
         except CloudError as exc:
             return pb.OperationResult(error=error_pb(exc))
 
@@ -441,7 +449,7 @@ class Extension(pb_grpc.ExtensionServicer):
         desired = from_jv(request.desired) or {}
         identifier = from_jv(request.identifier)
         ownership = dict(request.ownership_tags) if spec.tag_property else {}
-        wanted_tags = {**{t["Key"]: t["Value"] for t in desired.get(spec.tag_property or "", []) or []}, **ownership}
+        wanted_tags = {**tag_map(desired.get(spec.tag_property or "")), **ownership}
         step = request.step or None
 
         if request.op == pb.ApplyRequest.CREATE:
@@ -450,7 +458,7 @@ class Extension(pb_grpc.ExtensionServicer):
                 covers = {str(p[0]) for s in spec.steps if s["name"] == "create" for p in s.get("covers", [])}
                 props = {k: v for k, v in props.items() if k in covers}
             if spec.tag_property and spec.tag_on_create:
-                props[spec.tag_property] = tags_list(wanted_tags)
+                props[spec.tag_property] = tags_value(wanted_tags, spec)
             result = cloud.cloud("create", instance=instance, type=spec.name, properties=props,
                                  client_token=request.client_token or None)
             if "pending" in result or not spec.tag_property or spec.tag_on_create or not wanted_tags:
@@ -460,7 +468,7 @@ class Extension(pb_grpc.ExtensionServicer):
             ident = result["done"]["identifier"]
             if spec.steps:
                 tagged = cloud.cloud("update", instance=instance, type=spec.name, identifier=ident,
-                                     properties={spec.tag_property: tags_list(wanted_tags)}, step="tags")
+                                     properties={spec.tag_property: tags_value(wanted_tags, spec)}, step="tags")
             else:
                 tagged = cloud.cloud("tag", instance=instance, type=spec.name, identifier=ident,
                                      tags=tags_list(wanted_tags))
@@ -478,15 +486,15 @@ class Extension(pb_grpc.ExtensionServicer):
             covers = {str(p[0]) for s in spec.steps if s["name"] == step for p in s.get("covers", [])}
             props = {k: desired.get(k) for k in covers if k in desired or k in applied}
             if spec.tag_property in covers:
-                props[spec.tag_property] = tags_list(wanted_tags)
+                props[spec.tag_property] = tags_value(wanted_tags, spec)
             return self._result(spec, cloud.cloud("update", instance=instance, type=spec.name, identifier=identifier,
                                                   properties=props, step=step, etag=etag))
         props = self._writable(spec, desired)
         for key in self._writable(spec, applied):
             props.setdefault(key, None)  # removed from config → back to default (03 § three-way diff)
         if spec.tag_api == "inline" and spec.tag_property:
-            props[spec.tag_property] = tags_list(self._merged_tags(cloud, spec, instance, identifier, applied,
-                                                                   wanted_tags))
+            props[spec.tag_property] = tags_value(self._merged_tags(cloud, spec, instance, identifier, applied,
+                                                                    wanted_tags), spec)
         result = cloud.cloud("update", instance=instance, type=spec.name, identifier=identifier,
                              properties=props, etag=etag) if props else {"done": cloud.cloud(
                                  "read", instance=instance, type=spec.name, identifier=identifier)}
@@ -497,12 +505,12 @@ class Extension(pb_grpc.ExtensionServicer):
     def _merged_tags(self, cloud: _Cloud, spec, instance, identifier, applied, wanted) -> dict[str, str]:
         """Foreign tags survive: only keys we applied before and no longer want go away (03)."""
         current = tags_dict(cloud.cloud("read", instance=instance, type=spec.name, identifier=identifier), spec)
-        dropped = {t["Key"] for t in applied.get(spec.tag_property, []) or []} - set(wanted)
+        dropped = set(tag_map(applied.get(spec.tag_property))) - set(wanted)
         return {**{k: v for k, v in current.items() if k not in dropped}, **wanted}
 
     def _sync_tags(self, cloud: _Cloud, spec, instance, identifier, applied, wanted) -> dict[str, Any] | None:
         current = tags_dict(cloud.cloud("read", instance=instance, type=spec.name, identifier=identifier), spec)
-        dropped = sorted(({t["Key"] for t in applied.get(spec.tag_property, []) or []} - set(wanted)) & set(current))
+        dropped = sorted((set(tag_map(applied.get(spec.tag_property))) - set(wanted)) & set(current))
         changed = {k: v for k, v in wanted.items() if current.get(k) != v}
         result = None
         if dropped:
@@ -526,7 +534,7 @@ class Extension(pb_grpc.ExtensionServicer):
         """05 § events: the daemon's out-of-band change feed, cursor-based."""
         self._gate(context, request.backend)
         try:
-            out = self._cloud(request).cloud("events", instance=instance_of(request.backend), cursor=request.cursor,
+            out = self._cloud(request).cloud("events", instance=self._instance(request.backend), cursor=request.cursor,
                                              types=list(request.types))
         except CloudError as exc:
             return pb.EventsResponse(error=error_pb(exc))
