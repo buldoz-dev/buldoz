@@ -329,6 +329,7 @@ Spec: [13](13-cli-config.md).
 | CL-03 | `--target net`: actions only under `net`; a dependency outside needing an update → `skipped: outside target`, dependent blocked; leases only on `net`; exports not written. |
 | CL-04 | Exit codes: one scenario per code of [13](13-cli-config.md#exit-codes-all-commands). |
 | CL-05 | `[providers]`: the same kind declared twice → error; a plain provider under a chosen kind coexists with the native `aws`. |
+| CL-06 | `-c` / `BULDOZ_CONFIG_*` values stay text (`123456789012` is not a number; `get_int` converts; inline tables parse); a failed program's stderr is shown (text and `--json`); `state init --store-id` refuses an id that is not 26 characters of `a-z2-7`. |
 
 ## SC. Secrets and encryption
 

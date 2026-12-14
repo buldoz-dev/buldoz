@@ -42,8 +42,10 @@ process (the suite never imports the CLI).
 
 - `sqlite:<path>` stores are created on first use; S3 stores need
   `bdz state init`.
-- `-c key=value` and `BULDOZ_CONFIG_*` values parse as TOML values when they
-  are one (`3`, `true`, `{ secret = "env:X" }`), else as text;
+- `-c key=value` and `BULDOZ_CONFIG_*` values are text, as in Pulumi
+  (programs use `get_int`, `get_bool`…); only inline TOML arrays and tables
+  (`["a"]`, `{ secret = "env:X" }`) are parsed. Parsing every value as TOML
+  turned an account id into a number (found by buldoz-aws `test-infra`);
   `BULDOZ_CONFIG_AWS__REGION` → `aws:region` (`__` for `:`).
 - `[providers]`: `command = [...]` (+ `env`) runs a local provider
   (development, tests); `source = "buldoz/<name>"` runs the Python package

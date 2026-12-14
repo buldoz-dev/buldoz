@@ -58,13 +58,17 @@ def deep_merge(base: Mapping[str, Any], overlay: Mapping[str, Any]) -> dict[str,
 
 
 def parse_value(raw: str) -> Any:
-    """``-c key=value`` / ``BULDOZ_CONFIG_*`` values: a TOML value when the text
-    is one (``3``, ``true``, ``["a"]``, ``{ secret = "env:X" }``), else the
-    text itself **(proposal)**."""
-    try:
-        return tomllib.loads(f"v = {raw}")["v"]
-    except tomllib.TOMLDecodeError:
-        return raw
+    """``-c key=value`` / ``BULDOZ_CONFIG_*`` values are text, like Pulumi's:
+    programs convert with ``get_int``/``get_bool``… (an account id such as
+    ``123456789012`` must not turn into a number). Only an inline TOML array or
+    table (``["a"]``, ``{ secret = "env:X" }``) is parsed **(proposal)**."""
+    text = raw.strip()
+    if text.startswith(("[", "{")):
+        try:
+            return tomllib.loads(f"v = {text}")["v"]
+        except tomllib.TOMLDecodeError:
+            pass
+    return raw
 
 
 def _env_config_key(name: str, known: Mapping[str, Any]) -> str:
