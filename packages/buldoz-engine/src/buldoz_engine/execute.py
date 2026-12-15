@@ -246,6 +246,9 @@ class Executor:
         self.max_attempts = int(settings.get("max_attempts", 8))
         self.retry_base = float(settings.get("retry_base", 0.05))
         self.retry_cap = float(settings.get("retry_cap", 2.0))
+        # EN-32 pairs retry for their whole window, with longer pauses: IAM takes
+        # 10-60 s before a new role can be assumed (real AWS, 12-15).
+        self.consistency_cap = float(settings.get("consistency_cap", 5.0))
         self.max_inflight: Mapping[str, int] = settings.get("max_inflight") or {}
         self.refresh_credentials: Callable[..., None] | None = settings.get("refresh_credentials")
         # 10 § Identity check: principals per phase, recorded in runs.actor.
@@ -898,6 +901,7 @@ class Executor:
                         limiter.on_success()
                     return result
             cls = error.error_class
+            consistency = False
             if error.refresh_credentials:
                 # 10 § Expiry: refresh the phase's credentials, retry once with
                 # the same client_token. A refresh that fails, or credentials
@@ -917,15 +921,19 @@ class Executor:
                     limiter.on_throttle(error.retry_after)
                 with self._lock:
                     self._stats["throttled"] += 1
-            elif not (cls in _RETRIED or (cls == "DependencyViolation" and op == "delete")
-                      or self._consistency_retry(action, cls)):
-                raise error
+            elif not (cls in _RETRIED or (cls == "DependencyViolation" and op == "delete")):
+                if not self._consistency_retry(action, cls):
+                    raise error
+                consistency = True
             attempt += 1
-            if attempt >= self.max_attempts:
+            # A consistency pair (EN-32) is bounded by its window, which
+            # _consistency_retry checks on every failure, not by max_attempts.
+            if attempt >= self.max_attempts and not consistency:
                 raise ProviderError(cls, f"{error.message} (gave up after {attempt} attempts)", code=error.code,
                                     retry_after=error.retry_after) from None
+            cap = self.consistency_cap if consistency else self.retry_cap
             pause = error.retry_after if error.retry_after else random.uniform(
-                0, min(self.retry_cap, self.retry_base * (2 ** attempt)))
+                0, min(cap, self.retry_base * (2 ** attempt)))
             if cls == "Throttled" and limiter is not None:
                 pause = 0.0  # the limiter holds the family back for retry_after
             if time.monotonic() + pause > deadline:

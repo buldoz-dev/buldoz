@@ -230,7 +230,7 @@ extension-only tests are skipped with their reason from
 |---|---|
 | EN-30 | One test per error class, asserting the reaction in the [taxonomy table](05-backend.md#error-taxonomy), including retry count, same `client_token` on retries, and blocked-dependents behaviour. |
 | EN-31 | `Throttled` at a fixed rate → executor converges to that rate (AIMD), run completes, no call exceeds `max_inflight`. |
-| EN-32 | `lag` (eventual consistency): create then dependent's create referencing it gets `NotFound`/`Invalid` once → retried as transient only for registry-declared consistency-sensitive pairs. |
+| EN-32 | `lag` (eventual consistency): create then dependent's create referencing it gets `NotFound`/`Invalid` once → retried as transient only for registry-declared consistency-sensitive pairs. Retries for the pair's whole `for` window (backoff capped by `consistency_cap`, 5 s), not `max_attempts`. |
 | EN-33 | `PreconditionFailed`: out-of-band change injected **after** apply's observation check and before the call → resource stopped with "changed during apply", rest of the run continues (a change before the check is PL-04). |
 | EN-34 | `NotFound` on update (deleted outside) → resource reported, not recreated in the same run. |
 
