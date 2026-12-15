@@ -174,6 +174,15 @@ def test_en32_consistency_pair_retried_right_after_the_parent_is_created(engine,
     assert len(calls_since(control, 0, "create", "fake:Rule")) == 2
 
 
+def test_en32_a_pair_retries_for_its_window_not_max_attempts(engine, control):
+    # Real AWS (buldoz-aws test-infra, 12-15): IAM let CodeBuild and Scheduler assume a
+    # new role only after more than 8 quick attempts; the pair's window bounds the wait.
+    control.control("fail", op="create", type="fake:Rule", error="Invalid", times=6)
+    result = engine.run(PROGRAM, settings={"max_attempts": 3, "retry_base": 0.01, "consistency_cap": 0.05})
+    assert_done(result)
+    assert len(calls_since(control, 0, "create", "fake:Rule")) == 7
+
+
 def test_en32_no_pair_no_retry(engine, control):
     control.control("fail", op="create", type="fake:Tagged", error="Invalid", times=1)
     result = engine.run(PROGRAM)
