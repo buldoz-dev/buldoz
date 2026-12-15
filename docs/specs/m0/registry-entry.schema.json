@@ -222,6 +222,10 @@
         "page_size": {
           "type": "integer",
           "minimum": 1
+        },
+        "list_complete": {
+          "description": "(proposal) true: the list operation returns every property and the tags of each object, so bulk observations can be built from it alone. Absent or false: a list may return identifiers or partial models only (CloudFormation list handlers must return the primary identifier, nothing more); the backend reads each object it keeps.",
+          "type": "boolean"
         }
       }
     },

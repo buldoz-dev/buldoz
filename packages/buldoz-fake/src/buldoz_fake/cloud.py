@@ -28,6 +28,7 @@ from buldoz_core.jcs import canonical_str
 
 from .cel_lite import evaluate
 from .registry import FakeRegistry, TypeSpec
+from .tags import tag_map, tags_in_format
 
 ERROR_CLASSES = (
     "Transient", "Throttled", "AlreadyExists", "PreconditionFailed", "DependencyViolation",
@@ -235,14 +236,15 @@ class FakeCloud:
             where = "/".join(str(p) for p in err.absolute_path) or "/"
             raise FakeError("Invalid", "ValidationError", f"{spec.name} at {where}: {err.message}")
 
-    def _check_tags(self, inst: Instance, tags: list[dict[str, Any]] | None) -> None:
+    def _check_tags(self, inst: Instance, tags: Any) -> None:
+        """``tags``: a tag property value in either format (list_kv or map)."""
         if not tags:
             return
         profile = PROFILES[self.profiles.get(inst, "aws")]
         if len(tags) > profile["max_tags"]:
             raise FakeError("Invalid", "TooManyTags", f"{len(tags)} tags > {profile['max_tags']}")
-        for tag in tags:
-            key, value = str(tag.get("Key", "")), str(tag.get("Value", ""))
+        for key, value in tag_map(tags).items():
+            key, value = str(key), str(value)
             if not key or len(key) > profile["key_max"] or not profile["key_re"].match(key):
                 raise FakeError("Invalid", "InvalidTagKey", f"tag key {key!r} not allowed by this profile")
             if len(value) > profile["value_max"] or not profile["value_re"].match(value):
@@ -390,10 +392,10 @@ class FakeCloud:
             raise error
 
     @staticmethod
-    def _address_of(tags: list[dict[str, Any]] | None) -> str | None:
-        for tag in tags or []:
-            if str(tag.get("Key", "")).endswith("address"):
-                return str(tag.get("Value"))
+    def _address_of(tags: Any) -> str | None:
+        for key, value in tag_map(tags).items():
+            if str(key).endswith("address"):
+                return str(value)
         return None
 
     def _obj_address(self, obj: Obj) -> str | None:
@@ -625,9 +627,9 @@ class FakeCloud:
         self._faults("tag", type, self._address_of(tags) or self._obj_address(obj))
         if not spec.tag_property:
             raise FakeError("Invalid", "NotTaggable", f"{type} has no tags")
-        current = {t["Key"]: t["Value"] for t in obj.props.get(spec.tag_property, [])}
-        current.update({t["Key"]: t["Value"] for t in tags})
-        merged = [{"Key": k, "Value": v} for k, v in sorted(current.items())]
+        current = tag_map(obj.props.get(spec.tag_property))
+        current.update(tag_map(tags))
+        merged = tags_in_format(current, spec.ownership.get("tag_format"))
         self._check_tags(inst, merged)
         previous = self._view(obj)
         obj.props[spec.tag_property] = merged
@@ -646,7 +648,8 @@ class FakeCloud:
         if not spec.tag_property:
             raise FakeError("Invalid", "NotTaggable", f"{type} has no tags")
         previous = self._view(obj)
-        obj.props[spec.tag_property] = [t for t in obj.props.get(spec.tag_property, []) if t["Key"] not in keys]
+        kept = {k: v for k, v in tag_map(obj.props.get(spec.tag_property)).items() if k not in keys}
+        obj.props[spec.tag_property] = tags_in_format(kept, spec.ownership.get("tag_format"))
         obj.version += 1
         self._start_lag(obj, previous)
         return {"done": self._view(obj)}
@@ -675,7 +678,7 @@ class FakeCloud:
         elif kind == "by_owner":
             want = arg.get("tags", {})
             chosen = [o for o in pool if all(
-                {t["Key"]: t["Value"] for t in o.props.get(spec.tag_property, [])}.get(k) == v for k, v in want.items())]
+                tag_map(o.props.get(spec.tag_property)).get(k) == v for k, v in want.items())]
         elif kind == "children_of":
             parents = self.registry.collections.get(type, [])
             prop = next((p for parent, p, _ in parents if parent == arg.get("parent_type", parents[0][0] if parents else None)), None)
@@ -690,18 +693,17 @@ class FakeCloud:
             want_tags = arg.get("tags", {})
 
             def unowned(o: Obj) -> bool:
-                return not any(str(t.get("Key", "")).startswith(("buldoz:", "buldoz-"))
-                               for t in o.props.get(spec.tag_property, []) or []) if spec.tag_property else True
+                return not any(str(k).startswith(("buldoz:", "buldoz-"))
+                               for k in tag_map(o.props.get(spec.tag_property))) if spec.tag_property else True
 
             chosen = [o for o in pool if unowned(o)
                       and (not wanted_ids or o.identifier in wanted_ids)
-                      and all({t["Key"]: t["Value"] for t in o.props.get(spec.tag_property, []) or []}.get(k) == v
-                              for k, v in want_tags.items())]
+                      and all(tag_map(o.props.get(spec.tag_property)).get(k) == v for k, v in want_tags.items())]
         elif kind == "unowned_since":
             since = float(arg.get("since", 0))
             prefixes = tuple(arg.get("marker_prefixes", ["buldoz:", "buldoz-"]))
             chosen = [o for o in pool if o.created_at >= since and not any(
-                str(t.get("Key", "")).startswith(prefixes) for t in o.props.get(spec.tag_property, []))]
+                str(k).startswith(prefixes) for k in tag_map(o.props.get(spec.tag_property)))]
         else:
             raise FakeError("Invalid", "UnknownSelector", kind)
         items = []

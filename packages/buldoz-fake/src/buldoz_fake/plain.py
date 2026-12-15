@@ -32,7 +32,7 @@ import json
 import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Mapping
 from decimal import Decimal
 from typing import Any
 
@@ -42,11 +42,58 @@ from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2_grpc as tf_grpc
 
 from .client import CloudError, FakeCloudClient
 from .registry import FakeRegistry, TypeSpec
+from .tags import tag_map, tags_list
 
 IDENTITY_DATA_SOURCE = "fake_caller_identity"
 _CTY = {"string": b'"string"', "integer": b'"number"', "number": b'"number"', "boolean": b'"bool"'}
 _POLL_INTERVAL = 0.02
 _MAX_POLLS = 3000
+
+
+# --------------------------------------------------------------------------- lazy maps
+
+
+class _ByTfName(Mapping[str, TypeSpec]):
+    """Terraform type name → ``TypeSpec`` (``registry.types`` stays lazy)."""
+
+    def __init__(self, registry: FakeRegistry, tf_name: Callable[[str], str]):
+        self._registry = registry
+        self._names = {tf_name(n): n for n in registry.types}
+
+    def __getitem__(self, name: str) -> TypeSpec:
+        return self._registry.get(self._names[name])
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._names)
+
+    def __len__(self) -> int:
+        return len(self._names)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._names
+
+
+class _Lazy(dict):
+    """``{tf name: value}`` computed on first use for the names of ``keys``."""
+
+    def __init__(self, compute: Callable[[str], Any], keys: Mapping[str, Any]):
+        super().__init__()
+        self._compute, self._keys = compute, keys
+        self._lock = threading.Lock()
+
+    def __missing__(self, name: str) -> Any:
+        if name not in self._keys:
+            raise KeyError(name)
+        with self._lock:
+            if name not in self:
+                self[name] = self._compute(name)
+            return dict.__getitem__(self, name)
+
+    def get(self, name: str, default: Any = None) -> Any:  # type: ignore[override]
+        try:
+            return self[name]
+        except KeyError:
+            return default
 
 
 # --------------------------------------------------------------------------- naming and schema
@@ -67,7 +114,8 @@ def _computed(spec: TypeSpec, name: str) -> bool:
 
 def tf_schema(spec: TypeSpec) -> tf.Schema:
     """One attribute per registry property. Scalars map to cty primitives,
-    arrays/objects to DynamicPseudoType; read-only → computed only; defaulted
+    arrays/objects (and unions such as ``"type": ["string", "object"]``, found
+    in CloudFormation schemas) to DynamicPseudoType; read-only → computed only; defaulted
     → optional+computed; sensitive → sensitive; write-only → write_only."""
     required = set(spec.entry.get("schema", {}).get("required", []))
     attributes = []
@@ -75,7 +123,7 @@ def tf_schema(spec: TypeSpec) -> tf.Schema:
         read_only = name in spec.read_only
         attributes.append(tf.Schema.Attribute(
             name=name,
-            type=_CTY.get(prop.get("type", ""), b'"dynamic"'),
+            type=_CTY.get(kind, b'"dynamic"') if isinstance(kind := prop.get("type"), str) else b'"dynamic"',
             required=name in required and not read_only,
             optional=name not in required and not read_only,
             computed=_computed(spec, name),
@@ -205,19 +253,29 @@ class Provider(tf_grpc.ProviderServicer):
         self._local = threading.local()
         self._instance: dict[str, Any] | None = None  # set by ConfigureProvider
         self._credentials: dict[str, Any] | None = None  # ConfigureProvider's ``credentials`` (step 17)
-        self._by_tf = {self.tf_name(n): s for n, s in registry.types.items()}
-        # BULDOZ_FAKE_PLAIN_UNLISTED=<type>,…: those types get no ListResource,
-        # like provider resources without list support (WP-05, step 17)
-        unlisted = {t for t in os.environ.get("BULDOZ_FAKE_PLAIN_UNLISTED", "").split(",") if t}
-        self._listable = sorted(n for n, s in self._by_tf.items()
-                                if s.bulk and "by_owner" in s.selectors and s.name not in unlisted)
+        # Terraform name → spec, loaded on first use: a provider of thousands of
+        # types starts in the time it takes to read the bundle index.
+        self._by_tf: Mapping[str, TypeSpec] = _ByTfName(registry, self.tf_name)
+        self._listable_names: list[str] | None = None
         self._seen_msgpack = False  # sticky: answers value-less requests in msgpack
-        # Implied (wire) types of every schema, for msgpack.
-        self._resource_types = {n: cty.block_type(tf_schema(s).block) for n, s in self._by_tf.items()}
-        self._identity_types = {n: cty.object_type({k: cty.STRING for k in s.primary}) for n, s in self._by_tf.items()}
+        # Implied (wire) types of each schema, for msgpack (computed on first use).
+        self._resource_types = _Lazy(lambda n: cty.block_type(tf_schema(self._by_tf[n]).block), self._by_tf)
+        self._identity_types = _Lazy(lambda n: cty.object_type({k: cty.STRING for k in self._by_tf[n].primary}),
+                                     self._by_tf)
         self._provider_type = cty.block_type(_provider_schema().block)
         self._data_type = cty.block_type(_data_source_schema().block)
         self._list_type = cty.block_type(_list_schema().block)
+
+    @property
+    def _listable(self) -> list[str]:
+        """Types with a ListResource (reads every entry, first use only).
+        BULDOZ_FAKE_PLAIN_UNLISTED=<type>,…: those types get none, like provider
+        resources without list support (WP-05, step 17)."""
+        if self._listable_names is None:
+            unlisted = {t for t in os.environ.get("BULDOZ_FAKE_PLAIN_UNLISTED", "").split(",") if t}
+            self._listable_names = sorted(n for n, s in self._by_tf.items()
+                                          if s.bulk and "by_owner" in s.selectors and s.name not in unlisted)
+        return self._listable_names
 
     # -- plumbing ----------------------------------------------------------------
 
@@ -531,7 +589,7 @@ class Provider(tf_grpc.ProviderServicer):
                                             properties={spec.tag_property: tags}, step="tags"))
                 else:
                     self._settle(self._call("tag", instance=instance, type=spec.name, identifier=identifier,
-                                            tags=tags))
+                                            tags=tags_list(tag_map(tags))))
             for step in steps:
                 covers = [str(p[0]) for p in step.get("covers", [])]
                 if any(props.get(k) is not None for k in covers):
@@ -566,8 +624,8 @@ class Provider(tf_grpc.ProviderServicer):
                 self._settle(self._call("update", instance=instance, type=spec.name, identifier=identifier,
                                         properties=props))
             if tag and tag in changed and spec.tag_api != "inline":
-                before = {t["Key"]: t["Value"] for t in prior.get(tag) or []}
-                after = {t["Key"]: t["Value"] for t in planned.get(tag) or []}
+                before = tag_map(prior.get(tag))
+                after = tag_map(planned.get(tag))
                 dropped = sorted(set(before) - set(after))
                 changed_tags = [{"Key": k, "Value": v} for k, v in sorted(after.items()) if before.get(k) != v]
                 if dropped:

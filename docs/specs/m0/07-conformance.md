@@ -202,6 +202,7 @@ extension-only tests are skipped with their reason from
 | EN-14 | Alias move within a stack: row moved through the move protocol of [14](14-stack-moves.md), address marker updated, no delete/create calls. |
 | EN-15 | Codec: with the fake on profile `aws`/`azure`/`gcp`, the same IR (nested addresses with `:` keys, one address > 63 chars) applies, plans empty on re-run, and markers are verbatim on `aws`/`azure`, digests on `gcp`. |
 | EN-16 | Codec: an address that fits verbatim on one profile and not on another never produces two encodings on the same backend (`encode` is deterministic per backend). |
+| EN-43 | **(proposal)** Ownership tags in the `map` format (`fake:Tagged` rebuilt with `Tags` as `{k: v}`): tags on create, empty plan, foreign tag kept, removed marker restored, user tag changed through the separate tag API, `rebuild` from the markers, destroy. |
 
 ### Write protocol & crashes
 
@@ -297,6 +298,7 @@ extension-only tests are skipped with their reason from
 | RG-06 | Normalizer fix (new version bound) changes a plan's diff without any state migration (state stores raw values). |
 | RG-07 | Post-apply check: fake returning a value equivalent but differently spelled, with no normalizer bound → perpetual-diff suspect reported; with the normalizer → nothing reported, next plan empty. |
 | RG-08 | Registry pin change since last apply → plan banner. Strict mode with an unresolved registry version → refused. |
+| RG-09 | **(proposal)** Generated layer from a whole `CloudformationSchema.zip`: non-provisionable schemas (no create or read handler, nested primary identifier) and generated-only types failing a rule are skipped with their reasons (`skip_invalid`), never failing the build; a curated type's diagnostic still fails it; reserved/keyword top-level names get `_`; two types bound to one Python class are both skipped. |
 
 ## D″. Moves between stacks (`MV-`) — [14](14-stack-moves.md)
 

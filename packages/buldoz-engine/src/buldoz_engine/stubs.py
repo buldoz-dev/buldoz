@@ -3,7 +3,8 @@ front-end builds at runtime, for editor completion and type checkers.
 
 Layout mirrors ``buldoz.providers`` (``<out>/buldoz/providers/<ns>/__init__.pyi``
 and one ``<service>.pyi`` per CloudFormation-style service); ``<out>``
-defaults to ``typings/`` (pyright's default stub path). Argument names are
+defaults to ``typings/`` (pyright's default stub path). Module and class
+names follow ``buldoz_core.naming.binding`` (``lambda_``). Argument names are
 the registry's snake names (the entry's ``names``); every top-level
 property is also an ``Output`` attribute.
 """
@@ -11,10 +12,10 @@ property is also an ``Output`` attribute.
 from __future__ import annotations
 
 import keyword
-import re
 from collections.abc import Mapping
 from pathlib import Path
 
+from buldoz_core.naming import RESERVED, binding
 from buldoz_core.registry import Bundle
 
 __all__ = ["write_stubs"]
@@ -29,10 +30,12 @@ def _class_stub(class_name: str, type_name: str, entry: Mapping) -> str:
     snakes = []
     for prop in props:
         snake = names.get(f"/{prop}")
-        if snake and snake.isidentifier() and not keyword.iskeyword(snake):
+        if snake and snake.isidentifier() and not keyword.iskeyword(snake) and snake not in RESERVED:
             snakes.append(snake)
     snakes = sorted(set(snakes))
-    doc = (entry.get("description") or type_name).replace('"""', "'''").splitlines()[0]
+    # upstream text (CloudFormation descriptions): first line, no escapes, no early end
+    doc = ((entry.get("description") or type_name).splitlines() or [type_name])[0]
+    doc = doc.replace("\\", "\\\\").replace('"""', "'''")
     lines = [f"class {class_name}(Resource):", f'    """{doc}"""']
     lines += [f"    {s}: Output[Any]" for s in snakes]
     args = "".join(f", {s}: Any = ..." for s in snakes)
@@ -50,11 +53,9 @@ def write_stubs(registries: Mapping[str, str], out: Path) -> list[Path]:
         top: list[str] = [header, "\nclass Provider(_Provider): ...\n"]
         services: dict[str, list[str]] = {}
         for type_name in sorted(bundle.types()):
-            local = type_name.split(":", 1)[1].split("@")[0]
-            parts = local.split("::")
-            stub = _class_stub(re.split(r"[/:]", parts[-1])[-1], type_name, bundle.entry(type_name))
-            if len(parts) >= 3:
-                service = re.sub(r"[^a-z0-9_]", "_", parts[-2].lower())
+            service, cls = binding(type_name)
+            stub = _class_stub(cls, type_name, bundle.entry(type_name))
+            if service is not None:
                 services.setdefault(service, [header]).append("\n" + stub)
             else:
                 top.append("\n" + stub)

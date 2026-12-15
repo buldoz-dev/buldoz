@@ -19,7 +19,7 @@ from .build import (
     load_layer,
     merge,
 )
-from .cfn import cfn_overlay, load_cfn_dir
+from .cfn import cfn_overlay, load_cfn_dir, load_cfn_sources, provisionable
 from .paths import schema_paths, snake_case
 
 __all__ = [
@@ -34,8 +34,10 @@ __all__ = [
     "cfn_overlay",
     "layer_from_docs",
     "load_cfn_dir",
+    "load_cfn_sources",
     "load_layer",
     "merge",
+    "provisionable",
     "schema_paths",
     "snake_case",
 ]

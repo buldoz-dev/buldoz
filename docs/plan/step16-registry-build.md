@@ -93,8 +93,8 @@ importer (`cfn.py`) maps:
 | `default` anywhere | `properties[<pointer>].default` (02), removed from the schema |
 | `primaryIdentifier` | `identity.primary`; `assigned: derived` + `natural_key` = primary when no primary path is read-only, else `provider`; `location: regional` (curated sets `global` for IAM) |
 | `create/read/writeOnlyProperties` | `create_only`/`read_only`/`write_only` (read-only wins on overlap; unresolvable paths dropped with a note) |
-| `tagging` | `ownership: tags` (`list_kv` for a list, `map` for an object), `tag_on_create` from `tagOnCreate`, `tag_api: separate` when tagging lists permissions, `idempotency: none`; not taggable → `state_only` |
-| `handlers` | `api_calls` (`create`, `read`, `delete`, `observe` = list, `update:all` = the whole update handler); `observe.bulk` iff a list handler, selectors `by_ids` (+ `by_owner`, `tag_filter: client` when taggable and listable), `list_operation`/`read_operation` = the type's own call (`ec2:DescribeVpcs`) |
+| `tagging` | `ownership: tags` (`list_kv` for a list, `map` for an object or a `patternProperties` map), `tag_on_create` from `tagOnCreate`, `tag_api: separate` when tagging lists permissions, `idempotency: none`; not taggable (or tags below a top-level property) → `natural_key` when the identity is derived, else `state_only` (changed by [registry-at-scale.md](registry-at-scale.md)) |
+| `handlers` | `api_calls` (`create`, `read`, `delete`, `observe` = list, `update:all` = the whole update handler); `observe.bulk` iff a list handler that needs no parent property (`handlerSchema.required`), selectors `by_ids` (+ `by_owner`, `tag_filter: client` when taggable and bulk), `list_operation`/`read_operation` = the type's own call (`ec2:DescribeVpcs`); schemas without `create` or `read` handler are skipped ([registry-at-scale.md](registry-at-scale.md)) |
 
 The generated entries are valid on their own (all seven build into a bundle
 the loader opens) but unreviewed: idempotency, natural keys, collections,

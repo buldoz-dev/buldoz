@@ -29,7 +29,7 @@ revision per namespace.
 | `ownership` | See below. |
 | `collections` | See below (on parent types). |
 | `composite` | See below (optional). |
-| `observe` | `bulk` (bool), `list_operation`, `read_operation`, `selectors` (subset of [05](05-backend.md#observerequests--stream-of-observation)'s the type supports), `tag_filter` (`server` · `client` · `none`), `page_size`. |
+| `observe` | `bulk` (bool), `list_operation`, `read_operation`, `selectors` (subset of [05](05-backend.md#observerequests--stream-of-observation)'s the type supports), `tag_filter` (`server` · `client` · `none`), `page_size`, `list_complete` **(proposal)**: `true` when the list operation returns complete objects (properties and tags); absent = not known, the backend reads each listed object it keeps (CloudFormation list handlers only promise the primary identifier). |
 | `lro` | Operations that are long-running for this type (`create`, `update`, `delete`): the extension returns `Pending` for them. |
 | `api_calls` | Per operation (`read`, `observe`, `create`, `update:<step>`, `delete`, `delete:<step>`), the provider actions used. Feeds the future least-privilege policy generator ([10](10-credentials.md#later)). |
 | `properties` | Keyed by JSON Pointer (RFC 6901, `*` for every list element): `normalize` (ordered normalizer refs from the catalog, [11](11-registry-format.md#catalog)), `default` (provider default: normalization and "field removed from config", [03](03-state.md#three-way-diff)), `set_key`, `provider_computed`, `consistency`, `autoname`, `sensitive`, `classic_aliases` ([11 § Per-property metadata](11-registry-format.md#per-property-metadata-additions-to-02)). Path *values* elsewhere in the entry are arrays. |
