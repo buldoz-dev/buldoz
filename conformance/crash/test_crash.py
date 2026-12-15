@@ -123,7 +123,9 @@ def test_en25_lro_resumed_from_the_journaled_token(crash):
 
 def test_en26_no_cloud_call_after_the_lease_deadline(crash):
     crash.control.control("lro", type="fake:Slow", polls=100000)
-    ttl = 0.8
+    # Not shorter: the engine stops at deadline − TTL/4, and on a loaded CI runner a call
+    # checked just inside that window reached the fake 0.2 s later (main after #35).
+    ttl = 2.0
     since = crash.last_call()
     proc = adapter.engine_process("run", crash.job({"lease_ttl": ttl}, kind="slow"),
                                   str(crash.tmp / "renew.json"), fault="store:renew_fail")
