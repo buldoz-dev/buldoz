@@ -25,9 +25,9 @@ from typing import Any
 from buldoz_core import canonicalize
 
 from .diff import tags_to_map
-from .normalize import NormalizerError, normalize_property
+from .normalize import NormalizerError, nested_defaults, normalize_property
 
-__all__ = ["perpetual_diff_suspects"]
+__all__ = ["log_suspects", "perpetual_diff_suspects"]
 
 log = logging.getLogger("buldoz.engine.suspects")
 
@@ -57,9 +57,11 @@ def _same(a: Any, b: Any) -> bool:
 
 
 def perpetual_diff_suspects(*, address: str, type_name: str, entry: Mapping[str, Any], sent: Mapping[str, Any],
-                            returned: Mapping[str, Any], ctx: Mapping[str, Any]) -> list[dict[str, Any]]:
+                            returned: Mapping[str, Any], ctx: Mapping[str, Any],
+                            quiet: bool = False) -> list[dict[str, Any]]:
     """Suspects ``[{address, type, path, sent, returned}]`` (raw values of the
-    property at fault; ``returned`` is null when the provider omitted it)."""
+    property at fault; ``returned`` is null when the provider omitted it),
+    logged unless ``quiet`` (the executor reads a lagging type again first)."""
     meta_of = entry.get("properties") or {}
     own = entry.get("ownership") or {}
     tag_prop = (own.get("tag_property") or [None])[0]
@@ -87,11 +89,11 @@ def perpetual_diff_suspects(*, address: str, type_name: str, entry: Mapping[str,
             continue
         meta = meta_of.get(f"/{prop}", {})
         try:
-            mine = normalize_property(value, meta, ctx)
+            mine = normalize_property(nested_defaults(prop, value, meta_of), meta, ctx)
             if got is _MISSING:
                 theirs = normalize_property(meta["default"], meta, ctx) if "default" in meta else _MISSING
             else:
-                theirs = normalize_property(got, meta, ctx)
+                theirs = normalize_property(nested_defaults(prop, got, meta_of), meta, ctx)
         except NormalizerError as exc:  # a value the normalizer refuses: report, compare raw
             log.warning("%s %s: normalizer failed in the post-apply check: %s", address, prop, exc)
             mine, theirs = value, got
@@ -104,7 +106,12 @@ def perpetual_diff_suspects(*, address: str, type_name: str, entry: Mapping[str,
         _leaves(theirs, (prop,), got_leaves)
         if any(not _same(v, got_leaves.get(path, _MISSING)) for path, v in sent_leaves.items()):
             suspect((prop,), value, got)
-    for item in out:
+    if not quiet:
+        log_suspects(out)
+    return out
+
+
+def log_suspects(suspects: list[dict[str, Any]]) -> None:
+    for item in suspects:
         log.warning("perpetual-diff suspect: %s %s %s sent %r, provider returned %r",
                     item["type"], item["address"], "/".join(map(str, item["path"])), item["sent"], item["returned"])
-    return out

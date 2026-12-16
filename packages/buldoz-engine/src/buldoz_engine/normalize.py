@@ -16,6 +16,7 @@ semantics never change under the same version; a change is ``@2``.
 
 from __future__ import annotations
 
+import copy
 import ipaddress
 import json
 import re
@@ -26,7 +27,7 @@ from buldoz_core import canonicalize
 
 from .cel import CelError, evaluate
 
-__all__ = ["CATALOG", "NormalizerError", "apply", "normalize", "normalize_property"]
+__all__ = ["CATALOG", "NormalizerError", "apply", "nested_defaults", "normalize", "normalize_property"]
 
 
 class NormalizerError(ValueError):
@@ -272,3 +273,45 @@ def normalize_property(value: Any, meta: Mapping[str, Any], ctx: Ctx | None = No
     if "set_key" in meta:
         args.setdefault("set_key", meta["set_key"])
     return normalize(value, refs, ctx, args=args)
+
+
+def _unescape(segment: str) -> str:
+    return segment.replace("~1", "/").replace("~0", "~")
+
+
+def nested_defaults(prop: str, value: Any, meta_of: Mapping[str, Mapping[str, Any]]) -> Any:
+    """``value`` of top-level ``prop`` with the registry's nested defaults
+    filled in (02 § properties: pointers below a property, ``*`` for every list
+    element, e.g. ``/NotificationsWithSubscribers/*/Notification/ThresholdType``):
+    a key missing from an object that is there gets its default; a missing
+    parent is never created. The diff and the post-apply check fill every side
+    alike, so a value the provider leaves out when it is the default (AWS
+    Budgets: ``ThresholdType: PERCENTAGE``) compares equal whether the program
+    spells it or not. ``value`` itself is not modified."""
+    prefix = f"/{prop}/"
+    rules = [([_unescape(seg) for seg in pointer[len(prefix):].split("/")], meta["default"])
+             for pointer, meta in meta_of.items()
+             if pointer.startswith(prefix) and isinstance(meta, Mapping) and "default" in meta]
+    if not rules or not isinstance(value, (Mapping, list)):
+        return value
+    out = copy.deepcopy(value)
+
+    def fill(node: Any, path: list[str], default: Any) -> None:
+        head, rest = path[0], path[1:]
+        if head == "*":
+            if rest and isinstance(node, list):
+                for item in node:
+                    fill(item, rest, default)
+            return
+        if not isinstance(node, dict):
+            return
+        if not rest:
+            if head not in node:
+                node[head] = copy.deepcopy(default)
+            return
+        if head in node:
+            fill(node[head], rest, default)
+
+    for path, default in sorted(rules, key=lambda r: len(r[0])):  # outer defaults first
+        fill(out, path, default)
+    return out

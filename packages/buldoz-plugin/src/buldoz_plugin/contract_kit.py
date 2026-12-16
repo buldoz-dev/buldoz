@@ -9,6 +9,12 @@ cloud daemon; an AWS driver (M2) will use real API conditions instead.
 Usage: ``for check in CHECKS: check(Kit(channel, driver))``; each check
 raises ``ContractViolation`` with a precise message on failure.
 
+Eventual consistency: a provider whose lists lag a write (AWS: SQS
+``ListQueues`` right after ``CreateQueue``, M4 night of 12-16) declares how
+long in its driver's ``lag_s``; the checks that search for an object just
+created (by owner tags, ``ListResource``) then ask again for that long before
+concluding. Reads by identifier are never waited for.
+
 Plain mode (05 § Operation mapping, fallback column): ``PLAIN_CHECKS`` with
 ``PlainKit`` exercise the tfplugin6 surface every Terraform provider serves,
 as a plain Terraform tool would use it. The driver then also implements
@@ -21,6 +27,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -68,6 +75,8 @@ class Driver(Protocol):
     backend_id: str
     config: dict[str, Any]
     store_id: str  # encoded value of the managed-by marker
+    # optional ``lag_s: float``: how long the provider's lists may miss an object
+    # just created or retagged (default 0: lists are current)
 
     def samples(self) -> dict[str, Sample]:
         """Roles: ``tagged`` (provider-assigned id, tag on create), ``late_tag``
@@ -173,6 +182,23 @@ class Kit:
                                                      mode=mode, **fields))
 
 
+def _lag(driver: Any) -> float:
+    return float(getattr(driver, "lag_s", 0.0) or 0.0)
+
+
+def eventually(ask: Callable[[], Any], good: Callable[[Any], bool], lag_s: float) -> Any:
+    """``ask()`` until ``good(answer)`` or ``lag_s`` seconds have passed; the last
+    answer (the check then requires on it). ``lag_s`` 0: asked once."""
+    deadline = time.monotonic() + lag_s
+    pause = 0.25
+    while True:
+        answer = ask()
+        if good(answer) or time.monotonic() >= deadline:
+            return answer
+        time.sleep(min(pause, max(0.0, deadline - time.monotonic())))
+        pause = min(pause * 2, 4.0)
+
+
 def _jv(value: Any) -> pb.JsonValue:
     return pb.JsonValue(json=json.dumps(value).encode("utf-8"))
 
@@ -221,14 +247,14 @@ def check_create_and_observe(kit: Kit) -> None:
     require(done.pid and done.identifier.json, "create: Done needs pid and identifier")
     missing = _jv({k: "kit-missing-" + uuid.uuid4().hex[:6] for k in _from_jv(done.identifier)})
     results = kit.observe(
-        pb.ObserveRequest(request_id=1, type=sample.type, by_ids=pb.ByIds(identifiers=[done.identifier, missing])),
-        pb.ObserveRequest(request_id=2, type=sample.type,
-                          by_owner=pb.ByOwner(encoded_store_id=kit.driver.store_id, encoded_stack=stack)),
-    )
+        pb.ObserveRequest(request_id=1, type=sample.type, by_ids=pb.ByIds(identifiers=[done.identifier, missing])))
     by_ids = _kinds(results[1], "observation")
     require([o.pid for o in by_ids] == [done.pid], f"by_ids: observations {[o.pid for o in by_ids]}")
     require(len(_kinds(results[1], "absent")) == 1, "by_ids: the missing identifier must come back as Absent")
-    owned = _kinds(results[2], "observation")
+    owner = pb.ObserveRequest(request_id=2, type=sample.type,
+                              by_owner=pb.ByOwner(encoded_store_id=kit.driver.store_id, encoded_stack=stack))
+    owned = eventually(lambda: _kinds(kit.observe(owner)[2], "observation"),
+                       lambda found: [o.pid for o in found] == [done.pid], _lag(kit.driver))
     require([o.pid for o in owned] == [done.pid], f"by_owner: {[o.pid for o in owned]}, want only {done.pid}")
     markers = kit.markers(stack, "net-a")
     require(all(owned[0].tags.get(k) == v for k, v in markers.items()),
@@ -264,7 +290,8 @@ def check_identify_recover(kit: Kit) -> None:
     sample, first = kit.create("tagged", stack, "rec-a")
     tags = kit.markers(stack, "rec-a")
     recover = pb.IdentifyRequest.RECOVER
-    r = kit.identify(sample.type, recover, ownership_tags=tags)
+    r = eventually(lambda: kit.identify(sample.type, recover, ownership_tags=tags),
+                   lambda r: r.WhichOneof("result") != "not_found", _lag(kit.driver))
     require(r.WhichOneof("result") == "found" and r.found.pid == first.pid, f"recover by tags: {r}")
     r = kit.identify(sample.type, recover, ownership_tags=tags, exclude_pids=[first.pid])
     require(r.WhichOneof("result") == "not_found", f"recover must honour exclude_pids: {r}")
@@ -274,7 +301,8 @@ def check_identify_recover(kit: Kit) -> None:
     require(r.WhichOneof("result") == "found" and r.found.pid == first.pid, f"recover by identifier hint: {r}")
     second = kit.settle(sample.type, kit.apply(pb.ApplyRequest.CREATE, sample.type, desired=sample.desired("b"),
                                                tags=tags, token=uuid.uuid4().hex))
-    r = kit.identify(sample.type, recover, ownership_tags=tags)
+    r = eventually(lambda: kit.identify(sample.type, recover, ownership_tags=tags),
+                   lambda r: r.WhichOneof("result") == "ambiguous", _lag(kit.driver))
     require(r.WhichOneof("result") == "ambiguous", f"two objects with one address must be Ambiguous: {r}")
     require({c.pid for c in r.ambiguous.candidates} == {first.pid, second.pid}, f"ambiguous candidates: {r}")
 
@@ -590,12 +618,15 @@ def plain_check_lifecycle(kit: PlainKit) -> None:
             require(imported_state.get(name) == value, f"import: {name} = {imported_state.get(name)!r}, want {value!r}")
 
     if tf_type in kit.schema.list_resource_schemas:
-        events = list(kit.stub.ListResource(tf.ListResource.Request(
-            type_name=tf_type, config=kit.dv({"tags": {"buldoz:stack": stack}}, "list", tf_type),
-            include_resource_object=True)))
-        for event in events:
-            _no_errors(event.diagnostic, "list")
-        found = [_identity_of(kit, e.identity, tf_type) for e in events]
+        def listed() -> list[Any]:
+            events = list(kit.stub.ListResource(tf.ListResource.Request(
+                type_name=tf_type, config=kit.dv({"tags": {"buldoz:stack": stack}}, "list", tf_type),
+                include_resource_object=True)))
+            for event in events:
+                _no_errors(event.diagnostic, "list")
+            return [_identity_of(kit, e.identity, tf_type) for e in events]
+
+        found = eventually(listed, lambda found: found == [identity], _lag(kit.driver))
         require(found == [identity], f"list by owner tag: {found}, want [{identity}]")
 
     kit.delete(tf_type, state)

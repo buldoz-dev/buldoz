@@ -6,7 +6,16 @@ from __future__ import annotations
 import grpc
 import pytest
 
-from buldoz_plugin.contract_kit import CHECKS, PLAIN_CHECKS, Kit, PlainKit
+from buldoz_plugin.contract_kit import (
+    CHECKS,
+    PLAIN_CHECKS,
+    ContractViolation,
+    Kit,
+    PlainKit,
+    check_create_and_observe,
+    check_identify_recover,
+    plain_check_lifecycle,
+)
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
 from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2, tfplugin6_pb2_grpc
@@ -15,6 +24,26 @@ from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2, tfplugin6_pb2_grpc
 @pytest.mark.parametrize("check", CHECKS, ids=[c.__name__.removeprefix("check_") for c in CHECKS])
 def test_cf02_extension_mode(check, provider, driver):
     check(Kit(provider.channel, driver))
+
+
+LAGGING = [check_create_and_observe, check_identify_recover, plain_check_lifecycle]
+
+
+@pytest.mark.parametrize("check", LAGGING, ids=[c.__name__ for c in LAGGING])
+def test_cf02_lists_lagging_behind_creates_are_waited_for(check, provider, driver, control):
+    """A provider whose searches miss a new object for a while (SQS ListQueues,
+    M4 night of 12-16; the fake's ``list_lag``) passes when its driver declares
+    ``lag_s``: the kit asks again before concluding. Without it the same
+    provider fails the check (the night's failures)."""
+    control.control("list_lag", type="fake:Tagged", lists=3)
+    if check is plain_check_lifecycle:
+        control.control("extension", on=False)
+    make = PlainKit if check is plain_check_lifecycle else Kit
+    driver.lag_s = 5.0
+    check(make(provider.channel, driver))
+    driver.lag_s = 0.0
+    with pytest.raises(ContractViolation):
+        check(make(provider.channel, driver))
 
 
 def test_extension_off_makes_every_extension_rpc_unimplemented(provider, control):

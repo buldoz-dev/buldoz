@@ -34,7 +34,9 @@ Control API (test-only, not part of the backend contract):
 | `fail(op, type?, address?, error, times=n)` | Inject an error class from the taxonomy. |
 | `crash_at(point)` | Backend-side crash points only (C2: call received and performed, before answering; C3: `Pending` returned): the fake performs the call, then tells the harness to `SIGKILL` the engine before the response is read. Engine- and store-side points use [fault hooks](#fault-hooks). |
 | `lose_response(op)` | Perform the call, then fail with `Transient` (C2). |
-| `lag(type, reads=n)` | Eventual consistency: the next *n* reads after a write return the old state / NotFound. |
+| `lag(type, reads=n, results?)` | Eventual consistency: the next *n* reads after a write return the old state / NotFound. `results`: the write's own result too, as a provider reading back from a stale replica (SQS attributes, KMS key state, M4 night of 12-16; EN-45). |
+| `list_lag(type, lists=n)` | ◆ Proposal: a created or retagged object is missing from the next *n* searches (`list` by anything but identifiers, `find_by_token`) while reads see it — a tag index behind the object store (SQS `ListQueues`, M4 night of 12-16; EN-44, CF-02). |
+| `respell(type, property, how)` | Reads return an equivalent value spelled the provider's way (case, CIDR, order, JSON spacing; RG-07), or (◆ proposal) `omit:<key>=<value>`: every nested `key` holding `value` left out (AWS Budgets' `ThresholdType: PERCENTAGE`; RG-10). |
 | `throttle(family, rate)` | Return `Throttled` above a rate. |
 | `lro(type, polls=n)` | Make operations Pending for *n* polls. |
 | `owned_types(on, incomplete?)` | ◆ Proposal: serve the tag index of [05 § owned_types](05-backend.md#owned_typesstore_id-stack--types-complete_for) (`capabilities.owned_types`), leaving `incomplete` types out of its coverage. |
@@ -235,6 +237,8 @@ extension-only tests are skipped with their reason from
 | EN-32 | `lag` (eventual consistency): create then dependent's create referencing it gets `NotFound`/`Invalid` once → retried as transient only for registry-declared consistency-sensitive pairs. Retries for the pair's whole `for` window (backoff capped by `consistency_cap`, 5 s), not `max_attempts`. |
 | EN-33 | `PreconditionFailed`: out-of-band change injected **after** apply's observation check and before the call → resource stopped with "changed during apply", rest of the run continues (a change before the check is PL-04). |
 | EN-34 | `NotFound` on update (deleted outside) → resource reported, not recreated in the same run. |
+| EN-44 | **(proposal)** Lists lagging behind creates (`list_lag`), on a type declaring `observe.lag` ([02 § observe](02-registry.md)): a lost create response on a type found by searches only (`fake:Named`) → the executor asks `identify(recover)` again until the object shows (no second create, `identified_existing` 1, plan empty); C3 on a create found by tags and token only (`fake:Slow`) → recover asks again until found (`done`, one object). Counter-cases without the declaration: the executor fails the create as `AlreadyExists` (its own object read as foreign), recover abandons the entry. |
+| EN-45 | **(proposal)** A write read back stale (`lag(results=true)`), on a type declaring `observe.lag`: no perpetual-diff suspect, the row's observation is the fresh value (re-read within the window), next plan empty. Counter-case without the declaration: the suspect is reported, the next plan (reading the caught-up cloud) is still empty. |
 
 ### Observation
 
@@ -301,6 +305,7 @@ extension-only tests are skipped with their reason from
 | RG-07 | Post-apply check: fake returning a value equivalent but differently spelled, with no normalizer bound → perpetual-diff suspect reported; with the normalizer → nothing reported, next plan empty. |
 | RG-08 | Registry pin change since last apply → plan banner. Strict mode with an unresolved registry version → refused. |
 | RG-09 | **(proposal)** Generated layer from a whole `CloudformationSchema.zip`: non-provisionable schemas (no create or read handler, nested primary identifier) and generated-only types failing a rule are skipped with their reasons (`skip_invalid`), never failing the build; a curated type's diagnostic still fails it; reserved/keyword top-level names get `_`; two types bound to one Python class are both skipped. |
+| RG-10 | **(proposal)** Nested defaults ([02 § properties](02-registry.md)): a default at a pointer below a top-level property (`/Encryption/Algorithm`, `*` for list elements) fills a key missing from an object that is there, on both sides of the diff and of the post-apply check. The fake leaving out that nested key (`respell omit:Algorithm=AES256`): without the default → a perpetual-diff suspect and a `revert` at every plan (the AWS Budget of the M4 night of 12-16); with it (project layer) → nothing reported, next plan empty. A composite between steps is not checked (its later steps set the rest). |
 
 ## D″. Moves between stacks (`MV-`) — [14](14-stack-moves.md)
 
@@ -444,7 +449,7 @@ processes with a `--deadline`. Crash points `K1`…`K8` are fault-hook names
 | ID | Test |
 |---|---|
 | CF-01 | Every ```` ```json ```` block in these docs parses as JSON (illustrative fragments with `…` elisions are ```` ```jsonc ````); and: the IR example validates against `ir.schema.json`; `examples/buldoz.lock.example.json` validates against `lock.schema.json` and every entry key equals `sha256(JCS([kind, backend, args, source_hash]))`; `examples/plan.example.json` validates against `plan.schema.json` (resolving the IR and registry-entry schemas) and every embedded `entry_hash` matches; every `examples/registry-entry.*.json` and every `fake-registry/types/*` entry validates against `registry-entry.schema.json`; the fake bundle's entry hashes and root hash recompute from JCS and every referenced normalizer has vectors; `proto/buldoz/v1/extension.proto` compiles. The registry build enforces the semantic rules listed in `registry-entry.schema.json`'s description. |
-| CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now (both modes), AWS in M2, a real Terraform provider in M5. |
+| CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now (both modes), AWS in M2, a real Terraform provider in M5. A driver whose provider's lists lag a create declares `lag_s`: the checks searching for an object just created (by owner tags, `ListResource`) ask again for that long; the fake with `list_lag` passes with it and fails without it. |
 
 ## WP. Wire protocol
 
