@@ -431,6 +431,12 @@ def test_cl07_rebuild_reports_exports_the_next_apply_writes(project):
     assert "Exports not restored by rebuild: base_id (added), label (added)." in rebuilt.stdout
     as_json = project.bdz("state", "rebuild", "--dry-run", "--json", *new, "-c", "label=a")
     assert {e["name"] for e in as_json.event("rebuild")["exports"]} == {"base_id", "label"}
+    # 05 owned_types (proposal): the provider's tag index narrows the sweep unless --no-owner-index
+    indexes = {b["owner_index"] for b in as_json.event("rebuild")["search"]["backends"].values()}
+    assert indexes and indexes <= {"used", "unsupported"}
+    every = project.bdz("state", "rebuild", "--dry-run", "--json", "--no-owner-index", *new, "-c", "label=a")
+    assert {b["owner_index"] for b in every.event("rebuild")["search"]["backends"].values()} == {"disabled"}
+    assert every.event("rebuild")["rows"] == as_json.event("rebuild")["rows"]
 
     plan = project.bdz("plan", "--detailed-exitcode", *new, "-c", "label=a")
     assert plan.code == 2 and "2 export changes" in plan.stdout, plan.stdout

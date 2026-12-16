@@ -79,6 +79,13 @@ service Extension {
   // decrypt rights (SC-10). Plaintext keys never leave the engine's memory.
   rpc WrapKey(WrapKeyRequest) returns (WrapKeyResponse);
   rpc UnwrapKey(UnwrapKeyRequest) returns (UnwrapKeyResponse);
+
+  // 05 § owned_types (◆ proposal, rebuild speed-up): which registry types
+  // hold at least one object carrying both ownership markers (store, stack),
+  // answered from a provider-wide tag index in one call (AWS: the Resource
+  // Groups Tagging API) instead of one by-owner listing per type. Optional:
+  // served only when Capabilities.owned_types is true; `observe` phase.
+  rpc OwnedTypes(OwnedTypesRequest) returns (OwnedTypesResponse);
 }
 
 // ───────────────────────────── common ─────────────────────────────
@@ -189,6 +196,9 @@ message Capabilities {
   // 15 § Keys (proposal, step 14): serves WrapKey/UnwrapKey for these key-URI
   // schemes (e.g. ["kms"]).
   repeated string kek_schemes = 6;
+  // 05 § owned_types (◆ proposal): OwnedTypes is served. False (or an old
+  // provider): the engine searches every by-owner type one by one.
+  bool owned_types = 7;
 }
 
 message OwnershipCodec {
@@ -511,4 +521,26 @@ message UnwrapKeyRequest {
 message UnwrapKeyResponse {
   bytes plaintext = 1;             // sensitive: never logged or persisted by either side
   Error error = 2;                 // FORBIDDEN without decrypt rights for this context
+}
+
+// ───────────────────────────── OwnedTypes ─────────────────────────────
+
+message OwnedTypesRequest {
+  Phase phase = 1;                 // PHASE_OBSERVE
+  BackendConfig backend = 2;
+  string encoded_store_id = 3;     // codec-encoded marker values, compared as-is (03), like ByOwner
+  string encoded_stack = 4;
+}
+
+message OwnedTypesResponse {
+  // Registry types with at least one object of this backend instance carrying
+  // both markers. May name types the engine then finds empty (an index that
+  // lags a delete): harmless, the engine lists them by owner anyway.
+  repeated string types = 1;
+  // Registry types this answer is complete for: a type listed here and absent
+  // from `types` holds no object with these markers, and the engine does not
+  // list it. Types not listed here (not covered by the index) are listed by
+  // owner as without the capability.
+  repeated string complete_for = 2;
+  Error error = 3;                 // set iff the index could not be read: the engine lists every type
 }

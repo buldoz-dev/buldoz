@@ -58,6 +58,10 @@ per-phase credentials, in memory.
   success on delete, 05 § error taxonomy).
 - **Events** (`capabilities.events=true`): the daemon's change feed (`cloud.events`): out-of-band
   changes only; the cursor is the daemon's change sequence number, `max_events` pages by it.
+- **OwnedTypes** (`capabilities.owned_types`, proposal, 05 § owned_types): the
+  daemon's tag index (`cloud.owned_types`) with the instance profile's marker
+  keys; a daemon error is returned in `OwnedTypesResponse.error`. The
+  capability follows `cloud.config`'s `owned_types` flag at `Describe` time.
 - **PutSecret**: the secret is tagged with `buldoz:pid` and
   `buldoz:generation` so recover can tell fresh from stale (03 § Recover).
 - **tfplugin6 schema**: one attribute per registry property; `string` →

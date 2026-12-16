@@ -669,9 +669,10 @@ def cmd_state_rebuild(args: argparse.Namespace, out: Output) -> int:
     try:
         report = rebuild(program, stack=project.stack, store=store, providers=engine["providers"],
                          registries=project.registries, project=project.name, config=project.config,
-                         secrets=engine["secrets"], settings=engine["settings"], answers=engine["answers"],
-                         mode=project.mode, lock_path=project.lock_path, synth_timeout=project.synth_timeout,
-                         dry_run=args.dry_run, prune=args.prune)
+                         secrets=engine["secrets"],
+                         settings={**engine["settings"], **({"owner_index": False} if args.no_owner_index else {})},
+                         answers=engine["answers"], mode=project.mode, lock_path=project.lock_path,
+                         synth_timeout=project.synth_timeout, dry_run=args.dry_run, prune=args.prune)
     finally:
         store.close()
     data = report.to_dict()
@@ -998,6 +999,8 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--prune", action="store_true")
     p.add_argument("--no-program", action="store_true", help="rebuild from markers only")
+    p.add_argument("--no-owner-index", action="store_true",
+                   help="list every type by owner, even when the provider serves a tag index (05 owned_types)")
     p = add("release", cmd_not_yet("state release", "03"), "remove markers, keep the object", st)
     p.add_argument("address")
     p = add("forget", cmd_state_forget, "drop a row without touching the cloud", st)

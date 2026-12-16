@@ -443,6 +443,33 @@ Details settled by the prototype (step 13, **(proposal)**,
   `vanished`; found that way, they are kept (their markers are missing: the
   next plan reverts them).
 
+**◆ Proposal** — the owner sweep (step 1's bulk observe by marker) at the
+scale of a cloud provider (~1,700 types for AWS; finding of the buldoz-aws
+nightly: ~584 sequential listings, ~3 minutes, throttled):
+
+- **Narrowed by the provider's tag index.** A backend with
+  `capabilities.owned_types` ([05 § owned_types](05-backend.md#owned_typesstore_id-stack--types-complete_for))
+  is asked once per backend instance which types hold objects with both
+  markers; only those, and the types its answer is not complete for, are
+  listed by owner. Without the capability, or when the call fails, every
+  list-capable type is listed: same rows, more calls. A `Throttled` answer
+  is retried. Setting `owner_index = false` skips the index.
+- **Concurrent, within the executor's limits.** The listings run in
+  parallel under the backend kind's in-flight cap (`max_inflight` from
+  `describe`, lowered by the `max_inflight` setting) and the AIMD rate of the
+  type's `observe` op family ([05 § Error taxonomy](05-backend.md#error-taxonomy)
+  executor details); a `Throttled` listing lowers the rate and is listed
+  again, up to `max_attempts` (default 8), then reported `partial` as before.
+- **Same report.** Results are taken in (backend, type) order, so the rows,
+  coverage, conflicts and `partial` entries are those of a sequential sweep.
+  The report's `search` says how the sweep ran: per backend `owner_index`
+  (`used`, `unsupported`, `disabled`, `failed` + `error`), `eligible` and
+  `listed` types; `requests`, `throttled`, `retries`, `peak_inflight` per
+  backend kind.
+- Narrowing to the types the program or the prior state mention was
+  rejected: rebuild exists to find what those no longer name (a resource
+  removed from the program, a lost store).
+
 What rebuild cannot restore and says so: `private` blobs, write-only applied
 values (HMACs), `state_only` rows, tombstones (except `moved` ones, re-derived
 from other stacks' rows, [14](14-stack-moves.md#rebuild)), and **(proposal)**

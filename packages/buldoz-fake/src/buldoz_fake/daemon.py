@@ -21,6 +21,7 @@ import socket
 import socketserver
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -30,14 +31,14 @@ from .registry import FakeRegistry
 
 CLOUD_METHODS = {
     "whoami", "config", "create", "read", "update", "delete", "tag", "untag", "list", "poll",
-    "put_secret", "get_secret", "secret_meta", "find_by_token", "events", "kms_wrap", "kms_unwrap",
+    "put_secret", "get_secret", "secret_meta", "find_by_token", "events", "kms_wrap", "kms_unwrap", "owned_types",
 }
 CONTROL_METHODS = {
     "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "throttle", "lro",
     "profile", "extension", "stable_computed", "calls", "objects", "reset", "events_expire", "respell",
-    "deny_credentials", "expire_credentials", "kms_restrict",
+    "deny_credentials", "expire_credentials", "kms_restrict", "owned_types", "latency",
 }
-DAEMON_CONTROL = {"wait_event", "release", "abandon", "ping"}
+DAEMON_CONTROL = {"wait_event", "release", "abandon", "ping", "inflight"}
 
 
 class _Hold:
@@ -54,6 +55,9 @@ class Daemon:
         self.pending_events: list[dict[str, Any]] = []
         self.holds: dict[int, _Hold] = {}
         self.ids = itertools.count(1)
+        # cloud calls received and not yet answered, per op: {op: [now, peak]}
+        self._in_flight: dict[str, list[int]] = {}
+        self._inflight_mutex = threading.Lock()
 
     # ------------------------------------------------------------------ dispatch
 
@@ -63,13 +67,22 @@ class Daemon:
         try:
             if group == "cloud" and name in CLOUD_METHODS:
                 auth = params.pop("auth", None)
-                with self.cloud.lock:
-                    try:
-                        self.cloud.check_auth(name, auth, params)
-                        result = getattr(self.cloud, name)(**params)
-                    finally:
-                        self.cloud.current_auth = None
-                    rule = self.cloud.crash_rule_for(name, params.get("type"), result if isinstance(result, dict) else {})
+                delay = 0.0
+                self._enter(name)
+                try:
+                    with self.cloud.lock:
+                        delay = self.cloud.latency.get(name, 0.0)
+                        try:
+                            self.cloud.check_auth(name, auth, params)
+                            result = getattr(self.cloud, name)(**params)
+                        finally:
+                            self.cloud.current_auth = None
+                        rule = self.cloud.crash_rule_for(name, params.get("type"),
+                                                         result if isinstance(result, dict) else {})
+                finally:
+                    if delay:  # control.latency: the call takes time, outside the cloud lock
+                        time.sleep(delay)
+                    self._leave(name)
                 hold = self._hold(rule, name, params, result) if rule else None
                 return {"result": result}, hold
             if group == "control" and name in DAEMON_CONTROL:
@@ -87,6 +100,27 @@ class Daemon:
             return {"error": {"class": "Fatal", "code": "BadRequest", "message": f"{type(exc).__name__}: {exc}"}}, None
         except Exception as exc:  # noqa: BLE001 - a fake bug must answer, not drop the connection
             return {"error": {"class": "Fatal", "code": "InternalError", "message": f"{type(exc).__name__}: {exc}"}}, None
+
+    # ------------------------------------------------------------------ in-flight calls
+
+    def _enter(self, op: str) -> None:
+        with self._inflight_mutex:
+            slot = self._in_flight.setdefault(op, [0, 0])
+            slot[0] += 1
+            slot[1] = max(slot[1], slot[0])
+
+    def _leave(self, op: str) -> None:
+        with self._inflight_mutex:
+            self._in_flight[op][0] -= 1
+
+    def _inflight(self, reset: bool = False) -> dict[str, int]:
+        """``control.inflight``: the most calls of each op in flight at once
+        since the last reset (``reset``: start counting again after answering)."""
+        with self._inflight_mutex:
+            out = {op: peak for op, (_, peak) in sorted(self._in_flight.items())}
+            if reset:
+                self._in_flight = {op: [now, now] for op, (now, _) in self._in_flight.items() if now}
+            return out
 
     # ------------------------------------------------------------------ crash holds
 
@@ -132,6 +166,7 @@ class Daemon:
         return {"pid": os.getpid()}
 
     def _reset_events(self) -> None:
+        self._inflight(reset=True)
         with self.events_cv:
             for hold in self.holds.values():
                 hold.deliver = False

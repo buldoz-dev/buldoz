@@ -37,9 +37,11 @@ Control API (test-only, not part of the backend contract):
 | `lag(type, reads=n)` | Eventual consistency: the next *n* reads after a write return the old state / NotFound. |
 | `throttle(family, rate)` | Return `Throttled` above a rate. |
 | `lro(type, polls=n)` | Make operations Pending for *n* polls. |
+| `owned_types(on, incomplete?)` | ◆ Proposal: serve the tag index of [05 § owned_types](05-backend.md#owned_typesstore_id-stack--types-complete_for) (`capabilities.owned_types`), leaving `incomplete` types out of its coverage. |
+| `latency(op, seconds)` / `inflight(reset?)` | Every call of `op` takes `seconds` (outside the cloud lock); the most calls of each op in flight at once — what the cloud saw of the engine's concurrency. |
 | `profile(aws\|azure\|gcp)` | Tag/label rules and ownership codec of that provider (charset, length, key names, case), set per backend instance. |
 | `extension(on\|off)` | `off`: the extension service answers `UNIMPLEMENTED`, the fake behaves as a plain Terraform provider (blocking apply, diagnostics-only errors, `ListResource` per a per-type switch). |
-| `calls()` | Recorded call log (op, step, client_token, args digest, **principal and phase** of the credentials used, `error` for refused calls), for assertions. |
+| `calls()` | Recorded call log (op, step, client_token, args digest, **principal and phase** of the credentials used, the `list` selector kind, `error` for refused calls), for assertions. |
 | `kms_restrict(principal, stacks)` | KEK operations (`WrapKey`/`UnwrapKey`) by `principal` are refused (`Forbidden`) unless the encryption context's `stack` is in `stacks` (`null` clears); SC-10 (step 14). |
 | `deny_credentials(principal)` / `expire_credentials(session, after=n)` | Refuse a principal (`Forbidden`); expire a credential session after *n* more calls (`Transient`/`ExpiredToken`, [10 § Expiry](10-credentials.md#expiry-during-long-runs)). Calls with another account's credentials than the instance's are refused (step 12). |
 
@@ -422,6 +424,10 @@ processes with a `--deadline`. Crash points `K1`…`K8` are fault-hook names
 | RB-07 | Profile `gcp` (digest addresses): rebuild with the IR restores every address; rebuild without the IR (or for an object removed from the IR) creates `owned, address unknown` rows that `plan` lists and can delete. |
 | RB-08 | `address_field` declared: rebuild without the IR restores the full address from it. |
 | RB-09 | Rebuild under store keys ([15 § Prototype decisions](15-secrets.md#prototype-decisions-step-14-proposals), proposal, step 14): echoes of what the program sends as sensitive are stored as HMACs, provider-marked sensitive values as encrypted fields; the rebuilt store and the next plan contain no plaintext. |
+| RB-10 | ◆ Proposal ([03 § Rebuild](03-state.md#rebuild) owner sweep): a fake registry with ~1,700 more list-capable tagged types (300 for the run with the IR), objects of the stack in a few, another stack's object in one; rebuild (without and with the IR) with the tag index (`owned_types`) → one index call, `by_owner` listings only for the types holding the stack's objects (not the other stack's), report identical to the sequential type-by-type sweep (`owner_index = false`, `max_inflight = 1`), which lists every type. |
+| RB-11 | ◆ Proposal: index off, `latency` on listings: `max_inflight = 1` → one listing in flight; `max_inflight = 4` → more than one and never more than 4 at the cloud (`inflight`) and in the report (`peak_inflight`); no setting → bounded by the provider's `describe` cap; identical reports. |
+| RB-12 | ◆ Proposal: a listing answered `Throttled` (with `retry_after`) is listed again: same report, no `partial`, `throttled`/`retries` counted; out of `max_attempts` → reported `partial` as before. |
+| RB-13 | ◆ Proposal: provider without the capability → every type listed (`owner_index: unsupported`), identical report; types left out of the index's `complete_for` are still listed; an index error → every type listed (`failed` + the error); a `Throttled` index is asked again. |
 
 ## F. Secrets & migrations (`SE-`, `MG-`)
 

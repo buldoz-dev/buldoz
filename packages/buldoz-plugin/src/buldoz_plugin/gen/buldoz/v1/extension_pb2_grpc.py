@@ -104,6 +104,11 @@ class ExtensionStub:
                 request_serializer=buldoz_dot_v1_dot_extension__pb2.UnwrapKeyRequest.SerializeToString,
                 response_deserializer=buldoz_dot_v1_dot_extension__pb2.UnwrapKeyResponse.FromString,
                 _registered_method=True)
+        self.OwnedTypes = channel.unary_unary(
+                '/buldoz.v1.Extension/OwnedTypes',
+                request_serializer=buldoz_dot_v1_dot_extension__pb2.OwnedTypesRequest.SerializeToString,
+                response_deserializer=buldoz_dot_v1_dot_extension__pb2.OwnedTypesResponse.FromString,
+                _registered_method=True)
 
 
 class ExtensionServicer:
@@ -223,6 +228,17 @@ class ExtensionServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def OwnedTypes(self, request, context):
+        """05 § owned_types (◆ proposal, rebuild speed-up): which registry types
+        hold at least one object carrying both ownership markers (store, stack),
+        answered from a provider-wide tag index in one call (AWS: the Resource
+        Groups Tagging API) instead of one by-owner listing per type. Optional:
+        served only when Capabilities.owned_types is true; `observe` phase.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_ExtensionServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -295,6 +311,11 @@ def add_ExtensionServicer_to_server(servicer, server):
                     servicer.UnwrapKey,
                     request_deserializer=buldoz_dot_v1_dot_extension__pb2.UnwrapKeyRequest.FromString,
                     response_serializer=buldoz_dot_v1_dot_extension__pb2.UnwrapKeyResponse.SerializeToString,
+            ),
+            'OwnedTypes': grpc.unary_unary_rpc_method_handler(
+                    servicer.OwnedTypes,
+                    request_deserializer=buldoz_dot_v1_dot_extension__pb2.OwnedTypesRequest.FromString,
+                    response_serializer=buldoz_dot_v1_dot_extension__pb2.OwnedTypesResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -675,6 +696,33 @@ class Extension:
             '/buldoz.v1.Extension/UnwrapKey',
             buldoz_dot_v1_dot_extension__pb2.UnwrapKeyRequest.SerializeToString,
             buldoz_dot_v1_dot_extension__pb2.UnwrapKeyResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def OwnedTypes(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/buldoz.v1.Extension/OwnedTypes',
+            buldoz_dot_v1_dot_extension__pb2.OwnedTypesRequest.SerializeToString,
+            buldoz_dot_v1_dot_extension__pb2.OwnedTypesResponse.FromString,
             options,
             channel_credentials,
             insecure,

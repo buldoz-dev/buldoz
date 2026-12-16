@@ -35,7 +35,7 @@ ERROR_CLASSES = (
     "OperationInProgress", "NotFound", "Invalid", "Forbidden", "QuotaExceeded", "Fatal",
 )
 MUTATING = {"create", "update", "delete", "tag", "untag", "put_secret"}
-READING = {"read", "list", "poll"}
+READING = {"read", "list", "poll", "owned_types"}
 DEFAULT_LRO_POLLS = 2
 
 
@@ -154,6 +154,14 @@ class FakeCloud:
         # stacks whose encryption context it may use (absent: any stack).
         self.kms_keys: dict[str, bytes] = {}
         self.kms_restrictions: dict[str, set[str]] = {}
+        # Tag index (05 § owned_types, proposal): served unless switched off;
+        # `owned_incomplete` are types the index does not cover (an AWS
+        # resource type the Tagging API does not list).
+        self.owned_types_on: bool = os.environ.get("BULDOZ_FAKE_OWNED_TYPES", "on") != "off"
+        self.owned_incomplete: set[str] = set()
+        # op -> seconds every call of that op takes, outside the cloud lock
+        # (control.latency): concurrent callers overlap, the daemon counts them.
+        self.latency: dict[str, float] = {}
         return {}
 
     def _spec(self, type_name: str) -> TypeSpec:
@@ -346,6 +354,8 @@ class FakeCloud:
             "seq": len(self.calls_log) + 1, "op": op, "type": params.get("type"), "step": params.get("step"),
             "client_token": params.get("client_token"), "args_digest": digest, "at": self.clock(),
             "principal": auth.get("principal"), "phase": auth.get("phase"), "surface": auth.get("surface"),
+            # `list`: which selector (by_owner, by_ids…), to count the calls of one kind
+            "selector": next(iter(params["selector"]), None) if isinstance(params.get("selector"), dict) else None,
         })
 
     # ================================================================ credentials (10)
@@ -419,6 +429,7 @@ class FakeCloud:
         return {
             "extension": self.extension_by_instance.get(inst, self.extension) if inst else self.extension,
             "profile": self.profiles.get(inst, "aws") if inst else "aws",
+            "owned_types": self.owned_types_on,
         }
 
     def create(self, instance: dict[str, Any], type: str, properties: dict[str, Any],
@@ -715,6 +726,31 @@ class FakeCloud:
                 absent.append(dict(obj.identifier))
         return {"items": items, "absent": absent, "done": True}
 
+    def owned_types(self, instance: dict[str, Any], tags: dict[str, str]) -> dict[str, Any]:
+        """A provider-wide tag index (05 § owned_types; AWS: the Resource Groups
+        Tagging API): ``types`` holding an object of ``instance`` (its global
+        scope included) that carries every ``tags`` pair, and ``complete_for``:
+        every taggable type the index covers (``control.owned_types`` removes
+        some). One call, whatever the number of types."""
+        inst = _instance(instance)
+        self._log("owned_types", {"tags": tags})
+        self._faults("owned_types", None, None)
+        if not self.owned_types_on:
+            raise FakeError("Invalid", "NoTagIndex", "the tag index is switched off (control.owned_types)")
+        found: set[str] = set()
+        for obj in self.objects.values():
+            spec = self._spec(obj.type)
+            if not spec.tag_property or obj.instance != self._scope(spec, inst):
+                continue
+            # what a lagging read would still show (lag is not consumed here)
+            props = (obj.lag_view or {}).get("properties") if obj.lag_left > 0 else obj.props
+            if props is not None and all(tag_map(props.get(spec.tag_property)).get(k) == v
+                                         for k, v in tags.items()):
+                found.add(obj.type)
+        covered = [name for name, spec in self.registry.types.items()
+                   if spec.tag_property and name not in self.owned_incomplete]
+        return {"types": sorted(found), "complete_for": sorted(covered)}
+
     def find_by_token(self, instance: dict[str, Any], type: str, client_token: str) -> dict[str, Any]:
         """Objects created with this idempotency token (EC2 `client-token` filter)."""
         spec, inst = self._spec(type), _instance(instance)
@@ -901,6 +937,19 @@ class FakeCloud:
             self.throttles.pop(family, None)
         else:
             self.throttles[family] = {"rate": float(rate), "tokens": float(rate), "at": self.clock()}
+        return {}
+
+    def control_owned_types(self, on: bool = True, incomplete: list[str] | None = None) -> dict[str, Any]:
+        """Serve the tag index (``on``) and leave ``incomplete`` types out of its coverage."""
+        self.owned_types_on = bool(on)
+        self.owned_incomplete = set(incomplete or [])
+        return {}
+
+    def control_latency(self, op: str, seconds: float | None) -> dict[str, Any]:
+        if seconds:
+            self.latency[op] = float(seconds)
+        else:
+            self.latency.pop(op, None)
         return {}
 
     def control_lro(self, type: str, polls: int) -> dict[str, Any]:

@@ -155,20 +155,22 @@ class TypeInfo(_message.Message):
     def __init__(self, registry_entry_hash: _Optional[str] = ...) -> None: ...
 
 class Capabilities(_message.Message):
-    __slots__ = ("events", "lro", "unowned_since", "put_secret", "sink_schemes", "kek_schemes")
+    __slots__ = ("events", "lro", "unowned_since", "put_secret", "sink_schemes", "kek_schemes", "owned_types")
     EVENTS_FIELD_NUMBER: _ClassVar[int]
     LRO_FIELD_NUMBER: _ClassVar[int]
     UNOWNED_SINCE_FIELD_NUMBER: _ClassVar[int]
     PUT_SECRET_FIELD_NUMBER: _ClassVar[int]
     SINK_SCHEMES_FIELD_NUMBER: _ClassVar[int]
     KEK_SCHEMES_FIELD_NUMBER: _ClassVar[int]
+    OWNED_TYPES_FIELD_NUMBER: _ClassVar[int]
     events: bool
     lro: bool
     unowned_since: bool
     put_secret: bool
     sink_schemes: _containers.RepeatedScalarFieldContainer[str]
     kek_schemes: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, events: _Optional[bool] = ..., lro: _Optional[bool] = ..., unowned_since: _Optional[bool] = ..., put_secret: _Optional[bool] = ..., sink_schemes: _Optional[_Iterable[str]] = ..., kek_schemes: _Optional[_Iterable[str]] = ...) -> None: ...
+    owned_types: bool
+    def __init__(self, events: _Optional[bool] = ..., lro: _Optional[bool] = ..., unowned_since: _Optional[bool] = ..., put_secret: _Optional[bool] = ..., sink_schemes: _Optional[_Iterable[str]] = ..., kek_schemes: _Optional[_Iterable[str]] = ..., owned_types: _Optional[bool] = ...) -> None: ...
 
 class OwnershipCodec(_message.Message):
     __slots__ = ("keys", "value_charset", "value_max", "case_sensitive")
@@ -783,3 +785,25 @@ class UnwrapKeyResponse(_message.Message):
     plaintext: bytes
     error: Error
     def __init__(self, plaintext: _Optional[bytes] = ..., error: _Optional[_Union[Error, _Mapping]] = ...) -> None: ...
+
+class OwnedTypesRequest(_message.Message):
+    __slots__ = ("phase", "backend", "encoded_store_id", "encoded_stack")
+    PHASE_FIELD_NUMBER: _ClassVar[int]
+    BACKEND_FIELD_NUMBER: _ClassVar[int]
+    ENCODED_STORE_ID_FIELD_NUMBER: _ClassVar[int]
+    ENCODED_STACK_FIELD_NUMBER: _ClassVar[int]
+    phase: Phase
+    backend: BackendConfig
+    encoded_store_id: str
+    encoded_stack: str
+    def __init__(self, phase: _Optional[_Union[Phase, str]] = ..., backend: _Optional[_Union[BackendConfig, _Mapping]] = ..., encoded_store_id: _Optional[str] = ..., encoded_stack: _Optional[str] = ...) -> None: ...
+
+class OwnedTypesResponse(_message.Message):
+    __slots__ = ("types", "complete_for", "error")
+    TYPES_FIELD_NUMBER: _ClassVar[int]
+    COMPLETE_FOR_FIELD_NUMBER: _ClassVar[int]
+    ERROR_FIELD_NUMBER: _ClassVar[int]
+    types: _containers.RepeatedScalarFieldContainer[str]
+    complete_for: _containers.RepeatedScalarFieldContainer[str]
+    error: Error
+    def __init__(self, types: _Optional[_Iterable[str]] = ..., complete_for: _Optional[_Iterable[str]] = ..., error: _Optional[_Union[Error, _Mapping]] = ...) -> None: ...

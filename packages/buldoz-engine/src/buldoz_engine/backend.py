@@ -337,6 +337,7 @@ class BackendClient:
             "capabilities": {
                 "events": resp.capabilities.events, "lro": resp.capabilities.lro,
                 "unowned_since": resp.capabilities.unowned_since, "put_secret": resp.capabilities.put_secret,
+                "owned_types": resp.capabilities.owned_types,
             },
             "ownership_codec": _codec(resp.ownership_codec),
             "concurrency": {
@@ -489,6 +490,36 @@ class BackendClient:
         return {"events": [{"pid": e.pid, "kind": kinds.get(e.kind, "changed"),
                             "at": e.at.ToDatetime(tzinfo=_dt.UTC)} for e in resp.events],
                 "cursor": resp.cursor, "expired": resp.cursor_expired}
+
+    def owned_types(self, backend_id: str, config: Mapping[str, Any], *, store: str,
+                    stack: str) -> dict[str, list[str]] | None:
+        """05 § owned_types (proposal): ``{types, complete_for}`` — the registry
+        types holding objects with both encoded markers, and the types that
+        answer is complete for. None when the provider does not serve it
+        (capability off, plain provider, or an RPC it does not implement).
+        Raises ``ProviderError`` when the index could not be read."""
+        if self._plain is not None or not ((self.description or {}).get("capabilities") or {}).get("owned_types"):
+            return None
+
+        def ask() -> Any:
+            try:
+                resp = self.stub.OwnedTypes(pb.OwnedTypesRequest(
+                    phase=pb.PHASE_OBSERVE, backend=_backend(backend_id, config), encoded_store_id=store,
+                    encoded_stack=stack), timeout=self._timeout)
+            except grpc.RpcError as exc:
+                if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
+                    return None
+                raise ProviderError("Transient" if exc.code() in (grpc.StatusCode.UNAVAILABLE,
+                                                                  grpc.StatusCode.DEADLINE_EXCEEDED) else "Fatal",
+                                    f"OwnedTypes: {exc.details() or exc.code()}") from None
+            if resp.HasField("error"):
+                raise _error(resp.error)
+            return resp
+
+        resp = self._refreshing(backend_id, "observe", ask)
+        if resp is None:
+            return None
+        return {"types": sorted(resp.types), "complete_for": sorted(resp.complete_for)}
 
     # ------------------------------------------------------------------ mutate
 

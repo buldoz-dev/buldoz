@@ -1916,6 +1916,7 @@ class _Inflight:
     lower engine setting), with the peak seen (EN-31)."""
 
     def __init__(self, limit: int):
+        self.limit = limit
         self._sem = threading.Semaphore(limit)
         self._lock = threading.Lock()
         self.current = 0
