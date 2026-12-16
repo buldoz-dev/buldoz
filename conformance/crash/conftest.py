@@ -46,6 +46,7 @@ class Crash:
             "command": [sys.executable, "-m", "buldoz_fake.provider"],
             "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY)},
         }}
+        self.registry = REGISTRY  # the engine's bundle (engine.conftest.project_registry to layer it)
         self.program = str(tmp / "prog" / "one.py")
         (tmp / "prog").mkdir()
         shutil.copy(PROGRAM, self.program)
@@ -58,7 +59,7 @@ class Crash:
 
     def apply(self, plan_only: bool = False, settings: dict | None = None, **cfg: Any) -> dict[str, Any]:
         return adapter.run(self.program, stack=STACK, store_path=self.store_path, providers=self.providers,
-                           registries={"fake": str(REGISTRY)}, config=self._config(cfg), secrets=SECRETS,
+                           registries={"fake": str(self.registry)}, config=self._config(cfg), secrets=SECRETS,
                            answers={"secrets": list(SECRETS)}, plan_only=plan_only, settings=settings)
 
     def plan(self, **cfg: Any) -> dict[str, Any]:
@@ -66,13 +67,13 @@ class Crash:
 
     def recover(self, **cfg: Any) -> dict[str, Any]:
         result = adapter.run(self.program, stack=STACK, store_path=self.store_path, providers=self.providers,
-                             registries={"fake": str(REGISTRY)}, config=self._config(cfg), secrets=SECRETS,
+                             registries={"fake": str(self.registry)}, config=self._config(cfg), secrets=SECRETS,
                              answers={"secrets": list(SECRETS)}, recover_only=True)
         return result["recovery"]
 
     def job(self, settings: dict | None = None, **cfg: Any) -> dict[str, Any]:
         return {"program": self.program, "stack": STACK, "store": f"sqlite:{self.store_path}",
-                "providers": self.providers, "registries": {"fake": str(REGISTRY)}, "config": self._config(cfg),
+                "providers": self.providers, "registries": {"fake": str(self.registry)}, "config": self._config(cfg),
                 "secrets": SECRETS, "answers": {"secrets": list(SECRETS)},
                 "settings": {**CRASH_SETTINGS, **(settings or {})}}
 

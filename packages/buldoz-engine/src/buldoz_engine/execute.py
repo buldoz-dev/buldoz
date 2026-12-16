@@ -65,7 +65,7 @@ from .knowledge import contains_unknown, hmac_value
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_tag_list, source_wants
 from .ratelimit import FamilyLimiter, RateLimits
-from .suspects import perpetual_diff_suspects
+from .suspects import log_suspects, perpetual_diff_suspects
 
 __all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "StalePlan",
            "boottime", "new_run_id"]
@@ -257,7 +257,7 @@ class Executor:
         self._inflight: dict[str, _Inflight] = {}
         self._created_at: dict[str, float] = {}  # address -> monotonic time of its create in this run
         self._stats = {"retries": 0, "throttled": 0, "credential_refreshes": 0, "precondition_retries": 0,
-                       "identified_existing": 0}
+                       "identified_existing": 0, "lag_waits": 0}
         self._suspects: list[dict[str, Any]] = []  # post-apply perpetual-diff suspects (step 16)
         self._rows: dict[str, Row] = {}
         self._foreign: dict[tuple[str, str], Row] = {}  # move sources in other stacks (14)
@@ -976,29 +976,49 @@ class Executor:
                     return True
         return False
 
+    def _lag(self, type_name: str) -> float:
+        return observe_lag(self._entry(type_name))
+
+    def _lag_pause(self, attempt: int) -> float:
+        return min(self.consistency_cap, self.retry_base * (2 ** attempt))
+
     def _existing_create(self, action: Mapping[str, Any], desired: Mapping[str, Any] | None,
                          token: str) -> Done | None:
         """After AlreadyExists or a lost create response: identify the object; if it
         carries this stack's ownership markers it is ours (the first attempt
-        created it) and the create is done; otherwise None."""
+        created it) and the create is done; otherwise None.
+
+        A type whose lists lag (registry ``observe.lag``) may not show the
+        object the first attempt created yet: nothing found is asked again
+        until that long has passed, before the create is sent again (a
+        duplicate otherwise: M4 night of 12-16, EN-44). An object found but not
+        ours ends the search at once."""
         backend_id = action["backend"]
         client, config = self._backend(backend_id)
         markers = self._markers(backend_id, action["address"])
-        self._check_lease()
-        try:
-            found = client.identify(backend_id, config, type_name=action["type"], mode="recover",
-                                    desired=desired, client_token=token, ownership_tags=markers)
-        except ProviderError:
-            return None
-        if "found" not in found:
-            return None
-        obs = self._observe_one(action, found["found"]["identifier"])
-        if obs is None or not self._owned(action["type"], obs, markers):
-            return None
-        with self._lock:
-            self._stats["identified_existing"] += 1
-        return Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
-                    obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
+        give_up = time.monotonic() + self._lag(action["type"])
+        attempt = 0
+        while True:
+            self._check_lease()
+            try:
+                found = client.identify(backend_id, config, type_name=action["type"], mode="recover",
+                                        desired=desired, client_token=token, ownership_tags=markers)
+            except ProviderError:
+                return None
+            obs = self._observe_one(action, found["found"]["identifier"]) if "found" in found else None
+            if obs is not None:
+                if not self._owned(action["type"], obs, markers):
+                    return None
+                with self._lock:
+                    self._stats["identified_existing"] += 1
+                return Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
+                            obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
+            if "ambiguous" in found or time.monotonic() >= give_up:
+                return None
+            attempt += 1
+            with self._lock:
+                self._stats["lag_waits"] += 1
+            time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
 
     def _owned(self, type_name: str, obs: Mapping[str, Any], markers: Mapping[str, str]) -> bool:
         entry = self._entry(type_name)
@@ -1116,13 +1136,58 @@ class Executor:
             data["registry"] = bundle.root
         if done.properties is None:
             return
+        if any(s.get("status") != "done" for s in (data.get("substeps") or {}).values()):
+            return  # a composite between steps: the later steps set the rest, checked after the last one
         config = (self.backends.get(action["backend"]) or {}).get("config", {})
         ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
         found = perpetual_diff_suspects(address=action["address"], type_name=action["type"], entry=entry,
-                                        sent=applied, returned=done.properties, ctx=ctx)
+                                        sent=applied, returned=done.properties, ctx=ctx, quiet=True)
+        if found and self._lag(action["type"]):
+            found = self._settle_read_back(action, entry, done, applied, data, ctx)
         if found:
+            log_suspects(found)
             with self._lock:
                 self._suspects.extend(found)
+
+    def _settle_read_back(self, action: Mapping[str, Any], entry: Mapping[str, Any], done: Done,
+                          applied: Mapping[str, Any], data: dict[str, Any],
+                          ctx: Mapping[str, Any]) -> list[dict[str, Any]]:
+        """The read-back of a write differs from what was sent, on a type whose
+        reads lag (registry ``observe.lag``): the provider may have read a stale
+        replica (EN-45, M4 night of 12-16). Read again until it agrees or the
+        lag has passed; what is read last becomes the row's observation (and
+        the value dependents see), and only a difference still there then is
+        a perpetual-diff suspect. Returns those suspects."""
+        address = action["address"]
+        give_up = time.monotonic() + self._lag(action["type"])
+        attempt, found = 0, None
+        while time.monotonic() < give_up:
+            attempt += 1
+            with self._lock:
+                self._stats["lag_waits"] += 1
+            time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
+            obs = self._observe_one(action, done.identifier)
+            if obs is None:
+                continue
+            fresh = Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
+                         obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
+            props, stored = self._observed(fresh, None, address=address, applied=applied)
+            # secrets keep their stored form (sinks, HMACs of what was sent): only plain values move
+            data["observed"] = {**{k: v for k, v in stored.items() if not _secret_form(v)},
+                                **{k: v for k, v in (data.get("observed") or {}).items() if _secret_form(v)}}
+            data["observed_at"] = _iso()
+            with self._lock:
+                result = self._results.get(address)
+                if result is not None:
+                    result["props"].update({k: v for k, v in props.items() if k not in result["sensitive"]})
+            found = perpetual_diff_suspects(address=address, type_name=action["type"], entry=entry, sent=applied,
+                                            returned=fresh.properties, ctx=ctx, quiet=True)
+            if not found:
+                return []
+        if found is None:  # never read again (no time, or gone): what the write returned stands
+            found = perpetual_diff_suspects(address=address, type_name=action["type"], entry=entry, sent=applied,
+                                            returned=done.properties, ctx=ctx, quiet=True)
+        return found
 
     def _composite_steps(self, entry: Mapping[str, Any], send: Mapping[str, Any]) -> list[str]:
         """Steps after `create`, in registry order, whose covered properties are set."""
@@ -1879,6 +1944,16 @@ def _literal(value: Any) -> Any:
         items = {k: _literal(v) for k, v in value.items()}
         return _NOT_LITERAL if any(i is _NOT_LITERAL for i in items.values()) else items
     return value
+
+
+def observe_lag(entry: Mapping[str, Any]) -> float:
+    """Registry ``observe.lag`` of a type in seconds (0: its reads and lists are current)."""
+    lag = (entry.get("observe") or {}).get("lag")
+    return _iso_duration(lag) if lag else 0.0
+
+
+def _secret_form(value: Any) -> bool:
+    return isinstance(value, Mapping) and value.get("$t") in ("hmac", "enc")
 
 
 def _iso_duration(text: str) -> float:

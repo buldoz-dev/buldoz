@@ -46,7 +46,7 @@ from buldoz_store.api import JOURNAL_TERMINAL, Lease, NotFound, Row, Store, cove
 
 from .backend import BackendClient, Done, Pending, ProviderError
 from .crypto import enc_fields, is_enc, reencrypt
-from .execute import _iso, new_run_id
+from .execute import _iso, new_run_id, observe_lag
 from .knowledge import hmac_value, mask_echoes
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, rewrite_tag_list
@@ -358,10 +358,22 @@ class _Recover:
             client, config, _ = self._client(backend_id)
             hint = (entry.get("outcome") or {}).get("identifier")
             exclude = [replace["old_pid"]] if replace.get("old_pid") else []
-            found = client.identify(backend_id, config, type_name=type_name, mode="recover",
-                                    desired=intent.get("inputs") or {}, client_token=intent.get("client_token", ""),
-                                    ownership_tags=markers, pid_expected=intent.get("pid_expected", ""),
-                                    identifier_hint=hint, exclude_pids=exclude)
+            # A type whose lists lag (registry observe.lag) may not show what the
+            # create made yet: nothing found is asked again until that long after
+            # the entry started (EN-44), never "abandoned" too early.
+            lag = observe_lag(type_entry)
+            give_up = _epoch(entry.get("started_at")) + lag if lag else 0.0
+            pause = self.read_pause
+            while True:
+                found = client.identify(backend_id, config, type_name=type_name, mode="recover",
+                                        desired=intent.get("inputs") or {},
+                                        client_token=intent.get("client_token", ""), ownership_tags=markers,
+                                        pid_expected=intent.get("pid_expected", ""), identifier_hint=hint,
+                                        exclude_pids=exclude)
+                if "found" in found or "ambiguous" in found or time.time() >= give_up:
+                    break
+                time.sleep(max(0.0, min(pause, give_up - time.time())))
+                pause = min(pause * 2, 5.0)
             if "ambiguous" in found:
                 self.report.ambiguous.append({"address": address, "run_id": entry["run_id"], "seq": entry["seq"],
                                               "candidates": found["ambiguous"]})

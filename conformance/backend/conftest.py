@@ -29,6 +29,7 @@ class FakeDriver:
     backend_id = "fake.paris"
     config = INSTANCE
     store_id = "kitstore01"
+    lag_s = 0.0  # the fake's lists are current unless a test sets control.list_lag
 
     def __init__(self, control: FakeCloudClient):
         self.control = control

@@ -65,6 +65,15 @@ PROFILES: dict[str, dict[str, Any]] = {
 Instance = tuple[str, str, str]  # (partition, account, region)
 
 
+def _omit(value: Any, key: str, default: str) -> Any:
+    """``value`` without any nested ``key`` whose value is ``default`` (respell ``omit:``)."""
+    if isinstance(value, dict):
+        return {k: _omit(v, key, default) for k, v in value.items() if not (k == key and v == default)}
+    if isinstance(value, list):
+        return [_omit(v, key, default) for v in value]
+    return value
+
+
 def _instance(raw: dict[str, Any]) -> Instance:
     try:
         return (str(raw.get("partition", "fake")), str(raw["account"]), str(raw["region"]))
@@ -86,6 +95,7 @@ class Obj:
     status: str = "available"  # available | creating | updating | deleting (LRO in flight)
     lag_left: int = 0
     lag_view: dict[str, Any] | None = None  # what lagging reads still return (None = not yet visible)
+    list_lag_left: int = 0  # list calls that still miss the object (control.list_lag)
 
     @property
     def pid(self) -> str:
@@ -130,6 +140,8 @@ class FakeCloud:
         self.lose_rules: list[dict[str, Any]] = []
         self.crash_rules: list[dict[str, Any]] = []
         self.lag_reads: dict[str, int] = {}
+        self.lag_results: set[str] = set()  # types whose mutation results lag too (control.lag results)
+        self.list_lags: dict[str, int] = {}  # type -> list calls a created/retagged object is missing from
         self.throttles: dict[str, dict[str, float]] = {}
         self.lro_polls: dict[str, int] = {}
         self.profiles: dict[Instance, str] = {}
@@ -221,6 +233,9 @@ class FakeCloud:
                 return json.dumps(json.loads(value), indent=1, sort_keys=False)
             except ValueError:
                 return value
+        if how.startswith("omit:"):
+            key, _, default = how[len("omit:"):].partition("=")
+            return _omit(value, key, default)
         return value
 
     def _visible(self, obj: Obj) -> dict[str, Any] | None:
@@ -234,6 +249,27 @@ class FakeCloud:
         reads = self.lag_reads.get(obj.type, 0)
         if reads:
             obj.lag_left, obj.lag_view = reads, previous
+
+    def _start_list_lag(self, obj: Obj) -> None:
+        """A created or retagged object is missing from the next lists (control.list_lag)."""
+        lists = self.list_lags.get(obj.type, 0)
+        if lists:
+            obj.list_lag_left = lists
+
+    def _listed(self, obj: Obj) -> bool:
+        """Whether a search (a list by anything but identifiers, ``find_by_token``)
+        sees the object yet (control.list_lag); a miss counts down."""
+        if obj.list_lag_left > 0:
+            obj.list_lag_left -= 1
+            return False
+        return True
+
+    def _written(self, obj: Obj) -> dict[str, Any]:
+        """A mutation's result: the new state, or, with ``lag(results=True)``,
+        what a lagging read returns (the provider read it back from a stale replica)."""
+        if obj.type in self.lag_results and obj.lag_left > 0:
+            return self._visible(obj)
+        return self._view(obj)
 
     # ================================================================ checks
 
@@ -483,6 +519,7 @@ class FakeCloud:
         self._computed(spec, obj)
         self.objects[obj.pid] = obj
         self._start_lag(obj, None)
+        self._start_list_lag(obj)
         if out_of_band:
             return {"done": self._view(obj)}
         if "create" in spec.lro:
@@ -593,7 +630,7 @@ class FakeCloud:
         if "update" in spec.lro:
             obj.status = "updating"
             return {"pending": self._operation("update", obj)}
-        result = {"done": self._view(obj)}
+        result = {"done": self._written(obj)}
         self._lose("update", type, self._obj_address(obj))
         return result
 
@@ -646,7 +683,8 @@ class FakeCloud:
         obj.props[spec.tag_property] = merged
         obj.version += 1
         self._start_lag(obj, previous)
-        result = {"done": self._view(obj)}
+        self._start_list_lag(obj)
+        result = {"done": self._written(obj)}
         self._lose("tag", type, self._obj_address(obj))
         return result
 
@@ -663,7 +701,8 @@ class FakeCloud:
         obj.props[spec.tag_property] = tags_in_format(kept, spec.ownership.get("tag_format"))
         obj.version += 1
         self._start_lag(obj, previous)
-        return {"done": self._view(obj)}
+        self._start_list_lag(obj)
+        return {"done": self._written(obj)}
 
     def list(self, instance: dict[str, Any], type: str, selector: dict[str, Any]) -> dict[str, Any]:
         """One complete answer (the fake does not paginate): ``items`` plus, for
@@ -719,6 +758,8 @@ class FakeCloud:
             raise FakeError("Invalid", "UnknownSelector", kind)
         items = []
         for obj in sorted(chosen, key=lambda o: o.pid):
+            if kind != "by_ids" and not self._listed(obj):  # by_ids reads by identifier: no search index
+                continue
             view = self._visible(obj)
             if view is not None:
                 items.append(view)
@@ -758,7 +799,7 @@ class FakeCloud:
         scope = self._scope(spec, inst)
         items = [v for o in sorted(self.objects.values(), key=lambda o: o.pid)
                  if o.type == type and o.instance == scope and o.client_token == client_token
-                 and (v := self._visible(o)) is not None]
+                 and self._listed(o) and (v := self._visible(o)) is not None]
         return {"items": items}
 
     def events(self, instance: dict[str, Any], cursor: str = "", types: list[str] | None = None) -> dict[str, Any]:
@@ -927,9 +968,22 @@ class FakeCloud:
         self.crash_rules.append({"point": point, "op": op, "type": type, "address": None, "times": int(times)})
         return {"rules": len(self.crash_rules)}
 
-    def control_lag(self, type: str, reads: int) -> dict[str, Any]:
+    def control_lag(self, type: str, reads: int, results: bool = False) -> dict[str, Any]:
+        """After each write, the next ``reads`` reads of the object return its
+        previous state; ``results``: the write's own result too (a provider
+        that reads back after writing, like the AWS one, reads a stale replica)."""
         self._spec(type)
         self.lag_reads[type] = int(reads)
+        (self.lag_results.add if results else self.lag_results.discard)(type)
+        return {}
+
+    def control_list_lag(self, type: str, lists: int) -> dict[str, Any]:
+        """A created (or retagged) object of ``type`` is missing from the next
+        ``lists`` list calls (every selector but ``by_ids``) while reads by
+        identifier see it: a search index behind the object store (SQS
+        ListQueues / ListQueueTags right after CreateQueue, M4 night of 12-16)."""
+        self._spec(type)
+        self.list_lags[type] = int(lists)
         return {}
 
     def control_throttle(self, family: str, rate: float | None) -> dict[str, Any]:
@@ -978,13 +1032,15 @@ class FakeCloud:
 
     def control_respell(self, type: str, property: str, how: str | None = None) -> dict[str, Any]:
         """Reads (and mutation results) return ``property`` of ``type`` spelled
-        ``how`` (upper | lower | cidr | reverse | trailing_dot | json_spaced);
-        the stored value is unchanged. ``how: null`` clears."""
+        ``how`` (upper | lower | cidr | reverse | trailing_dot | json_spaced |
+        ``omit:<key>=<value>``: every nested ``<key>`` holding ``<value>`` left
+        out, as AWS Budgets leaves out ``ThresholdType: PERCENTAGE``); the
+        stored value is unchanged. ``how: null`` clears."""
         self._spec(type)
         allowed = ("upper", "lower", "cidr", "reverse", "trailing_dot", "json_spaced")
         if how is None:
             self.respellings.pop((type, property), None)
-        elif how not in allowed:
+        elif how not in allowed and not re.fullmatch(r"omit:[^=]+=.*", how):
             raise FakeError("Fatal", "BadRequest", f"respell {how!r}: one of {', '.join(allowed)}")
         else:
             self.respellings[(type, property)] = how

@@ -37,7 +37,7 @@ from typing import Any
 from buldoz_core import canonicalize
 
 from .knowledge import Knowledge, contains_unknown, first_unknown, hmac_value
-from .normalize import normalize_property
+from .normalize import nested_defaults, normalize_property
 
 __all__ = ["NodeDiff", "diff_node", "tags_to_map", "tags_from_map"]
 
@@ -167,7 +167,7 @@ def diff_node(
                 _leaves(tags_to_map(value, tag_fmt) or {}, (prop,), leaves)
                 continue
             if not contains_unknown(value):
-                value = normalize_property(value, meta, ctx)
+                value = normalize_property(nested_defaults(prop, value, meta_of), meta, ctx)
             _leaves(value, (prop,), leaves)
         return leaves
 

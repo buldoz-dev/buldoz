@@ -1,7 +1,7 @@
-"""RG-07 (post-apply perpetual-diff check) and RG-08 (registry pin change
-banner, strict mode with an unpinned registry) against the fake cloud
-(07-conformance.md § Registry, 11 § Finding missing normalizers, § Pinning).
-Program: conformance/fixtures/registry/perpetual.py."""
+"""RG-07 (post-apply perpetual-diff check), RG-08 (registry pin change
+banner, strict mode with an unpinned registry) and RG-10 (nested defaults)
+against the fake cloud (07-conformance.md § Registry, 11 § Finding missing
+normalizers, § Pinning). Programs: conformance/fixtures/registry/."""
 
 from __future__ import annotations
 
@@ -32,8 +32,8 @@ class Prog:
             "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY)},
         }}
 
-    def run(self, registry: Path = REGISTRY, **kwargs: Any) -> dict[str, Any]:
-        return adapter.run(str(self.dir / "perpetual.py"), stack=STACK, store_path=self.store_path,
+    def run(self, registry: Path = REGISTRY, program: str = "perpetual.py", **kwargs: Any) -> dict[str, Any]:
+        return adapter.run(str(self.dir / program), stack=STACK, store_path=self.store_path,
                            providers=self.providers, registries={"fake": str(registry)}, config=dict(CONFIG),
                            secrets=SECRETS, **kwargs)
 
@@ -122,3 +122,38 @@ def test_rg08_strict_mode_refuses_a_registry_pinned_to_another_root(prog, tmp_pa
     refused = prog.run(registry=_bundle_without_mode_normalizer(tmp_path), plan_only=True, mode="strict",
                        lock_path=str(lock))
     assert refused["status"] == "refused" and "is pinned to" in refused["message"]
+
+
+# --------------------------------------------------------------------------- RG-10
+
+
+def _bundle_with_nested_default(tmp: Path) -> Path:
+    """The fake bundle + a project layer declaring ``/Encryption/Algorithm``'s
+    default (a pointer below a top-level property, 02 § properties)."""
+    from engine.conftest import project_registry
+
+    return project_registry(tmp, "rg10", [{"type": "fake:Composite", "properties": {
+        "/Encryption/Algorithm": {"default": "AES256"}}}])
+
+
+def test_rg10_a_nested_default_left_out_by_the_cloud_without_the_default_is_a_perpetual_diff(prog):
+    """The cloud leaves out a nested key holding its default (AWS Budgets:
+    ``ThresholdType: PERCENTAGE``, M4 night of 12-16): without the registry
+    default the post-apply check reports it and every plan reverts it as drift."""
+    prog.control.control("respell", type="fake:Composite", property="Encryption", how="omit:Algorithm=AES256")
+    result = prog.run(program="nested.py")
+    assert result["status"] == "finished", result["message"]
+    [suspect] = result["suspects"]
+    assert suspect["path"] == ["Encryption"] and suspect["sent"] == {"Algorithm": "AES256"}
+    assert suspect["returned"] == {}
+    assert [(a["kind"], a.get("steps")) for a in prog.run(program="nested.py", plan_only=True)["actions"]] \
+        == [("revert", ["encryption"])]
+
+
+def test_rg10_with_the_nested_default_nothing_is_reported_and_the_next_plan_is_empty(prog, tmp_path):
+    prog.control.control("respell", type="fake:Composite", property="Encryption", how="omit:Algorithm=AES256")
+    registry = _bundle_with_nested_default(tmp_path)
+    result = prog.run(registry=registry, program="nested.py")
+    assert result["status"] == "finished", result["message"]
+    assert result["suspects"] == []
+    assert prog.run(registry=registry, program="nested.py", plan_only=True)["actions"] == []

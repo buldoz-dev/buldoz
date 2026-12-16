@@ -75,7 +75,8 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `crash_at` | `point` (`C2`\|`C3`), `op?, type?, times?=1` | after the matching call is performed (`C3`: only if it returned `pending`), **hold** its response and publish an event |
 | `wait_event` | `timeout?=10` | next held-response event `{id, point, op, type, client_token, pending, done_pid}` or `null` |
 | `release` / `abandon` | `event_id` | deliver the held response / close the caller's connection without answering |
-| `lag` | `type, reads` | after each write, the next `reads` reads of that object return its previous state (`NotFound` for a create) |
+| `lag` | `type, reads, results?=false` | after each write, the next `reads` reads of that object return its previous state (`NotFound` for a create); `results`: an update's or tag's own result too (counts as one of those reads), as a provider reading back from a stale replica |
+| `list_lag` | `type, lists` | a created or retagged object is missing from the next `lists` searches that match it (`list` with any selector but `by_ids`, `find_by_token`) while reads see it: a tag index behind the object store (SQS `ListQueues`, M4 night of 12-16) |
 | `throttle` | `family` (`mutate`\|`read`\|`*`), `rate` (per second, `null` clears) | token bucket; over the rate → `Throttled` with `retry_after = 1/rate` |
 | `lro` | `type, polls` | polls before an LRO completes (default 2) |
 | `owned_types` | `on?=true, incomplete?` | serve the tag index (`cloud.config` reports it, the provider's `Describe` declares `capabilities.owned_types`) and leave the `incomplete` types out of its `complete_for`; `BULDOZ_FAKE_OWNED_TYPES=off` starts the daemon with it off |
@@ -84,7 +85,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `profile` | `instance, name` (`aws`\|`azure`\|`gcp`) | tag rules (03 § Ownership codec): count, key/value length and charset |
 | `extension` | `on, instance?` | the flag `cloud.config` reports (whole daemon or one instance) |
 | `stable_computed` | `type, on?=true` | provider-computed attributes of `type` stop changing on writes (by default they change on every write, PL-09; stable: PL-08) |
-| `respell` | `type, property, how?` | reads and mutation results return `property` of `type` spelled `how` (`upper`, `lower`, `cidr`, `reverse`, `trailing_dot`, `json_spaced`): an equivalent value, the stored one unchanged; `how: null` clears (RG-07 post-apply check) |
+| `respell` | `type, property, how?` | reads and mutation results return `property` of `type` spelled `how` (`upper`, `lower`, `cidr`, `reverse`, `trailing_dot`, `json_spaced`, `omit:<key>=<value>`: every nested `<key>` holding `<value>` left out, as AWS Budgets leaves out `ThresholdType: PERCENTAGE`): an equivalent value, the stored one unchanged; `how: null` clears (RG-07 post-apply check) |
 | `events_expire` | — | drop the change history: every cursor handed out so far is expired |
 | `kms_restrict` | `principal, stacks` | `kms_wrap`/`kms_unwrap` by `principal` refused (`Forbidden`) unless the context's `stack` is listed; `stacks: null` clears (SC-10) |
 | `deny_credentials` | `principal` | every later call with that principal → `Forbidden`/`AccessDenied` |

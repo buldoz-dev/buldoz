@@ -34,7 +34,7 @@ CLOUD_METHODS = {
     "put_secret", "get_secret", "secret_meta", "find_by_token", "events", "kms_wrap", "kms_unwrap", "owned_types",
 }
 CONTROL_METHODS = {
-    "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "throttle", "lro",
+    "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "list_lag", "throttle", "lro",
     "profile", "extension", "stable_computed", "calls", "objects", "reset", "events_expire", "respell",
     "deny_credentials", "expire_credentials", "kms_restrict", "owned_types", "latency",
 }

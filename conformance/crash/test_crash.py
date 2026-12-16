@@ -118,6 +118,36 @@ def test_en25_lro_resumed_from_the_journaled_token(crash):
     assert len(crash.objects("fake:Slow")) == 1
 
 
+# --------------------------------------------------------------------------- EN-44 (recover)
+
+
+def test_en44_recover_waits_for_a_lagging_search(crash, tmp_path):
+    """C3 on a create found only by searches (ownership tags, client token)
+    whose index lags the object store (SQS ListQueues, night of 12-16): with
+    ``observe.lag`` recover asks again until the object shows, instead of
+    abandoning the entry (and the next apply creating a second object)."""
+    from engine.conftest import observe_lag_overlay, project_registry
+
+    crash.registry = project_registry(tmp_path, "en44", [
+        observe_lag_overlay("fake:Slow", "PT30S", "EN-44: its searches lag")])
+    crash.control.control("list_lag", type="fake:Slow", lists=6)
+    crash.crash_held("C3", "create", "fake:Slow", kind="slow")
+    report = crash.recover(kind="slow")
+    assert [e["resolution"] for e in report["entries"]] == ["done"], report
+    crash.converge(kind="slow")
+    assert len(crash.objects("fake:Slow")) == 1
+
+
+def test_en44_without_the_declaration_recover_abandons_the_lagging_create(crash):
+    """Counter-case: the same crash without ``observe.lag`` — recover's one
+    search misses the object and the entry is abandoned."""
+    crash.control.control("list_lag", type="fake:Slow", lists=6)
+    crash.crash_held("C3", "create", "fake:Slow", kind="slow")
+    report = crash.recover(kind="slow")
+    assert [e["resolution"] for e in report["entries"]] == ["abandoned"], report
+    assert len(crash.objects("fake:Slow")) == 1  # the object is there, unseen
+
+
 # --------------------------------------------------------------------------- EN-26
 
 

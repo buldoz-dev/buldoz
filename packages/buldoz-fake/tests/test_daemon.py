@@ -299,6 +299,44 @@ def test_lag(c):
     assert c.cloud("read", instance=PARIS, type="fake:Tagged", identifier=ident)["properties"]["Size"] == 9
 
 
+def test_lag_of_write_results(c):
+    """`results`: the write's own result is stale too (a provider reading back from a stale replica)."""
+    c.control("lag", type="fake:Tagged", reads=2, results=True)
+    ident = create(c, "fake:Tagged", {"Name": "web"})["done"]["identifier"]
+    for _ in range(2):
+        error_of(c.cloud, "read", instance=PARIS, type="fake:Tagged", identifier=ident)
+    done = c.cloud("update", instance=PARIS, type="fake:Tagged", identifier=ident, properties={"Size": 9})["done"]
+    assert done["properties"]["Size"] == 1  # read back stale: one of the two lagging reads
+    assert c.cloud("read", instance=PARIS, type="fake:Tagged", identifier=ident)["properties"]["Size"] == 1
+    assert c.cloud("read", instance=PARIS, type="fake:Tagged", identifier=ident)["properties"]["Size"] == 9
+
+
+def test_list_lag(c):
+    """A new object is missing from searches (by_owner…) for `lists` calls; reads see it at once."""
+    c.control("list_lag", type="fake:Tagged", lists=2)
+    tags = [{"Key": "buldoz:stack", "Value": "s1"}]
+    ident = create(c, "fake:Tagged", {"Name": "web", "Tags": tags})["done"]["identifier"]
+    assert c.cloud("read", instance=PARIS, type="fake:Tagged", identifier=ident)["identifier"] == ident
+    owner = {"by_owner": {"tags": {"buldoz:stack": "s1"}}}
+    by_ids = c.cloud("list", instance=PARIS, type="fake:Tagged", selector={"by_ids": [ident]})
+    assert [v["identifier"] for v in by_ids["items"]] == [ident]  # by identifier: no index
+    for _ in range(2):
+        assert c.cloud("list", instance=PARIS, type="fake:Tagged", selector=owner)["items"] == []
+    assert [v["identifier"] for v in c.cloud("list", instance=PARIS, type="fake:Tagged", selector=owner)["items"]] \
+        == [ident]
+    c.cloud("tag", instance=PARIS, type="fake:Tagged", identifier=ident, tags=[{"Key": "team", "Value": "x"}])
+    assert c.cloud("list", instance=PARIS, type="fake:Tagged", selector=owner)["items"] == []  # retagged: lags again
+
+
+def test_list_lag_of_find_by_token(c):
+    """find_by_token is a search too (EC2's client-token filter): it lags like a list."""
+    c.control("list_lag", type="fake:Tagged", lists=1)
+    c.cloud("create", instance=PARIS, type="fake:Tagged", properties={"Name": "tok"}, client_token="t-1")
+    assert c.cloud("find_by_token", instance=PARIS, type="fake:Tagged", client_token="t-1")["items"] == []
+    [found] = c.cloud("find_by_token", instance=PARIS, type="fake:Tagged", client_token="t-1")["items"]
+    assert found["properties"]["Name"] == "tok"
+
+
 def test_throttle(c):
     c.control("throttle", family="mutate", rate=2)
     create(c, "fake:TaggedLate", {})
@@ -446,3 +484,13 @@ def test_inventory_lists_unowned_objects_only(c):
                    properties={"Name": "owned", "Tags": [{"Key": "legacy", "Value": "yes"}, *MARKERS]})
     found = c.cloud("list", instance=PARIS, type="fake:Tagged", selector={"inventory": {"tags": {"legacy": "yes"}}})
     assert [i["properties"]["Name"] for i in found["items"]] == ["legacy"]
+
+
+def test_respell_omit_leaves_out_a_nested_default(c):
+    """`omit:<key>=<value>`: reads leave out every nested key holding that value (AWS Budgets' ThresholdType)."""
+    c.control("respell", type="fake:Tagged", property="Tags", how="omit:Value=PERCENTAGE")
+    tags = [{"Key": "a", "Value": "PERCENTAGE"}, {"Key": "b", "Value": "ABSOLUTE"}]
+    ident = create(c, "fake:Tagged", {"Name": "omit", "Tags": tags})["done"]["identifier"]
+    view = c.cloud("read", instance=PARIS, type="fake:Tagged", identifier=ident)
+    assert view["properties"]["Tags"] == [{"Key": "a"}, {"Key": "b", "Value": "ABSOLUTE"}]
+    assert error_of(c.control, "respell", type="fake:Tagged", property="Tags", how="omit:Value").error_class

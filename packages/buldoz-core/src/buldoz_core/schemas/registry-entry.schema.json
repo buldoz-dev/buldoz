@@ -226,6 +226,10 @@
         "list_complete": {
           "description": "(proposal) true: the list operation returns every property and the tags of each object, so bulk observations can be built from it alone. Absent or false: a list may return identifiers or partial models only (CloudFormation list handlers must return the primary identifier, nothing more); the backend reads each object it keeps.",
           "type": "boolean"
+        },
+        "lag": {
+          "description": "(proposal) Eventual consistency of the provider's reads and lists: an object created, changed or retagged may be missing from lists (by_owner, by_natural_key, inventory) and read back stale for up to this long. The engine then looks again for this long: identify(recover) of a create that found nothing (executor and recover), the read-back of a write that differs from what was sent (post-apply check). Absent: no wait. M4 night of 12-16 (SQS, KMS).",
+          "$ref": "#/$defs/duration"
         }
       }
     },
