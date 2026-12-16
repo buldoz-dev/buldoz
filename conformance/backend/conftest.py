@@ -3,6 +3,7 @@ and the provider launched through the go-plugin handshake (AutoMTLS on)."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import subprocess
@@ -76,28 +77,36 @@ class FakeDriver:
         return "fake_caller_identity"
 
 
-@pytest.fixture
-def fake_cloud():
-    """A fresh daemon on a short private socket path (AF_UNIX limit ~108 bytes)."""
+@contextlib.contextmanager
+def fake_daemon(registry: Path = REGISTRY):
+    """A fresh daemon serving ``registry`` on a short private socket path (AF_UNIX limit ~108 bytes)."""
     sock_dir = Path(tempfile.mkdtemp(prefix="tfk-", dir="/tmp"))
     sock = sock_dir / "cloud.sock"
     proc = subprocess.Popen(
-        [sys.executable, "-m", "buldoz_fake.daemon", "--socket", str(sock), "--registry", str(REGISTRY)],
+        [sys.executable, "-m", "buldoz_fake.daemon", "--socket", str(sock), "--registry", str(registry)],
         stderr=subprocess.PIPE,
     )
-    deadline = time.monotonic() + 10
-    while True:
-        assert proc.poll() is None, proc.stderr.read().decode()
-        assert time.monotonic() < deadline, "fake cloud daemon did not start"
-        try:
-            FakeCloudClient(str(sock), timeout=5).close()
-            break
-        except (FileNotFoundError, ConnectionRefusedError):
-            time.sleep(0.02)
-    yield str(sock)
-    proc.terminate()
-    proc.wait(timeout=10)
-    shutil.rmtree(sock_dir, ignore_errors=True)
+    try:
+        deadline = time.monotonic() + 10
+        while True:
+            assert proc.poll() is None, proc.stderr.read().decode()
+            assert time.monotonic() < deadline, "fake cloud daemon did not start"
+            try:
+                FakeCloudClient(str(sock), timeout=5).close()
+                break
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.02)
+        yield str(sock)
+    finally:
+        proc.terminate()
+        proc.wait(timeout=10)
+        shutil.rmtree(sock_dir, ignore_errors=True)
+
+
+@pytest.fixture
+def fake_cloud():
+    with fake_daemon() as sock:
+        yield sock
 
 
 @pytest.fixture

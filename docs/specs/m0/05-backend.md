@@ -30,6 +30,7 @@ the backend uses that phase's credentials ([10](10-credentials.md)).
 | `poll` | ✓ if any type has LROs | Advance a pending operation. |
 | `import` | ✓ | Read a resource by identifier for adoption. |
 | `events` | | Change feed for freshness. |
+| `owned_types` | | ◆ Proposal: the types holding objects with our ownership markers, from a provider-wide tag index, in one call ([§ owned_types](#owned_typesstore_id-stack--types-complete_for)). |
 | `lookup` | | Data sources for synth lookups ([06](06-synth-rpc.md)). |
 | `put_secret` | | Write a generated secret to a sink ([15 § Sinks](15-secrets.md#sinks)). |
 | `secret_meta` | with `put_secret` | The pid and generation tags of the secret at a sink URI, never its value (recover of a `sink` entry, [03 § Recover](03-state.md#recover)). |
@@ -43,7 +44,7 @@ config_schema: {…}                # validates IR backends[*].config
 identity_config: [partition, account, region]   # config fields that are part of pids; only these form the
                                   # backend "config hash" (03): changing another field never forces a replace
 types: { "aws:AWS::S3::Bucket": { registry: "sha256:…" }, … }
-capabilities: { plan_resource: false, events: false, lro: true, unowned_since: true, sink_schemes: [ssm, secretsmanager] }
+capabilities: { plan_resource: false, events: false, lro: true, unowned_since: true, sink_schemes: [ssm, secretsmanager], owned_types: true }
 ownership_codec:                  # see 03 § Ownership codec — provider-wide DEFAULT only; the codec of a
                                   # backend instance is the one WhoAmI returns (it can depend on the account)
   keys: { managed_by: "buldoz:managed-by", stack: "buldoz:stack", address: "buldoz:address" }
@@ -166,6 +167,41 @@ freshness; never trusted as the content of a change. A cursor-based pull,
 not a stream, so the provider keeps no state and the cursor survives
 restarts. `cursor_expired` (history lost) makes the engine treat every row
 of that backend as stale.
+
+### `owned_types(store_id, stack) → {types, complete_for}`
+
+**◆ Proposal** (rebuild speed-up, 2026-12-16). Optional; served only when
+`capabilities.owned_types` is true. Finding behind it: a `bdz state rebuild`
+against the AWS provider (~1,700 Cloud Control types, several hundred
+list-capable) made ~584 `by_owner` listings one after another, took ~3
+minutes and was throttled; the nightly cleanup paid that per leftover stack.
+
+```yaml
+request:  { store_id, stack }      # encoded with the instance's codec, compared as-is (like by_owner)
+response:
+  types: [type…]                   # types with ≥ 1 object of this backend instance carrying BOTH markers
+  complete_for: [type…]            # types this answer is complete for
+  error?                           # the index could not be read
+```
+
+- One call per backend instance, whatever the number of types, answered from
+  a provider-wide tag index (AWS: the Resource Groups Tagging API
+  `GetResources` with `TagFilters` on `buldoz:managed-by` and `buldoz:stack`,
+  resource ARNs mapped back to registry types; global types included).
+- `complete_for` lists only the types whose objects the index is known to
+  hold: a type the index does not cover (a service the Tagging API does not
+  list, a resource type the provider cannot map from an ARN) is left out, and
+  the engine lists it by owner as without the capability. A type named in
+  `types` that turns out empty is harmless (an index lagging a delete).
+- An index lagging a **tag write** would hide a fresh object: a provider
+  whose index lags leaves the affected types out of `complete_for`, or
+  accepts the gap knowingly; `rebuild` can be told not to use the index
+  (setting `owner_index = false`).
+- The engine uses it in `rebuild`'s owner sweep
+  ([03 § Rebuild](03-state.md#rebuild)): only types in `types` or not in
+  `complete_for` are listed by owner. A provider without the capability (or
+  an `error`) changes nothing but the number of calls.
+- `observe` phase; errors in the taxonomy (`Throttled` is retried by the engine).
 
 ## Composites
 
@@ -299,6 +335,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 | `poll` | `Poll` | never needed (apply is always `Done`) | — |
 | `import` | `Import` | `ImportResourceState` + `ReadResource` | — |
 | `events` | `Events` | none | event-driven freshness |
+| `owned_types` | `OwnedTypes` **◆ Proposal** (`capabilities.owned_types`) | none | `rebuild` lists every list-capable type by owner (more calls, same rows) |
 | `lookup` ([06](06-synth-rpc.md)) | `ReadDataSource` (tfplugin6) | same | — |
 | `put_secret` (sinks, [15](15-secrets.md#sinks)) | `PutSecret` | none | sinks need a Buldoz provider for the sink's URI (any account's `aws` provider serves `ssm:`/`secretsmanager:`) |
 | `secret_meta` (recover of sinks) | `SecretMeta` | none | with `put_secret` |

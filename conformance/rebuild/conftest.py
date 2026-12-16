@@ -49,12 +49,14 @@ class Rebuild:
         return self.run(program, plan_only=True, **kwargs)
 
     def rebuild(self, program: str | None, *, dry_run: bool = False, prune: bool = False,
-                backends: dict | None = None, stack: str = STACK, **config: Any) -> dict[str, Any]:
+                backends: dict | None = None, stack: str = STACK, settings: dict | None = None,
+                **config: Any) -> dict[str, Any]:
         return adapter.rebuild(
             str(self.program_dir / program) if program else None, stack=stack, store_path=self.store_path,
             providers=self.providers, registries={"fake": str(self.registry)}, backends=backends,
             config={**CONFIG, **{k: str(v) for k, v in config.items()}}, secrets=SECRETS,
             answers={"secrets": list(SECRETS)}, dry_run=dry_run, prune=prune, store_id=self.store_id(),
+            settings=settings,
         )
 
     def store_id(self) -> str | None:

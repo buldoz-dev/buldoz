@@ -47,7 +47,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 |---|---|---|
 | `whoami` | `credentials: {account, principal?, partition?}` | `{principal, identity: {partition, account}}`; no account → `Forbidden` |
 | *(every op)* | `auth?: {phase, credentials}` | who calls (step 12): stripped by the daemon before the op; logged as `principal`/`phase` (`null` credentials = `ambient`). Refused, and logged with `error`: a `deny_credentials` principal (`Forbidden`/`AccessDenied`), an expired session (`Transient`/`ExpiredToken`), credentials of another account than `instance`'s (`Forbidden`/`AccessDenied`) |
-| `config` | `instance?` | `{extension: bool, profile}` — what the provider reads to decide its mode and tag rules |
+| `config` | `instance?` | `{extension: bool, profile, owned_types: bool}` — what the provider reads to decide its mode, tag rules and whether it serves the tag index |
 | `create` | `instance, type, properties, client_token?` | mutation result. `Invalid`: unknown/invalid property (registry schema), read-only given, tags on a type without `tag_on_create`, composite property outside the `create` step, unknown parent. `AlreadyExists`: natural key taken. Same `client_token` on a `client_token` type → the existing object (different parameters → `Invalid`/`IdempotentParameterMismatch`) |
 | `read` | `instance, type, identifier` | View; `NotFound` |
 | `update` | `instance, type, identifier, properties, step?, etag?` | mutation result. Patch semantics: given keys set, `null` removes (back to the registry default if any). Composites: `step` required and `properties` ⊆ the step's `covers`; an absent covered property is reset. `Invalid` on create-only change, read-only given, tags on a `tag_api: separate` non-composite type. `PreconditionFailed` on etag mismatch; `OperationInProgress` during an LRO |
@@ -60,6 +60,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `kms_wrap` / `kms_unwrap` | `key_uri, plaintext` / `wrapped`, `context` | `{wrapped}` / `{plaintext}`: AES-GCM under a per-URI fake key, the context as associated data; a mismatched context fails (step 14) |
 | `secret_meta` | `uri` | `{exists, tags?, version?}`, never the value (recover of a `sink` entry) |
 | `events` | `instance, cursor?="", types?` | `{events: [{seq, pid, kind: changed\|deleted, at}], cursor, cursor_expired}`: **out-of-band** changes (`control.mutate`/`control.delete`) of the instance's objects after `cursor` (05 § events); empty cursor → the current cursor, no events; a cursor older than `events_expire` → `cursor_expired: true` |
+| `owned_types` | `instance, tags: {k: v}` | `{types, complete_for}`: the tag index (05 § owned_types, proposal; AWS: the Resource Groups Tagging API), one call for every type: `types` = types holding an object of the instance (its global scope included) carrying every `tags` pair, `complete_for` = every type with a tag property except the `control.owned_types` `incomplete` ones. Logged, faults and the `read` throttle apply; switched off → `Invalid`/`NoTagIndex` |
 | `find_by_token` | `instance, type, client_token` | `{items}`: objects created with that idempotency token (client-token types; EC2's `client-token` filter) |
 
 ## control.*
@@ -77,6 +78,9 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `lag` | `type, reads` | after each write, the next `reads` reads of that object return its previous state (`NotFound` for a create) |
 | `throttle` | `family` (`mutate`\|`read`\|`*`), `rate` (per second, `null` clears) | token bucket; over the rate → `Throttled` with `retry_after = 1/rate` |
 | `lro` | `type, polls` | polls before an LRO completes (default 2) |
+| `owned_types` | `on?=true, incomplete?` | serve the tag index (`cloud.config` reports it, the provider's `Describe` declares `capabilities.owned_types`) and leave the `incomplete` types out of its `complete_for`; `BULDOZ_FAKE_OWNED_TYPES=off` starts the daemon with it off |
+| `latency` | `op, seconds` | every `cloud.<op>` call takes `seconds` more, outside the cloud lock (concurrent callers overlap); `0`/`null` clears |
+| `inflight` | `reset?=false` | `{op: peak}`: the most `cloud.<op>` calls received and not yet answered at once since the last reset (`reset`: count again after answering) |
 | `profile` | `instance, name` (`aws`\|`azure`\|`gcp`) | tag rules (03 § Ownership codec): count, key/value length and charset |
 | `extension` | `on, instance?` | the flag `cloud.config` reports (whole daemon or one instance) |
 | `stable_computed` | `type, on?=true` | provider-computed attributes of `type` stop changing on writes (by default they change on every write, PL-09; stable: PL-08) |
@@ -85,7 +89,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `kms_restrict` | `principal, stacks` | `kms_wrap`/`kms_unwrap` by `principal` refused (`Forbidden`) unless the context's `stack` is listed; `stacks: null` clears (SC-10) |
 | `deny_credentials` | `principal` | every later call with that principal → `Forbidden`/`AccessDenied` |
 | `expire_credentials` | `session, after?=0` | credentials carrying `session` expire after `after` more calls → `Transient`/`ExpiredToken` |
-| `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at, principal, phase, error?}]` (out-of-band and control calls are not logged) |
+| `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at, principal, phase, selector, error?}]` (`selector`: the `list` selector kind, `by_owner`, `by_ids`…; out-of-band and control calls are not logged) |
 | `objects` | `type?` | every object with hidden fields (`write_only`, `all_properties`) — inspection only |
 | `reset` | — | empty cloud, rules, log; held responses are abandoned |
 | `ping` | — | `{pid}` |

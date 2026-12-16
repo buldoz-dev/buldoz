@@ -11,6 +11,15 @@ Never changes the cloud. Conflicts (two objects with one address) are
 reported and never resolved; rows whose object is gone are reported
 ``vanished`` and kept unless ``prune``. ``dry_run`` writes nothing and only
 reports coverage.
+
+The owner sweep (one ``by_owner`` listing per type, thousands of types for a
+cloud provider) is narrowed and parallel (03 § Rebuild, proposal): a provider
+serving ``owned_types`` (05) names in one call the types holding our objects,
+so only those (and the types its index does not cover) are listed; the
+listings run concurrently under the backend's in-flight cap and the AIMD rate
+of its ``observe`` family, like the executor's calls, and ``Throttled``
+listings are retried. Results are taken in (backend, type) order, so the
+report is the one a sequential sweep gives.
 """
 
 from __future__ import annotations
@@ -20,9 +29,13 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import random
 import re
 import socket
+import threading
+import time
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -30,11 +43,11 @@ from typing import Any
 from buldoz_core.registry import Bundle
 from buldoz_store.api import NotFound, ReadOnlyStore, Row, Store
 
-from .backend import BackendClient, IdentityMismatch
+from .backend import BackendClient, IdentityMismatch, ProviderError
 from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import EncryptionError, Keys, SealedStore
 from .diff import tags_to_map
-from .execute import new_run_id
+from .execute import _Inflight, new_run_id
 from .knowledge import (
     Knowledge,
     KnowledgeResolver,
@@ -49,6 +62,7 @@ from .markers import encode
 from .migrate import MigratingStore
 from .normalize import normalize_property
 from .plan import _deps_of, _export_changes
+from .ratelimit import RateLimits
 from .resolve import resolve
 from .resolver import StaticResolver
 from .run import _clients, _entry_file, _run_hmac_key, _SynthKnowledge, run_keys
@@ -63,6 +77,7 @@ _DIGEST = re.compile(r"h-[a-z2-7]{52}")
 _ADDRESS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?(/[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?)*")
 _MAX_GENERATION = 64  # autoname generations tried to recover a row's generation
 _NATURAL_GENERATIONS = 8  # autoname generations tried in natural-key lookups
+_SWEEP_WORKERS = 32  # threads of the owner sweep (the in-flight cap per backend kind is the real bound)
 
 
 @dataclass
@@ -81,6 +96,10 @@ class RebuildReport:
     # change}``: rebuild never writes exports, the next apply does (16;
     # docs/plan/fix-engine-followups.md)
     exports: list[dict[str, Any]] = field(default_factory=list)
+    # how the owner sweep ran (proposal): per backend {owner_index: used |
+    # unsupported | disabled | failed, eligible, listed}, plus requests,
+    # throttled, retries and peak_inflight per backend kind
+    search: dict[str, Any] = field(default_factory=dict)
     message: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -118,7 +137,8 @@ class _Rebuild:
                  clients: Mapping[str, BackendClient], backends: Mapping[str, Mapping[str, Any]],
                  codecs: Mapping[str, Mapping[str, Any]], hmac_key: tuple[str, bytes],
                  resolved: dict[str, Any] | None, secrets: Any, report: RebuildReport,
-                 keys: Keys | None = None):
+                 keys: Keys | None = None, settings: Mapping[str, Any] | None = None):
+        self.settings = dict(settings or {})
         self.store = store
         self.stack = stack
         self.store_id = store_id
@@ -263,13 +283,7 @@ class _Rebuild:
     # ------------------------------------------------------------------ discovery
 
     def discover(self) -> None:
-        for backend_id, spec in sorted(self.backends.items()):
-            bundle = self.bundles.get(spec["kind"])
-            client = self.clients.get(spec["kind"])
-            if bundle is None or client is None:
-                continue
-            for type_name in bundle.types():
-                self._by_owner(backend_id, spec, client, type_name)
+        self._owner_sweep()
         self._children()
         if self.has_ir:
             self._natural_keys()
@@ -286,28 +300,134 @@ class _Rebuild:
         for type_name, addresses in self.unrecoverable.items():
             self._coverage(type_name)["not_recoverable"] = len(addresses)
 
-    def _by_owner(self, backend_id: str, spec: Mapping[str, Any], client: BackendClient, type_name: str) -> None:
+    def _listable(self, client: BackendClient, type_name: str) -> bool:
+        """Whether the owner sweep lists ``type_name`` (a type whose markers
+        are tags and whose registry entry has a bulk ``by_owner`` selector)."""
         entry = self._entry(type_name)
         own = entry.get("ownership") or {}
         meta = entry.get("observe") or {}
         strategy = own.get("strategy")
         if strategy == "state_only":
-            return
+            return False
         if strategy == "marker":
-            return  # no list-all selector yet (docs/plan/step13-rebuild.md § Limits)
+            return False  # no list-all selector yet (docs/plan/step13-rebuild.md § Limits)
         if not (strategy in ("tags", "natural_key") and own.get("tag_property") and meta.get("bulk")
                 and "by_owner" in (meta.get("selectors") or [])):
-            return
+            return False
         if not client.supports(type_name, "by_owner"):
             # WP-05: a plain provider without ListResource for this type cannot
             # list what this stack owns; only rows still in state are read.
             self._coverage(type_name)["not_discoverable"] = True
-            return
+            return False
+        return True
+
+    def _owner_sweep(self) -> None:
+        """Every listable type of every backend, listed by owner: narrowed by
+        the provider's tag index when it serves one, run concurrently, taken
+        in (backend, type) order."""
+        limits = RateLimits()
+        inflight: dict[str, _Inflight] = {}
+        caps = self.settings.get("max_inflight") or {}
+        for kind, client in self.clients.items():
+            concurrency = (client.description or {}).get("concurrency") or {}
+            limit = int(concurrency.get("max_inflight") or 8)
+            if kind in caps:  # an engine setting may only lower it (05)
+                limit = min(limit, int(caps[kind]))
+            inflight[kind] = _Inflight(max(1, limit))
+            limits.add_backend(kind, concurrency)
+        stats = {"requests": 0, "throttled": 0, "retries": 0}
+        lock = threading.Lock()
+        jobs: list[tuple[str, Mapping[str, Any], BackendClient, str]] = []
+        backends: dict[str, Any] = {}
+        for backend_id, spec in sorted(self.backends.items()):
+            bundle = self.bundles.get(spec["kind"])
+            client = self.clients.get(spec["kind"])
+            if bundle is None or client is None:
+                continue
+            listable = [t for t in bundle.types() if self._listable(client, t)]
+            index, status, error = self._owned_types(backend_id, spec, client, inflight[spec["kind"]])
+            if index is not None:
+                owned, complete = set(index["types"]), set(index["complete_for"])
+                listed = [t for t in listable if t in owned or t not in complete]
+            else:
+                listed = listable
+            backends[backend_id] = {"owner_index": status, "eligible": len(listable), "listed": len(listed)}
+            if error is not None:
+                backends[backend_id]["error"] = error
+            jobs += [(backend_id, spec, client, t) for t in listed]
+
+        def search(job: tuple[str, Mapping[str, Any], BackendClient, str]) -> dict[str, Any]:
+            backend_id, spec, client, type_name = job
+            codec = self.codecs.get(backend_id) or {}
+            request = {"type": type_name,
+                       "by_owner": {"store": encode(self.store_id, codec), "stack": encode(self.stack, codec)}}
+            limiter = limits.family(spec["kind"], type_name, "observe")
+            attempts = max(1, int(self.settings.get("max_attempts", 8)))
+            for attempt in range(1, attempts + 1):
+                if limiter is not None:
+                    limiter.acquire()
+                with inflight[spec["kind"]]:
+                    [result] = client.observe(backend_id, spec.get("config", {}), [request])
+                throttled = [e for e in result["partial"] if e.get("class") == "Throttled"]
+                with lock:
+                    stats["requests"] += 1
+                    stats["throttled"] += 1 if throttled else 0
+                if not throttled:
+                    if limiter is not None:
+                        limiter.on_success()
+                    return result
+                # 05 § Error taxonomy: Throttled → lower the family's rate,
+                # wait `retry_after`, list again (the whole selector: a partial
+                # answer proves no absence)
+                retry_after = max((e.get("retry_after") or 0.0) for e in throttled)
+                if limiter is not None:
+                    limiter.on_throttle(retry_after or None)
+                if attempt < attempts:
+                    with lock:
+                        stats["retries"] += 1
+                    if limiter is None:
+                        time.sleep(retry_after or random.uniform(0.0, min(2.0, 0.05 * 2 ** attempt)))
+            return result
+
+        workers = max(1, min(_SWEEP_WORKERS, len(jobs), sum(i.limit for i in inflight.values()) or 1))
+        if workers == 1:
+            results = [search(job) for job in jobs]
+        else:
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="buldoz-rebuild") as pool:
+                results = list(pool.map(search, jobs))
+        for (backend_id, _spec, _client, type_name), result in zip(jobs, results, strict=True):
+            self._take_owned(backend_id, type_name, result)
+        self.report.search = {"backends": backends, **stats,
+                              "peak_inflight": {k: i.peak for k, i in sorted(inflight.items()) if i.peak}}
+
+    def _owned_types(self, backend_id: str, spec: Mapping[str, Any], client: BackendClient, inflight: _Inflight
+                     ) -> tuple[dict[str, list[str]] | None, str, dict[str, Any] | None]:
+        """The provider's tag index for this backend instance (05 § owned_types):
+        ``(index or None, status, error)``. Throttled: retried; any other
+        error: no index, every type is listed (the answer stays complete)."""
+        if not self.settings.get("owner_index", True):
+            return None, "disabled", None
+        codec = self.codecs.get(backend_id) or {}
+        attempts = max(1, int(self.settings.get("max_attempts", 8)))
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                with inflight:
+                    index = client.owned_types(backend_id, spec.get("config", {}),
+                                               store=encode(self.store_id, codec), stack=encode(self.stack, codec))
+            except ProviderError as exc:
+                if exc.error_class != "Throttled" or attempt >= attempts:
+                    return None, "failed", exc.to_dict()
+                time.sleep(exc.retry_after or random.uniform(0.0, min(2.0, 0.05 * 2 ** attempt)))
+                continue
+            return index, "unsupported" if index is None else "used", None
+
+    def _take_owned(self, backend_id: str, type_name: str, result: Mapping[str, Any]) -> None:
+        """Record what one by-owner listing found."""
+        entry = self._entry(type_name)
         codec = self.codecs.get(backend_id) or {}
         keys = codec.get("keys") or {}
-        [result] = client.observe(backend_id, spec.get("config", {}), [{
-            "type": type_name, "by_owner": {"store": encode(self.store_id, codec), "stack": encode(self.stack, codec)},
-        }])
         if result["partial"]:
             self.report.partial.append({"backend": backend_id, "type": type_name, "selector": "by_owner",
                                         "errors": result["partial"]})
@@ -656,7 +776,7 @@ def rebuild(
         codecs = {**codecs, **settings.get("ownership_codecs", {})}
         work = _Rebuild(store=store, stack=stack, store_id=store_id, bundles=bundles, clients=clients,
                         backends=all_backends, codecs=codecs, hmac_key=hmac_key, resolved=resolved,
-                        secrets=secret_values, report=report, keys=keys)
+                        secrets=secret_values, report=report, keys=keys, settings=settings)
         work.discover()
         _apply(work, store=store, stack=stack, bundles=bundles, clients=clients, backends=all_backends,
                dry_run=dry_run, prune=prune, settings=settings, report=report)

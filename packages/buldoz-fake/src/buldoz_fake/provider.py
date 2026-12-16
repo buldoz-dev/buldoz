@@ -244,6 +244,7 @@ class Extension(pb_grpc.ExtensionServicer):
 
     def Describe(self, request, context):  # noqa: N802
         self._gate(context)
+        owned_types = bool(self._cloud().cloud("config").get("owned_types"))
         families = pb.OpFamilies(by_op={"create": "fake:mutate", "update": "fake:mutate",
                                         "delete": "fake:mutate", "observe": "fake:read"})
         return pb.DescribeResponse(
@@ -257,7 +258,8 @@ class Extension(pb_grpc.ExtensionServicer):
             identity_config=["partition", "account", "region"],
             types={name: pb.TypeInfo(registry_entry_hash=h) for name, h in sorted(self._index.items())},
             capabilities=pb.Capabilities(events=True, lro=True, unowned_since=True, put_secret=True,
-                                         sink_schemes=["ssm", "secretsmanager"], kek_schemes=["kms"]),
+                                         sink_schemes=["ssm", "secretsmanager"], kek_schemes=["kms"],
+                                         owned_types=owned_types),
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
             pid_format="fake/<partition>/<account>/<region|->/<type>/<JCS of the primary identifier>",
             concurrency=pb.Concurrency(max_inflight=32,
@@ -355,6 +357,20 @@ class Extension(pb_grpc.ExtensionServicer):
             selector = {"inventory": from_jv(req.inventory.filter) or {}}
         found = cloud.cloud("list", instance=instance, type=spec.name, selector=selector)
         yield from emit(found["items"])
+
+    def OwnedTypes(self, request, context):  # noqa: N802
+        """05 § owned_types (proposal): the daemon's tag index, one call for every type."""
+        self._gate(context, request.backend)
+        instance = self._instance(request.backend)
+        cloud = self._cloud(request)
+        try:
+            prefix = CODECS[cloud.cloud("config", instance=instance)["profile"]][0]
+            out = cloud.cloud("owned_types", instance=instance,
+                              tags={prefix + "managed-by": request.encoded_store_id,
+                                    prefix + "stack": request.encoded_stack})
+        except CloudError as exc:
+            return pb.OwnedTypesResponse(error=error_pb(exc))
+        return pb.OwnedTypesResponse(types=out["types"], complete_for=out["complete_for"])
 
     # -- identify / import -------------------------------------------------------------
 
