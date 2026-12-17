@@ -13,11 +13,11 @@ come from the standard AWS environment/profile chain.
 
 from __future__ import annotations
 
-import copy
 import email.utils
 import hashlib
 import json
 import random
+import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -71,6 +71,11 @@ def _shard_of(address: str, shards: int) -> int:
 
 
 class S3Store:
+    # Callers may share one object between threads: every write is a
+    # conditional PUT (another thread is just another writer); writes to one
+    # prefix from this process take turns (no 412 storm between our own threads).
+    thread_safe = True
+
     def __init__(
         self,
         url: str,
@@ -97,6 +102,9 @@ class S3Store:
             ),
         )
         self._settings: dict[str, Any] = {}
+        self._prefix_locks: dict[str, threading.Lock] = {}
+        self._prefix_locks_guard = threading.Lock()
+        self._indexed: set[tuple[str, str]] = set()  # run-index markers this process wrote or found
 
     # ------------------------------------------------------------------ s3 plumbing
 
@@ -177,18 +185,27 @@ class S3Store:
 
     def _update(self, prefix: str, mutate: Callable[[Any], Any]) -> tuple[int, Any]:
         """Optimistic loop: ``mutate(current_or_None)`` returns the next content
-        (or raises a StoreError, which aborts). Returns (new generation, content)."""
-        for attempt in range(_MAX_ATTEMPTS):
-            gen, current, keys = self._latest(prefix)
-            new = mutate(copy.deepcopy(current))
-            try:
-                self._create(self._gen_key(prefix, gen + 1), new)
-            except _Exists:
-                time.sleep(random.uniform(0, min(0.002 * (attempt + 1), 0.05)))
-                continue
-            self._collect(keys, gen + 1)
-            return gen + 1, new
+        (or raises a StoreError, which aborts). Returns (new generation, content).
+        ``current`` is parsed afresh for each attempt: ``mutate`` may change it."""
+        with self._prefix_lock(prefix):
+            for attempt in range(_MAX_ATTEMPTS):
+                gen, current, keys = self._latest(prefix)
+                new = mutate(current)
+                try:
+                    self._create(self._gen_key(prefix, gen + 1), new)
+                except _Exists:
+                    time.sleep(random.uniform(0, min(0.002 * (attempt + 1), 0.05)))
+                    continue
+                self._collect(keys, gen + 1)
+                return gen + 1, new
         raise Unavailable(f"too much contention on {prefix}")
+
+    def _prefix_lock(self, prefix: str) -> threading.Lock:
+        with self._prefix_locks_guard:
+            lock = self._prefix_locks.get(prefix)
+            if lock is None:
+                lock = self._prefix_locks[prefix] = threading.Lock()
+            return lock
 
     def _collect(self, keys: list[str], newest: int) -> None:
         keep = int(self._settings.get("history_generations", 16))
@@ -415,10 +432,15 @@ class S3Store:
         return f"runs/{run_id}"
 
     def _index_run(self, stack: str, run_id: str) -> None:
+        """The (create-only, never rewritten) index marker of a run: once per
+        process, not at every journal append."""
+        if (stack, run_id) in self._indexed:
+            return
         try:
             self._create(self._key("stacks", stack, "run-index", run_id), {})
         except _Exists:
             pass
+        self._indexed.add((stack, run_id))
 
     def begin_run(self, run: dict[str, Any]) -> None:
         run = {"status": "running", **run}

@@ -205,7 +205,14 @@ class Executor:
         observations: Mapping[str, Mapping[str, Any]] | None = None,
         children: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     ):
-        self.store = _Serialized(FaultyStore(store, faults) if faults.store_faults else store)
+        # One store object for every executor thread. Stores that declare
+        # ``thread_safe`` (SQLite: a connection per thread; S3: stateless
+        # conditional PUTs) are called concurrently; others one call at a time.
+        # The fault hooks count writes in order: serialized too.
+        if getattr(store, "thread_safe", False) and not faults.store_faults:
+            self.store = store
+        else:
+            self.store = _Serialized(FaultyStore(store, faults) if faults.store_faults else store)
         self.faults = faults
         self.clients = clients
         self.backends = backends
@@ -267,6 +274,9 @@ class Executor:
         self._results: dict[str, dict[str, Any]] = {}  # address -> {"props", "sensitive"}
         self._lock = threading.Lock()
         self._seq = 0
+        # seq -> version of this run's journal entries as this run last wrote
+        # them: an update needs no get_journal first (absent: read it).
+        self._journal_versions: dict[int, int] = {}
         self._leases: list[Lease] = []
         self._stop_renew = threading.Event()
         self._abort = threading.Event()  # set on LeaseExpired / store consistency error
@@ -653,14 +663,21 @@ class Executor:
                  "status": "intent", "intent": self.redactor(dict(intent or {})), "started_at": _iso(), "attempt": 0}
         if step:
             entry["step"] = step
-        self.store.append_journal(entry, self._fence(address))
+        version = self.store.append_journal(entry, self._fence(address))
+        with self._lock:
+            self._journal_versions[seq] = version
         self._local.open.append((address, seq))
         return seq
 
     def _journal_update(self, address: str, seq: int, patch: dict[str, Any]) -> None:
-        _, version = self.store.get_journal(self.run_id, seq)
-        self.store.update_journal(self.run_id, seq, self.redactor({**patch, "updated_at": _iso()}), version,
-                                  self._fence(address))
+        with self._lock:
+            version = self._journal_versions.pop(seq, None)
+        if version is None:  # never written by this run, or the last write's outcome is unknown
+            _, version = self.store.get_journal(self.run_id, seq)
+        version = self.store.update_journal(self.run_id, seq, self.redactor({**patch, "updated_at": _iso()}),
+                                            version, self._fence(address))
+        with self._lock:
+            self._journal_versions[seq] = version
         if patch.get("status") in ("done", "failed", "abandoned") and (address, seq) in self._local.open:
             self._local.open.remove((address, seq))
 

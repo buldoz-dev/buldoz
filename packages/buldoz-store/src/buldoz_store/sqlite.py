@@ -4,6 +4,15 @@ One database file, WAL, ``synchronous=FULL``. Every write runs in a
 ``BEGIN IMMEDIATE`` transaction, so writers are serialized across processes
 and each compare-and-set, fence check and lease-record update is atomic with
 the write it guards. Values are stored as canonical JSON (JCS).
+
+Group commit: the writes of one store object (the executor's threads share
+it) go through one write connection; a write that arrives while a commit is
+being made to disk waits, and those waiting writes then run one after the
+other — each in its own savepoint, so a failed check undoes only that write —
+in one transaction, committed (one fsync) by the last of them. A write call
+returns only once the transaction holding it is committed. Per call this is
+what one transaction per write gives (same checks, same order, durable on
+return), with one fsync per batch instead of one per write.
 """
 
 from __future__ import annotations
@@ -109,6 +118,10 @@ def _dump(value: Any) -> str:
 
 
 class SQLiteStore:
+    # Callers may share one object between threads (the executor's pool): one
+    # connection per thread, writers serialized by SQLite (BEGIN IMMEDIATE).
+    thread_safe = True
+
     def __init__(self, path: str | Path, *, clock: Callable[[], float] = time.time):
         self.path = Path(path)
         self.clock = clock
@@ -118,6 +131,15 @@ class SQLiteStore:
         self._local = threading.local()
         self._connections: list[sqlite3.Connection] = []
         self._connections_lock = threading.Lock()
+        # Group commit (module docstring): the write connection and its state.
+        self._wdb: sqlite3.Connection | None = None
+        self._cond = threading.Condition(threading.Lock())
+        self._waiting = 0  # writes waiting for the commit in progress to end
+        self._committing = False
+        self._in_tx = False
+        self._batch = 0  # number of the open (or last) write transaction
+        self._committed = 0  # last batch whose COMMIT finished
+        self._commit_errors: dict[int, BaseException] = {}
         self._db.execute("PRAGMA journal_mode=WAL")
 
     @property
@@ -190,17 +212,78 @@ class SQLiteStore:
         for db in connections:
             db.close()
         self._local = threading.local()
+        self._wdb = None
+
+    def _write_db(self) -> sqlite3.Connection:
+        if self._wdb is None:
+            db = sqlite3.connect(self.path, isolation_level=None, timeout=60.0, check_same_thread=False)
+            db.execute("PRAGMA synchronous=FULL")
+            with self._connections_lock:
+                self._connections.append(db)
+            self._wdb = db
+        return self._wdb
 
     @contextmanager
     def _tx(self) -> Iterator[_Tx]:
-        self._db.execute("BEGIN IMMEDIATE")
+        """One write, atomic (a savepoint of the group's transaction), durable
+        when the context exits (module docstring: group commit)."""
+        cond = self._cond
+        cond.acquire()
         try:
-            yield _Tx(self._db)
-        except BaseException:
-            self._db.execute("ROLLBACK")
-            raise
-        else:
-            self._db.execute("COMMIT")
+            if self._committing:  # join the next batch
+                self._waiting += 1
+                while self._committing:
+                    cond.wait()
+                self._waiting -= 1
+            db = self._write_db()
+            if not self._in_tx:
+                db.execute("BEGIN IMMEDIATE")
+                self._in_tx = True
+                self._batch += 1
+            batch = self._batch
+            db.execute("SAVEPOINT write")
+            failed: BaseException | None = None
+            try:
+                yield _Tx(db)
+            except BaseException as exc:
+                failed = exc
+                db.execute("ROLLBACK TO write")
+            db.execute("RELEASE write")
+            if self._waiting == 0 and self._in_tx:
+                self._commit(db, batch)  # last of the batch (or alone): commit it
+            while self._committed < batch:
+                cond.wait()
+            error = self._commit_errors.get(batch)
+        finally:
+            cond.release()
+        if failed is not None:
+            raise failed
+        if error is not None:
+            raise error
+
+    def _commit(self, db: sqlite3.Connection, batch: int) -> None:
+        """COMMIT the open transaction with the lock released, so that writes
+        arriving meanwhile queue up for the next batch. Called holding ``_cond``."""
+        self._committing = True
+        self._in_tx = False
+        self._cond.release()
+        error: BaseException | None = None
+        try:
+            db.execute("COMMIT")
+        except BaseException as exc:  # every write of the batch fails with it
+            error = exc
+            try:
+                db.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+        finally:
+            self._cond.acquire()
+        if error is not None:
+            self._commit_errors[batch] = error
+        self._commit_errors.pop(batch - 64, None)
+        self._committed = batch
+        self._committing = False
+        self._cond.notify_all()
 
     @contextmanager
     def _snapshot(self) -> Iterator[sqlite3.Connection]:
