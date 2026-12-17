@@ -31,6 +31,7 @@ import base64
 import copy
 import datetime as _dt
 import hashlib
+import heapq
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -148,20 +149,28 @@ def _lifecycle_changes(node: Mapping[str, Any], row: Mapping[str, Any]) -> list[
 
 
 def _topo(nodes: Mapping[str, Mapping[str, Any]]) -> list[str]:
-    deps = {a: {d for d in _deps_of(n) if d in nodes} for a, n in nodes.items()}
+    """Dependencies first; among the nodes ready together, the smallest
+    address first; nodes on a cycle last, sorted. Kahn with a min-heap:
+    O((N + E) log N)."""
+    waiting: dict[str, int] = {}
+    dependents: dict[str, list[str]] = {}
+    for a, n in nodes.items():
+        deps = {d for d in _deps_of(n) if d in nodes}
+        waiting[a] = len(deps)
+        for d in deps:
+            dependents.setdefault(d, []).append(a)
+    ready = [a for a, count in waiting.items() if not count]
+    heapq.heapify(ready)
     order: list[str] = []
-    ready = sorted(a for a, d in deps.items() if not d)
-    remaining = {a: set(d) for a, d in deps.items()}
     while ready:
-        a = ready.pop(0)
+        a = heapq.heappop(ready)
         order.append(a)
-        for b in sorted(remaining):
-            if a in remaining[b]:
-                remaining[b].discard(a)
-                if not remaining[b] and b not in order and b not in ready:
-                    ready.append(b)
-        ready.sort()
-    return order + sorted(a for a in nodes if a not in order)
+        for b in dependents.get(a, ()):
+            waiting[b] -= 1
+            if not waiting[b]:
+                heapq.heappush(ready, b)
+    placed = set(order)
+    return order + sorted(a for a in nodes if a not in placed)
 
 
 def _iso(now: _dt.datetime) -> str:
