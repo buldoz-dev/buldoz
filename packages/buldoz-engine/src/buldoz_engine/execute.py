@@ -444,42 +444,83 @@ class Executor:
             if action_id in (stops or {}):
                 result.outcomes[action_id].status = "stale"
                 result.outcomes[action_id].error = {"message": stops[action_id]}
+        # Ready-queue scheduler (Kahn), O(actions + edges): each action counts
+        # its dependencies not finished yet; a finished (or blocked) action
+        # decrements its dependents' counters and looks at them again. An
+        # action is blocked as soon as one dependency is failed/blocked/stale/
+        # exceeded, started once all are finished, in plan order among those
+        # that became ready together.
+        order = {action_id: i for i, action_id in enumerate(actions)}
+        deps_of = {action_id: list(dict.fromkeys(action.get("after_actions", [])))
+                   for action_id, action in actions.items()}
+        dependents: dict[str, list[str]] = {}
+        for action_id, deps in deps_of.items():
+            for dep in deps:
+                dependents.setdefault(dep, []).append(action_id)
+        waiting = {action_id: len(deps) for action_id, deps in deps_of.items()}
         done: set[str] = set()
+        submitted: set[str] = set()
         running: dict[Future, str] = {}
-        workers = max(1, min(16, sum(int(((c.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
-                                     for c in self.clients.values()) or 1))
+        workers = self._workers()
+        aborted_swept = False
+
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="buldoz-exec") as pool:
-            while True:
-                for action_id, action in actions.items():
+
+            def settle(first: list[str]) -> None:
+                """Look at ``first`` (in order), and at the dependents of every
+                action that finishes being looked at (blocked), until nothing changes."""
+                todo = list(reversed(first))
+                while todo:
+                    action_id = todo.pop()
                     outcome = result.outcomes[action_id]
-                    if outcome.status != "pending" or action_id in running.values():
+                    if outcome.status != "pending" or action_id in submitted:
                         continue
-                    deps = action.get("after_actions", [])
                     if self._abort.is_set():
                         outcome.status = "blocked"
                         outcome.error = {"message": "run aborted (lease or store consistency error)"}
-                        done.add(action_id)
-                        continue
-                    bad = [d for d in deps if result.outcomes[d].status in _NOT_DONE]
-                    if bad:
-                        outcome.status = "blocked"
-                        outcome.error = {"message": f"a dependency is {result.outcomes[bad[0]].status} "
-                                                    f"({bad[0]} {result.outcomes[bad[0]].address})"}
-                        done.add(action_id)
-                        continue
-                    if all(d in done for d in deps):
-                        running[pool.submit(self._run_action, action, outcome)] = action_id
-                if not running:
-                    break
+                    else:
+                        deps = deps_of[action_id]
+                        bad = [d for d in deps if result.outcomes[d].status in _NOT_DONE]
+                        if bad:
+                            outcome.status = "blocked"
+                            outcome.error = {"message": f"a dependency is {result.outcomes[bad[0]].status} "
+                                                        f"({bad[0]} {result.outcomes[bad[0]].address})"}
+                        elif waiting[action_id] == 0:
+                            submitted.add(action_id)
+                            running[pool.submit(self._run_action, actions[action_id], outcome)] = action_id
+                            continue
+                        else:
+                            continue
+                    todo.extend(reversed(finish(action_id)))
+
+            def finish(action_id: str) -> list[str]:
+                """``action_id`` is finished or blocked: its dependents, in plan order."""
+                done.add(action_id)
+                nexts = dependents.get(action_id, [])
+                for dependent in nexts:
+                    waiting[dependent] -= 1
+                return sorted(nexts, key=order.__getitem__)
+
+            settle(list(actions))
+            while running:
                 finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                ready: list[str] = []
                 for future in finished:
                     action_id = running.pop(future)
                     future.result()  # _run_action never raises for provider errors
-                    done.add(action_id)
+                    ready += finish(action_id)
+                if self._abort.is_set() and not aborted_swept:
+                    aborted_swept = True  # every action not started yet is blocked
+                    ready = list(actions)
+                settle(sorted(set(ready), key=order.__getitem__))
         for outcome in result.outcomes.values():
             if outcome.status == "pending":
                 outcome.status = "blocked"
                 outcome.error = {"message": "dependency cycle or unreachable action"}
+
+    def _workers(self) -> int:
+        return max(1, min(16, sum(int(((c.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
+                                  for c in self.clients.values()) or 1))
 
     def _run_action(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         handler: Callable[[Mapping[str, Any], ActionOutcome], None] = getattr(
