@@ -142,6 +142,7 @@ class FakeCloud:
         self.lag_reads: dict[str, int] = {}
         self.lag_results: set[str] = set()  # types whose mutation results lag too (control.lag results)
         self.list_lags: dict[str, int] = {}  # type -> list calls a created/retagged object is missing from
+        self.list_lag_lookups: set[str] = set()  # types whose by_natural_key lookups lag too
         self.throttles: dict[str, dict[str, float]] = {}
         self.lro_polls: dict[str, int] = {}
         self.profiles: dict[Instance, str] = {}
@@ -758,7 +759,9 @@ class FakeCloud:
             raise FakeError("Invalid", "UnknownSelector", kind)
         items = []
         for obj in sorted(chosen, key=lambda o: o.pid):
-            if kind != "by_ids" and not self._listed(obj):  # by_ids reads by identifier: no search index
+            # by_ids reads by identifier: no search index; a natural-key lookup only when it lags too
+            searched = kind != "by_ids" and (kind != "by_natural_key" or obj.type in self.list_lag_lookups)
+            if searched and not self._listed(obj):
                 continue
             view = self._visible(obj)
             if view is not None:
@@ -977,13 +980,17 @@ class FakeCloud:
         (self.lag_results.add if results else self.lag_results.discard)(type)
         return {}
 
-    def control_list_lag(self, type: str, lists: int) -> dict[str, Any]:
+    def control_list_lag(self, type: str, lists: int, lookups: bool = True) -> dict[str, Any]:
         """A created (or retagged) object of ``type`` is missing from the next
         ``lists`` list calls (every selector but ``by_ids``) while reads by
         identifier see it: a search index behind the object store (SQS
-        ListQueues / ListQueueTags right after CreateQueue, M4 night of 12-16)."""
+        ListQueues / ListQueueTags right after CreateQueue, M4 night of 12-16).
+        ``lookups=False``: a lookup by natural key (``by_natural_key``) sees it
+        at once (SQS GetQueueUrl, which ListQueues' lag does not reach:
+        buldoz-aws night of 12-17)."""
         self._spec(type)
         self.list_lags[type] = int(lists)
+        (self.list_lag_lookups.add if lookups else self.list_lag_lookups.discard)(type)
         return {}
 
     def control_throttle(self, family: str, rate: float | None) -> dict[str, Any]:

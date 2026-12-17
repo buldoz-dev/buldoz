@@ -35,7 +35,7 @@ Control API (test-only, not part of the backend contract):
 | `crash_at(point)` | Backend-side crash points only (C2: call received and performed, before answering; C3: `Pending` returned): the fake performs the call, then tells the harness to `SIGKILL` the engine before the response is read. Engine- and store-side points use [fault hooks](#fault-hooks). |
 | `lose_response(op)` | Perform the call, then fail with `Transient` (C2). |
 | `lag(type, reads=n, results?)` | Eventual consistency: the next *n* reads after a write return the old state / NotFound. `results`: the write's own result too, as a provider reading back from a stale replica (SQS attributes, KMS key state, M4 night of 12-16; EN-45). |
-| `list_lag(type, lists=n)` | ◆ Proposal: a created or retagged object is missing from the next *n* searches (`list` by anything but identifiers, `find_by_token`) while reads see it — a tag index behind the object store (SQS `ListQueues`, M4 night of 12-16; EN-44, CF-02). |
+| `list_lag(type, lists=n, lookups=true)` | ◆ Proposal: a created or retagged object is missing from the next *n* searches (`list` by anything but identifiers, `find_by_token`) while reads see it — a tag index behind the object store (SQS `ListQueues`, M4 night of 12-16; EN-44, CF-02). `lookups=false`: a lookup by natural key sees it at once (SQS `GetQueueUrl`, night of 12-17; RB-15). |
 | `respell(type, property, how)` | Reads return an equivalent value spelled the provider's way (case, CIDR, order, JSON spacing; RG-07), or (◆ proposal) `omit:<key>=<value>`: every nested `key` holding `value` left out (AWS Budgets' `ThresholdType: PERCENTAGE`; RG-10). |
 | `throttle(family, rate)` | Return `Throttled` above a rate. |
 | `lro(type, polls=n)` | Make operations Pending for *n* polls. |
@@ -434,6 +434,7 @@ processes with a `--deadline`. Crash points `K1`…`K8` are fault-hook names
 | RB-12 | ◆ Proposal: a listing answered `Throttled` (with `retry_after`) is listed again: same report, no `partial`, `throttled`/`retries` counted; out of `max_attempts` → reported `partial` as before. |
 | RB-13 | ◆ Proposal: provider without the capability → every type listed (`owner_index: unsupported`), identical report; types left out of the index's `complete_for` are still listed; an index error → every type listed (`failed` + the error); a `Throttled` index is asked again. |
 | RB-14 | ◆ Proposal: objects whose address marker was removed out of band (store and stack markers kept): with the IR, a natural-key type is placed at its address by its key, a provider-assigned one becomes an `owned, address unknown` row the next plan deletes; without the IR both are `owned, address unknown` rows, and a program declaring nothing of them deletes them (the nightly sweep's case, buldoz-aws night of 12-17). |
+| RB-15 | ◆ Proposal: owner listings lagging behind creates (`list_lag`) right before a rebuild with the IR: a natural-key object the listing missed is looked up by its key (`how: natural_key`, same pid) when the lookup does not lag (`lookups=false`, as SQS `GetQueueUrl` while `ListQueues` lags, buldoz-aws night of 12-17); when the lookup lags too it is missing from the report. |
 
 ## F. Secrets & migrations (`SE-`, `MG-`)
 

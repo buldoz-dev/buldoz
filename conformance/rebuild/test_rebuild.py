@@ -277,6 +277,26 @@ def test_rb14_destroyed_after_a_rebuild_without_the_ir(rb, control):
     assert set(rb.state()) == {"plain"}
 
 
+# --------------------------------------------------------------------------- RB-15
+
+
+@pytest.mark.parametrize("lookups_lag", [False, True])
+def test_rb15_a_lagging_owner_list_and_a_lookup_by_key(rb, control, lookups_lag):
+    """buldoz-aws night of 12-17: SQS ListQueues missed new queues for about a
+    minute, so a rebuild right after the tests listed none of them, while
+    GetQueueUrl (the lookup by name) found them at once. With the IR, rebuild
+    looks a natural-key object up by its key when the owner listing missed it:
+    found when the lookup does not lag; a lookup that lags too misses it."""
+    control.control("list_lag", type="fake:Composite", lists=50, lookups=lookups_lag)
+    assert_done(rb.run("all_types.py"))
+    lost = rb.lose_state()
+    rows = _rows(rb.rebuild("all_types.py"))
+    if lookups_lag:
+        assert "comp" not in rows
+    else:
+        assert rows["comp"]["how"] == "natural_key" and rows["comp"]["pid"] == lost["comp"]["data"]["pid"]
+
+
 # --------------------------------------------------------------------------- MV-21 (part: rebuild side)
 
 
