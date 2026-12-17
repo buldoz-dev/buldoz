@@ -1,6 +1,6 @@
 """Performance guard (docs/plan/perf.md § CI perf guard): marker ``perf``,
-excluded from the default run, run serially in its own CI step
-(``pytest -m perf -p no:xdist``).
+excluded from the default run, run serially in its own CI job
+(``pytest -m perf conformance/perf``, no ``-n``).
 
 The benchmark's lifecycle (``bench/``: the real ``bdz`` against the fake
 cloud, SQLite store, provider rates off) at N=100 and N=1,000, and checks:

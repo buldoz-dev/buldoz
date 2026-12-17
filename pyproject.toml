@@ -33,6 +33,7 @@ dev = [
     "buldoz-registry",
     "pytest>=8.3",
     "grpcio-tools==1.86.0",  # CF-01: extension.proto compiles (same pin as buldoz-python's codegen)
+    "pytest-xdist>=3.6",
 ]
 
 [tool.ruff]
@@ -49,5 +50,5 @@ known-first-party = ["buldoz", "buldoz_core", "buldoz_engine", "buldoz_store", "
 testpaths = ["packages/buldoz-engine/tests", "packages/buldoz-store/tests", "packages/buldoz-fake/tests", "conformance", "packages/buldoz-registry/tests"]
 addopts = "-ra -m 'not perf'"
 markers = [
-    "perf: performance guard (conformance/perf): serial, own CI step (`pytest -m perf -p no:xdist`)",
+    "perf: performance guard (conformance/perf): serial, own CI job (`pytest -m perf conformance/perf`)",
 ]

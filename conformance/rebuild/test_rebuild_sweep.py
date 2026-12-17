@@ -166,6 +166,8 @@ def test_rb11_listings_run_concurrently_within_max_inflight(wide):
     assert wide.control.control("inflight", reset=True)["list"] == 1
     assert sequential["search"]["peak_inflight"] == {"fake": 1}
 
+    # concurrency must show even on a loaded machine (parallel test workers): longer listings
+    wide.control.control("latency", op="list", seconds=0.01)
     capped = wide.rebuild(None, backends=backends, dry_run=True,
                           settings={"owner_index": False, "max_inflight": {"fake": 4}})
     assert _outcome(capped) == _outcome(sequential)

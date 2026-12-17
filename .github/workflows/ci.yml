@@ -56,10 +56,11 @@ jobs:
 
       - run: uv sync --locked
       - run: uvx ruff check packages conformance bench
-      - run: uv run pytest --ignore=conformance/crash
+      # pytest-xdist: the runner's 4 vCPUs (tests share nothing but VersityGW, README)
+      - run: uv run pytest -n 4 --dist loadgroup --ignore=conformance/crash
 
-  # Crash safety (step 9): real SIGKILLs at every crash point; ~5 min, run in
-  # parallel with the main job.
+  # Crash safety (step 9): real SIGKILLs at every crash point; run in
+  # parallel with the main job, its tests on the runner's 4 vCPUs.
   crash:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -88,7 +89,7 @@ jobs:
           cache-dependency-glob: buldoz/uv.lock
 
       - run: uv sync --locked
-      - run: uv run pytest conformance/crash
+      - run: uv run pytest -n 4 --dist loadgroup conformance/crash
 
   # Performance guard (docs/plan/perf.md § CI perf guard): the benchmark
   # lifecycle at N=100 and N=1,000, exact call counts, scaling and generous
@@ -121,4 +122,4 @@ jobs:
           cache-dependency-glob: buldoz/uv.lock
 
       - run: uv sync --locked
-      - run: uv run pytest -m perf -p no:xdist conformance/perf
+      - run: uv run pytest -m perf conformance/perf
