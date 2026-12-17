@@ -26,9 +26,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-
 from buldoz_core.hashing import digest
+from buldoz_core.schema import Validator
 
 __all__ = ["LockError", "LockFile", "LockMiss", "SensitiveValue", "lock_key", "lock_schema"]
 
@@ -61,14 +60,14 @@ def lock_schema() -> dict[str, Any]:
 
 
 @cache
-def _validator() -> Draft202012Validator:
-    return Draft202012Validator(lock_schema())
+def _validator() -> Validator:
+    return Validator(lock_schema())
 
 
 @cache
-def _entry_validator() -> Draft202012Validator:
+def _entry_validator() -> Validator:
     defs = lock_schema()["$defs"]
-    return Draft202012Validator({"$ref": "#/$defs/entry", "$defs": defs})
+    return Validator({"$ref": "#/$defs/entry", "$defs": defs})
 
 
 def lock_key(kind: str, backend: Mapping[str, Any] | None, args: Any, source_hash: str | None) -> str:

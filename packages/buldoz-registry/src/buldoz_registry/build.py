@@ -55,7 +55,7 @@ import yaml
 
 from buldoz_core import Diagnostic, ValidationFailed, canonicalize, digest
 from buldoz_core.naming import binding, property_name
-from buldoz_core.registry import registry_entry_schema, write_bundle
+from buldoz_core.registry import write_bundle
 
 from .cfn import load_cfn_sources
 from .checks import check_entries
@@ -422,9 +422,9 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
     for layer in layers:
         vectors = _merge_vectors(vectors, layer.vectors)
 
-    from jsonschema import Draft202012Validator  # local: only the build needs it
+    from buldoz_core.schema import validator as schema_validator  # compiled once per process
 
-    validator = Draft202012Validator(registry_entry_schema())
+    validator = schema_validator("registry-entry")
     valid: dict[str, dict[str, Any]] = {}
     for type_name, entry in entries.items():
         errors = sorted(validator.iter_errors(entry), key=lambda e: [str(x) for x in e.absolute_path])

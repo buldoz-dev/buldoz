@@ -298,7 +298,9 @@ class BackendClient:
             self._plain = None
         if self._client is not None:
             try:
-                self._client.shutdown()
+                # Shutdown answered (every earlier RPC too); the provider's own
+                # teardown (25-65 ms for a Python one) is reaped in the background
+                self._client.shutdown(wait=False)
             finally:
                 self._client = None
         if self._socket_dir:

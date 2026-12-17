@@ -300,7 +300,8 @@ class _Instance:
 
     def close(self) -> None:
         try:
-            self.client.shutdown()
+            # the provider answered Shutdown: its teardown is reaped in the background
+            self.client.shutdown(wait=False)
         finally:
             shutil.rmtree(self.socket_dir, ignore_errors=True)
 
