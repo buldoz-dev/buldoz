@@ -55,7 +55,7 @@ jobs:
           for i in $(seq 1 30); do curl -s -o /dev/null localhost:19200 && break; sleep 1; done
 
       - run: uv sync --locked
-      - run: uvx ruff check packages conformance
+      - run: uvx ruff check packages conformance bench
       - run: uv run pytest --ignore=conformance/crash
 
   # Crash safety (step 9): real SIGKILLs at every crash point; ~5 min, run in
@@ -89,3 +89,36 @@ jobs:
 
       - run: uv sync --locked
       - run: uv run pytest conformance/crash
+
+  # Performance guard (docs/plan/perf.md § CI perf guard): the benchmark
+  # lifecycle at N=100 and N=1,000, exact call counts, scaling and generous
+  # budgets. Serial and alone on its runner: timings must not share the CPU.
+  perf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: buldoz
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: buldoz
+
+      - name: Pinned buldoz-python commit
+        id: pin
+        run: echo "rev=$(tr -d '[:space:]' < BULDOZ_PYTHON_REV)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: buldoz-dev/buldoz-python
+          ref: ${{ steps.pin.outputs.rev }}
+          ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
+          path: buldoz-python
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: buldoz/uv.lock
+
+      - run: uv sync --locked
+      - run: uv run pytest -m perf -p no:xdist conformance/perf

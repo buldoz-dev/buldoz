@@ -47,4 +47,7 @@ known-first-party = ["buldoz", "buldoz_core", "buldoz_engine", "buldoz_store", "
 
 [tool.pytest.ini_options]
 testpaths = ["packages/buldoz-engine/tests", "packages/buldoz-store/tests", "packages/buldoz-fake/tests", "conformance", "packages/buldoz-registry/tests"]
-addopts = "-ra"
+addopts = "-ra -m 'not perf'"
+markers = [
+    "perf: performance guard (conformance/perf): serial, own CI step (`pytest -m perf -p no:xdist`)",
+]
