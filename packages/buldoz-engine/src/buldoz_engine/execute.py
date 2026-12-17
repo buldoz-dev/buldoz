@@ -851,19 +851,31 @@ class Executor:
     def _deadline(self, address: str, op: str) -> float:
         """``lifecycle.timeouts[op]`` of the node (the plan's ``nodes``), else —
         a resource removed from the program has no node — of its state row,
-        which keeps the lifecycle of its last apply (03; fix-engine-followups)."""
+        which keeps the lifecycle of its last apply (03; fix-engine-followups);
+        else the registry's default for the type (02 ``timeouts``)."""
         node = self.nodes.get(address)
+        row = self._rows.get(address)
         if node is not None:
             lifecycle = node.get("lifecycle") or {}
         else:
-            row = self._rows.get(address)
             lifecycle = (row.data.get("lifecycle") if row is not None else None) or {}
         timeouts = lifecycle.get("timeouts") or {}
         iso = timeouts.get(op)
+        type_name = (node or {}).get("type") or (row.data.get("type") if row is not None else None)
+        if not iso and type_name:
+            try:
+                iso = (self._entry(type_name).get("timeouts") or {}).get(op)
+            except (KeyError, LookupError):
+                iso = None
         seconds = _DEFAULT_TIMEOUT
         if iso:
             seconds = _iso_duration(iso)
         return time.monotonic() + seconds
+
+    @staticmethod
+    def _wall(deadline: float) -> _dt.datetime:
+        """A monotonic deadline as the wall-clock instant sent to the provider (05 § apply)."""
+        return _dt.datetime.now(_dt.UTC) + _dt.timedelta(seconds=deadline - time.monotonic())
 
     # ------------------------------------------------------------------ provider calls
 
@@ -882,9 +894,11 @@ class Executor:
         precondition_retried = False
 
         def send() -> Done | Pending:
+            # the deadline goes with the call: the provider stops waiting at it,
+            # and the RPC lasts until then (backend.mutation_timeout)
             return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
                                 identifier=identifier, step=step, prior=prior, ownership_tags=markers,
-                                client_token=token)
+                                client_token=token, deadline=self._wall(deadline))
 
         existing = None
         tokens = ((client.description or {}).get("capabilities") or {}).get("client_token", True) is not False
@@ -943,13 +957,15 @@ class Executor:
             self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
                                                 "outcome": {"identifier": result.identifier}})
             if time.monotonic() > deadline:
+                # still running in the cloud: whether it ends well is not known
                 raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
-                                    code="DeadlineExceeded")
+                                    code="DeadlineExceeded", outcome_unknown=True)
             time.sleep(min(max(result.retry_after, 0.02), 2.0))
             token_ = result.lro_token
             result = self._attempts(
                 action, outcome, seq, "poll", deadline,
-                lambda token_=token_: client.poll(backend_id, config, type_name=type_name, lro_token=token_))
+                lambda token_=token_: client.poll(backend_id, config, type_name=type_name, lro_token=token_,
+                                                  deadline=self._wall(deadline)))
         return result
 
     def _attempts(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, op: str, deadline: float,
@@ -1008,7 +1024,7 @@ class Executor:
             # _consistency_retry checks on every failure, not by max_attempts.
             if attempt >= self.max_attempts and not consistency:
                 raise ProviderError(cls, f"{error.message} (gave up after {attempt} attempts)", code=error.code,
-                                    retry_after=error.retry_after) from None
+                                    retry_after=error.retry_after, outcome_unknown=error.outcome_unknown) from None
             cap = self.consistency_cap if consistency else self.retry_cap
             pause = error.retry_after if error.retry_after else random.uniform(
                 0, min(cap, self.retry_base * (2 ** attempt)))
@@ -1016,7 +1032,7 @@ class Executor:
                 pause = 0.0  # the limiter holds the family back for retry_after
             if time.monotonic() + pause > deadline:
                 raise ProviderError(cls, f"{error.message} (deadline reached after {attempt} attempts)",
-                                    code=error.code) from None
+                                    code=error.code, outcome_unknown=error.outcome_unknown) from None
             with self._lock:
                 self._stats["retries"] += 1
             try:
@@ -1347,23 +1363,32 @@ class Executor:
         try:
             done = self._call(action, outcome, seq, op="create", desired=send)
         except ProviderError as exc:
-            # 05 § apply: a create-then-tag type may fail *after* the object was
-            # created (the tag call failed). Then the row keeps the object.
-            kept = self._created_before_failure(action, outcome, seq, exc, send=send, applied=applied,
-                                                base=base, generation=generation, finalize=finalize)
-            if not kept and exc.error_class in _RETRIED and self._idempotency(action["type"]) == "none":
-                # Every attempt failed retryably (gave up, or the deadline): one of
-                # them may have created the object, and this type has nothing to
-                # prove it did not (no client token, no natural key; identify
-                # found nothing). The entry stays open with the transitional row:
-                # recover looks again and reports orphan suspects (03 § Recover).
-                if (address, seq) in self._local.open:
-                    self._local.open.remove((address, seq))
-                raise ProviderError(exc.error_class, f"{exc.message}; the object may exist: its journal entry "
-                                    "stays open for `bdz recover`", code=exc.code) from None
-            if not kept:
-                undo()
-            raise
+            # The last call's answer was lost (its RPC deadline, the provider
+            # gone, an LRO past the action's deadline): the provider may have
+            # created the object, or still be creating it. Look for it once.
+            found = self._existing_create(action, send, token) if exc.outcome_unknown else None
+            if found is None:
+                # 05 § apply: a create-then-tag type may fail *after* the object was
+                # created (the tag call failed). Then the row keeps the object.
+                kept = self._created_before_failure(action, outcome, seq, exc, send=send, applied=applied,
+                                                    base=base, generation=generation, finalize=finalize)
+                if not kept and (exc.outcome_unknown or (
+                        exc.error_class in _RETRIED and self._idempotency(action["type"]) == "none")):
+                    # Every attempt failed retryably (gave up, or the deadline) on a
+                    # type with nothing to prove no attempt created the object (no
+                    # client token, no natural key; identify found nothing), or the
+                    # last answer was lost: the object may exist. The entry stays
+                    # open with the transitional row: recover looks again and
+                    # reports orphan suspects (03 § Recover).
+                    if (address, seq) in self._local.open:
+                        self._local.open.remove((address, seq))
+                    raise ProviderError(exc.error_class, f"{exc.message}; the object may exist: its journal "
+                                        "entry stays open for `bdz recover`", code=exc.code,
+                                        outcome_unknown=exc.outcome_unknown) from None
+                if not kept:
+                    undo()
+                raise
+            done = found
         props, stored = self._observed(done, None, address=address, applied=applied)
         for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
             stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)

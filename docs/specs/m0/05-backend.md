@@ -141,6 +141,18 @@ deadline: …                    # from lifecycle.timeouts
   that the type is exposed to the create-then-tag gap.
 - **Preconditions.** If `prior.etag` is set and the API supports it, the
   backend sends it; a mismatch is `PreconditionFailed`.
+- **Deadline ◆** (proposal, review of 12-17). `deadline` is the action's:
+  `lifecycle.timeouts[op]`, else the registry's `timeouts[op]`, else 30
+  minutes. A provider that waits inside the call (a resource settling) stops
+  waiting at it: it answers `Pending` when it can resume the wait in `poll`,
+  else `OperationInProgress`. The engine's RPC lasts until the deadline plus
+  one ordinary call timeout (30 s), never the ordinary timeout alone. An
+  `Apply`/`Poll` RPC that fails without an answer (`DEADLINE_EXCEEDED`,
+  `UNAVAILABLE`: `Transient`; another status: `Fatal`) and an LRO still
+  pending at the deadline have an **unknown outcome**: the mutation may have
+  happened. A create with an unknown outcome is never journaled `failed`:
+  the executor asks `identify(recover)` once and, finding its own object,
+  records it; else the entry and the `creating` row stay open for `recover`.
 - `Done { identifier, properties?, private? }` — `properties` when the
   response carries the new state (saves a read; `observed_via = apply`).
 - `Pending { lro_token, identifier?, retry_after }` — `identifier` as soon as

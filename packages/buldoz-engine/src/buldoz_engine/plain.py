@@ -251,7 +251,8 @@ def _rpc_error(name: str, exc: grpc.RpcError) -> Exception:
     code = exc.code() if hasattr(exc, "code") else None
     cls = "Transient" if code in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED) else "Fatal"
     details = exc.details() if hasattr(exc, "details") else str(exc)
-    return ProviderError(cls, f"{name} failed: {details}", code=f"rpc:{code.name if code else 'UNKNOWN'}")
+    return ProviderError(cls, f"{name} failed: {details}", code=f"rpc:{code.name if code else 'UNKNOWN'}",
+                         outcome_unknown=name == "ApplyResourceChange")
 
 
 def _diags(diagnostics: Any) -> list[dict[str, Any]]:
@@ -768,10 +769,11 @@ class PlainBackend:
     def apply(self, backend_id: str, config: Mapping[str, Any], *, op: str, type_name: str,
               desired: Mapping[str, Any] | None = None, identifier: Any = None,
               prior: Mapping[str, Any] | None = None, ownership_tags: Mapping[str, str] | None = None,
-              **_: Any) -> Any:
-        """Whole resource, always ``Done`` (05: the provider waits internally;
-        composite steps and client tokens do not exist here)."""
-        from .backend import Done, ProviderError
+              deadline: Any = None, **_: Any) -> Any:
+        """Whole resource, always ``Done`` (05: the provider waits internally,
+        so the call may last until the action's ``deadline``; composite steps
+        and client tokens do not exist here)."""
+        from .backend import Done, ProviderError, mutation_timeout
 
         spec = self._spec(type_name)
         tf_type = spec["tf_type"]
@@ -809,7 +811,8 @@ class PlainBackend:
             paths = [[s.attribute_name for s in p.steps] for p in planned.requires_replace]
             raise ProviderError("Invalid", f"{type_name}: the provider requires replacing the resource for "
                                 f"{paths}; the registry should mark them create-only", code="RequiresReplace")
-        resp = inst.tf.apply(tf_type, enc(prior_state), planned, enc(config_v), self._timeout)
+        resp = inst.tf.apply(tf_type, enc(prior_state), planned, enc(config_v),
+                             mutation_timeout(self._timeout, deadline))
         self._raise(resp.diagnostics, inst)
         if op == "delete":
             return Done(self.pid(type_name, config, ident or {}), identifier, None)

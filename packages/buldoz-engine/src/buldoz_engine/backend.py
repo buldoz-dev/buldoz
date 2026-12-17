@@ -92,7 +92,8 @@ class ProviderError(Exception):
     """A provider call failed; ``error_class`` is the 05 taxonomy class."""
 
     def __init__(self, error_class: str, message: str, *, code: str = "", http_status: int = 0,
-                 retry_after: float | None = None, refresh_credentials: bool = False, correlation_id: str = ""):
+                 retry_after: float | None = None, refresh_credentials: bool = False, correlation_id: str = "",
+                 outcome_unknown: bool = False):
         super().__init__(f"{error_class}: {code + ': ' if code else ''}{message}")
         self.error_class = error_class
         self.code = code
@@ -101,6 +102,9 @@ class ProviderError(Exception):
         self.retry_after = retry_after
         self.refresh_credentials = refresh_credentials
         self.correlation_id = correlation_id
+        # The mutation may have happened: the provider got the call and its
+        # answer was lost (RPC deadline, provider gone, an LRO past its deadline).
+        self.outcome_unknown = outcome_unknown
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"class": self.error_class, "message": self.message,
@@ -111,7 +115,34 @@ class ProviderError(Exception):
             out["retry_after"] = self.retry_after
         if self.refresh_credentials:
             out["refresh_credentials"] = True
+        if self.outcome_unknown:
+            out["outcome_unknown"] = True
         return out
+
+
+def mutation_timeout(base: float, deadline: _dt.datetime | None) -> float:
+    """gRPC timeout of an ``Apply`` / ``Poll`` (05 § apply): the action's
+    deadline (sent in the request, the provider stops waiting at it) plus one
+    ordinary call timeout of margin, never less than that call timeout. A
+    provider waiting for a resource to settle may take minutes: the engine
+    must not give up on a call the provider is still carrying out."""
+    if deadline is None:
+        return base
+    remaining = (deadline - _dt.datetime.now(_dt.UTC)).total_seconds()
+    return max(remaining, 0.0) + base
+
+
+def mutation_rpc_error(name: str, exc: grpc.RpcError) -> ProviderError:
+    """A failed ``Apply`` / ``Poll`` RPC (no answer from the provider): the
+    mutation may have happened. ``DEADLINE_EXCEEDED`` / ``UNAVAILABLE`` →
+    ``Transient``, anything else ``Fatal`` (05 § Errors in fallback); both
+    with ``outcome_unknown`` but for a request refused before any work."""
+    code = exc.code() if hasattr(exc, "code") else None
+    cls = "Transient" if code in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED) else "Fatal"
+    details = exc.details() if hasattr(exc, "details") else str(exc)
+    refused = code in (grpc.StatusCode.UNIMPLEMENTED, grpc.StatusCode.INVALID_ARGUMENT)
+    return ProviderError(cls, f"{name} failed: {details}", code=f"rpc:{code.name if code else 'UNKNOWN'}",
+                         outcome_unknown=not refused)
 
 
 @dataclass
@@ -534,7 +565,8 @@ class BackendClient:
               client_token: str = "", deadline: _dt.datetime | None = None) -> Done | Pending:
         if self._plain is not None:  # whole resource, no step, no client token (05)
             return self._plain.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
-                                     identifier=identifier, prior=prior, ownership_tags=ownership_tags)
+                                     identifier=identifier, prior=prior, ownership_tags=ownership_tags,
+                                     deadline=deadline)
         prior = prior or {}
         req = pb.ApplyRequest(
             phase=pb.PHASE_APPLY, backend=_backend(backend_id, config), op=_OPS[op], step=step or "",
@@ -547,7 +579,11 @@ class BackendClient:
             req.identifier.CopyFrom(_jv(identifier))
         if deadline is not None:
             req.deadline.CopyFrom(_ts(deadline))
-        return _operation(self.stub.Apply(req, timeout=self._timeout))
+        try:
+            answer = self.stub.Apply(req, timeout=mutation_timeout(self._timeout, deadline))
+        except grpc.RpcError as exc:
+            raise mutation_rpc_error("Apply", exc) from None
+        return _operation(answer)
 
     def poll(self, backend_id: str, config: Mapping[str, Any], *, type_name: str, lro_token: str,
              deadline: _dt.datetime | None = None) -> Done | Pending:
@@ -557,7 +593,11 @@ class BackendClient:
                              lro_token=lro_token)
         if deadline is not None:
             req.deadline.CopyFrom(_ts(deadline))
-        return _operation(self.stub.Poll(req, timeout=self._timeout))
+        try:
+            answer = self.stub.Poll(req, timeout=mutation_timeout(self._timeout, deadline))
+        except grpc.RpcError as exc:
+            raise mutation_rpc_error("Poll", exc) from None
+        return _operation(answer)
 
     def identify(self, backend_id: str, config: Mapping[str, Any], *, type_name: str, mode: str,
                  desired: Mapping[str, Any] | None = None, client_token: str = "",
