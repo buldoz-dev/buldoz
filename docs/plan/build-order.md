@@ -90,8 +90,9 @@ profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off
   SecurityGroupIngress, IAM Role, S3 Bucket, SQS Queue); can start once
   steps 8–10 are green (see the notes below).
 - M3 (Cloud Control path + fault-injection proxy), M4 (nightly on real
-  AWS), M5 (Lambda, plain-provider adapter for a real Terraform provider,
-  Azure, GCP) as in the handoff plan.
+  AWS), M5 (Lambda, plain-provider adapter for a real Terraform provider
+  — hashicorp/aws, plan: [tf-aws.md](tf-aws.md) —, Azure, GCP) as in the
+  handoff plan.
 
 ### M6 — Reconciler (proposal)
 
