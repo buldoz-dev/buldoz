@@ -33,6 +33,10 @@ A cached observation carries ``cached: True`` and the row's ``observed_at`` /
 that lost a page), ``read`` (addresses read) and ``cached`` (addresses served
 from the cache).
 
+The (backend instance, type) groups are observed concurrently, at most the
+backend kind's ``max_inflight`` at a time (05 § Describe), and merged in
+(backend, type) order: the result and the report do not depend on timing.
+
 ``observe_children`` (step 8c) reads, for every owned parent whose type
 declares collections (02 § Collections), its children through the
 ``children_of`` selector; the planner decides (exclusive → extra children are
@@ -42,8 +46,11 @@ drift, additive → ignored).
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import re
+import threading
 from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from buldoz_core.registry import Bundle
@@ -57,6 +64,7 @@ __all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observe", "observe_children
 
 _LIVE = ("live", "partial", "tainted")
 DEFAULT_MAX_AGE = 600.0  # 09 § Freshness: 10 minutes
+_MAX_OBSERVE_THREADS = 64  # threads, not a contract: the per-kind max_inflight bounds the calls
 _DURATION = re.compile(r"P(?:(?P<d>\d+(?:\.\d+)?)D)?(?:T(?:(?P<h>\d+(?:\.\d+)?)H)?"
                        r"(?:(?P<m>\d+(?:\.\d+)?)M)?(?:(?P<s>\d+(?:\.\d+)?)S)?)?")
 
@@ -173,11 +181,12 @@ def observe(
             backend = data["backend"] if isinstance(data.get("backend"), str) else data.get("backend", {}).get("id")
             wanted.setdefault((backend, data["type"]), set()).add(address)
 
-    observations: dict[str, dict[str, Any]] = {}
-    for (backend_id, type_name), addresses in sorted(wanted.items()):
-        spec = backends.get(backend_id)
-        if spec is None:
-            continue
+    def one_type(backend_id: str, type_name: str, addresses: set[str]) -> dict[str, Any]:
+        """Observe one (backend instance, type): its own observations and
+        report entries, merged by the caller in (backend, type) order."""
+        observations: dict[str, dict[str, Any]] = {}
+        part: dict[str, list[Any]] = {"partial": [], "read": [], "cached": []}
+        spec = backends[backend_id]
         client = clients[spec["kind"]]
         config = spec.get("config", {})
         codec = codecs.get(backend_id) or {}
@@ -186,23 +195,24 @@ def observe(
         observe_meta = entry.get("observe") or {}
         by_marker = {encode(a, codec): a for a in addresses}
         found: set[str] = set()
+        out = {"observations": observations, **part}
 
-        def serve_cached(address: str, found: set[str] = found, entry: Mapping[str, Any] = entry) -> bool:
+        def serve_cached(address: str) -> bool:
             cached = cached_observation(rows.get(address) or {}, entry)
             if cached is None:
                 return False
             observations[address] = cached
             found.add(address)
-            report["cached"].append(address)
+            part["cached"].append(address)
             return True
 
         if refresh == "none":
             for address in sorted(addresses):
                 if (rows.get(address) or {}).get("status") in _LIVE:
                     serve_cached(address)
-            continue
+            return out
 
-        def record(address: str, obs: Mapping[str, Any], found: set[str] = found) -> None:
+        def record(address: str, obs: Mapping[str, Any]) -> None:
             item = {
                 "properties": mask_echoes(_scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key,
                                                  (rows.get(address) or {}).get("observed")),
@@ -215,7 +225,7 @@ def observe(
                 item["etag"] = obs["etag"]
             observations[address] = item
             found.add(address)
-            report["read"].append(address)
+            part["read"].append(address)
 
         owner_path = bool(ownership.get("strategy") in ("tags", "natural_key") and ownership.get("tag_property")
                           and observe_meta.get("bulk") and "by_owner" in (observe_meta.get("selectors") or [])
@@ -226,8 +236,8 @@ def observe(
                 "type": type_name, "by_owner": {"store": encode(store_id, codec), "stack": encode(stack, codec)},
             }])
             if result["partial"]:
-                report["partial"].append({"backend": backend_id, "type": type_name, "selector": "by_owner",
-                                          "errors": result["partial"]})
+                part["partial"].append({"backend": backend_id, "type": type_name, "selector": "by_owner",
+                                        "errors": result["partial"]})
             for obs in result["observations"]:
                 address = by_marker.get(obs.get("tags", {}).get(keys.get("address", "")))
                 # An object whose address marker was edited to name another
@@ -254,27 +264,76 @@ def observe(
             if adopt and a not in found and a not in missing and (rows.get(a) or {}).get("status") not in _LIVE:
                 missing[a] = adopt["identifier"]
         if missing:
+            # addresses per identifier, in ``missing`` order (dicts, not list scans: M rows, not M²)
+            by_identifier: dict[str, list[str]] = {}
             ids = []
-            for identifier in missing.values():
-                if identifier not in ids:
+            for address, identifier in missing.items():
+                key = _identifier_key(identifier)
+                if key not in by_identifier:
+                    by_identifier[key] = []
                     ids.append(identifier)
+                by_identifier[key].append(address)
             [result] = client.observe(backend_id, config, [{"type": type_name, "by_ids": ids}])
             if result["partial"]:
-                report["partial"].append({"backend": backend_id, "type": type_name, "selector": "by_ids",
-                                          "errors": result["partial"]})
+                part["partial"].append({"backend": backend_id, "type": type_name, "selector": "by_ids",
+                                        "errors": result["partial"]})
             by_pid = {rows[a].get("pid"): a for a in missing if (rows.get(a) or {}).get("pid")}
             for obs in result["observations"]:
                 address = by_pid.get(obs["pid"])
                 if address is None:
-                    address = next((a for a, i in missing.items() if i == obs["identifier"]), None)
+                    address = (by_identifier.get(_identifier_key(obs["identifier"])) or [None])[0]
                 if address is not None:
                     record(address, obs)
             if not result["partial"] and result["done"]:
                 for absent in result["absent"]:
-                    for address, identifier in missing.items():
-                        if identifier == absent and address not in found:
+                    for address in by_identifier.get(_identifier_key(absent), ()):
+                        if address not in found:
                             observations[address] = {"absent": True, "at": _iso(None), "via": "read"}
+        return out
+
+    groups = [(backend_id, type_name, addresses) for (backend_id, type_name), addresses in sorted(wanted.items())
+              if backend_id in backends]
+    observations: dict[str, dict[str, Any]] = {}
+    for part in _concurrently(groups, one_type, backends, clients):
+        observations.update(part["observations"])
+        for key in ("partial", "read", "cached"):
+            report[key].extend(part[key])
     return observations
+
+
+def _identifier_key(identifier: Any) -> str:
+    """Identifiers are JSON values (a string, or an object of primary
+    properties): equal identifiers, equal keys."""
+    return json.dumps(identifier, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def _concurrently(groups: list[tuple[str, str, set[str]]], one_type: Callable[..., dict[str, Any]],
+                  backends: Mapping[str, Mapping[str, Any]],
+                  clients: Mapping[str, BackendClient]) -> list[dict[str, Any]]:
+    """``one_type`` for every (backend, type) group, concurrently: at most
+    ``Describe.concurrency.max_inflight`` groups of one backend kind at a time
+    (05; one at a time for a plain provider, whose tfplugin layer is not
+    shared between threads). Results in ``groups`` order; the first failure in
+    that order is raised, as the sequential loop would."""
+    if len(groups) <= 1:
+        return [one_type(*group) for group in groups]
+    limits: dict[str, threading.Semaphore] = {}
+    for backend_id, _, _ in groups:
+        kind = backends[backend_id]["kind"]
+        if kind not in limits:
+            client = clients[kind]
+            cap = 1 if getattr(client, "plain", False) else int(
+                ((getattr(client, "description", None) or {}).get("concurrency") or {}).get("max_inflight") or 8)
+            limits[kind] = threading.Semaphore(max(1, cap))
+
+    def run(group: tuple[str, str, set[str]]) -> dict[str, Any]:
+        with limits[backends[group[0]]["kind"]]:
+            return one_type(*group)
+
+    with ThreadPoolExecutor(max_workers=min(len(groups), _MAX_OBSERVE_THREADS),
+                            thread_name_prefix="buldoz-observe") as pool:
+        futures = [pool.submit(run, group) for group in groups]
+        return [future.result() for future in futures]
 
 
 def observe_children(
