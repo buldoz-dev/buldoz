@@ -260,8 +260,14 @@ Executor details (settled in step 8b):
 - **Lost create responses on types without `client_token`**: before retrying
   a create of a `natural_key` / `none` type the executor calls
   `identify(recover)`; an object it owns (markers present) is the result, so
-  a retry never makes a duplicate. "Ours" requires the ownership markers:
-  a tagless type is never recognized, its `AlreadyExists` is always foreign.
+  a retry never makes a duplicate. "Ours" requires the ownership markers,
+  with one exception **◆** (proposal, review of 12-17): a tagless
+  `natural_key` type (`AWS::Lambda::Permission`) found on a retry of the
+  **same journal entry**, after an attempt whose answer was lost (`Transient`,
+  `OperationInProgress`, or an unknown outcome), and equal to what that
+  attempt sent (compared like the post-apply check, normalizers applied), is
+  ours. An object a first attempt meets (`AlreadyExists` with no lost
+  attempt before it) is always foreign.
 - **Consistency pairs**: an error class listed in a property's
   `consistency.retry` is retried (same budget) only while the referenced
   resource of type `consistency.after` was created **in this run** less than

@@ -79,6 +79,9 @@ _NOT_DONE = ("failed", "blocked", "stale", "exceeded")
 _RETRIED = frozenset({"Transient", "Throttled", "OperationInProgress"})
 # Executor threads at most, whatever the providers declare (sum of max_inflight).
 _MAX_WORKERS = 256
+# Classes of a create attempt that may have created the object (its answer lost, or
+# the provider gave up waiting for it to settle): a later match may be that object.
+_MAYBE_DONE = frozenset({"Transient", "OperationInProgress"})
 
 
 def new_run_id(now: float | None = None) -> str:
@@ -892,13 +895,19 @@ class Executor:
         prior = dict(prior or {})
         markers = self._markers(backend_id, address) if ownership else None
         precondition_retried = False
+        lost = [False]  # an attempt of this entry may have created the object (its answer was lost)
 
         def send() -> Done | Pending:
             # the deadline goes with the call: the provider stops waiting at it,
             # and the RPC lasts until then (backend.mutation_timeout)
-            return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
-                                identifier=identifier, step=step, prior=prior, ownership_tags=markers,
-                                client_token=token, deadline=self._wall(deadline))
+            try:
+                return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
+                                    identifier=identifier, step=step, prior=prior, ownership_tags=markers,
+                                    client_token=token, deadline=self._wall(deadline))
+            except ProviderError as exc:
+                if exc.outcome_unknown or (exc.error_class in _MAYBE_DONE and not exc.refresh_credentials):
+                    lost[0] = True  # (expired credentials: refused, nothing done)
+                raise
 
         existing = None
         tokens = ((client.description or {}).get("capabilities") or {}).get("client_token", True) is not False
@@ -907,7 +916,7 @@ class Executor:
             # token, or a plain provider that drops it): look for the object of
             # the first attempt before sending it again (03 § Recover).
             def existing() -> Done | None:
-                return self._existing_create(action, desired, token)
+                return self._existing_create(action, desired, token, lost=lost[0])
 
         while True:
             try:
@@ -934,7 +943,7 @@ class Executor:
                     prior = {**prior, "observed": fresh.get("properties") or {}, "etag": fresh.get("etag", "")}
                     continue
                 if cls == "AlreadyExists" and op == "create":
-                    found = self._existing_create(action, desired, token)
+                    found = self._existing_create(action, desired, token, lost=lost[0])
                     if found is not None:
                         result = found
                         break
@@ -1077,10 +1086,16 @@ class Executor:
         return min(self.consistency_cap, self.retry_base * (2 ** attempt))
 
     def _existing_create(self, action: Mapping[str, Any], desired: Mapping[str, Any] | None,
-                         token: str) -> Done | None:
+                         token: str, *, lost: bool = False) -> Done | None:
         """After AlreadyExists or a lost create response: identify the object; if it
         carries this stack's ownership markers it is ours (the first attempt
         created it) and the create is done; otherwise None.
+
+        A tagless type found by its natural key has no markers to prove it
+        (05 § Executor details): it is ours only when ``lost`` — an attempt of
+        this same journal entry may have created it, its answer lost — and it
+        is exactly what that attempt sent (a lost AddPermission answer, then
+        AlreadyExists on the retry).
 
         A type whose lists lag (registry ``observe.lag``) may not show the
         object the first attempt created yet: nothing found is asked again
@@ -1101,7 +1116,8 @@ class Executor:
                 return None
             obs = self._observe_one(action, found["found"]["identifier"]) if "found" in found else None
             if obs is not None:
-                if not self._owned(action["type"], obs, markers):
+                if not (self._owned(action["type"], obs, markers)
+                        or (lost and self._lost_tagless(action, obs, desired))):
                     return None
                 with self._lock:
                     self._stats["identified_existing"] += 1
@@ -1113,6 +1129,18 @@ class Executor:
             with self._lock:
                 self._stats["lag_waits"] += 1
             time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
+
+    def _lost_tagless(self, action: Mapping[str, Any], obs: Mapping[str, Any],
+                      desired: Mapping[str, Any] | None) -> bool:
+        """A tagless ``natural_key`` object equal to what this create sent."""
+        entry = self._entry(action["type"])
+        ownership = entry.get("ownership") or {}
+        if ownership.get("tag_property") or ownership.get("idempotency") != "natural_key" or desired is None:
+            return False
+        config = (self.backends.get(action["backend"]) or {}).get("config", {})
+        ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
+        return not perpetual_diff_suspects(address=action["address"], type_name=action["type"], entry=entry,
+                                           sent=desired, returned=obs.get("properties") or {}, ctx=ctx, quiet=True)
 
     def _owned(self, type_name: str, obs: Mapping[str, Any], markers: Mapping[str, str]) -> bool:
         entry = self._entry(type_name)
@@ -1366,7 +1394,7 @@ class Executor:
             # The last call's answer was lost (its RPC deadline, the provider
             # gone, an LRO past the action's deadline): the provider may have
             # created the object, or still be creating it. Look for it once.
-            found = self._existing_create(action, send, token) if exc.outcome_unknown else None
+            found = self._existing_create(action, send, token, lost=True) if exc.outcome_unknown else None
             if found is None:
                 # 05 § apply: a create-then-tag type may fail *after* the object was
                 # created (the tag call failed). Then the row keeps the object.
