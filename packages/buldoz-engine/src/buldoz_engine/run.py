@@ -419,6 +419,8 @@ def _run(
                     secrets=secret_values, strict=strict, refresh=refresh,
                     providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
                     known_stacks=known_stacks, subtrees=targets,
+                    # synth's emit validated this IR (06); --destroy's empty one is checked again (cheap)
+                    ir_validated=not destroy,
                 )
         except RemoteSecretError as exc:  # 16: another stack's secret this run may not read
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations, message=str(exc))

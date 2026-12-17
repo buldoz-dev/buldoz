@@ -196,16 +196,21 @@ def plan(
     nonce: str | None = None,
     known_stacks: Iterable[str] | None = None,
     read_rows: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
+    ir_validated: bool = False,
 ) -> dict[str, Any]:
-    """``foreign_rows``: rows of the other stacks the IR's aliases name (14)
+    """``ir_validated``: the caller already ran ``validate_ir`` on this very
+    IR (synth's ``emit`` does, 06), so the shape and graph checks are not run
+    twice. ``foreign_rows``: rows of the other stacks the IR's aliases name (14)
     and reads (16). ``known_stacks``: every stack of the store (None: not
     checked) — an alias to a stack outside it is a move across stores,
     refused (14 § Preconditions). ``read_rows``: the subset of ``foreign_rows``
     the synth read (16); every one is pinned. None: all of ``foreign_rows``."""
     settings = dict(settings or {})
     stack = stack or ir["stack"]
-    with perf.phase("validate_ir"):
-        diags = validate_ir(ir)
+    diags = []
+    if not ir_validated:
+        with perf.phase("validate_ir"):
+            diags = validate_ir(ir)
     if diags:
         raise PlanError([Diagnostic("plan.invalid_ir", str(d), d.path, d.origin) for d in diags])
     resolved, rdiags = resolve(ir, registries)
