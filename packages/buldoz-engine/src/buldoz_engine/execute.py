@@ -76,6 +76,8 @@ _LIVE = ("live", "partial", "tainted")
 _NOT_DONE = ("failed", "blocked", "stale", "exceeded")
 # 05 § Error taxonomy: classes retried with backoff (same client_token).
 _RETRIED = frozenset({"Transient", "Throttled", "OperationInProgress"})
+# Executor threads at most, whatever the providers declare (sum of max_inflight).
+_MAX_WORKERS = 256
 
 
 def new_run_id(now: float | None = None) -> str:
@@ -519,8 +521,15 @@ class Executor:
                 outcome.error = {"message": "dependency cycle or unreachable action"}
 
     def _workers(self) -> int:
-        return max(1, min(16, sum(int(((c.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
-                                  for c in self.clients.values()) or 1))
+        """One thread per call the backends may have in flight: the sum of the
+        per-kind caps (``Describe.concurrency.max_inflight``, lowered by the
+        ``max_inflight`` setting, 05), which ``_Inflight`` enforces per kind.
+        Bounded by ``_MAX_WORKERS`` (threads, not a contract)."""
+        limits = [inflight.limit for inflight in self._inflight.values()]
+        if not limits:  # _run_dag without execute(): the declared caps
+            limits = [int(((c.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
+                      for c in self.clients.values()]
+        return max(1, min(_MAX_WORKERS, sum(limits)))
 
     def _run_action(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         handler: Callable[[Mapping[str, Any], ActionOutcome], None] = getattr(
