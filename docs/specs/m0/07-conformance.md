@@ -31,7 +31,7 @@ Control API (test-only, not part of the backend contract):
 | Control | Effect |
 |---|---|
 | `mutate(pid, patch)` / `delete(pid)` / `create(type, props, tags)` | Out-of-band change (drift, other writer, foreign resources). |
-| `fail(op, type?, address?, error, times=n)` | Inject an error class from the taxonomy. |
+| `fail(op, type?, address?, error, times=n, created?)` | Inject an error class from the taxonomy. ◆ `created` (create only): the object is made, then rolled back and the error returned, as 05 § apply asks of a provider whose new object failed (AWS: a Lambda function reaching `State: Failed`; EN-48). |
 | `crash_at(point)` | Backend-side crash points only (C2: call received and performed, before answering; C3: `Pending` returned): the fake performs the call, then tells the harness to `SIGKILL` the engine before the response is read. Engine- and store-side points use [fault hooks](#fault-hooks). |
 | `lose_response(op)` | Perform the call, then fail with `Transient` (C2). |
 | `lag(type, reads=n, results?)` | Eventual consistency: the next *n* reads after a write return the old state / NotFound. `results`: the write's own result too, as a provider reading back from a stale replica (SQS attributes, KMS key state, M4 night of 12-16; EN-45). |
@@ -241,6 +241,7 @@ extension-only tests are skipped with their reason from
 | EN-45 | **(proposal)** A write read back stale (`lag(results=true)`), on a type declaring `observe.lag`: no perpetual-diff suspect, the row's observation is the fresh value (re-read within the window), next plan empty. Counter-case without the declaration: the suspect is reported, the next plan (reading the caught-up cloud) is still empty. |
 | EN-46 | **(proposal)** An `Apply` slower than the ordinary call timeout (`latency`): with the default deadline it is waited for (no error, no identify); with `timeouts.create` shorter than the call, the RPC deadline passes first → outcome unknown → `identify(recover)` finds the object the provider created, the row tracks it, no open entry, plan empty ([05 § apply](05-backend.md#applyrequest--done--pending--error), Deadline). |
 | EN-47 | **(proposal)** Lost create answer (`lose_response`) on a tagless `natural_key` type (`fake:Rule`): the retry identifies the object equal to what was sent → ours (`identified_existing` 1, plan empty). Counter-case: the same object made out of band before the first attempt → `AlreadyExists` with the adopt hint ([05 § Executor details](05-backend.md#error-taxonomy)). |
+| EN-48 | **(proposal)** A create that fails after making the object (`fail(created=true)`, `Invalid`) on a consistency pair (`fake:Rule` right after its parent): the provider rolled the object back, the retry creates it again → one object, the row tracks it, plan empty. Never the failed object adopted. `fail(created=true)` with `OperationInProgress` (the provider stopped waiting, the object kept) and `max_attempts` 1 → the executor looks for the object and records it, one create call ([05 § apply](05-backend.md#applyrequest--done--pending--error), Definite errors). |
 
 ### Observation
 

@@ -153,6 +153,17 @@ deadline: …                    # from lifecycle.timeouts
   happened. A create with an unknown outcome is never journaled `failed`:
   the executor asks `identify(recover)` once and, finding its own object,
   records it; else the entry and the `creating` row stay open for `recover`.
+- **Definite errors ◆** (proposal, review of 12-17). A create answering an
+  error of any class but `Transient` and `OperationInProgress` has left no
+  object: a provider that made the object and then saw it fail while
+  waiting for it (AWS: a Lambda function reaching `State: Failed`) deletes it
+  before answering. `OperationInProgress` on a create means the object may
+  exist, not yet settled (the provider stopped waiting at the deadline):
+  when the executor stops retrying such a create (or a `Transient` one), it
+  asks `identify(recover)` once and records the object it finds. Otherwise the executor's next attempt (a consistency
+  pair retries `Invalid`) would find the failed object carrying its markers
+  and record it as created. A rollback that fails is named in the error's
+  message (the object is left to the user).
 - `Done { identifier, properties?, private? }` — `properties` when the
   response carries the new state (saves a read; `observed_via = apply`).
 - `Pending { lro_token, identifier?, retry_after }` — `identifier` as soon as

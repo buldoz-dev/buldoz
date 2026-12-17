@@ -1392,9 +1392,12 @@ class Executor:
             done = self._call(action, outcome, seq, op="create", desired=send)
         except ProviderError as exc:
             # The last call's answer was lost (its RPC deadline, the provider
-            # gone, an LRO past the action's deadline): the provider may have
-            # created the object, or still be creating it. Look for it once.
-            found = self._existing_create(action, send, token, lost=True) if exc.outcome_unknown else None
+            # gone, an LRO past the action's deadline), or the provider gave up
+            # waiting for the new object to settle (OperationInProgress, 05 §
+            # apply): the object may exist, or still be in the making. Look for
+            # it once; a definite error left nothing (05 § apply).
+            maybe = exc.outcome_unknown or exc.error_class in _MAYBE_DONE
+            found = self._existing_create(action, send, token, lost=True) if maybe else None
             if found is None:
                 # 05 § apply: a create-then-tag type may fail *after* the object was
                 # created (the tag call failed). Then the row keeps the object.

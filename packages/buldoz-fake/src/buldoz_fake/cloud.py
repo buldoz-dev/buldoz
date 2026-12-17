@@ -348,6 +348,8 @@ class FakeCloud:
 
     def _faults(self, op: str, type_name: str | None, address: str | None, step: str | None = None) -> None:
         for rule in self.fail_rules:
+            if rule.get("created"):
+                continue  # fails after the create (_failed_after_create)
             if self._rule_matches(rule, op, type_name, address, step):
                 rule["times"] -= 1
                 err = rule["error"]
@@ -364,6 +366,23 @@ class FakeCloud:
                     raise FakeError("Throttled", "ThrottlingException", f"rate exceeded on {name}",
                                     retry_after=round(1 / bucket["rate"], 3))
                 bucket["tokens"] -= 1
+
+    def _failed_after_create(self, obj: Obj, address: str | None) -> None:
+        """``control.fail(created=True)``: the object was created, then the call
+        failed. With a definite class it turned out unusable (AWS: a Lambda
+        function reaching ``State: Failed`` while the provider waits for it):
+        05 § apply, a definite create error leaves no object, so the provider
+        deletes it before answering; the fake does too. ``OperationInProgress``
+        (the provider stopped waiting for it to settle, at the deadline) and
+        ``Transient`` keep it."""
+        for rule in self.fail_rules:
+            if rule.get("created") and self._rule_matches(rule, "create", obj.type, address):
+                rule["times"] -= 1
+                err = rule["error"]
+                if err["class"] not in ("OperationInProgress", "Transient"):
+                    self._remove(obj)
+                raise FakeError(err["class"], err.get("code", "Injected" + err["class"]),
+                                err.get("message", f"injected {err['class']} after create"), err.get("retry_after"))
 
     def _lose(self, op: str, type_name: str | None, address: str | None) -> None:
         """After performing the call: fail as if the response were lost (C2)."""
@@ -523,6 +542,7 @@ class FakeCloud:
         self._start_list_lag(obj)
         if out_of_band:
             return {"done": self._view(obj)}
+        self._failed_after_create(obj, self._address_of(tags))
         if "create" in spec.lro:
             obj.status = "creating"
             return {"pending": self._operation("create", obj)}
@@ -951,12 +971,18 @@ class FakeCloud:
         return self.create(instance, type, properties, out_of_band=True)["done"]
 
     def control_fail(self, op: str, error: str | dict[str, Any], type: str | None = None,
-                     address: str | None = None, times: int = 1, step: str | None = None) -> dict[str, Any]:
+                     address: str | None = None, times: int = 1, step: str | None = None,
+                     created: bool = False) -> dict[str, Any]:
+        """The next ``times`` matching calls fail with ``error``; ``created``
+        (``op: create`` only): after the object was made, which is then rolled
+        back (_failed_after_create)."""
         err = {"class": error} if isinstance(error, str) else dict(error)
         if err.get("class") not in ERROR_CLASSES:
             raise FakeError("Invalid", "BadErrorClass", f"unknown error class {err.get('class')!r}")
+        if created and op != "create":
+            raise FakeError("Invalid", "BadRule", "created=True applies to op create only")
         self.fail_rules.append({"op": op, "type": type, "address": address, "times": int(times), "error": err,
-                                "step": step})
+                                "step": step, "created": bool(created)})
         return {"rules": len(self.fail_rules)}
 
     def control_lose_response(self, op: str, type: str | None = None, times: int = 1) -> dict[str, Any]:
