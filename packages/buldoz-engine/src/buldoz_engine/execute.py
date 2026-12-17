@@ -1253,7 +1253,11 @@ class Executor:
 
     def _pid_expected(self, action: Mapping[str, Any], send: Mapping[str, Any]) -> str:
         """Derived identity, known before the call (05 § identify, plan mode):
-        journaled so recover can read the object directly."""
+        journaled so recover can read the object directly. Not asked for an
+        ``assigned: provider`` identity (02 § Identity: known only after
+        create), where plan mode can only answer ``unknown_until_create``."""
+        if ((self._entry(action["type"]).get("identity") or {}).get("assigned")) == "provider":
+            return ""
         client, config = self._backend(action["backend"])
         try:
             found = client.identify(action["backend"], config, type_name=action["type"], mode="plan", desired=send)
