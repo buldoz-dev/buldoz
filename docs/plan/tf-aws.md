@@ -1,0 +1,499 @@
+# TF-AWS: hashicorp/aws through the plain-provider layer
+
+Roadmap item 1 ("a real Terraform provider through the plain-provider
+layer", build-order § After M1, M5). Provider chosen by Antoine:
+**hashicorp/aws** from `registry.opentofu.org`. Role (decision of 12-14):
+a user escape hatch beside the native `aws` provider, not a tier of it.
+
+Status: **plan, measured, no code** (2026-12-17). Every number below was
+measured on this machine (AMD Ryzen AI MAX+ 395, 32 threads, 121 GB,
+NVMe, Debian trixie, kernel 7.3) against hashicorp/aws **6.75.0**
+linux_amd64 and Floci 2.6.0 (`buldoz-floci`, region eu-west-1), driven
+from Python through `buldoz_plugin` (`goplugin.launch`, `cty`, the
+tfplugin5 stubs) and through the engine's own `BackendClient` →
+`PlainBackend` (main ac2a76f, read-only use). Scratch scripts were not
+committed; each measurement says what it called.
+
+Spec context: [05 § Wire protocol](../specs/m0/05-backend.md#wire-protocol)
+(operation mapping, overlay, errors), [step17-plain.md](step17-plain.md),
+[11 § Layers](../specs/m0/11-registry-format.md#layers),
+[13 § Providers](../specs/m0/13-cli-config.md#providers),
+[06 § Lock file](../specs/m0/06-synth-rpc.md#lock-file),
+[15](../specs/m0/15-secrets.md) (plain-provider sensitive attributes).
+
+## Summary
+
+- **It works through today's plain path**, with one blocking bug and a few
+  overlay limits: on Floci the engine's `PlainBackend` created, read,
+  listed by owner, updated, imported, found by markers (`identify`
+  recover) and deleted an `aws_s3_bucket` (and created/deleted an IAM
+  role), once the overlay used `id` as the identity attribute.
+- **Bug**: with the natural identity (`bucket`, `name`) a `ReadResource`
+  sent with `id` null answers "gone": `observe by_ids` reports an existing
+  bucket **absent**. hashicorp/aws (SDKv2 resources) reads by `id`
+  only.
+- **Startup is cheap, the schema is not free, memory is the cost**:
+  handshake 0.13–0.15 s; `GetProviderSchema` 0.30 s / 6.7 MB (not cached
+  by the provider, 1,775 resource types); each configured process ≈ 200 MB
+  private memory; the engine's own per-type cty conversion of the whole
+  schema costs 1.0 s. With a schema cache, lazy types and no separate
+  describe process, a tfaws backend costs ≈ 0.25 s per (backend, phase)
+  per command.
+- **Provider-internal waits dominate some types**: `aws_sqs_queue` create
+  25 s, update 25 s, delete 42 s on Floci (the provider's own
+  propagation waiters; S3/IAM/VPC calls take milliseconds). Native: 20 ms.
+- **Not derivable from the schema**: create-only paths (no ForceNew in
+  tfplugin schemas), defaults, the provider's diff suppression. A
+  `PlanResourceChange` at plan time answers all three, in 1–4 ms per
+  resource.
+
+## Measurements
+
+### Acquisition
+
+| What | Value |
+|---|---|
+| Latest version (528 listed) | 6.75.0, protocols `["5.0"]` (the provider logs `tf_proto_version 5.11`; we vendor 5.10, extra fields are ignored) |
+| Download metadata | `/v1/providers/hashicorp/aws/6.75.0/download/linux/amd64`: `download_url`, `shasums_url`, `shasums_signature_url`, `shasum`, `signing_keys`, and **`packages`**: `zh:` (zip sha256) + `h1:` hashes and sizes for all 15 platforms, without downloading them |
+| Download source | `github.com/opentofu/terraform-provider-aws/releases` (OpenTofu's rebuild: its zip sha256 `165a8e11…62be` differs from HashiCorp's `6b59582c…0c6a`, 177,758,111 B, on releases.hashicorp.com) |
+| Zip | 174,492,519 B (166 MiB); download 4.0 s |
+| Checksum | zip sha256 = registry `shasum` = its `SHA256SUMS` line; hashing the zip 0.15 s |
+| Signature | `SHA256SUMS.sig` **good**, RSA key `0C0AF313E5FD9F80` (fingerprint `E3E6 E43D 84CB 852E ADB0 051D 0C0A F313 E5FD 9F80`, "OpenTofu (This key is used to sign opentofu providers)"), signed 2026-12-03; checked with `gpg` in a throw-away keyring. The key comes in the same registry answer, so it proves nothing unless Buldoz pins the fingerprint |
+| Unzipped | one static Go binary `terraform-provider-aws` (no `_vX.Y.Z_x5` suffix) **815,067,296 B (777 MiB)** + CHANGELOG/LICENSE/README; unzip 4.5 s |
+| sha256 of the executable | 0.64 s (what `binary_hash` does today on every plan and apply) |
+
+### Startup and schema (4 runs, `goplugin.launch(auto_mtls=False, versions=(5, 6))`)
+
+| What | Value |
+|---|---|
+| Handshake (start → gRPC ready) | 0.127–0.146 s; 0.15–0.17 s with the binary's pages evicted (`posix_fadvise DONTNEED`) |
+| Negotiated protocol | 5 |
+| RSS after handshake | 357–363 MB (≈190 MB of it shared text; PSS ≈ 260 MB, private ≈ 200 MB once configured) |
+| `GetMetadata` | 21–22 ms, 89 KB: 1,775 resources, 690 data sources, **291 list resources**, 11 ephemeral, 4 functions. Server capabilities: `plan_destroy`, **`get_provider_schema_optional`**, `move_resource_state`, `generate_resource_config` |
+| `GetSchema` (v5 name of `GetProviderSchema`) | **0.295–0.319 s, 6,707,651 B**; a second call on the same process 0.28–0.30 s (no provider-side cache); +160 MB private memory in the process that answered it |
+| Same bytes compressed | zstd 390,908 B, gzip 564,076 B |
+| `GetResourceIdentitySchemas` | 17–19 ms, **594** types with an identity schema |
+| Largest resource schemas | `aws_quicksight_dashboard` 628 KB, `aws_quicksight_analysis` 627 KB, `aws_quicksight_template` 627 KB, `aws_wafv2_web_acl` 561 KB, `aws_wafv2_web_acl_rule` 458 KB; median 649 B |
+| Types with `tags` / `tags_all` | 884 / 883 of 1,775 |
+| Types with write-only attributes | 16 (`aws_db_instance`, `aws_rds_cluster`, `aws_ssm_parameter`, `aws_secretsmanager_secret_version`, `aws_acm_certificate`…) |
+| Parse the cached schema bytes (Python protobuf) | 13–17 ms |
+| `cty.block_type` of all 1,775 resource schemas (engine, Python) | **0.98 s**: `PlainBackend.__init__` does it for every type |
+| `PrepareProviderConfig` | 1.29–1.33 s with an `endpoints` block (329 attributes) and `default_tags`; 0.09 s without. The engine does not call it |
+| `Configure` (Floci) | 31–35 ms, 2 API calls (`iam:GetUser`, `sts:GetCallerIdentity`: the account-id lookup) |
+| `GRPCController.Shutdown` | 16 ms |
+| Engine `BackendClient.start()` (launch, `Describe` → `UNIMPLEMENTED`, schema, metadata, identity schemas, all cty types) | **1.60–1.83 s** |
+| 3 processes launched + configured | 0.65 s (≈ 0.22 s each); each ≈ 390–400 MB RSS, 260–270 MB PSS, ≈ 200 MB private |
+| First engine call of a (backend, phase) | +0.18–0.30 s (that phase's process: launch + `Configure`) |
+| stderr | the provider logs at **trace** level as JSON whatever `TF_LOG` says (`TF_LOG=off` still produced 3,391 trace lines, 2.2 MB for three small lifecycles); the engine keeps the last 200 lines |
+
+### Per-type schemas (the M2 type set)
+
+| TF type | attrs / blocks | identity schema | list config | computed-only |
+|---|---|---|---|---|
+| `aws_sqs_queue` | 23 / `timeouts` | `url` | `region` | `arn`, `url` |
+| `aws_s3_bucket` | 20 / 9 deprecated list/set blocks + `timeouts` | `account_id`, `bucket`, `region` | `region` | 7 (`arn`, `bucket_region`…) |
+| `aws_iam_role` | 15 / `inline_policy` (set) | `account_id`, `name` | *(none)* | `arn`, `create_date`, `unique_id` |
+| `aws_vpc` | 25 / – | `account_id`, `id`, `region` | `region`, `vpc_ids`, `filter` | 9 |
+| `aws_subnet` | 28 / `timeouts` | `account_id`, `id`, `region` | `region`, `subnet_ids`, `filter` | 4 |
+| `aws_security_group` | 13 / `timeouts` | `account_id`, `id`, `region` | `region`, `group_ids`, `filter` | `arn`, `owner_id` |
+| `aws_vpc_security_group_ingress_rule` (plugin framework) | 15 / – | `account_id`, `id`, `region` | listable | `arn`, `id`, `security_group_rule_id`, `tags_all` |
+
+All seven are listable and have identity schemas. No list config has a tag
+filter. Every regional resource carries an optional `region` attribute
+(provider v6 "enhanced region support"). None of these types has a
+sensitive or write-only attribute.
+
+### On Floci, raw tfplugin5 calls (one process, schema from the cache, no `GetSchema`)
+
+Provider config: `region`, `access_key`/`secret_key` `test`,
+`skip_credentials_validation`, `skip_metadata_api_check`,
+`s3_use_path_style`, `endpoints` = Floci for sqs/s3/sts/iam/ec2. Times are
+per RPC in ms.
+
+| Op | `aws_sqs_queue` | `aws_s3_bucket` | `aws_iam_role` | `aws_vpc` |
+|---|---|---|---|---|
+| plan (create) | 2 | 6 | 2 | 1 |
+| apply (create) | **25,031** | 20 | 5 | 7 |
+| read | 3 | 8 | 3 | 4 |
+| read with only `id` set | 2 ✓ | 8 ✓ | 3 ✓ | 4 ✓ |
+| plan + apply (update: tags; + an attribute for SQS and IAM) | 1 + **25,027** | 6 + 12 | 2 + 5 | 2 + 5 |
+| plan with no change | 1, planned = prior | 5, planned = prior | 1, planned = prior | 1, planned = prior |
+| import by id + read | ✗ (Floci URL, below) | 2 + 10 | 1 + 3 | 1 + 5 |
+| import by identity | ✗ (same) | ✓ 1 | ✓ 1 | ✓ 1 |
+| list (`ListResource`) | 3, ours found | 25, ours found | 3, **tags empty** | 6 (0 objects with `skip_requesting_account_id`) |
+| delete | **42,061** | 3 | 2 | 3 |
+| read after delete | null state (after 35,534) | null | null | null |
+
+AWS API calls per operation, counted from the provider's own log:
+
+| | tfaws read | tfaws create | tfaws delete | native read (registry `api_calls`) |
+|---|---|---|---|---|
+| S3 bucket | **16** (2 `HeadBucket` + 13 `GetBucket*` + S3 Control `ListTagsForResource`) | 18 | 2 | 7 |
+| IAM role | 3 | 4 | 2 | 2 |
+| VPC | 7 | 9 | 2 | 2 |
+| SQS queue | 2 | 1 + 6 polls (5 s apart) + 1 | 1 + 15 polls (3 s apart) | 2 |
+
+### On Floci through the engine (`BackendClient` → `PlainBackend`, overlay below)
+
+| Op | Time | Result |
+|---|---|---|
+| `start()` | 1.60–1.83 s | plain, RPCs `GetSchema`, `GetMetadata`, `GetResourceIdentitySchemas` |
+| `whoami` (observe instance: launch + `Configure` + `aws_caller_identity`) | 0.18 s | `arn:aws:iam::000000000000:root`, account `000000000000` |
+| `apply` create S3 (apply instance launched) | 0.29–0.32 s | markers merged into `tags` ✓ |
+| `observe by_ids` S3 | 0.30 s first (instance), then **34–39 ms**; 8 ids in parallel 37–46 ms | ✓ with identity `id`; **absent** with identity `bucket` (bug) |
+| `observe by_owner` S3 (`ListResource`) | 0.10 s | 1 found ✓ |
+| `apply` update S3 tags | 0.15 s | markers kept, `team` changed ✓ |
+| `import` S3 | 44 ms | ✓ (with identity `id`) |
+| `identify` recover S3 by markers | 0.11 s | found ✓ |
+| `apply` delete S3, then `by_ids` | 5 ms | absent ✓ |
+| `apply` create / delete IAM role | 7 / 3 ms | ✓ |
+| `observe by_owner` IAM role | – | ✗ `CtyError: unsupported attributes ['region']` (overlay-wide `list_config`) |
+
+### Native provider on Floci, same operations (`buldoz-aws` 7c0a7db's venv, extension path)
+
+| | Native `aws` | tfaws (raw RPC) |
+|---|---|---|
+| Start to ready | 0.38 s (launch + `Describe`, 1,698 types) | 0.14 s handshake; + 0.30 s schema if not cached |
+| Memory | 83 MB RSS (PSS 47) after `Describe`, 118 MB at the end | ≈ 400 MB RSS (≈ 200 MB private) configured, +160 MB with the schema |
+| `whoami` | 38 ms | 18 ms (`aws_caller_identity`) |
+| SQS queue create / read / update / delete | 20 / 4 / 10 / 3 ms | 25,031 / 3 / 25,028 / 42,061 ms |
+| IAM role create / read / update / delete | 28 / 5 / 13 / 3 ms | 5 / 3 / 7 / 2 ms |
+| VPC create / read / delete | 83 / 9 / 2 ms | 7 / 4 / 3 ms |
+| S3 bucket create / read / delete | 43 / 9 / 3 ms | 20 / 8 / 3 ms |
+| by owner (one type) | 6–29 ms | 3–25 ms (`ListResource`), IAM ✗ |
+
+Apart from the SQS waiters, tfaws calls are as fast as or faster than
+native (Go vs Python). The real costs are elsewhere: process memory, the
+schema, the extra API calls per read (S3 16 vs 7), and the waits. On real
+AWS the extra calls add latency per resource, and the SQS waits are the
+same as on Floci (they are timers in the provider, not Floci delays).
+
+## What worked on Floci and what did not
+
+Worked: handshake without AutoMTLS (as WP-01 found for `hashicorp/random`);
+`Configure` with endpoint overrides; `aws_caller_identity` for `whoami`;
+plan/apply create, update, delete for all four types; `ReadResource` from a
+state holding only `id`; `PlanResourceChange` with no change returns the
+prior state (the provider absorbs its own normalisations: the IAM
+`assume_role_policy` came back minified with keys reordered, SQS filled
+defaults such as `max_message_size = 262144`); `ImportResourceState` by id
+(S3, IAM, VPC) and by identity; `ListResource` with `include_resource_object`
+(S3, SQS, VPC objects carry tags); `requires_replace` on name/CIDR changes
+(`[bucket] [id]`, `[name] [path] [id]`, `[cidr_block] [id]`); the provider's
+`default_tags` (merged into `tags_all`); the whole S3 path through the
+engine.
+
+Did not, or only with care:
+
+1. **Reads need `id`** (engine bug, above): the overlay identity must be the
+   attribute the provider reads by, or the engine must fill `id`.
+2. **`skip_requesting_account_id = true` breaks identity import** ("Provider
+   configured with Account ID "" cannot be used to import resources from
+   account 000000000000") **and the VPC list** (0 objects). Floci answers
+   `sts:GetCallerIdentity`: never skip it.
+3. **SQS import on Floci**: Floci returns queue URLs as
+   `http://localhost:4566/000000000000/<name>` (its internal port, not the
+   mapped 19566); the provider refuses to parse that as an SQS URL, by id
+   and by identity. Reads by that URL work. Real AWS URLs parse.
+4. **IAM role list objects have `tags: {}`** (`ListRoles` returns no tags):
+   a tag filter on list objects silently misses ours. Owner search must read
+   each listed role (or skip the list for this type).
+5. **No tag filter in any list config**: `by_owner` lists every object of
+   the type in the region and filters client-side.
+6. **Overlay limits** of step 17's format: `list_config` is provider-wide
+   (`region` is unknown to `aws_iam_role`'s list schema) and `{}` falls back
+   to the default `{tags: $owner_tags}`, which no tfaws list schema has.
+7. **Provider waits**: SQS create/update 25 s, delete 42 s, read just after
+   delete 35 s, inside single RPCs the engine cannot cut (EN-26 limit).
+8. Nested blocks: the engine sends `null` for absent list/set blocks where
+   Terraform sends empty collections. SDKv2 accepted it (S3's nine blocks
+   planned unknown, then empty); framework resources may not. Send what
+   Terraform sends.
+
+One stray call: a validation probe configured without the endpoint
+overrides reached real AWS STS/IAM with the fake `test` keys and got 403
+`InvalidClientTokenId` (no resource touched). Tests must always set the
+endpoints, as `aws_smoke` refuses a non-local endpoint.
+
+## Design
+
+### 1. Acquisition, cache, lock
+
+What exists: `buldoz_plugin.install` (service discovery, metadata, zip
+sha256 against `shasum` and `SHA256SUMS`, unzip into
+`~/.cache/buldoz/providers/<zip sha256>/`, path-traversal check) and
+`[providers]` `source`/`version` in `buldoz.toml` (13). Gaps:
+
+- **Signature**: verify `SHA256SUMS.sig` against a **fingerprint pinned in
+  Buldoz** per registry host (OpenTofu's `E3E6…9F80` for
+  `registry.opentofu.org`; HashiCorp's for `registry.terraform.io`), not
+  against the key the same response carries. Python: `pgpy` or `gpg
+  --verify` with a temporary home; ◆ which.
+- **Lock entries**: the `providers` section (06, `lock.schema.json`) is
+  specified but nothing writes it (`config.providers()` drops `install()`'s
+  pin). Write `{tfaws: {source, version, protocols, hashes: {os_arch:
+  "sha256:<zip>"}}}` under the resolve/strict rules, with **every platform's
+  hash from the registry's `packages`** (`zh:` = zip sha256), so a lock
+  written on linux_amd64 also verifies the arm64 CodeBuild runners. ◆ Also
+  record `h1:` (OpenTofu's lock-file hash) for interop.
+- **Plan pin without re-hashing 815 MB**: `binary_hash` hashes the
+  executable on every plan and apply (0.64 s each, more on slower disks). The
+  install step writes `<cache>/<zip sha256>/install.json` (zip hash,
+  executable sha256, size), and the plan pins the **lock's zip hash** (08 says
+  "binary hash per backend kind, from the lock file"); `bdz lock verify`
+  re-hashes. The cache directory is made read-only after install.
+- **Disk**: 815 MB per version per platform; `bdz cache prune` ◆ keeps the
+  versions a lock names.
+- Source address decides the binary: OpenTofu's and HashiCorp's zips differ
+  (rebuilds), so `registry.terraform.io/hashicorp/aws` 6.75.0 is another
+  pin.
+
+### 2. Startup and schema
+
+There is no per-type schema in protocol 5 (or 6): `GetProviderSchema` is
+all or nothing, 6.7 MB. But the provider sets
+`get_provider_schema_optional`: a process may be configured and used without
+ever being asked for its schema (measured: every RPC above ran on processes
+that never got `GetSchema`).
+
+- **Schema cache keyed by the zip sha256** (+ protocol): the first use runs
+  `GetSchema` + `GetMetadata` + `GetResourceIdentitySchemas` once (0.35 s)
+  and stores the raw response bytes (6.7 MB, 391 KB zstd) under
+  `~/.cache/buldoz/providers/<sha>/schema/`, plus a marker that the binary
+  is plain (no `Describe` probe next time). Better still, the generated
+  registry layer (§ 3) carries each type's implied cty type, so the engine
+  encodes values from the registry entry and needs the provider schema only
+  to build the bundle.
+- **No describe process**: today `start()` launches a process only to learn
+  "plain" and read the schema, then launches one per (backend, phase). With
+  the cache, the first process launched is the (backend, phase) one.
+- **Lazy cty types**: convert a type's block when first used (0.5 ms per
+  type instead of 1.0 s for all).
+- **Process per (backend, phase)** stays (10: credential isolation), lazy
+  as today: ≈ 0.22 s and ≈ 200 MB private each. A plan opens `observe`, an
+  apply `observe` + `apply`: ≈ 0.4–0.6 GB for one tfaws backend, × each
+  account/region backend. ◆ Share one process across phases when both
+  phases use the same credentials source?
+- **No daemon across commands**: launch + configure is 0.22 s; a daemon
+  would save that and add a lifecycle. Revisit for the reconciler (M6),
+  where a runner can keep its instances for the iteration.
+- **Logs**: drain stderr, parse the JSON lines, keep `warn`/`error` for
+  error reports (the 200-line tail is all trace today).
+- Never call `PrepareProviderConfig` on the hot path (1.3 s with
+  `endpoints`); validate the provider config against the schema.
+
+### 3. Mapping TF resources into Buldoz
+
+- **Kind and type refs** (13 § Providers): the project's `[providers]` key is
+  the kind and the type namespace: `tfaws = { source =
+  "registry.opentofu.org/hashicorp/aws", version = "6.75.0" }` → types
+  `tfaws:aws_sqs_queue`, `tfaws:aws_s3_bucket` (as `tfrandom:random_id` in
+  13). The source address is not in the type ref; the lock pins it. Native
+  `aws` and `tfaws` coexist (CL-05).
+- **Generated registry layer** from the tfplugin schema (11 § Layers says so;
+  `buldoz-registry` has no importer yet): one entry per resource type —
+  JSON Schema from attributes and nested blocks, `read_only` =
+  computed-only, `provider_computed` = optional+computed, `sensitive`,
+  `write_only`, `identity` (see § 5), `observe.bulk` = has a list resource,
+  `ownership` from the `tags` map, `names` = the attribute names (already
+  snake_case), and a `tf` section (type name, schema version, implied cty
+  type). 1,775 types, like the AWS bundle's ~1,700 (lazy per-type loading
+  already exists).
+- **Licence**: the schema (descriptions included) is MPL-2.0 content; the
+  generated bundle ships in a separate MPL package (02).
+- **Not in the schema, from `PlanResourceChange`**: ForceNew (create-only),
+  SDKv2 defaults, `StateFunc`/`DiffSuppressFunc` normalisations. ◆ Proposal:
+  the planner calls `plan_resource` (05, optional op, unused so far) for
+  every plain create/update it plans, on the `observe` instance: 1–4 ms
+  each measured. It returns `requires_replace` (→ replace, instead of today's
+  `Invalid` at apply), the planned unknowns, and a no-change answer
+  (planned = prior) that suppresses an engine diff the provider considers
+  equal. The engine's three-way diff still decides what Buldoz wants
+  (foreign values, tags); the provider's plan decides what the provider
+  would change. Same rule under `--no-secrets` as 15 already states.
+- **Curated layer** (Apache, by hand, per type used): ownership strategy,
+  `list_complete` (false for `aws_iam_role`), `observe.lag`, the identity
+  attribute, normalizers only where the provider plan is not enough. The
+  overlay (step 17) is generated from generated + curated, as the fake's is.
+- ◆ Front-end class names for TF types: `tfaws.SqsQueue`
+  (strip `aws_`, CamelCase) or `tfaws.aws_sqs_queue` (as is).
+
+### 4. Ownership tags
+
+- The plain path merges the three markers into the overlay's
+  `tag_attribute` on every create/update (`_with_markers`); for tfaws:
+  `tags`, format `map`. Measured: markers land, survive a tag update, and
+  `by_owner`/`identify` find the bucket. Keep this; **not `default_tags`**:
+  the address marker differs per resource, and provider-wide tags would also
+  stamp every imported object.
+- The overlay's `provider_config` must not set `default_tags` or
+  `ignore_tags` touching the `buldoz:` keys; the engine refuses such an
+  overlay. Observed tags come from `tags` (equal to `tags_all` without
+  `default_tags`).
+- 891 types have no `tags`: `natural_key` or `state_only` from the curated
+  layer.
+- **Owner search cost**: no tag filter in list configs → `by_owner` lists
+  the whole type in the region. For IAM roles each listed role must be read
+  too. Rebuild cost grows with the account, not the stack (see ◆ 9).
+- ◆ **Coexisting with native `aws`**: both use the same marker keys. A
+  queue made through `tfaws` is, to the native provider's tag index
+  (`owned_types`), an `aws:AWS::SQS::Queue` with our markers; a rebuild
+  without the program could restore it under both kinds. Add the kind to
+  the markers (a `buldoz:kind` key, or in the address value)?
+
+### 5. Identity, pids, import
+
+- Pids are engine-built (05): `tfaws/<account>/<region|->/<type>/<JCS
+  identity>`, `identity_config = [account, region]`, `global_config =
+  [region]` for global types (IAM).
+- **Identity attribute = `id`** for SDKv2 resources (what `ReadResource`
+  reads by). For S3, IAM role and VPC, `id` equals the bucket, role name, VPC
+  id; for SQS it is the URL. Engine fix: the overlay names the read key
+  (`read_id`), and the engine fills `id` from the identity before
+  `ReadResource`/`ImportResourceState`, so a natural identity (`bucket`)
+  can still form the pid. Framework resources have their own read keys
+  (some `id` computed-only): per type in the generated layer.
+- Provider identity schemas (594 types) carry `account_id` and `region`:
+  usable for import by identity only when the provider knows its account
+  (`skip_requesting_account_id` false, measured).
+- ◆ Per-resource `region` (provider v6): one backend = one region
+  (`identity_config`), the curated layer marks `region` read-only, or let a
+  program set it and take the pid's region from it.
+
+### 6. Drift
+
+`ReadResource` per row (parallel, ≤ 8 per backend today; 35 ms per S3 read
+through the engine on Floci, 16 API calls each), then the engine's
+three-way diff as for native rows. A provider no-change plan (§ 3) filters
+provider-side normalisations; the post-apply perpetual-diff check compares
+against the provider's planned values rather than the raw desired ones.
+`ListResource` serves `by_owner`/`inventory` for the 291 listable types,
+reading each object when `list_complete` is false.
+
+### 7. Unknowns
+
+Plan-time unknowns come from the provider plan: SQS create plans `arn`,
+`id`, `url`, `policy`, `redrive_*`, `sqs_managed_sse_enabled`… unknown; S3
+also plans its nine nested blocks unknown. Without a plan-time call the
+generated `provider_computed` (optional+computed) approximates it, with
+`certain: false` (08). The apply-time plan must stay inside the plan's
+envelope (08 envelope rule), as for `--no-secrets`.
+
+### 8. Sensitive and write-only
+
+- `sensitive` attributes → registry `sensitive`; prior values persisted as
+  `enc` fields (15), and **sent back decrypted**: today `_unscrubbed` turns
+  `hmac`/`enc` into `null`, so the provider would see a sensitive attribute
+  removed (SC-12, still open from step 17).
+- `write_only` (protocol 5 carries it; 16 types) → registry `write_only`:
+  HMAC only, sent in `config` of plan/apply, always null in state, never
+  compared with observations.
+
+### 9. Errors
+
+Diagnostics only. The AWS provider puts the SDK's error code in the detail
+(`… api error InvalidClientTokenId: …`, `ResourceNotFoundException`…). The
+tfaws overlay gets one rule `api error (?P<code>\w+)` with a code → class
+map (the same table the native provider's `errors.py` uses, copied, not
+imported), before the engine's default table. Provider retries and waits
+are internal: `Throttled`/`Transient` are rare, and the executor's deadline
+cannot cut a call (EN-26, EN-39).
+
+## Test strategy
+
+Respecting the one-way dependency (README § Providers): **the engine never
+depends on tfaws**.
+
+- **Engine repo** (`buldoz`), on the fake: the fake's plain surface learns
+  what hashicorp/aws does: reads by `id` only (a state with `id` null reads
+  as gone), list objects without tags for one type, list configs without a
+  tag filter and different per type, `requires_replace` only through
+  `PlanResourceChange` (no create-only in the schema), a state-normalised
+  attribute (StateFunc-like), empty collections for absent blocks, import by
+  identity refused without an account, a blocking internal wait. New WP
+  tests cover each, plus the schema cache, the lock `providers` section and
+  the signature check (on recorded registry answers, offline).
+- **`buldoz-aws`** ◆ (it already has Floci CI and the real-AWS account):
+  `conformance/tfaws` with the tfaws curated layer and overlay, pinned to one
+  provider version (zip cached in CI by its sha256, 174 MB): the contract
+  kit (CF-02 "a real Terraform provider in M5"), lifecycle, drift, rebuild
+  for the M2 type set, on Floci per push. SQS cases cost ≥ 92 s per queue
+  lifecycle: few of them, run in parallel.
+- **Real AWS**: tfaws cases join the eu-north-1 nightly (same runner, same
+  store id and sweep tag). The runner policy needs the provider's extra
+  calls (`iam:GetUser` at configure, the S3 `GetBucket*` set and S3 Control
+  `ListTagsForResource`, `ec2:DescribeVpcAttribute`/route tables/ACLs…).
+  The nightly writes the side-by-side table below.
+
+### Side by side (same four types)
+
+| | Native `aws` Floci | tfaws Floci | Native real AWS | tfaws real AWS |
+|---|---|---|---|---|
+| SQS queue create / read / delete | 20 / 4 / 3 ms | 25.0 s / 3 ms / 42.1 s | nightly | nightly (≥ 25 s / – / ≥ 42 s expected: provider timers) |
+| S3 bucket create / read / delete | 43 / 9 / 3 ms; read 7 calls | 20 / 8 / 3 ms; read 16 calls | nightly | nightly |
+| IAM role create / read / delete | 28 / 5 / 3 ms | 5 / 3 / 2 ms | nightly | nightly |
+| VPC create / read / delete | 83 / 9 / 2 ms | 7 / 4 / 3 ms | nightly | nightly |
+| Owner discovery | tag index (`owned_types`) or per-type list with tag filter | list everything, filter client-side; IAM: read each | nightly | nightly |
+| Provider start / memory | 0.38 s / 83–118 MB | 0.14–0.22 s / ≈ 200 MB private + shared text | nightly | nightly |
+
+## Speed targets
+
+| Metric | Today (measured) | Target |
+|---|---|---|
+| tfaws overhead per command, warm cache (excl. cloud calls) | 1.6–1.8 s start + 0.2–0.3 s per phase | ≤ 0.3 s per (backend, phase); no describe process |
+| First use of a version | not measured as one step: 4 s download + 4.5 s unzip + 0.35 s schema | ≤ 10 s, once per version and platform |
+| Engine schema handling | 1.0 s (all types) | ≤ 20 ms + 0.5 ms per type used |
+| Provider pin check per plan/apply | 0.64 s hash | ≤ 5 ms (install manifest) |
+| Memory per tfaws backend (plan / apply) | describe process with schema + 2 instances ≈ 0.8–1 GB RSS | ≤ 0.25 GB / ≤ 0.5 GB |
+| Plan-time provider plan | n/a | ≤ 5 ms per planned resource (measured 1–4 ms) |
+| Per-resource refresh | 35 ms S3 on Floci | bounded by the provider's API calls; ≤ 8 in parallel per backend (raise via overlay `max_inflight`) |
+
+## Open questions
+
+1. ◆ **Repository** for the tfaws content (curated layer, overlay, MPL
+   generated bundle, Floci and real-AWS tests): `buldoz-aws` (Floci CI and
+   account already there; proposed) or a new `buldoz-tfaws`.
+2. ◆ **Registry host**: `registry.opentofu.org` (OpenTofu rebuilds, OpenTofu
+   key; proposed default) and/or `registry.terraform.io` (HashiCorp builds,
+   HashiCorp key, other hashes).
+3. ◆ **Signature check library**: `gpg` subprocess with a throw-away home,
+   or `pgpy` (pure Python).
+4. ◆ **Lock hashes**: zip sha256 for every platform from `packages`
+   (proposed) + `h1:` for OpenTofu lock interop?
+5. ◆ **Provider plan at plan time** (§ 3) as the source of create-only,
+   defaults and diff suppression, instead of hand normalizers per type.
+6. ◆ **Identity**: pid on `id` (simple, stable within a provider version) or
+   on a natural identity with the engine filling `id` (proposed: overlay
+   `read_id`).
+7. ◆ **`region` attribute**: forbid per-resource regions (proposed) or
+   support them.
+8. ◆ **One process per phase** (2 × ≈ 200 MB) or shared when the phases'
+   credentials come from the same source.
+9. ◆ **Owner discovery cost**: accept list-everything (+ read for IAM), or
+   let a tfaws backend use a tag index (Resource Groups Tagging API) like the
+   native provider's `owned_types`; that would need Buldoz code next to a
+   plain provider.
+10. ◆ **Kind in the markers** so native `aws` and `tfaws` objects are told
+    apart in a program-less rebuild (§ 4).
+11. ◆ **Front-end class names** for TF types (§ 3).
+12. ◆ SQS through tfaws: accept the provider's 25/42 s waits; tests keep
+    SQS cases few. Floci's `localhost:4566` queue URLs block SQS import
+    tests on Floci (could Floci be told its public host?).
+
+## Build order
+
+Each step is one PR. Steps 1–5 are in the engine repository, tested on the
+fake only. Package names follow today's layout; the installer, `goplugin`
+and `cty` move to `buldoz-python` with the language split, and those steps
+follow them there.
+
+| # | Step | Repo | Closes |
+|---|---|---|---|
+| 1 | **Plain-path fixes found here**, fake first: overlay `read_id` (fill `id` before read/import), per-type `list_config` (drop keys the list schema lacks, `{}` honoured), `list_complete: false` → read each listed object, empty collections for absent list/set blocks, refuse `default_tags`/`ignore_tags` on marker keys, stderr log filtering. The fake learns the matching behaviours | buldoz | new WP tests (reads by id, list without tags, per-type list config) |
+| 2 | **Acquisition**: lock `providers` section written (resolve/strict, all platforms from `packages`), signature against pinned fingerprints, install manifest + plan pin from the lock (no per-run executable hash), cache prune | buldoz (installer → buldoz-python after the split) | PL pins, offline tests on recorded registry answers |
+| 3 | **Schema cache + lean start**: cache keyed by zip sha256, plain marker (no `Describe` probe), no describe process, lazy cty types; `get_provider_schema_optional` respected | buldoz | start ≤ 0.3 s per (backend, phase) on the fake; WP-01 still green with `hashicorp/random` |
+| 4 | **Generated layer from tfplugin schemas**: `bdz-registry` importer (schema, read-only, provider-computed, sensitive, write-only, identity, list, tags, implied cty type), overlay generated from the bundle | buldoz (registry tool) | RG tests on the fake's schema + a recorded small provider schema |
+| 5 | **Provider plan at plan time** for plain types: `plan_resource` → `requires_replace` (replace), planned unknowns, no-change suppression; sensitive prior values sent decrypted (SC-12) | buldoz | WP tests with a fake ForceNew-only attribute and a StateFunc-like one; SC-12 |
+| 6 | **tfaws content + Floci CI**: curated layer and overlay for the M2 type set, MPL generated bundle pinned to 6.75.0, diagnostics table, `conformance/tfaws` (contract kit, lifecycle, drift, rebuild) per push | buldoz-aws ◆ | CF-02 on a real Terraform provider (07, M5) |
+| 7 | **Real AWS**: tfaws cases in the eu-north-1 nightly, runner policy additions, side-by-side report (timings, API calls, perpetual-diff suspects) native vs tfaws | buldoz-aws | the side-by-side table, measured |
+| 8 | **Spec sync**: 05 (overlay keys, schema cache), 11 (tfplugin generated layer), 13/06 (lock `providers` hashes), build-order status | buldoz | CF-01 |
