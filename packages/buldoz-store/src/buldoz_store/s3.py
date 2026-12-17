@@ -105,6 +105,12 @@ class S3Store:
         self._prefix_locks: dict[str, threading.Lock] = {}
         self._prefix_locks_guard = threading.Lock()
         self._indexed: set[tuple[str, str]] = set()  # run-index markers this process wrote or found
+        # The last generation body this process wrote or read, per prefix
+        # (chain). A generation is create-only, never rewritten: a key always
+        # holds the same bytes, so when the LIST names that key as the latest,
+        # no GET is needed (the chain's writer is usually this process).
+        self._bodies: dict[str, tuple[str, bytes]] = {}
+        self._bodies_lock = threading.Lock()
 
     # ------------------------------------------------------------------ s3 plumbing
 
@@ -153,17 +159,27 @@ class S3Store:
             kwargs["ContinuationToken"] = page["NextContinuationToken"]
 
     def _get(self, key: str) -> Any:
-        body = self._call("get_object", Key=key)["Body"].read()
+        with self._bodies_lock:
+            cached_key, body = self._bodies.get(key.rsplit("/", 1)[0], ("", b""))
+        if cached_key != key:
+            body = self._call("get_object", Key=key)["Body"].read()
+            self._remember(key, body)
         return json.loads(body) if body else None
 
     def _create(self, key: str, value: Any) -> None:
+        body = canonicalize(value)
         self._call(
             "put_object",
             Key=key,
-            Body=canonicalize(value),
+            Body=body,
             IfNoneMatch="*",
             ContentType="application/json",
         )
+        self._remember(key, body)
+
+    def _remember(self, key: str, body: bytes) -> None:
+        with self._bodies_lock:
+            self._bodies[key.rsplit("/", 1)[0]] = (key, body)
 
     # ------------------------------------------------------------------ generation chains
 
