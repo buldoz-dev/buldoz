@@ -1006,15 +1006,18 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
                 for dependent in dependents.get(address, ()):
                     after(roles["delete"], by_node.get(dependent, {}).get("delete"))
     # deletes of removed rows after the actions of what depended on them
+    row_dependents: dict[str, list[str]] = {}  # dep -> rows naming it, in state order (one pass, not N x M)
+    for other, data in state.items():
+        for dep in dict.fromkeys(data["data"].get("deps") or []):
+            row_dependents.setdefault(dep, []).append(other)
     for address, roles in by_node.items():
         if address in nodes:
             continue
         main = roles.get("main")
         if not main or ids[main]["kind"] not in ("delete", "release"):
             continue
-        for other, data in state.items():
-            if address in (data["data"].get("deps") or []):
-                after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
+        for other in row_dependents.get(address, ()):
+            after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
     for roles in by_node.values():
         for role, action_id in roles.items():
             if role.startswith("deposed"):

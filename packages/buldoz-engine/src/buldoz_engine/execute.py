@@ -43,12 +43,13 @@ import dataclasses
 import datetime as _dt
 import hashlib
 import os
+import queue
 import random
 import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -473,6 +474,9 @@ class Executor:
         done: set[str] = set()
         submitted: set[str] = set()
         running: dict[Future, str] = {}
+        # finished futures, in completion order: O(1) per action (concurrent.futures.wait
+        # installs a waiter on every running future at each call)
+        completed: queue.SimpleQueue[Future] = queue.SimpleQueue()
         workers = self._workers()
         aborted_swept = False
 
@@ -499,7 +503,9 @@ class Executor:
                                                         f"({bad[0]} {result.outcomes[bad[0]].address})"}
                         elif waiting[action_id] == 0:
                             submitted.add(action_id)
-                            running[pool.submit(self._run_action, actions[action_id], outcome)] = action_id
+                            future = pool.submit(self._run_action, actions[action_id], outcome)
+                            running[future] = action_id
+                            future.add_done_callback(completed.put)
                             continue
                         else:
                             continue
@@ -515,7 +521,12 @@ class Executor:
 
             settle(list(actions))
             while running:
-                finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                finished = [completed.get()]
+                while True:
+                    try:
+                        finished.append(completed.get_nowait())
+                    except queue.Empty:
+                        break
                 ready: list[str] = []
                 for future in finished:
                     action_id = running.pop(future)
