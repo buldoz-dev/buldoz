@@ -6,6 +6,8 @@ The fake models it with ``control.list_lag`` and ``control.lag results``."""
 
 from __future__ import annotations
 
+import time
+
 from engine.conftest import observe_lag_overlay, project_registry
 
 PROGRAM = "errors.py"
@@ -95,3 +97,18 @@ def test_en45_without_the_declaration_the_stale_read_back_is_a_suspect(engine, c
     assert suspect["address"] == "indep" and suspect["path"] == ["Size"]
     assert suspect["sent"] == 2 and suspect["returned"] == 1
     assert engine.plan(PROGRAM, size="2")["actions"] == []
+
+
+def test_en45_a_normalizer_gap_on_a_lagging_type_is_reported_at_once(engine, control, tmp_path):
+    """The write changed the value and it reads back changed, spelled another
+    way (no normalizer for it): not a stale replica, so the executor does not
+    wait the type's lag (30 s here) before reporting it (review of 12-17)."""
+    engine.registry = lagging(tmp_path, "fake:Tagged")
+    control.control("respell", type="fake:Tagged", property="Name", how="upper")
+    started = time.monotonic()
+    result = engine.run(PROGRAM)
+    assert by_address(result)["indep"]["status"] == "done"
+    assert time.monotonic() - started < 20
+    [suspect] = [s for s in result["suspects"] if s["address"] == "indep"]
+    assert suspect["path"] == ["Name"] and suspect["returned"] == "INDEP-1"
+    assert result["stats"]["lag_waits"] == 0

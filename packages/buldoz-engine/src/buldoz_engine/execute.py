@@ -559,8 +559,12 @@ class Executor:
         handler: Callable[[Mapping[str, Any], ActionOutcome], None] = getattr(
             self, "_do_" + action["kind"].replace(".", "_"))
         self._local.open = []
+        self._local.settle = []
         try:
             handler(action, outcome)
+            # rows written, entries closed: read back what may have been stale
+            # (EN-45) before dependents see the action done
+            self._settle_pending(read=True)
             if outcome.status == "pending":
                 outcome.status = "done"
         except Exceeded as exc:
@@ -588,6 +592,8 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 - recorded on the action, the run goes on
             outcome.status = "failed"
             outcome.error = {"class": "Fatal", "message": f"{type(exc).__name__}: {exc}"}
+        if self._local.settle:
+            self._settle_pending(read=False)  # the action failed after a write: report, do not read
         if outcome.error:
             outcome.error = self.redactor(outcome.error)  # 15 § Redaction: errors may echo a value
         if outcome.status == "failed":
@@ -1202,8 +1208,13 @@ class Executor:
 
     def _row_data(self, action: Mapping[str, Any], *, done: Done, applied: Mapping[str, Any],
                   stored_observed: Mapping[str, Any], base: Mapping[str, Any] | None,
-                  generation: int, substeps: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                  generation: int, substeps: Mapping[str, Any] | None = None,
+                  before: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """The row after a write. ``before``: the observation before the write
+        (default: ``base``'s), for the post-apply check."""
         address = action["address"]
+        before = {"observed": dict(before if before is not None else (base or {}).get("observed") or {}),
+                  "applied": dict((base or {}).get("applied_inputs") or {})}
         node = self.nodes.get(address, {})
         entry = self._entry(action["type"])
         tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
@@ -1244,15 +1255,22 @@ class Executor:
             data["substeps"] = dict(substeps)
         for transient in ("replacing", "move", "tombstone", "applied_unknown"):
             data.pop(transient, None)
-        self._post_apply(action, entry, done, applied, data)
+        self._post_apply(action, entry, done, applied, data, before)
         return data
 
     def _post_apply(self, action: Mapping[str, Any], entry: Mapping[str, Any], done: Done,
-                    applied: Mapping[str, Any], data: dict[str, Any]) -> None:
+                    applied: Mapping[str, Any], data: dict[str, Any], before: Mapping[str, Any]) -> None:
         """After a successful write (step 16): record the registry revision the
         row was applied under (``registry``, the plan banner of 11 § Pinning),
         and compare sent vs returned (perpetual-diff suspects, 11 § Finding
-        missing normalizers) when the provider returned the object."""
+        missing normalizers) when the provider returned the object.
+
+        On a type whose reads lag (registry ``observe.lag``), a difference
+        that looks like a stale replica — the property this write changed
+        read back with its value before the write — is read again, but only
+        once the row is written (``_settle_pending``): never between the call
+        and the row. Any other difference (a normalizer gap) is reported at
+        once, without waiting."""
         bundle = self.registries.get(action["type"].split(":", 1)[0])
         if bundle is not None:
             data["registry"] = bundle.root
@@ -1264,22 +1282,42 @@ class Executor:
         ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
         found = perpetual_diff_suspects(address=action["address"], type_name=action["type"], entry=entry,
                                         sent=applied, returned=done.properties, ctx=ctx, quiet=True)
-        if found and self._lag(action["type"]):
-            found = self._settle_read_back(action, entry, done, applied, data, ctx)
+        settle = getattr(self._local, "settle", None)  # set by _run_action
+        if found and settle is not None and self._lag(action["type"]) and \
+                any(_maybe_stale(s, applied, before) for s in found):
+            settle.append((action, entry, done, applied, ctx, found))
+            return
+        self._report_suspects(found)
+
+    def _report_suspects(self, found: list[dict[str, Any]]) -> None:
         if found:
             log_suspects(found)
             with self._lock:
                 self._suspects.extend(found)
 
+    def _settle_pending(self, *, read: bool) -> None:
+        """The read-backs ``_post_apply`` deferred, after the action's rows were
+        written: read again (``read``) or report what the write returned."""
+        pending, self._local.settle = list(getattr(self._local, "settle", [])), []
+        for action, entry, done, applied, ctx, found in pending:
+            if read:
+                try:
+                    again = self._settle_read_back(action, entry, done, applied, ctx)
+                except ProviderError:
+                    again = None  # the read failed: what the write returned stands
+                if again is not None:
+                    found = again
+            self._report_suspects(found)
+
     def _settle_read_back(self, action: Mapping[str, Any], entry: Mapping[str, Any], done: Done,
-                          applied: Mapping[str, Any], data: dict[str, Any],
-                          ctx: Mapping[str, Any]) -> list[dict[str, Any]]:
-        """The read-back of a write differs from what was sent, on a type whose
-        reads lag (registry ``observe.lag``): the provider may have read a stale
-        replica (EN-45, M4 night of 12-16). Read again until it agrees or the
-        lag has passed; what is read last becomes the row's observation (and
-        the value dependents see), and only a difference still there then is
-        a perpetual-diff suspect. Returns those suspects."""
+                          applied: Mapping[str, Any], ctx: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+        """The read-back of a write differs from what was sent the way a stale
+        replica would, on a type whose reads lag (registry ``observe.lag``;
+        EN-45, M4 night of 12-16). Called once the row is written: read again
+        until the object agrees or the lag has passed. A read that agrees
+        becomes the row's observation (an observation-only write) and the
+        value dependents see; a read that still differs leaves the row as the
+        write left it. Returns the suspects still there (None: never read)."""
         address = action["address"]
         give_up = time.monotonic() + self._lag(action["type"])
         attempt, found = 0, None
@@ -1291,24 +1329,28 @@ class Executor:
             obs = self._observe_one(action, done.identifier)
             if obs is None:
                 continue
+            found = perpetual_diff_suspects(address=address, type_name=action["type"], entry=entry, sent=applied,
+                                            returned=obs.get("properties") or {}, ctx=ctx, quiet=True)
+            if found:
+                continue
             fresh = Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
                          obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
             props, stored = self._observed(fresh, None, address=address, applied=applied)
-            # secrets keep their stored form (sinks, HMACs of what was sent): only plain values move
-            data["observed"] = {**{k: v for k, v in stored.items() if not _secret_form(v)},
-                                **{k: v for k, v in (data.get("observed") or {}).items() if _secret_form(v)}}
-            data["observed_at"] = _iso()
+            row = self._row(address)
+            if row is not None and row.data.get("pid") == obs["pid"]:
+                data = dict(row.data)
+                # secrets keep their stored form (sinks, HMACs of what was sent): only plain values move
+                data["observed"] = {**{k: v for k, v in stored.items() if not _secret_form(v)},
+                                    **{k: v for k, v in (data.get("observed") or {}).items() if _secret_form(v)}}
+                data["observed_at"] = _iso()
+                if obs.get("etag"):
+                    data["observed_etag"] = obs["etag"]
+                self._put(address, data, observation_only=True)
             with self._lock:
                 result = self._results.get(address)
                 if result is not None:
                     result["props"].update({k: v for k, v in props.items() if k not in result["sensitive"]})
-            found = perpetual_diff_suspects(address=address, type_name=action["type"], entry=entry, sent=applied,
-                                            returned=fresh.properties, ctx=ctx, quiet=True)
-            if not found:
-                return []
-        if found is None:  # never read again (no time, or gone): what the write returned stands
-            found = perpetual_diff_suspects(address=address, type_name=action["type"], entry=entry, sent=applied,
-                                            returned=done.properties, ctx=ctx, quiet=True)
+            return []
         return found
 
     def _composite_steps(self, entry: Mapping[str, Any], send: Mapping[str, Any]) -> list[str]:
@@ -1538,7 +1580,8 @@ class Executor:
                 data["observed_etag"] = done.etag
             if finished:  # the last step: the inputs are now applied (lifecycle, deps… with them)
                 data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=data,
-                                      generation=int(data.get("generation", 0)), substeps=data["substeps"])
+                                      generation=int(data.get("generation", 0)), substeps=data["substeps"],
+                                      before=observed_now)
             self._put(address, data)
             self.faults.hit("C5")
             self._journal_update(address, seq, {"status": "done"})
@@ -2082,6 +2125,25 @@ def _literal(value: Any) -> Any:
         items = {k: _literal(v) for k, v in value.items()}
         return _NOT_LITERAL if any(i is _NOT_LITERAL for i in items.values()) else items
     return value
+
+
+def _maybe_stale(suspect: Mapping[str, Any], applied: Mapping[str, Any], before: Mapping[str, Any]) -> bool:
+    """A post-apply difference a stale replica would show (EN-45): the write
+    changed the property (sent ≠ what the row had applied) and it read back
+    with its value before the write (absent, on a create). A property the
+    write did not change, or one read back changed but spelled another
+    way, is a normalizer gap: no reason to wait."""
+    path = suspect["path"]
+    prop = path[0]
+    old_applied = before["applied"].get(prop)
+    old_observed = before["observed"].get(prop)
+    if len(path) > 1:  # a tag of the tag property
+        old_applied = (_tag_map(old_applied) or {}).get(path[1])
+        old_observed = (_tag_map(old_observed) or {}).get(path[1])
+        sent = (_tag_map(applied.get(prop)) or {}).get(path[1])
+    else:
+        sent = applied.get(prop)
+    return sent != old_applied and suspect["returned"] == old_observed
 
 
 def observe_lag(entry: Mapping[str, Any]) -> float:
