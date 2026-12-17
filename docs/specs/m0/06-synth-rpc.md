@@ -136,6 +136,18 @@ readable; hashes depend only on entry contents, never on file bytes. Shape:
   `BULDOZ_PASSPHRASE`); the worker gets the same plus the proxy and CA
   variables and the resolve-phase credentials
   ([13 § Provider environment](13-cli-config.md#provider-environment)).
+- **◆ Proposal — registered data sources only** (security review,
+  2026-12-17): the `data` RPC used to import and call any `module:function`
+  under the program root, outside the sandbox and with resolve credentials.
+  Now the decorator is `@buldoz.data_source` (keyword arguments only, on a
+  top-level function), and the engine runs a name only if (1) the module's
+  file under the root, read statically (`ast`, before any of it runs),
+  defines that function at the top level with a decorator named
+  `data_source` (`@data_source`, `@buldoz.data_source`, called or not),
+  else `InvalidArgs`; (2) in the worker, the imported module is that same
+  file (not a module of the same name already loaded, e.g. the stdlib's);
+  (3) the function carries the decorator's marker
+  (`__buldoz_data_source__`). Other front-ends set the same marker.
 
 ## Sandbox
 
@@ -149,6 +161,18 @@ Installed with `sys.addaudithook` before user imports. Blocks (raises
   `os.mkdir`, `shutil.*` writes — except under a per-run temp dir
 - `ctypes.dlopen`, `ctypes.*` calls, `sys.setprofile`/`settrace` from user code
 - `import` of known escape modules is allowed but their audited actions are not
+- **◆ Proposal — known holes closed** (security review, 2026-12-17), each
+  with a probe in the front-end's tests: `sqlite3.connect` is refused except
+  for `:memory:` and files in the per-run temp dir; `import ctypes` (and
+  `_ctypes`) is refused outright, since its memory functions and foreign
+  calls raise no audit event; `_posixsubprocess.fork_exec` (also through
+  `subprocess._fork_exec` or a fresh copy of the module) is refused; the
+  hook's tables, temp dir and helper functions are bound in its default
+  arguments as read-only copies, and reading or replacing the hook's (or
+  its helpers') code or defaults, and `gc.get_referents`/`get_referrers`/
+  `get_objects`, are refused — so user code cannot clear the tables or
+  widen the temp dir by editing module globals. Deeper monkeypatching remains possible: this is still
+  not a security boundary (below).
 
 **(proposal, important)** PEP 578 audit hooks are documented as *not* a
 security boundary: native extensions and ctypes tricks can bypass them. The
