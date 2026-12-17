@@ -40,6 +40,7 @@ from buldoz_core import Diagnostic, ValidationFailed, digest
 from buldoz_core.ir import semantic_hash, validate_ir
 from buldoz_core.registry import Bundle
 
+from . import perf
 from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
 from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
@@ -203,7 +204,8 @@ def plan(
     the synth read (16); every one is pinned. None: all of ``foreign_rows``."""
     settings = dict(settings or {})
     stack = stack or ir["stack"]
-    diags = validate_ir(ir)
+    with perf.phase("validate_ir"):
+        diags = validate_ir(ir)
     if diags:
         raise PlanError([Diagnostic("plan.invalid_ir", str(d), d.path, d.origin) for d in diags])
     resolved, rdiags = resolve(ir, registries)

@@ -61,6 +61,7 @@ from typing import Any
 from buldoz_core.registry import Bundle
 from buldoz_store.api import Conflict, ReadOnlyStore, Store, covers
 
+from . import perf
 from .backend import BackendClient, IdentityMismatch
 from .credentials import PROVIDER_PHASES, CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import (
@@ -234,7 +235,8 @@ def _run(
         return RunResult("refused", {"actions": [], "summary": {}}, "", {},
                          message="--strict with --refresh=none: drift cannot be asserted from the cache")
     entry = _entry_file(program)
-    bundles = {ns: Bundle.open(str(path)) for ns, path in registries.items()}
+    with perf.phase("registry.open"):
+        bundles = {ns: Bundle.open(str(path)) for ns, path in registries.items()}
     harden_process(dumpable=False)  # 15 § Process hygiene: RLIMIT_CORE=0, inherited by providers
     meta, _ = store.meta()
     try:
@@ -257,7 +259,8 @@ def _run(
         hello["previous_stacks"] = previous
 
     # Providers start before synth: inventories are read through them (resolve phase).
-    clients, started = _clients(providers)
+    with perf.phase("provider.start"):
+        clients, started = _clients(providers)
     all_backends: dict[str, Any] = dict(backends or {})
     # 15 § Keys: the backend serving a kms: KEK must be known before the
     # program runs (rows are read, and decrypted in `full` mode, first).
@@ -270,7 +273,8 @@ def _run(
     secret_values = None if no_secrets else SecretValues(secrets, auth=auth, on_value=redactor.add)
 
     # ---- keys (15, step 14): store keys when a KEK is configured or keys exist
-    keys = run_keys(store, store_id, settings, auth, create=not plan_only, secrets=not no_secrets)
+    with perf.phase("keys"):
+        keys = run_keys(store, store_id, settings, auth, create=not plan_only, secrets=not no_secrets)
     try:
         hmac_key = _run_hmac_key(settings, keys, no_secrets, plan_only=plan_only)
     except EncryptionError as exc:
@@ -295,8 +299,9 @@ def _run(
     def do_synth() -> tuple[list[Any], dict[str, Any], dict[str, Any]]:
         """synth (06): `known` answered from the current rows, `stack_read`
         from the store (16)."""
-        rows = store.list_resources(stack, include_gone=True)
-        row_data = {r.address: r.data for r in rows}
+        with perf.phase("synth.rows"):
+            rows = store.list_resources(stack, include_gone=True)
+            row_data = {r.address: r.data for r in rows}
         knowledge = _SynthKnowledge(bundles, rows=row_data, store_id=store_id, stack=stack, secrets=secret_values,
                                     hmac_key=None if settings["hmac_key"] is None else hmac_key)
         base = ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients, auth=auth)
@@ -305,7 +310,8 @@ def _run(
         synth_readers[:] = [resolver]
         lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
         pin_registries(lock, bundles, mode)  # 11 § Pinning: strict refuses an unpinned bundle
-        synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
+        with perf.phase("synth"):
+            synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
         last_synth[:] = [synth]
         ir = synth.ir
         if destroy:  # 13 § --destroy: as if the program declared nothing (protect still applies)
@@ -343,7 +349,8 @@ def _run(
         codecs = {}
         try:
             for backend_id in sorted(used):
-                codecs[backend_id] = auth.ensure(backend_id, "observe")["ownership_codec"]
+                with perf.phase("whoami"):
+                    codecs[backend_id] = auth.ensure(backend_id, "observe")["ownership_codec"]
         except (IdentityMismatch, CredentialError) as exc:
             return refused(str(exc), ir)
         settings["ownership_codecs"] = {**codecs, **settings.get("ownership_codecs", {})}
@@ -356,9 +363,10 @@ def _run(
         # ---- recover (03 § Recover): before planning, never for a plan
         recovery = None
         if not plan_only:
-            recovery = recover(store=store, stack=stack, clients=clients, backends=all_backends,
-                               registries=bundles, store_id=store_id, codecs=settings["ownership_codecs"],
-                               hmac_key=hmac_key, settings=settings)
+            with perf.phase("recover"):
+                recovery = recover(store=store, stack=stack, clients=clients, backends=all_backends,
+                                   registries=bundles, store_id=store_id, codecs=settings["ownership_codecs"],
+                                   hmac_key=hmac_key, settings=settings)
             if recover_only:
                 return RunResult(recovery.status, {"actions": [], "summary": {}}, "", ir, {}, None,
                                  recovery.run_id, recovery)
@@ -370,43 +378,48 @@ def _run(
                 foreign_rows = _alias_sources(store, ir, stack, known_stacks)
 
         # ---- events (05 § events) → observe → plan
-        resolved, _ = resolve(ir, bundles)
+        with perf.phase("resolve"):
+            resolved, _ = resolve(ir, bundles)
         nodes = {n["address"]: n for n in resolved.get("resources", [])}
         invalidated: dict[str, _dt.datetime] = {}
         stale_backends: set[str] = set()
         if refresh == "auto":
-            cursors = _pull_events(store, stack, sorted(used), all_backends, clients, invalidated, stale_backends,
-                                   initialise=not plan_only)
-            if cursors:
-                _save_cursors(store, stack, cursors)
+            with perf.phase("events"):
+                cursors = _pull_events(store, stack, sorted(used), all_backends, clients, invalidated,
+                                       stale_backends, initialise=not plan_only)
+                if cursors:
+                    _save_cursors(store, stack, cursors)
         report: dict[str, Any] = {}
-        observations = observe(
-            nodes=nodes, rows=row_data, backends=all_backends, clients=clients, registries=bundles,
-            codecs=settings["ownership_codecs"], store_id=store_id, stack=stack, hmac_key=hmac_key,
-            refresh=refresh, max_age=_max_age(settings), invalidated=invalidated, stale_backends=stale_backends,
-            report=report,
-        )
+        with perf.phase("observe"):
+            observations = observe(
+                nodes=nodes, rows=row_data, backends=all_backends, clients=clients, registries=bundles,
+                codecs=settings["ownership_codecs"], store_id=store_id, stack=stack, hmac_key=hmac_key,
+                refresh=refresh, max_age=_max_age(settings), invalidated=invalidated, stale_backends=stale_backends,
+                report=report,
+            )
         if strict and report["partial"]:
             incomplete = ", ".join(sorted({f"{p['backend']} {p['type']}" for p in report["partial"]}))
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations,
                              message=f"--strict: incomplete observation ({incomplete}): drift cannot be asserted")
-        children = observe_children(rows=row_data, backends=all_backends, clients=clients, registries=bundles,
-                                    hmac_key=hmac_key, refresh=refresh)
+        with perf.phase("observe.children"):
+            children = observe_children(rows=row_data, backends=all_backends, clients=clients, registries=bundles,
+                                        hmac_key=hmac_key, refresh=refresh)
         settings["_plain"] = {}  # hmac v → plaintext the planner hashed (15): executor, plan-file seal
         reader = synth_readers[0]
         synth_reads = {s: [r.to_wire() for r in used.values()] for s, used in reader.rows_used.items()}
         try:
-            artifact = make_plan(
-                ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
-                observations=observations, open_entries=store.open_journal(stack), children=children,
-                settings=settings,
-                foreign_rows=_merge_foreign(foreign_rows, synth_reads), read_rows=synth_reads,
-                foreign_exports={s: v for s, v in reader.exports_versions.items() if v is not None},
-                exports_current=store.get_exports(stack)[0], readers=store.list_readers(stack),
-                secrets=secret_values, strict=strict, refresh=refresh,
-                providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
-                known_stacks=known_stacks, subtrees=targets,
-            )
+            with perf.phase("plan"):
+                artifact = make_plan(
+                    ir, rows=[r.to_wire() for r in rows], registries=bundles, store_id=store_id, stack=stack,
+                    observations=observations, open_entries=store.open_journal(stack), children=children,
+                    settings=settings,
+                    foreign_rows=_merge_foreign(foreign_rows, synth_reads), read_rows=synth_reads,
+                    foreign_exports={s: v for s, v in reader.exports_versions.items() if v is not None},
+                    exports_current=store.get_exports(stack)[0], readers=store.list_readers(stack),
+                    secrets=secret_values, strict=strict, refresh=refresh,
+                    providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
+                    known_stacks=known_stacks, subtrees=targets,
+                )
         except RemoteSecretError as exc:  # 16: another stack's secret this run may not read
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations, message=str(exc))
         except PlanError as exc:
@@ -423,10 +436,13 @@ def _run(
                            "no absence concluded, cached observations used"})
         if plan_only and plan_dir is not None and keys is not None and not no_secrets:
             _seal_literals(artifact, settings["_plain"], keys, store_id, stack)
-        digest_ = plan_hash(artifact)
+        with perf.phase("plan.hash"):
+            digest_ = plan_hash(artifact)
         if plan_only:
-            path = str(write_plan(artifact, plan_dir)) if plan_dir is not None else None
+            with perf.phase("plan.write"):
+                path = str(write_plan(artifact, plan_dir)) if plan_dir is not None else None
             return RunResult("planned", artifact, digest_, ir, observations, plan_path=path)
+        perf.count("actions", len(artifact["actions"]))
         if not artifact["actions"] and not needs_bookkeeping(artifact, store):
             return RunResult("finished", artifact, digest_, ir, observations, recovery=recovery)
         confirm = settings.get("_confirm")
@@ -450,11 +466,13 @@ def _run(
             # Test-only seam (EN-33): something changes in the cloud after the
             # observation the plan used and before the executor's calls.
             hook(artifact)
-        result = executor.execute(artifact, plan_hash=digest_)
+        with perf.phase("apply"):
+            result = executor.execute(artifact, plan_hash=digest_)
         return RunResult(result.status, artifact, digest_, ir, observations, result, run_id, recovery)
     finally:
-        for client in started:
-            client.close()
+        with perf.phase("provider.stop"):
+            for client in started:
+                client.close()
 
 
 
@@ -612,8 +630,9 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
                                                   initialise=True, advance=True)
         live = {a: d for a, d in rows.items() if d.get("status") == "live"
                 and any(covers(s, a) for s in subtrees)}
-        observations = observe(nodes={}, rows=live, backends=backends, clients=clients, registries=registries,
-                               codecs=codecs, store_id=store_id, stack=stack, hmac_key=hmac_key, refresh="full")
+        with perf.phase("observe"):
+            observations = observe(nodes={}, rows=live, backends=backends, clients=clients, registries=registries,
+                                   codecs=codecs, store_id=store_id, stack=stack, hmac_key=hmac_key, refresh="full")
         written = 0
         for address in sorted(live):
             obs = observations.get(address)

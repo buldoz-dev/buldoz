@@ -1,0 +1,275 @@
+# Performance: targets, baseline, hotspots (plan)
+
+Buldoz must be fast. This is the measurement pass: a benchmark harness
+(`bench/`), opt-in engine timings (`BULDOZ_PERF`), the baseline of the Python
+prototype at `ac2a76f`, profiles of the slow scenarios, and a ranked fix
+list. Nothing is optimised here. Branch `perf/bench`.
+
+## Targets (proposal)
+
+| What | Target | Baseline (below) |
+|---|---|---|
+| `bdz --help` | < 50 ms | 235 ms |
+| no-op plan, 1,000 resources | < 1 s | 2.64 s |
+| no-op plan, 5,000 resources | < 3 s, linear in N | 11.6 s (×4.4 for ×5) |
+| first apply | bounded by provider latency × DAG depth / concurrency; engine overhead < 10 % | engine-bound: 1,000 resources take 8.3 s with or without a 20 ms API latency; 5,000 take 266 s (quadratic) |
+
+## Harness
+
+`uv run python -m bench` (top-level `bench/`, not shipped, results under
+`bench/results/`, ignored by git). `--help` lists the options.
+
+- **Program** (`bench/program.py`): N resources of the fake registry, a mix
+  repeating every 20: 9 `fake:Tagged` (provider-assigned id), 6 `fake:Named`
+  wired to the previous Tagged's `id`, 1 `fake:Composite` (journaled
+  sub-steps), 4 chained `fake:Named` (`Target` = the previous link's `arn`:
+  DAG depth 5). Groups of 100, one export per 10 resources (at most 100).
+  `-c bump=1` changes one `Size`: the "one change" scenarios.
+- **Each repetition** starts a fresh fake cloud daemon and a fresh store and
+  runs the real `bdz` (one subprocess per scenario): `synth` → `plan`
+  (first) → `apply` (first) → `plan` (no-op, refresh auto) → `plan
+  --refresh none` → `plan -c bump=1` → `apply -c bump=1` → `apply
+  --destroy`; plus `bdz --help` (there is no `--version`).
+- **Per run**: wall time; CPU and max RSS of the whole process tree
+  (`wait4`); the engine's own split from `BULDOZ_PERF` (below). Median of
+  `--repeat` (3) to `results.json` / `results.md`, raw runs to `runs.jsonl`;
+  `--report DIR…` re-prints (and merges) earlier runs.
+- **Variants**: `--store sqlite,s3` (S3 = VersityGW `buldoz-vgw` on
+  127.0.0.1:19200; the harness initialises the store in test mode because
+  VersityGW has no bucket default encryption); `--latency on` (the daemon
+  answers every cloud call after 20 ms, lists after 50 ms:
+  `control.latency`); `--rates declared|off` (below); `--workdir` (projects
+  and SQLite stores on a real disk by default, so commits pay their fsync).
+- **Provider rates.** The fake provider declares 50 mutations/s and 200
+  reads/s (`Describe.concurrency`), which the executor honours (AIMD token
+  buckets). With them a first apply of 1,000 resources takes ≥ 21 s whatever
+  the engine does, so the default is `--rates off`: the harness sets
+  `BULDOZ_FAKE_CONCURRENCY={"rates_per_second": {}}` (new, fake provider
+  only; in-flight cap 32 kept).
+
+### `BULDOZ_PERF` (`buldoz_engine/perf.py`)
+
+`BULDOZ_PERF=<file> bdz …` writes, at exit, a JSON report: phases (`with
+perf.phase("observe")`: wall time and count per name, nested phases allowed),
+store calls (proxy over the opened store), provider RPCs (proxy over the
+extension stub; `ObserveBatch` timed while its stream is read), counters,
+`marks.main` (seconds from the engine's first import to `main()`), CPU and
+max RSS of the engine and of its waited-for children. The variable is popped
+from the environment when the module is imported, so the synth front-end and
+the providers never see it.
+
+Off (the default) it costs nothing that scales: `phase()` returns one shared
+`nullcontext`, `wrap_store`/`wrap_stub` return their argument (no proxy on
+the hot path), `count`/`mark` test one boolean; the module imports only
+`atexit`, `contextlib`, `os`, `threading`, `time` (the CLI imports them
+anyway). Phases wrap whole steps (provider start/stop, keys, synth,
+validate_ir, resolve, events, observe, plan, plan hash/write, recover, apply,
+rebuild discover/write), never a per-resource loop. Tests:
+`packages/buldoz-engine/tests/test_perf.py`.
+
+## Baseline
+
+Laptop (32 threads, NVMe ext4 on LUKS), Python 3.13.5, commit `ac2a76f`,
+SQLite store on disk, provider rates off, median of 3. Seconds.
+
+| scenario | N=10 | 100 | 1,000 | 5,000 |
+|---|---|---|---|---|
+| `bdz --help` | 0.235 | | | |
+| synth | 0.583 | 0.673 | 1.441 | 4.631 |
+| plan (first) | 0.622 | 0.850 | 2.659 | 11.871 |
+| apply (first) | 0.681 | 1.299 | 8.652 | 266.1 |
+| plan, no-op (refresh auto) | 0.622 | 0.812 | 2.640 | 11.641 |
+| plan, no-op (`--refresh none`) | 0.620 | 0.808 | 2.484 | 11.167 |
+| plan, 1 change | 0.634 | 0.818 | 2.638 | 11.569 |
+| apply, 1 change | 0.623 | 0.881 | 2.707 | 12.386 |
+| destroy | 0.659 | 1.173 | 7.178 | 296.6 |
+
+Split of the no-op plan (refresh auto), from `BULDOZ_PERF`:
+
+| part | N=10 | 1,000 | 5,000 |
+|---|---|---|---|
+| interpreter start + imports until `main()` + exit | 0.22 | 0.22 | 0.22 |
+| `provider.start` (launch + handshake + `Describe`) | 0.18 | 0.19 | 0.18 |
+| `synth` (subprocess, program, RPC) | 0.08 | 0.91 | 4.15 |
+| … of which `validate_ir` (engine side of `emit`) | 0.008 | 0.75 | 3.6 |
+| `observe` | 0.01 | 0.12 | 0.56 |
+| `plan` | 0.02 | 1.03 | 6.19 |
+| … of which `validate_ir` again | 0.008 | 0.75 | 3.6 |
+| … of which `_topo` | | 0.05 | 1.65 |
+| `provider.stop` | 0.065 | 0.065 | 0.065 |
+
+Variants (N=1,000 unless said, median of 3):
+
+| variant | plan no-op | apply first | destroy |
+|---|---|---|---|
+| SQLite, disk (baseline) | 2.64 | 8.65 | 7.18 |
+| SQLite, tmpfs (no fsync cost) | 2.58 | 7.55 | 6.69 |
+| SQLite, API latency 20 ms / list 50 ms | 2.83 | 8.32 | 7.34 |
+| SQLite, declared provider rates (50 mutations/s) | | 23.9 | 21.9 |
+| S3 store (local VersityGW) | 2.96 | 57.1 | 74.7 |
+| S3 store, N=100 | 1.14 | 5.01 | 5.62 |
+| SQLite, declared rates, N=5,000 (1 run) | 11.5 | 279 | 311 |
+
+What the numbers say:
+
+- **Fixed cost ≈ 0.6 s** per command at N=10: 0.22 s Python start and
+  imports, 0.18 s waiting for the provider process, 0.08 s synth, 0.065 s
+  waiting for the provider to exit.
+- **Plans are dominated by IR validation**: `validate_ir` runs twice per
+  run (engine side of the synth `emit`, then again in `plan()`), 0.75 s each
+  at 1,000 resources — 57 % of the no-op plan.
+- **Plans grow faster than N** (×4.4 for ×5 from 1,000 to 5,000): the
+  planner's topological sort is quadratic.
+- **Applies are engine-bound, not API-bound**: a 20 ms API latency does not
+  change the first apply of 1,000 resources (8.3 s vs 8.7 s): the engine
+  process burns 8 CPU-seconds for 8.7 wall-seconds. 5,000 resources take
+  266 s (×31 for ×5): quadratic, in the executor's scheduler. With the fake's
+  declared rates the bound is 21 s for 1,000 (rate-limited, the engine hides
+  under it), but 279 s for 5,000 where the rate limit alone needs 105 s.
+- **The S3 store is 6–10× slower than SQLite** for writes, CPU-bound in the
+  engine (50 CPU-s for a 57 s apply), and quadratic (each row write rewrites
+  a whole shard).
+- **Observe is cheap here** (3 types) but serial; with latency it is the only
+  part of a plan that grows (0.12 → 0.27 s).
+- **fsync** (`synchronous=FULL`, 4 commits per created resource) costs ≈ 1.1 s
+  per 1,000 creates on this NVMe.
+- Max RSS of the engine: 75 MB at N=10, ≈ 100 MB at 1,000, ≈ 240 MB at 5,000.
+
+## Hotspots (profiles)
+
+`py-spy record --threads` (on-CPU samples) of the engine process, cProfile
+for call counts, `python -X importtime` for the start. Numbers are shares of
+the engine's samples.
+
+1. **IR validation with `jsonschema`** (`buldoz_core.ir.validate._shape`,
+   called from `synth._emit` and `plan.plan`). No-op plan, 1,000 resources:
+   65 % of the samples (`oneOf` branches building `ValidationError`s,
+   `referencing` lookups); 5,000: 70 %. Same 1,000-resource IR, best of 3:
+   `jsonschema` 713 ms, `fastjsonschema` 70 ms (compile 39 ms),
+   **`jsonschema-rs` 1.0 ms** (`is_valid`; `iter_errors` 1.2 ms). The second
+   call validates the dict the first one already validated.
+2. **Executor scheduling is O(N²)** (`execute._run_dag`): after every
+   finished action it rescans every action, and `action_id in
+   running.values()` scans the running set for each pending one. First apply
+   of 1,000 (rates off): `_run_dag` self time = 32 % of the samples; 5,000:
+   **85 %** (line 455 alone: 28,318 of 34,766 samples).
+3. **Store writes per created resource**: `append_journal`, `put_resource`
+   (transitional), `put_resource` (final), `get_journal` (only to learn the
+   entry's version), `update_journal` — 5 calls, 4 commits, each through the
+   executor's global `_Serialized` RLock. SQLite: 5.4 s of store time per
+   1,000 creates (≈ 1.1 ms per write, ≈ 0.27 ms of it fsync), serialized.
+   S3: 15.8 ms per `put_resource` at 1,000 rows, 25 ms during destroy.
+4. **S3 store rewrites a whole shard per row write** (`S3Store.put_resource`
+   → `_update(shard)`): LIST + GET + `deepcopy` + JCS + PUT of a document
+   holding N/16 rows. Per-write cost grows with N: `put_resource` 6.9 ms at
+   100 rows, 15.8 ms at 1,000 (9.4 → 25.1 ms during destroy); apply
+   100 → 1,000 = ×11, destroy ×13; engine CPU 50 s of a 57 s apply.
+5. **Planner topological sort is O(N² log N)** (`plan._topo`: `sorted(remaining)`
+   and list membership per popped node): 54 ms at 1,000, 1.65 s at 5,000
+   (15 % of the 5,000 no-op plan).
+
+Smaller ones:
+
+6. **Start**: `bdz --help` = 14 ms interpreter + 157 ms imports + ≈ 31 ms
+   teardown + argparse. `cli` imports `config` → `observe` → `backend` →
+   `grpc` (28 ms), `buldoz_plugin` (26 ms); `buldoz_engine/__init__` →
+   `lock` → `jsonschema` (41 ms); `cryptography.x509` (19 ms). Nothing of it
+   is needed for `--help`.
+7. **Provider lifecycle**: 0.18 s waiting for the provider's handshake (its
+   own Python imports), before synth starts; 0.065 s waiting for it to exit
+   (`PluginClient.shutdown` → `process.wait`). Both on the critical path of
+   every command.
+8. **Observe is serial**: one `ObserveBatch` per (backend, type), one after
+   the other, although the RPC takes a list of requests. The fake's
+   `control.inflight` peak for `list` is 1. With 30 AWS types at ~300 ms a
+   list page this would be ~9 s per plan. The `by_ids` path also has O(M²)
+   bits (`identifier not in ids` on a list, a linear `next(...)` per
+   observation, absent × missing loop) that only show when many rows miss
+   the owner list (after a rebuild, `--refresh full`).
+9. **Identify before every create**, even for provider-assigned identities
+   (`fake:Tagged`, VPC-like) where 05 § identify can only answer
+   `unknown_until_create`: 1,000 of the 2,057 RPCs of the first apply.
+10. **JCS** (`buldoz_core.jcs`, pure Python): 40 ms for the 1,000-resource IR
+    where `json.dumps(sort_keys=True)` takes 2.6 ms; every hash, row write
+    and S3 generation goes through it (4–5 % of a plan).
+11. **Registry entries are verified per process** (JCS hash + `jsonschema`
+    validation on first access, in the engine and again in the synth
+    subprocess): with the AWS bundle (1,698 types, 33 MB), 2–17 ms per
+    common type, 1.4 s for `AWS::QuickSight::Dashboard` (5.8 MB);
+    `Bundle.open` 36 ms (JCS of the index).
+12. **Executor workers** = min(16, max_inflight): the fake declares 32. Not
+    visible today (the engine is CPU-bound) but caps throughput once it is
+    not.
+
+Not hotspots: `resolve` (29 ms at 1,000, called twice), `plan.hash`
+(84 ms at 1,000), registry open with the fake bundle (< 1 ms), the synth
+front-end itself (≈ 0.16 s at 1,000, ≈ 0.5 s at 5,000), lock file, keys.
+
+## Fix list (ranked by gain × effort)
+
+| # | Fix | Where | Gain (measured/estimated) | Effort | Python or Rust |
+|---|---|---|---|---|---|
+| 1 | Validate the IR once per run (plan trusts the `emit`-validated dict; keep it for plan files and `run` without synth) | engine `plan.py`, `run.py` | −0.75 s at 1k, −3.6 s at 5k (−28 % / −31 % of a no-op plan) | XS | Python |
+| 2 | Kahn scheduler in `_run_dag`: dependents map, remaining-deps counters, ready queue; `running` as a set | engine `execute.py` | apply 5k: −85 % of CPU (266 s → est. 40 s); 1k: −30 % | S | Python |
+| 3 | IR shape check with a compiled validator (`jsonschema-rs`, the Rust crate the Rust engine will use) — fall back to `jsonschema` only to word the diagnostics of an invalid IR | core `ir/validate.py` (moving to buldoz-python) | −0.75 s at 1k, −3.6 s at 5k (713 ms → 1 ms per call) | S | Python (new wheel dependency) |
+| 4 | `_topo` with a heap (same order: smallest ready address first) | engine `plan.py` | −1.6 s at 5k; makes plans linear | XS | Python |
+| 5 | Start providers concurrently with synth (synth only needs them at its first `known`/inventory RPC); don't wait for the provider to exit (Shutdown, then reap in the background or at exit) | engine `run.py`, `backend.py`; plugin `goplugin.shutdown` | −0.14 s (N=10: synth is short, the stop wait goes) to −0.25 s per command (≈ 25 % of a small plan) | S–M | Python |
+| 6 | Lazy imports: `cli` imports subsystems inside the commands; `buldoz_engine/__init__` via PEP 562 | engine | `--help` 235 → est. ~40 ms; other commands keep ~100 ms (grpc, protobuf, cryptography) | S | Python (Rust: ~2 ms) |
+| 7 | Fewer store round trips per write: keep the journal entry version (no `get_journal`), and a batched write (journal + row in one transaction, store API `write_many`); drop the executor-wide `_Serialized` lock for stores that are thread-safe | engine `execute.py`, store API (04), SQLite, S3 | apply −30 to −40 % on SQLite (est.), more on S3 | M (spec 04 + both stores) | Python |
+| 8 | S3 store: shard count that grows with the row count (or one object per row + manifest), remember the latest generation written per prefix (PUT n+1 directly, re-list only on 412), no `deepcopy` of the whole shard | store `s3.py`, spec 04 § S3 layout | removes the O(N²); apply 1k 57 s → est. < 15 s locally; matters most on real S3 latency | M–L | Python |
+| 9 | Observe all (backend, type) requests in one `ObserveBatch` (or a pool under `max_inflight`); dicts instead of list scans in the `by_ids` path | engine `observe.py` | small on the fake (0.27 → ~0.1 s with latency); ~9 s → <1 s for 30 AWS types | S | Python |
+| 10 | Skip `identify(plan)` when the entry's identity is `assigned: provider`; better: the planner already computes derived pids (EN-03) and could put `pid_expected` in the action | engine `execute.py` (`_pid_expected`) | −1 RPC per create of provider-assigned types (half the RPCs here) | XS–S | Python |
+| 11 | JCS fast path: `json.dumps(sort_keys=True, ensure_ascii=False, separators=…)` when keys are BMP and numbers are ints, pure-Python fallback otherwise; RFC 8785 vectors stay the test | core `jcs.py` | 40 → ~3 ms per 1k IR; −4 % plan, more on S3 writes | S | Python |
+| 12 | Registry entries: validate with `jsonschema-rs` (3), or cache verified entry hashes (content-addressed) | core `registry.py` | −2–17 ms per type per process (AWS); −1.4 s for the largest | S | Python |
+| 13 | Executor workers = the declared `max_inflight` (32), not min(16, …) | engine `execute.py` | only once 2 and 7 are in: 2× throughput against a slow API | XS | Python |
+
+Expected after 1–6 (Python only, from the splits above): no-op plan ≈ 0.9 s
+at 1,000 and ≈ 2.7 s at 5,000, linear; `--help` ≈ 40 ms. After 2 and 7, a first apply of 1,000
+is still CPU-bound at roughly 2–3 ms of engine CPU per resource (gRPC
+marshalling, JSON, JCS, SQLite, all under the GIL): ≈ 3 s, against an API
+bound of ≈ 1.3 s (2,057 calls × 20 ms / 32 in flight) — the "< 10 % engine
+overhead" target is out of reach for the Python engine at high concurrency.
+
+**Rust engine.** What only the rewrite fixes: the GIL (one core for the
+executor's 16 threads: apply CPU ≈ wall), per-resource constant costs in
+the planner and executor (diff, resolve, JCS, protobuf/JSON conversion: ~1.5
+s left at 5,000 after the fixes above), process start (~2 ms instead of
+~200 ms) and import of heavy modules. Everything ranked above is worth doing
+in Python first: the hotspots are algorithmic (quadratic loops, double work,
+interpreted validation), the Rust engine would inherit the same design
+mistakes (shard rewrites, serial observe, five store calls per create) if
+they stay in the specs.
+
+## CI perf guard (proposal)
+
+A `perf` pytest marker, excluded from the default run (`-m "not perf"` in
+`addopts`), run by a separate CI job, serially (no xdist), on one runner
+size:
+
+- **Scenario**: `bench` at N=300 (≈ 10 s for the whole lifecycle once 2 is
+  in), `--repeat 3`, SQLite on the runner's disk, rates off.
+- **Deterministic checks (strict)**, from `BULDOZ_PERF`: `validate_ir` runs
+  once per plan; store calls per created resource ≤ 5 (≤ 3 after 7); RPCs
+  per created resource ≤ 2 (≤ 1 after 10); `ObserveBatch` calls per plan ≤
+  backends. Counts do not depend on the machine.
+- **Scaling check (catches O(N²))**: plan no-op and first apply at N=100
+  and N=1,000: ratio ≤ 12 (linear is 10).
+- **Budgets (generous)**: wall time per scenario ≤ 2× the recorded median
+  for that runner (`bench/budgets.json`, updated by hand when a fix lands);
+  `bdz --help` ≤ 100 ms until 6 is in, then ≤ 60 ms.
+- **Report**: the job uploads `results.md` as an artifact and comments it
+  on pull requests that touch `packages/buldoz-engine` or `buldoz-store`.
+
+## Running it
+
+```sh
+uv run python -m bench --sizes 10,100,1000 --repeat 3                 # baseline
+uv run python -m bench --sizes 100,1000 --latency on                  # API latency
+uv run python -m bench --sizes 1000 --rates declared                  # provider rate limits
+uv run python -m bench --sizes 100,1000 --store s3                    # VersityGW on 127.0.0.1:19200
+uv run python -m bench --report bench/results/sqlite bench/results/s3 # print/merge tables
+BULDOZ_PERF=/tmp/perf.json bdz plan                                   # one run, any project
+```
+
+Profiles: `py-spy record --threads -r 200 --format raw -o out.raw --
+.venv/bin/python .venv/bin/bdz plan` in a project left by `--keep`.
