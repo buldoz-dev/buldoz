@@ -131,7 +131,9 @@ def _apply_plan(
     # and encrypted fields — with this job's secrets credentials.
     keys = run_keys(store, store_id, settings, auth, create=True, secrets=True)
     try:
-        hmac_key = _run_hmac_key(settings, keys, False)
+        # the key the plan was made with: never created here (a plan made on an
+        # older keyless store used the legacy key)
+        hmac_key = _run_hmac_key(settings, keys, False, store=store, create_dev=False)
     except EncryptionError as exc:
         for client in started:
             client.close()

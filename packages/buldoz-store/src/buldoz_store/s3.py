@@ -44,6 +44,7 @@ from .api import (
     Unavailable,
     VersionTooNew,
     covers,
+    new_dev_hmac_key,
     overlaps,
 )
 from .sqlite import _initial_export_version, _initial_versions, new_store_id
@@ -250,6 +251,7 @@ class S3Store:
             "state_version": SUPPORTED_STATE_VERSION,
             "created_at": store.now(),
             "hmac_keys": [],
+            "dev_hmac_key": new_dev_hmac_key(),
             "encryption": options.get("encryption", {"mode": "fields", "keys": []}),
             "settings": {"tombstone_retention_days": 30, "shards": 16, "history_generations": 16,
                          **options.get("settings", {})},

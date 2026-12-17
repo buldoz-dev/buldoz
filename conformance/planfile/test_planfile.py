@@ -12,6 +12,7 @@ from engine.conftest import SECRETS
 
 from buldoz_core import canonicalize, digest
 from buldoz_engine.planfile import write_plan
+from buldoz_store.sqlite import SQLiteStore
 
 
 def outcomes(out: dict) -> dict[str, dict]:
@@ -287,3 +288,38 @@ def test_lifecycle_only_record_applies_from_a_plan_file(pf):
     assert outcomes(out)["c"]["status"] == "done"
     assert pf.mutations(since) == []
     assert pf.state()["c"]["data"]["lifecycle"] == {"protect": True}
+
+
+# --------------------------------------------------------------------------- keyless stores (security review)
+
+
+def _hmacs(value):
+    if isinstance(value, dict):
+        if value.get("$t") == "hmac":
+            yield value
+        for v in value.values():
+            yield from _hmacs(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _hmacs(v)
+
+
+def test_keyless_store_hmacs_with_its_own_random_key(pf):
+    """A store without store keys HMACs secrets with its own random key
+    (meta.dev_hmac_key, made at init), not a public constant: rows and plan
+    files no longer let anyone test guesses offline."""
+    from buldoz_engine.crypto import LEGACY_HMAC
+    from buldoz_engine.knowledge import hmac_value
+
+    pf.apply()
+    store = SQLiteStore.open(pf.store_path)
+    try:
+        key = store.meta()[0]["dev_hmac_key"]
+    finally:
+        store.close()
+    found = [h for row in pf.state().values() for h in _hmacs(row["data"].get("applied_inputs"))]
+    assert found and {h["k"] for h in found} == {key["key_id"]}
+    public = hmac_value(*LEGACY_HMAC, SECRETS["env:DB_PASSWORD"])["v"]
+    assert public not in {h["v"] for h in found}
+    path, _ = pf.plan_file(rev=2)
+    assert public.encode() not in path.read_bytes() and key["key_id"].encode() in path.read_bytes()

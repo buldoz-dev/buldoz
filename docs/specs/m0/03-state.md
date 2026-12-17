@@ -110,6 +110,7 @@ Each table is marked **authoritative** (cannot be rebuilt from the cloud) or
 | `state_version` | Highest schema version written to this store. |
 | `created_at` | |
 | `hmac_keys` | List of `{key_id, location, status: active|retired}`. Location is an SSM parameter or a KMS-encrypted blob reference — **never the key**. |
+| `dev_hmac_key` | **◆ Proposal** (security review, 2026-12-17) `{key_id, key}`: the HMAC key of a store **without store keys** (no KEK, [15 § Prototype decisions](15-secrets.md#prototype-decisions-step-14-proposals)), 32 random bytes made by `state init`, stored **in clear** — the one exception to "never the key", and why a KEK is required for real secrets. |
 | `encryption` | `{mode: fields|full, keys: [{key_id, stack, wrapped, kek, status}]}` — per-stack data keys, wrapped ([15](15-secrets.md#keys)). |
 | `settings` | Store-level settings (S3 shard count, tombstone retention). |
 | `copy` | **(proposal)** `{status: in_progress, run_id, stacks, started_at}` while `bdz state copy` fills this store ([13](13-cli-config.md#commands)); every command refuses a store so flagged. Replaced by `copied: {run_id, stacks, at}` once the copy is verified. |

@@ -62,6 +62,8 @@ __all__ = [
     "Redactor",
     "SealedStore",
     "enc_fields",
+    "LEGACY_HMAC",
+    "dev_hmac_key",
     "harden_process",
     "is_enc",
     "new_passphrase_kek",
@@ -183,6 +185,36 @@ class ProviderKek:
 
     def unwrap(self, kek: str, wrapped: bytes, context: Mapping[str, str]) -> bytes:
         return self._call(kek, "unwrap", wrapped, context)
+
+
+# --------------------------------------------------------------------------- keyless stores
+
+
+# The public HMAC key of stores created before ``meta.dev_hmac_key`` existed
+# (and of plans made on them before their first writing run). Anyone can test
+# guesses against HMACs made with it: kept only to compare what such stores hold.
+LEGACY_HMAC = ("plan", b"buldoz-plan-hmac")
+
+
+def dev_hmac_key(store: Any, *, create: bool) -> tuple[str, bytes] | None:
+    """The HMAC key of a store without store keys (no KEK, 15 § Prototype
+    decisions): ``meta.dev_hmac_key``, random per store, created by `state
+    init` (and here, with ``create``, for a store made before it existed).
+    None when the store has none and none may be created (a plan)."""
+    from buldoz_store.api import Conflict, new_dev_hmac_key
+
+    for _ in range(10):
+        meta, version = store.meta()
+        record = meta.get("dev_hmac_key")
+        if record:
+            return record["key_id"], base64.b64decode(record["key"])
+        if not create:
+            return None
+        try:
+            store.put_meta({**meta, "dev_hmac_key": new_dev_hmac_key()}, version)
+        except Conflict:
+            continue
+    raise EncryptionError("corrupt", "meta keeps changing while creating the store's HMAC key")
 
 
 # --------------------------------------------------------------------------- keys

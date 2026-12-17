@@ -180,10 +180,25 @@ What the Python prototype settled where this spec left room. Each is a
   or `BULDOZ_PASSPHRASE`, never from the store. `age` recipients are not
   implemented yet.
 - **Legacy mode** (proposal): with no KEK configured and no keys in `meta`,
-  15 is not in force — a fixed development HMAC key, and generated secrets
+  15 is not in force — a development HMAC key, and generated secrets
   are HMACed (kept only through a sink). Keys are created by
   `bdz state keys init` or by the first apply once a KEK is configured; a
   plan never creates them.
+- **◆ Proposal — the development HMAC key is per store** (security review,
+  2026-12-17). It was a public constant, so anyone holding a row, a
+  journal entry or a plan file could test guesses of a secret offline.
+  Each store now gets 32 random bytes at `state init`
+  (`meta.dev_hmac_key`, [03](03-state.md#meta--authoritative-one-row-per-store));
+  a store made before gets one at its first writing run (apply, refresh,
+  recover, rebuild — never a plan or an applied plan file, which keep the
+  key their rows or plan were made with). Chosen over refusing sensitive
+  values without a KEK, which would end the zero-setup local mode.
+  **Residual risk**: the key is in `meta` in clear, so whoever can read the
+  store can still test guesses (as with the constant); only a KEK closes
+  that (the HMAC key is then wrapped, and `--no-secrets` readers never get
+  it). **Migration**: on an older keyless store, the first apply after the
+  upgrade sees every HMAC-compared value (given secrets, write-only and
+  sensitive literals) as changed and sends it once more, same value.
 - **Generated secrets carry their HMAC** (`hk`, `h` in the `enc` field), and
   every rewrite of `observed` (update, refresh, recover, move, rebuild)
   carries the row's `enc` fields over: a provider returns a generated secret
