@@ -30,16 +30,11 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
-from functools import cache
-from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
-from referencing import Registry, Resource
-
 from buldoz_core import CanonicalizationError, canonicalize, digest
-from buldoz_core.registry import registry_entry_schema
+from buldoz_core.schema import Validator, validator
 
 __all__ = ["EmbeddedRegistry", "PlanFileError", "load_plan", "plan_file_name", "write_plan"]
 
@@ -53,13 +48,9 @@ class PlanFileError(Exception):
         self.message = message
 
 
-@cache
-def _plan_validator() -> Draft202012Validator:
-    files = resources.files("buldoz_core").joinpath("schemas")
-    schemas = [json.loads(files.joinpath(n).read_text("utf-8"))
-               for n in ("plan.schema.json", "ir.schema.json")] + [registry_entry_schema()]
-    registry = Registry().with_resources([(s["$id"], Resource.from_contents(s)) for s in schemas])
-    return Draft202012Validator(schemas[0], registry=registry)
+def _plan_validator() -> Validator:
+    """plan.schema.json with its $refs to the IR and registry-entry schemas (compiled, shared)."""
+    return validator("plan")
 
 
 def plan_file_name(artifact: Mapping[str, Any]) -> str:
@@ -149,13 +140,13 @@ class EmbeddedRegistry:
         self.root = root
         self.index: dict[str, str] = {}
         self._entries: dict[str, dict[str, Any]] = {}
-        validator = Draft202012Validator(registry_entry_schema())
+        entry_validator = validator("registry-entry")
         for type_name, item in sorted(embedded.items()):
             entry = item["entry"]
             if digest(entry) != item["entry_hash"]:
                 raise PlanFileError("planfile.registry",
                                     f"{type_name}: embedded entry does not match its hash {item['entry_hash']}")
-            errors = list(validator.iter_errors(entry))
+            errors = list(entry_validator.iter_errors(entry))
             if errors:
                 raise PlanFileError("planfile.registry", f"{type_name}: {errors[0].message[:200]}")
             if entry.get("type") != type_name:

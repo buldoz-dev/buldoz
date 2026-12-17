@@ -74,3 +74,29 @@ def test_knowledge_resolver_delegates_and_answers_known():
     resolver = KnowledgeResolver(Base(), k)
     assert resolver.stack_read({}) == {"value": 1}
     assert resolver.known({"address": "named", "path": ["Arn"]}) == {"value": "arn:fake:fake::111122223333:named/r"}
+
+
+def _topo_node(address, *deps):
+    return {"address": address, "properties": {}, "lifecycle": {"depends_on": list(deps)}}
+
+
+def test_topo_dependencies_first_smallest_ready_address_first_cycles_last():
+    from buldoz_engine.plan import _topo
+
+    nodes = {n["address"]: n for n in (
+        _topo_node("d", "a"), _topo_node("c"), _topo_node("b", "c", "missing"), _topo_node("a", "b"),
+        _topo_node("y", "z"), _topo_node("z", "y"), _topo_node("e", "e"))}
+    # e's self reference is not a dependency; y <-> z is a cycle: last, sorted
+    assert _topo(nodes) == ["c", "b", "a", "d", "e", "y", "z"]
+
+
+def test_topo_is_linear_enough_for_large_programs():
+    import time
+
+    from buldoz_engine.plan import _topo
+
+    nodes = {f"n{i:05d}": _topo_node(f"n{i:05d}", *([f"n{i - 1:05d}"] if i % 5 else [])) for i in range(20000)}
+    start = time.perf_counter()
+    order = _topo(nodes)
+    assert len(order) == 20000 and order[:2] == ["n00000", "n00001"]
+    assert time.perf_counter() - start < 2.0  # the quadratic sort took minutes here

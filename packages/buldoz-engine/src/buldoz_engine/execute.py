@@ -43,12 +43,13 @@ import dataclasses
 import datetime as _dt
 import hashlib
 import os
+import queue
 import random
 import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -76,6 +77,8 @@ _LIVE = ("live", "partial", "tainted")
 _NOT_DONE = ("failed", "blocked", "stale", "exceeded")
 # 05 § Error taxonomy: classes retried with backoff (same client_token).
 _RETRIED = frozenset({"Transient", "Throttled", "OperationInProgress"})
+# Executor threads at most, whatever the providers declare (sum of max_inflight).
+_MAX_WORKERS = 256
 
 
 def new_run_id(now: float | None = None) -> str:
@@ -203,7 +206,14 @@ class Executor:
         observations: Mapping[str, Mapping[str, Any]] | None = None,
         children: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
     ):
-        self.store = _Serialized(FaultyStore(store, faults) if faults.store_faults else store)
+        # One store object for every executor thread. Stores that declare
+        # ``thread_safe`` (SQLite: a connection per thread; S3: stateless
+        # conditional PUTs) are called concurrently; others one call at a time.
+        # The fault hooks count writes in order: serialized too.
+        if getattr(store, "thread_safe", False) and not faults.store_faults:
+            self.store = store
+        else:
+            self.store = _Serialized(FaultyStore(store, faults) if faults.store_faults else store)
         self.faults = faults
         self.clients = clients
         self.backends = backends
@@ -265,6 +275,9 @@ class Executor:
         self._results: dict[str, dict[str, Any]] = {}  # address -> {"props", "sensitive"}
         self._lock = threading.Lock()
         self._seq = 0
+        # seq -> version of this run's journal entries as this run last wrote
+        # them: an update needs no get_journal first (absent: read it).
+        self._journal_versions: dict[int, int] = {}
         self._leases: list[Lease] = []
         self._stop_renew = threading.Event()
         self._abort = threading.Event()  # set on LeaseExpired / store consistency error
@@ -444,42 +457,100 @@ class Executor:
             if action_id in (stops or {}):
                 result.outcomes[action_id].status = "stale"
                 result.outcomes[action_id].error = {"message": stops[action_id]}
+        # Ready-queue scheduler (Kahn), O(actions + edges): each action counts
+        # its dependencies not finished yet; a finished (or blocked) action
+        # decrements its dependents' counters and looks at them again. An
+        # action is blocked as soon as one dependency is failed/blocked/stale/
+        # exceeded, started once all are finished, in plan order among those
+        # that became ready together.
+        order = {action_id: i for i, action_id in enumerate(actions)}
+        deps_of = {action_id: list(dict.fromkeys(action.get("after_actions", [])))
+                   for action_id, action in actions.items()}
+        dependents: dict[str, list[str]] = {}
+        for action_id, deps in deps_of.items():
+            for dep in deps:
+                dependents.setdefault(dep, []).append(action_id)
+        waiting = {action_id: len(deps) for action_id, deps in deps_of.items()}
         done: set[str] = set()
+        submitted: set[str] = set()
         running: dict[Future, str] = {}
-        workers = max(1, min(16, sum(int(((c.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
-                                     for c in self.clients.values()) or 1))
+        # finished futures, in completion order: O(1) per action (concurrent.futures.wait
+        # installs a waiter on every running future at each call)
+        completed: queue.SimpleQueue[Future] = queue.SimpleQueue()
+        workers = self._workers()
+        aborted_swept = False
+
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="buldoz-exec") as pool:
-            while True:
-                for action_id, action in actions.items():
+
+            def settle(first: list[str]) -> None:
+                """Look at ``first`` (in order), and at the dependents of every
+                action that finishes being looked at (blocked), until nothing changes."""
+                todo = list(reversed(first))
+                while todo:
+                    action_id = todo.pop()
                     outcome = result.outcomes[action_id]
-                    if outcome.status != "pending" or action_id in running.values():
+                    if outcome.status != "pending" or action_id in submitted:
                         continue
-                    deps = action.get("after_actions", [])
                     if self._abort.is_set():
                         outcome.status = "blocked"
                         outcome.error = {"message": "run aborted (lease or store consistency error)"}
-                        done.add(action_id)
-                        continue
-                    bad = [d for d in deps if result.outcomes[d].status in _NOT_DONE]
-                    if bad:
-                        outcome.status = "blocked"
-                        outcome.error = {"message": f"a dependency is {result.outcomes[bad[0]].status} "
-                                                    f"({bad[0]} {result.outcomes[bad[0]].address})"}
-                        done.add(action_id)
-                        continue
-                    if all(d in done for d in deps):
-                        running[pool.submit(self._run_action, action, outcome)] = action_id
-                if not running:
-                    break
-                finished, _ = wait(running, return_when=FIRST_COMPLETED)
+                    else:
+                        deps = deps_of[action_id]
+                        bad = [d for d in deps if result.outcomes[d].status in _NOT_DONE]
+                        if bad:
+                            outcome.status = "blocked"
+                            outcome.error = {"message": f"a dependency is {result.outcomes[bad[0]].status} "
+                                                        f"({bad[0]} {result.outcomes[bad[0]].address})"}
+                        elif waiting[action_id] == 0:
+                            submitted.add(action_id)
+                            future = pool.submit(self._run_action, actions[action_id], outcome)
+                            running[future] = action_id
+                            future.add_done_callback(completed.put)
+                            continue
+                        else:
+                            continue
+                    todo.extend(reversed(finish(action_id)))
+
+            def finish(action_id: str) -> list[str]:
+                """``action_id`` is finished or blocked: its dependents, in plan order."""
+                done.add(action_id)
+                nexts = dependents.get(action_id, [])
+                for dependent in nexts:
+                    waiting[dependent] -= 1
+                return sorted(nexts, key=order.__getitem__)
+
+            settle(list(actions))
+            while running:
+                finished = [completed.get()]
+                while True:
+                    try:
+                        finished.append(completed.get_nowait())
+                    except queue.Empty:
+                        break
+                ready: list[str] = []
                 for future in finished:
                     action_id = running.pop(future)
                     future.result()  # _run_action never raises for provider errors
-                    done.add(action_id)
+                    ready += finish(action_id)
+                if self._abort.is_set() and not aborted_swept:
+                    aborted_swept = True  # every action not started yet is blocked
+                    ready = list(actions)
+                settle(sorted(set(ready), key=order.__getitem__))
         for outcome in result.outcomes.values():
             if outcome.status == "pending":
                 outcome.status = "blocked"
                 outcome.error = {"message": "dependency cycle or unreachable action"}
+
+    def _workers(self) -> int:
+        """One thread per call the backends may have in flight: the sum of the
+        per-kind caps (``Describe.concurrency.max_inflight``, lowered by the
+        ``max_inflight`` setting, 05), which ``_Inflight`` enforces per kind.
+        Bounded by ``_MAX_WORKERS`` (threads, not a contract)."""
+        limits = [inflight.limit for inflight in self._inflight.values()]
+        if not limits:  # _run_dag without execute(): the declared caps
+            limits = [int(((c.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
+                      for c in self.clients.values()]
+        return max(1, min(_MAX_WORKERS, sum(limits)))
 
     def _run_action(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         handler: Callable[[Mapping[str, Any], ActionOutcome], None] = getattr(
@@ -603,14 +674,21 @@ class Executor:
                  "status": "intent", "intent": self.redactor(dict(intent or {})), "started_at": _iso(), "attempt": 0}
         if step:
             entry["step"] = step
-        self.store.append_journal(entry, self._fence(address))
+        version = self.store.append_journal(entry, self._fence(address))
+        with self._lock:
+            self._journal_versions[seq] = version
         self._local.open.append((address, seq))
         return seq
 
     def _journal_update(self, address: str, seq: int, patch: dict[str, Any]) -> None:
-        _, version = self.store.get_journal(self.run_id, seq)
-        self.store.update_journal(self.run_id, seq, self.redactor({**patch, "updated_at": _iso()}), version,
-                                  self._fence(address))
+        with self._lock:
+            version = self._journal_versions.pop(seq, None)
+        if version is None:  # never written by this run, or the last write's outcome is unknown
+            _, version = self.store.get_journal(self.run_id, seq)
+        version = self.store.update_journal(self.run_id, seq, self.redactor({**patch, "updated_at": _iso()}),
+                                            version, self._fence(address))
+        with self._lock:
+            self._journal_versions[seq] = version
         if patch.get("status") in ("done", "failed", "abandoned") and (address, seq) in self._local.open:
             self._local.open.remove((address, seq))
 
@@ -1203,7 +1281,11 @@ class Executor:
 
     def _pid_expected(self, action: Mapping[str, Any], send: Mapping[str, Any]) -> str:
         """Derived identity, known before the call (05 § identify, plan mode):
-        journaled so recover can read the object directly."""
+        journaled so recover can read the object directly. Not asked for an
+        ``assigned: provider`` identity (02 § Identity: known only after
+        create), where plan mode can only answer ``unknown_until_create``."""
+        if ((self._entry(action["type"]).get("identity") or {}).get("assigned")) == "provider":
+            return ""
         client, config = self._backend(action["backend"])
         try:
             found = client.identify(action["backend"], config, type_name=action["type"], mode="plan", desired=send)

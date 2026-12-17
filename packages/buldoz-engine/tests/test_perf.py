@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import textwrap
+from pathlib import Path
 
 from buldoz_engine import perf
 
@@ -84,3 +85,28 @@ def test_on_writes_the_report_at_exit_and_hides_the_variable(tmp_path):
     assert {k: v["n"] for k, v in report["rpc"].items()} == {"Describe": 1, "ObserveBatch": 1}
     assert report["counts"] == {"actions": 6}
     assert report["maxrss_kb"] > 0 and report["cpu_s"] > 0
+
+
+def test_version_module_matches_the_distribution():
+    from importlib.metadata import version
+
+    from buldoz_engine.version import __version__
+
+    assert __version__ == version("buldoz-engine")
+
+
+def test_cli_import_stays_light():
+    """`bdz --help` / `--version` (< 50 ms): importing the CLI loads neither the
+    engine's subsystems nor the heavy libraries (commands import them)."""
+    code = ("import sys, buldoz_engine.cli; "
+            "print(sorted(m for m in ('grpc', 'cryptography', 'jsonschema', 'jsonschema_rs', 'buldoz_store', "
+            "'buldoz_provider', 'buldoz_engine.run', 'buldoz_engine.config', 'buldoz_engine.synth') "
+            "if m in sys.modules))")
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert result.stdout.strip() == "[]"
+
+
+def test_bdz_version_prints_on_stdout():
+    bdz = Path(sys.executable).parent / "bdz"
+    result = subprocess.run([str(bdz), "--version"], capture_output=True, text=True)
+    assert result.returncode == 0 and result.stdout.startswith("bdz 0.") and "buldoz-engine" in result.stdout

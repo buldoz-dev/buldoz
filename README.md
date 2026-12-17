@@ -21,10 +21,17 @@ dependencies (`../buldoz-python`), and CI checks out the commit pinned in
 ```sh
 git clone git@github.com:buldoz-dev/buldoz-python.git ../buldoz-python
 git -C ../buldoz-python checkout "$(cat BULDOZ_PYTHON_REV)"
-uv sync                 # workspace + dev tools
-uv run pytest           # unit tests (packages/*/tests) + conformance suite
-uvx ruff check packages conformance
+uv sync                                  # workspace + dev tools
+uv run pytest -n auto --dist loadgroup   # unit tests (packages/*/tests) + conformance suite, in parallel
+uv run pytest -m perf conformance/perf   # performance guard: serial, timings (docs/plan/perf.md)
+uvx ruff check packages conformance bench
 ```
+
+The suite runs in parallel with pytest-xdist: every test makes its own fake
+cloud (a private socket), store (`tmp_path`, or a unique prefix in the S3
+test bucket) and processes, so tests share nothing but the VersityGW server;
+`uv run pytest` alone runs it serially. The `perf` tests are excluded from
+the default run.
 
 **Decision: contracts are canonical in buldoz; language repositories carry
 copies.** The specs, JSON schemas, protos (`docs/specs/m0/proto`: ours and the

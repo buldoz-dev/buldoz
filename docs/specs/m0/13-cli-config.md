@@ -113,7 +113,9 @@ prints the end of the program's stderr (redacted) **(proposal)**.
 ## Commands
 
 Global: `-C`, `-e`, `-c`, `-s`, `--store`, `--json` (JSON-lines events on
-stdout for CI), `-v`.
+stdout for CI), `-v`. ◆ **(proposal)** `bdz --version` prints `bdz <version>
+(<engine>)` on stdout and exits 0; `--help` and `--version` load nothing but
+the CLI (target: < 50 ms).
 
 **(proposal)** Export changes are changes like resource actions: the plan's
 summary line counts them (`Plan: 1 update, 1 export change.`, `Plan: 0

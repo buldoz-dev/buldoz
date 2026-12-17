@@ -31,6 +31,7 @@ import base64
 import copy
 import datetime as _dt
 import hashlib
+import heapq
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -148,20 +149,28 @@ def _lifecycle_changes(node: Mapping[str, Any], row: Mapping[str, Any]) -> list[
 
 
 def _topo(nodes: Mapping[str, Mapping[str, Any]]) -> list[str]:
-    deps = {a: {d for d in _deps_of(n) if d in nodes} for a, n in nodes.items()}
+    """Dependencies first; among the nodes ready together, the smallest
+    address first; nodes on a cycle last, sorted. Kahn with a min-heap:
+    O((N + E) log N)."""
+    waiting: dict[str, int] = {}
+    dependents: dict[str, list[str]] = {}
+    for a, n in nodes.items():
+        deps = {d for d in _deps_of(n) if d in nodes}
+        waiting[a] = len(deps)
+        for d in deps:
+            dependents.setdefault(d, []).append(a)
+    ready = [a for a, count in waiting.items() if not count]
+    heapq.heapify(ready)
     order: list[str] = []
-    ready = sorted(a for a, d in deps.items() if not d)
-    remaining = {a: set(d) for a, d in deps.items()}
     while ready:
-        a = ready.pop(0)
+        a = heapq.heappop(ready)
         order.append(a)
-        for b in sorted(remaining):
-            if a in remaining[b]:
-                remaining[b].discard(a)
-                if not remaining[b] and b not in order and b not in ready:
-                    ready.append(b)
-        ready.sort()
-    return order + sorted(a for a in nodes if a not in order)
+        for b in dependents.get(a, ()):
+            waiting[b] -= 1
+            if not waiting[b]:
+                heapq.heappush(ready, b)
+    placed = set(order)
+    return order + sorted(a for a in nodes if a not in placed)
 
 
 def _iso(now: _dt.datetime) -> str:
@@ -196,16 +205,21 @@ def plan(
     nonce: str | None = None,
     known_stacks: Iterable[str] | None = None,
     read_rows: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
+    ir_validated: bool = False,
 ) -> dict[str, Any]:
-    """``foreign_rows``: rows of the other stacks the IR's aliases name (14)
+    """``ir_validated``: the caller already ran ``validate_ir`` on this very
+    IR (synth's ``emit`` does, 06), so the shape and graph checks are not run
+    twice. ``foreign_rows``: rows of the other stacks the IR's aliases name (14)
     and reads (16). ``known_stacks``: every stack of the store (None: not
     checked) — an alias to a stack outside it is a move across stores,
     refused (14 § Preconditions). ``read_rows``: the subset of ``foreign_rows``
     the synth read (16); every one is pinned. None: all of ``foreign_rows``."""
     settings = dict(settings or {})
     stack = stack or ir["stack"]
-    with perf.phase("validate_ir"):
-        diags = validate_ir(ir)
+    diags = []
+    if not ir_validated:
+        with perf.phase("validate_ir"):
+            diags = validate_ir(ir)
     if diags:
         raise PlanError([Diagnostic("plan.invalid_ir", str(d), d.path, d.origin) for d in diags])
     resolved, rdiags = resolve(ir, registries)
@@ -992,15 +1006,18 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
                 for dependent in dependents.get(address, ()):
                     after(roles["delete"], by_node.get(dependent, {}).get("delete"))
     # deletes of removed rows after the actions of what depended on them
+    row_dependents: dict[str, list[str]] = {}  # dep -> rows naming it, in state order (one pass, not N x M)
+    for other, data in state.items():
+        for dep in dict.fromkeys(data["data"].get("deps") or []):
+            row_dependents.setdefault(dep, []).append(other)
     for address, roles in by_node.items():
         if address in nodes:
             continue
         main = roles.get("main")
         if not main or ids[main]["kind"] not in ("delete", "release"):
             continue
-        for other, data in state.items():
-            if address in (data["data"].get("deps") or []):
-                after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
+        for other in row_dependents.get(address, ()):
+            after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
     for roles in by_node.values():
         for role, action_id in roles.items():
             if role.startswith("deposed"):

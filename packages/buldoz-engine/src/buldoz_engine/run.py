@@ -53,7 +53,8 @@ import datetime as _dt
 import json
 import os
 import socket
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -179,6 +180,64 @@ def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], li
     return clients, started
 
 
+class _Starting(Mapping[str, BackendClient]):
+    """The run's providers, launched on a background thread so that their
+    start (process launch, handshake, ``Describe``: ~0.2 s) overlaps synth,
+    which needs a provider only at its first inventory or credential call.
+    Any access waits for the start and raises its error, as ``_clients``
+    would have. ``on_ready(clients)`` runs on that thread once they are up."""
+
+    def __init__(self, providers: Mapping[str, Any]):
+        self._providers = providers
+        self._clients: dict[str, BackendClient] = {}
+        self._started: list[BackendClient] = []
+        self._error: BaseException | None = None
+        self._done = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.on_ready: Callable[[Mapping[str, BackendClient]], None] | None = None
+
+    def start(self) -> _Starting:
+        self._thread = threading.Thread(target=self._start, name="buldoz-providers", daemon=True)
+        self._thread.start()
+        return self
+
+    def _start(self) -> None:
+        try:
+            with perf.phase("provider.start"):
+                self._clients, self._started = _clients(self._providers)
+            if self.on_ready is not None:
+                self.on_ready(self._clients)
+        except BaseException as exc:  # noqa: BLE001 - raised to whoever needs the providers
+            self._error = exc
+        finally:
+            self._done.set()
+
+    def wait(self) -> dict[str, BackendClient]:
+        if not self._done.is_set():
+            with perf.phase("provider.wait"):
+                self._done.wait()
+        if self._error is not None:
+            raise self._error
+        return self._clients
+
+    def __getitem__(self, kind: str) -> BackendClient:
+        return self.wait()[kind]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.wait())
+
+    def __len__(self) -> int:
+        return len(self.wait())
+
+    def close(self) -> None:
+        """Stop the providers this run launched (after their start finished)."""
+        self._done.wait()
+        with perf.phase("provider.stop"):
+            for client in self._started:
+                client.close()
+        self._started = []
+
+
 def _run(
     program: str | Path,
     *,
@@ -258,16 +317,22 @@ def _run(
     if previous:
         hello["previous_stacks"] = previous
 
-    # Providers start before synth: inventories are read through them (resolve phase).
-    with perf.phase("provider.start"):
-        clients, started = _clients(providers)
+    # Providers start while synth runs (inventories are read through them,
+    # resolve phase): `clients` waits for them on first use.
+    starting = _Starting(providers)
+    clients: Mapping[str, BackendClient] = starting
     all_backends: dict[str, Any] = dict(backends or {})
     # 15 § Keys: the backend serving a kms: KEK must be known before the
     # program runs (rows are read, and decrypted in `full` mode, first).
     all_backends.update((settings.get("encryption") or {}).get("backends") or {})
     auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
-    for kind, client in clients.items():
-        client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+
+    def ready(started_clients: Mapping[str, BackendClient]) -> None:
+        for kind, client in started_clients.items():
+            client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+
+    starting.on_ready = ready
+    starting.start()
     settings.setdefault("refresh_credentials", auth.refresh)
     settings["principals"] = auth.principals
     secret_values = None if no_secrets else SecretValues(secrets, auth=auth, on_value=redactor.add)
@@ -278,8 +343,7 @@ def _run(
     try:
         hmac_key = _run_hmac_key(settings, keys, no_secrets, plan_only=plan_only)
     except EncryptionError as exc:
-        for client in started:
-            client.close()
+        starting.close()
         return RunResult("refused", {"actions": [], "summary": {}}, "", {}, message=str(exc))
     if keys is not None and keys.mode == "full":
         store = SealedStore(store, keys, store_id)  # 15 § mode: full
@@ -331,6 +395,7 @@ def _run(
             return refused(str(exc))
         if synth_only:
             return RunResult("synthesized", {"actions": [], "summary": {}}, "", ir, synth=last_synth[0])
+        clients = starting.wait()  # a plain dict from here on (the hot paths index it)
         all_backends.update(ir.get("backends", {}))
         if whoami_only:
             return _whoami(auth, sorted(ir.get("backends", {})), ir)
@@ -419,6 +484,8 @@ def _run(
                     secrets=secret_values, strict=strict, refresh=refresh,
                     providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
                     known_stacks=known_stacks, subtrees=targets,
+                    # synth's emit validated this IR (06); --destroy's empty one is checked again (cheap)
+                    ir_validated=not destroy,
                 )
         except RemoteSecretError as exc:  # 16: another stack's secret this run may not read
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations, message=str(exc))
@@ -470,9 +537,7 @@ def _run(
             result = executor.execute(artifact, plan_hash=digest_)
         return RunResult(result.status, artifact, digest_, ir, observations, result, run_id, recovery)
     finally:
-        with perf.phase("provider.stop"):
-            for client in started:
-                client.close()
+        starting.close()
 
 
 

@@ -66,7 +66,9 @@ and never sleep-retry internally.
 `mode`:
 
 - `plan`: return the pid if computable from desired properties (`derived`
-  identity) or `unknown_until_create`.
+  identity) or `unknown_until_create`. The engine does not ask it for an
+  `assigned: provider` identity ([02 § Identity](02-registry.md#identity):
+  known only after create), whose answer can only be `unknown_until_create`.
 - `recover`: given a journal intent (`client_token`, `pid_expected`, the
   journaled `identifier` as a hint, ownership tags, time window, and
   `exclude_pids` — the old object during a replace, [03 § Replace](03-state.md#replace)),

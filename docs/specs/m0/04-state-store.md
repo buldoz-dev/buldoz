@@ -132,6 +132,15 @@ All leases of a stack live in **one lease record** per stack:
   updated in the same transaction as the writes they guard.
 - File path default: `.buldoz/state.db` next to the program; MUST be
   git-ignored by `bdz init`.
+- ◆ **(proposal, perf)** Group commit: the writes one process makes through
+  one store handle (the executor's threads share it) may share a `BEGIN
+  IMMEDIATE` transaction, each write in its own savepoint (a failed check
+  undoes only that write), committed once. A write call returns only after
+  the transaction holding it is committed, so every guarantee above holds
+  per call (same checks in the same order, durable on return, crash = the
+  write happened or not); a batch costs one fsync instead of one per write.
+  Such a handle is safe to share between threads; a store that is not says
+  so and the engine serializes its calls.
 
 ## S3 layout
 

@@ -22,13 +22,18 @@ import re
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
-
-from buldoz_store.api import Conflict, Locked, NotFound, Store
+from typing import TYPE_CHECKING, Any
 
 from . import perf
-from .config import CONFIG_FILE, ConfigError, Project, load_project
-from .crypto import Redactor
+
+if TYPE_CHECKING:
+    from buldoz_store.api import Store
+
+    from .config import Project
+
+# Start time matters (`bdz --help`, `bdz --version` < 50 ms): the engine, the
+# store, gRPC, cryptography… are imported by the commands that use them, never
+# at module level.
 
 __all__ = ["main"]
 
@@ -50,6 +55,8 @@ class Output:
     def __init__(self, as_json: bool, verbose: int = 0):
         self.json = as_json
         self.verbose = verbose
+        from .crypto import Redactor
+
         self.redactor: Callable[[str], str] = Redactor()
 
     def use(self, redactor: Any) -> None:
@@ -82,6 +89,8 @@ class Output:
 
 
 def _project(args: argparse.Namespace) -> Project:
+    from .config import ConfigError, load_project
+
     overrides: dict[str, str] = {}
     for item in args.config or []:
         key, sep, value = item.partition("=")
@@ -96,6 +105,8 @@ def open_store(url: str, *, create: bool = True) -> Store:
     """``sqlite:<path>`` (created on first use: a local store **(proposal)**)
     or ``s3://bucket/prefix?…`` (needs ``bdz state init``). A store left
     partial by an unfinished ``bdz state copy`` is refused."""
+    from buldoz_store.api import NotFound
+
     from .state_copy import PartialCopy, refuse_partial
 
     store: Store
@@ -253,6 +264,8 @@ config = Config()
 
 
 def cmd_init(args: argparse.Namespace, out: Output) -> int:
+    from .config import CONFIG_FILE
+
     root = Path(args.directory or ".").resolve()
     root.mkdir(parents=True, exist_ok=True)
     toml = root / CONFIG_FILE
@@ -462,6 +475,8 @@ def _keys_session(project: Project, store: Store, args: argparse.Namespace, secr
 
 
 def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: bool, render: Callable) -> int:
+    from buldoz_store.api import NotFound
+
     from .state_cmd import state_show
 
     project = _project(args)
@@ -485,6 +500,8 @@ def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: 
 
 
 def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
+    from buldoz_store.api import Conflict
+
     project = _project(args)
     options: dict[str, Any] = {}
     if args.store_id:
@@ -697,6 +714,8 @@ def cmd_state_rebuild(args: argparse.Namespace, out: Output) -> int:
 def cmd_state_forget(args: argparse.Namespace, out: Output) -> int:
     import socket
 
+    from buldoz_store.api import NotFound
+
     from .execute import new_run_id
 
     project = _project(args)
@@ -863,6 +882,7 @@ def cmd_lock(args: argparse.Namespace, out: Output) -> int:
 def cmd_registry_upgrade(args: argparse.Namespace, out: Output) -> int:
     from buldoz_core.registry import Bundle
 
+    from .config import CONFIG_FILE
     from .lock import LockFile
 
     project = _project(args)
@@ -928,8 +948,22 @@ def _global_options(parser: argparse.ArgumentParser, *, sub: bool) -> None:
     parser.add_argument("-v", dest="verbose", action="count", default=default)
 
 
+class _Version(argparse.Action):
+    """``--version``: the engine's version, on stdout."""
+
+    def __init__(self, option_strings: list[str], dest: str = argparse.SUPPRESS, **kwargs: Any):
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: Any, values: Any, option: Any = None) -> None:
+        from .version import __version__
+
+        print(f"{parser.prog} {__version__} (buldoz-engine, python)", flush=True)
+        parser.exit()
+
+
 def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog, description="Buldoz: infrastructure as code")
+    parser.add_argument("--version", action=_Version, help="print the engine version and exit")
     _global_options(parser, sub=False)
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.required = True
@@ -1053,6 +1087,10 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     prog = prog or Path(sys.argv[0]).name or "bdz"
     parser = build_parser("bdz" if prog not in ("buldoz",) else prog)
     args = parser.parse_args(argv)
+    from buldoz_store.api import Locked
+
+    from .config import ConfigError
+
     for name in ("directory", "env", "config", "stack", "store", "locked", "json", "verbose"):
         if not hasattr(args, name):
             setattr(args, name, None)
