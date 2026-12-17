@@ -9,6 +9,9 @@ from importlib import import_module
 from typing import Any
 
 from . import perf  # noqa: F401 - first: its clock starts before the other imports (BULDOZ_PERF)
+from .environment import take_passphrase  # stdlib only: cheap at import
+
+take_passphrase()  # BULDOZ_PASSPHRASE leaves os.environ before any child process starts
 
 _LAZY = {
     "LockFile": ".lock",

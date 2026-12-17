@@ -130,6 +130,12 @@ readable; hashes depend only on entry contents, never on file bytes. Shape:
   network allowed and short-lived credentials of the `resolve` phase only
   ([10](10-credentials.md)). Its result
   must be JSON and goes into the lock file like any lookup.
+- **◆ Proposal — environment** (security review, 2026-12-17): the synth
+  process gets `LANG`, `LC_*`, `PATH`, `PYTHONHASHSEED=0` and its own
+  `BULDOZ_SYNTH_*` variables — no other `BULDOZ_*` variable (never
+  `BULDOZ_PASSPHRASE`); the worker gets the same plus the proxy and CA
+  variables and the resolve-phase credentials
+  ([13 § Provider environment](13-cli-config.md#provider-environment)).
 
 ## Sandbox
 

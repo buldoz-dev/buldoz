@@ -40,6 +40,7 @@ from buldoz_provider.goplugin import PluginClient, launch
 
 from . import perf
 from . import plain as _plain
+from .environment import provider_env
 
 __all__ = [
     "BackendClient",
@@ -314,7 +315,7 @@ class BackendClient:
         self._auto_mtls = bool(((self._overlay or {}).get("launch") or {}).get("auto_mtls", True))
         self._socket_dir = tempfile.mkdtemp(prefix="trb-", dir="/tmp")
         os.chmod(self._socket_dir, 0o700)
-        env = {**os.environ, **(self._env or {})}
+        env = provider_env(self._env)  # 13 § Provider environment: an allowlist, never os.environ
         with perf.phase("provider.launch"):
             self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
                                   socket_dir=self._socket_dir, timeout=self._timeout)

@@ -63,6 +63,8 @@ from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2 as tf6
 from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2_grpc as tf6_grpc
 from buldoz_provider.goplugin import PluginClient, launch
 
+from .environment import provider_env
+
 if TYPE_CHECKING:  # pragma: no cover
     from .backend import BackendClient
 
@@ -416,7 +418,7 @@ class PlainBackend:
             return inst
         socket_dir = tempfile.mkdtemp(prefix="trp-", dir="/tmp")
         os.chmod(socket_dir, 0o700)
-        env = {**os.environ, **(self.owner._env or {})}
+        env = provider_env(self.owner._env)  # 13 § Provider environment
         client = launch(self.owner._command, env=env, auto_mtls=self.owner._auto_mtls, versions=(5, 6),
                         socket_dir=socket_dir, timeout=self._timeout)
         inst = _Instance(client, socket_dir)

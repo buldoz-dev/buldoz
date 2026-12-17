@@ -91,6 +91,34 @@ base = "web_identity"
   the hash it used ([08](08-plan.md#artifact)); a different binary at apply
   is refused. Binaries are cached in `~/.cache/buldoz/providers/<hash>/`.
 
+### Provider environment
+
+**◆ Proposal** (security review, 2026-12-17). A provider process does not
+inherit the engine's environment. It gets:
+
+1. the allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `TMP`,
+   `TEMP`, `TZ`, `LANG`, `LC_*`, the proxy variables (`HTTP_PROXY`,
+   `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, lower-case forms too) and
+   `SSL_CERT_FILE` / `SSL_CERT_DIR`;
+2. the variables its entry's `pass_env` names — exact names or prefixes
+   ending in `*` (`pass_env = ["AWS_*", "TF_LOG"]`). A provider whose
+   source's name is `aws` (`buldoz/aws`, `<host>/hashicorp/aws`) passes
+   `AWS_*` by default: its credential chain for `source = "ambient"`
+   ([10](10-credentials.md));
+3. the values of its entry's `env` table.
+
+`BULDOZ_PASSPHRASE` is never passed: the engine reads it once at start and
+removes it from its own environment. Other `BULDOZ_*` variables are not
+passed unless listed. The synth program gets `LANG`, `LC_*`, `PATH` only;
+the data-source worker those plus the proxy and CA variables
+([06](06-synth-rpc.md#user-data-sources)).
+
+```toml
+[providers]
+tfaws = { source = "registry.opentofu.org/hashicorp/aws", version = "6.75.0" }   # AWS_* by default
+gh = { source = "registry.opentofu.org/integrations/github", version = "6.6.0", pass_env = ["GITHUB_TOKEN"] }
+```
+
 ### Precedence
 
 CLI flag > environment variable > `[env.<name>]` > top level > built-in default.

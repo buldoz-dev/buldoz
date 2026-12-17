@@ -12,10 +12,12 @@ Process
   implies ``-E``, which ignores ``PYTHONHASHSEED`` and would break the
   determinism rule of 06. ``-s`` (no user site) and ``-P`` (no unsafe path
   entry) keep the rest of ``-I``; the environment is scrubbed here instead.
-- Environment: ``BULDOZ_*``, ``LANG``, ``LC_*``, ``PATH`` from the engine
-  (no other ``PYTHON*`` variable), plus ``PYTHONHASHSEED=0``,
-  ``BULDOZ_SYNTH_FD`` and
-  ``BULDOZ_SYNTH_TMP`` (a fresh temp dir, the only writable place).
+- Environment: ``LANG``, ``LC_*``, ``PATH`` from the engine (no other
+  ``PYTHON*`` or ``BULDOZ_*`` variable: never ``BULDOZ_PASSPHRASE``), plus
+  ``PYTHONHASHSEED=0``, ``BULDOZ_SYNTH_FD`` and ``BULDOZ_SYNTH_TMP`` (a
+  fresh temp dir, the only writable place). The data-source worker gets the
+  same plus the proxy and CA variables (``environment.NETWORK_VARS``) and
+  the resolver's resolve-phase credentials.
 - Wall-clock ``timeout`` (default 120 s): the child is killed.
 
 Protocol details settled here
@@ -42,7 +44,6 @@ Protocol details settled here
 from __future__ import annotations
 
 import json
-import os
 import re
 import socket
 import struct
@@ -60,6 +61,7 @@ from buldoz_core.hashing import digest, digest_bytes
 from buldoz_core.ir import ir_schema, semantic_hash, validate_ir
 
 from . import perf
+from .environment import NETWORK_VARS, select
 from .lock import LockFile, LockMiss, SensitiveValue
 from .resolver import ResolveFailed, Resolver
 
@@ -135,8 +137,7 @@ def _send_frame(sock: socket.socket, message: dict[str, Any]) -> None:
 
 
 def _scrubbed_env(tmp: str, extra: Mapping[str, str] | None = None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items()
-           if k.startswith("BULDOZ_") or k in ("LANG", "PATH") or k.startswith("LC_")}
+    env = select(("LANG", "LC_*", "PATH"))
     env.update({"PYTHONHASHSEED": "0", "BULDOZ_SYNTH_TMP": tmp})
     env.update(extra or {})
     return env
@@ -243,7 +244,7 @@ class _Session:
     def _run_datasource(self, name: str, args: Any):
         from .resolver import Resolved
 
-        env = {**self.env, **self.resolver.datasource_env()}
+        env = {**self.env, **select(NETWORK_VARS), **self.resolver.datasource_env()}
         remaining = max(1.0, self.deadline - time.monotonic())
         try:
             proc = subprocess.run(

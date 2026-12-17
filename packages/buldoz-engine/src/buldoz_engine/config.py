@@ -31,6 +31,7 @@ from typing import Any
 
 from buldoz_core.ir import ir_schema
 
+from .environment import default_pass_env, select
 from .observe import parse_duration
 
 __all__ = ["ConfigError", "Project", "load_project", "deep_merge", "CONFIG_FILE"]
@@ -134,6 +135,11 @@ class Project:
     def providers(self) -> dict[str, Any]:
         """``[providers]`` → ``run(providers=…)``: kind → ``{command, env, binary?}``.
 
+        ``env`` is what the provider gets besides the engine's allowlist
+        (13 § Provider environment, ``environment.provider_env``): the
+        variables ``pass_env`` names (default ``AWS_*`` for an ``aws``
+        provider), then the entry's ``env`` values.
+
         - ``command = [...]`` (+ ``env``): a local command **(proposal)**: for
           development providers and tests.
         - ``source = "buldoz/<name>"``: a Buldoz provider distributed as the
@@ -144,7 +150,8 @@ class Project:
           (``buldoz_provider.install``)."""
         out: dict[str, Any] = {}
         for kind, spec in self.provider_specs.items():
-            env = {**os.environ, **{k: str(v) for k, v in (spec.get("env") or {}).items()}}
+            pass_env = [*default_pass_env(spec.get("source")), *spec.get("pass_env", [])]
+            env = {**select(pass_env), **{k: str(v) for k, v in (spec.get("env") or {}).items()}}
             if "command" in spec:
                 command = [str(c) for c in spec["command"]]
                 if command and command[0] in ("python", "python3"):
@@ -364,6 +371,11 @@ def _providers(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             raise ConfigError(f"[providers] {kind}: expected a table ({{ source = …, version = … }})")
         if ("command" in spec) == ("source" in spec):
             raise ConfigError(f"[providers] {kind}: exactly one of `source` or `command`")
+        pass_env = spec.get("pass_env", [])
+        if not isinstance(pass_env, list) or not all(isinstance(p, str) and p for p in pass_env):
+            raise ConfigError(f"[providers] {kind}: `pass_env` is a list of variable names or prefixes (`AWS_*`)")
+        if not isinstance(spec.get("env", {}), Mapping):
+            raise ConfigError(f"[providers] {kind}: `env` is a table of variable values")
         if "command" in spec:
             if not isinstance(spec["command"], list) or not spec["command"]:
                 raise ConfigError(f"[providers] {kind}: `command` is a non-empty list")

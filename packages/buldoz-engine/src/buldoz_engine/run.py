@@ -77,6 +77,7 @@ from .crypto import (
     is_enc,
     reencrypt,
 )
+from .environment import passphrase
 from .execute import ExecutionResult, Executor, new_run_id
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
@@ -750,7 +751,7 @@ def run_keys(store: Any, store_id: str, settings: Mapping[str, Any], auth: Any, 
     secrets kept only through sinks — 15 is not in force)."""
     enc = dict(settings.get("encryption") or {})
     keys = Keys(store, store_id, keks={
-        "passphrase": PassphraseKek(enc.get("passphrase") or os.environ.get("BULDOZ_PASSPHRASE")),
+        "passphrase": PassphraseKek(enc.get("passphrase") or passphrase()),
         "kms": ProviderKek(auth),
     }, kek=enc.get("kek"), mode=enc.get("mode"), create=create, secrets=secrets)
     return keys if keys.configured else None
