@@ -394,12 +394,14 @@ unchanged, and the engine never needs a second code path for it.
 
 ### Proto sources
 
-`tfplugin6.10.proto` (and go-plugin's controller/stdio/broker protos) are
-vendored **unmodified**, with their MPL-2.0 headers and a `NOTICE.md`, in
-`packages/buldoz-plugin/proto/` (package licence `Apache-2.0 AND MPL-2.0`;
+`tfplugin6.10.proto`, `tfplugin5.10.proto` and go-plugin's
+controller/stdio/broker protos are vendored **unmodified**, with their
+MPL-2.0 headers and a `NOTICE.md`, in [`docs/specs/m0/proto/`](proto/README.md),
+next to `buldoz/v1/extension.proto`, which is ours (Apache-2.0). All of them
+are contracts, canonical there: language packages generate their stubs from
+them (`packages/buldoz-plugin`, package licence `Apache-2.0 AND MPL-2.0`:
 MPL is file-level, so an unmodified MPL file can ship inside an Apache
-package). `buldoz/v1/extension.proto` is ours (Apache-2.0) and has a
-single copy, in `docs/specs/m0/proto/`, read by the codegen script.
+package).
 
 ### Proto source check
 

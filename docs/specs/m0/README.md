@@ -35,8 +35,15 @@ Machine-readable contracts (validated in CF-01):
 | [lock.schema.json](lock.schema.json) | `buldoz.lock`: entries keyed by the derivation rule, providers, registries | engine, CI |
 | [plan.schema.json](plan.schema.json) | Plan artifact (08) | planner, executor, CI |
 | [proto/buldoz/v1/extension.proto](proto/README.md) | `buldoz.v1` extension gRPC service (05) | providers, engine |
+| [proto/](proto/README.md) `tfplugin6`, `tfplugin5`, `goplugin` | Terraform plugin protocols and go-plugin services, vendored unmodified (MPL-2.0) (05) | providers, engine |
 | [fake-registry/](fake-registry/README.md) | Fixture bundle of the fake provider: 12 types covering every case the suite needs | fake provider, registry loader, suite |
 | [examples/](examples/) | Validated examples of each of the above | everyone |
+
+**Decision: contracts are canonical in this repository; language
+packages and repositories carry copies.** The JSON schemas, the protos and
+the language-neutral test vectors live here as the sources; language code
+generates from them or ships byte-for-byte copies, and this repository's
+suite checks those copies.
 
 ## Conventions used in all M0 docs
 

@@ -13,5 +13,6 @@ null, … checked on registry.opentofu.org on 2026-12-05), so the engine's
 plain-provider client speaks 5 and 6 (docs/specs/m0/05-backend.md § Wire
 protocol). Buldoz's own providers serve 6.
 
-To update: replace the file verbatim, update this notice, run
-`uv run python packages/buldoz-plugin/scripts/gen_protos.py`.
+To update: replace the file verbatim, update this notice, then regenerate
+the stubs built from it (language repositories: from their copy of it,
+the contracts decision in docs/specs/m0/README.md).

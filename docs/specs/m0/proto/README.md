@@ -13,7 +13,11 @@
 - **Values** are `JsonValue` (JSON bytes), not tfplugin6's schema-typed
   msgpack: the extension never needs a cty schema to decode, and the same
   encoding works for the fake and every Buldoz provider.
-- **tfplugin6** is not here: `tfplugin6.10.proto` is taken from
-  `opentofu/opentofu` (`docs/plugin-protocol/`), MPL-2.0, vendored unmodified
-  in `packages/buldoz-plugin/proto/` ([05 § Proto sources](../05-backend.md#proto-sources)).
-  `extension.proto` does not import it.
+- `tfplugin6/tfplugin6.10.proto`, `tfplugin5/tfplugin5.10.proto` (from
+  `opentofu/opentofu` `docs/plugin-protocol/`) and `goplugin/*.proto`
+  (hashicorp/go-plugin's internal services): MPL-2.0, vendored unmodified,
+  each with a `NOTICE.md` ([05 § Proto sources](../05-backend.md#proto-sources)).
+  `extension.proto` does not import them.
+- **Canonical here**: these files, like the JSON schemas next to the specs,
+  are the contracts; language packages generate their stubs from them
+  (`packages/buldoz-plugin/scripts/gen_protos.py`).

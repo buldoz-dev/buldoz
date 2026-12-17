@@ -2,11 +2,11 @@
 
     uv run python packages/buldoz-plugin/scripts/gen_protos.py
 
-Sources (each exists exactly once in the repo):
-- packages/buldoz-plugin/proto/tfplugin5/tfplugin5.10.proto  (OpenTofu, MPL-2.0, vendored)
-- packages/buldoz-plugin/proto/tfplugin6/tfplugin6.10.proto  (OpenTofu, MPL-2.0, vendored)
-- packages/buldoz-plugin/proto/goplugin/*.proto              (go-plugin, MPL-2.0, vendored)
-- docs/specs/m0/proto/buldoz/v1/extension.proto              (the spec copy, Apache-2.0)
+Sources, the contracts in docs/specs/m0/proto (each exists exactly once in the repo):
+- tfplugin5/tfplugin5.10.proto  (OpenTofu, MPL-2.0, vendored)
+- tfplugin6/tfplugin6.10.proto  (OpenTofu, MPL-2.0, vendored)
+- goplugin/*.proto              (go-plugin, MPL-2.0, vendored)
+- buldoz/v1/extension.proto     (ours, Apache-2.0)
 
 Output: packages/buldoz-plugin/src/buldoz_plugin/gen/ (``*_pb2.py``,
 ``*_pb2_grpc.py``, ``*_pb2.pyi``), with imports rewritten to absolute
@@ -26,17 +26,18 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parents[1]
 REPO = PACKAGE.parents[1]
 OUT = PACKAGE / "src" / "buldoz_plugin" / "gen"
+PROTO = REPO / "docs" / "specs" / "m0" / "proto"
 
 # staging path (import path inside protoc) -> source file
 SOURCES: dict[str, Path] = {
     # The upstream file name contains a dot ("6.10"), which is not a valid
     # Python module name: it is staged as tfplugin6/tfplugin6.proto.
-    "tfplugin5/tfplugin5.proto": PACKAGE / "proto" / "tfplugin5" / "tfplugin5.10.proto",
-    "tfplugin6/tfplugin6.proto": PACKAGE / "proto" / "tfplugin6" / "tfplugin6.10.proto",
-    "goplugin/grpc_controller.proto": PACKAGE / "proto" / "goplugin" / "grpc_controller.proto",
-    "goplugin/grpc_stdio.proto": PACKAGE / "proto" / "goplugin" / "grpc_stdio.proto",
-    "goplugin/grpc_broker.proto": PACKAGE / "proto" / "goplugin" / "grpc_broker.proto",
-    "buldoz/v1/extension.proto": REPO / "docs" / "specs" / "m0" / "proto" / "buldoz" / "v1" / "extension.proto",
+    "tfplugin5/tfplugin5.proto": PROTO / "tfplugin5" / "tfplugin5.10.proto",
+    "tfplugin6/tfplugin6.proto": PROTO / "tfplugin6" / "tfplugin6.10.proto",
+    "goplugin/grpc_controller.proto": PROTO / "goplugin" / "grpc_controller.proto",
+    "goplugin/grpc_stdio.proto": PROTO / "goplugin" / "grpc_stdio.proto",
+    "goplugin/grpc_broker.proto": PROTO / "goplugin" / "grpc_broker.proto",
+    "buldoz/v1/extension.proto": PROTO / "buldoz" / "v1" / "extension.proto",
 }
 
 # top-level python packages produced by protoc -> where they live in the wheel
