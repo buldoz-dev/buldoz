@@ -3,6 +3,8 @@ and in plain mode (extension off, tfplugin6 surface only)."""
 
 from __future__ import annotations
 
+import warnings
+
 import grpc
 import pytest
 
@@ -11,6 +13,7 @@ from buldoz_provider.contract_kit import (
     PLAIN_CHECKS,
     ContractViolation,
     Kit,
+    KitCleanupWarning,
     PlainKit,
     check_create_and_observe,
     check_identify_recover,
@@ -79,6 +82,28 @@ def test_cf02_throttled_answers_are_asked_again(check, provider, driver, control
     kit.retrying = False
     with pytest.raises(ContractViolation):
         check(kit)
+
+
+@pytest.mark.parametrize("check", CHECKS + PLAIN_CHECKS, ids=[c.__name__ for c in CHECKS + PLAIN_CHECKS])
+def test_cf02_every_check_deletes_what_it_created(check, provider, driver, control):
+    """Each check deletes what it created, pass or fail (the buldoz-aws nightly
+    swept the kit's objects night after night, and the fixed stacks kit-import
+    and kit-plan grew into conflicts no rebuild resolves): the fake holds no
+    object afterwards. A check failing after its create (plain lifecycle, a
+    list that lags without lag_s) still deletes it."""
+    plain = check in PLAIN_CHECKS
+    if plain:
+        control.control("extension", on=False)
+    make = PlainKit if plain else Kit
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", KitCleanupWarning)
+        check(make(provider.channel, driver))
+    assert control.control("objects") == []
+    if check is plain_check_lifecycle or check is check_create_and_observe:
+        control.control("list_lag", type="fake:Tagged", lists=3)
+        with pytest.raises(ContractViolation):
+            check(make(provider.channel, driver))
+        assert control.control("objects") == []
 
 
 def test_extension_off_makes_every_extension_rpc_unimplemented(provider, control):
