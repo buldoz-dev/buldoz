@@ -1,9 +1,12 @@
 # Performance: targets, baseline, hotspots (plan)
 
-Buldoz must be fast. This is the measurement pass: a benchmark harness
-(`bench/`), opt-in engine timings (`BULDOZ_PERF`), the baseline of the Python
-prototype at `ac2a76f`, profiles of the slow scenarios, and a ranked fix
-list. Nothing is optimised here. Branch `perf/bench`.
+Buldoz must be fast. The measurement pass (branch `perf/bench`): a
+benchmark harness (`bench/`), opt-in engine timings (`BULDOZ_PERF`), the
+baseline of the Python prototype at `ac2a76f`, profiles of the slow
+scenarios, and a ranked fix list. The engine-side fixes, their measured
+gains and the CI guard are in [Results](#results-perffixes-engine) (branch
+`perf/fixes-engine`); the library side (jsonschema-rs, fast JCS, registry
+cache, provider exit) landed in buldoz-python#2.
 
 ## Targets (proposal)
 
@@ -29,7 +32,7 @@ list. Nothing is optimised here. Branch `perf/bench`.
   runs the real `bdz` (one subprocess per scenario): `synth` → `plan`
   (first) → `apply` (first) → `plan` (no-op, refresh auto) → `plan
   --refresh none` → `plan -c bump=1` → `apply -c bump=1` → `apply
-  --destroy`; plus `bdz --help` (there is no `--version`).
+  --destroy`; plus `bdz --help`.
 - **Per run**: wall time; CPU and max RSS of the whole process tree
   (`wait4`); the engine's own split from `BULDOZ_PERF` (below). Median of
   `--repeat` (3) to `results.json` / `results.md`, raw runs to `runs.jsonl`;
@@ -240,25 +243,146 @@ interpreted validation), the Rust engine would inherit the same design
 mistakes (shard rewrites, serial observe, five store calls per create) if
 they stay in the specs.
 
-## CI perf guard (proposal)
+## Results (`perf/fixes-engine`)
 
-A `perf` pytest marker, excluded from the default run (`-m "not perf"` in
-`addopts`), run by a separate CI job, serially (no xdist), on one runner
-size:
+Same harness and laptop, SQLite on disk, rates off, seconds. The baseline
+is `main` (`0ca3bbd`) re-measured the same day, because other jobs loaded the
+machine (load 8–13) during all these runs: absolute numbers are 5–10 %
+noisy, N=5,000 rows other than the last are one run.
 
-- **Scenario**: `bench` at N=300 (≈ 10 s for the whole lifecycle once 2 is
-  in), `--repeat 3`, SQLite on the runner's disk, rates off.
-- **Deterministic checks (strict)**, from `BULDOZ_PERF`: `validate_ir` runs
-  once per plan; store calls per created resource ≤ 5 (≤ 3 after 7); RPCs
-  per created resource ≤ 2 (≤ 1 after 10); `ObserveBatch` calls per plan ≤
-  backends. Counts do not depend on the machine.
-- **Scaling check (catches O(N²))**: plan no-op and first apply at N=100
-  and N=1,000: ratio ≤ 12 (linear is 10).
-- **Budgets (generous)**: wall time per scenario ≤ 2× the recorded median
-  for that runner (`bench/budgets.json`, updated by hand when a fix lands);
-  `bdz --help` ≤ 100 ms until 6 is in, then ≤ 60 ms.
-- **Report**: the job uploads `results.md` as an artifact and comments it
-  on pull requests that touch `packages/buldoz-engine` or `buldoz-store`.
+| step | `--help` | 1k plan no-op | 1k apply first | 1k destroy | 5k plan no-op | 5k apply first | 5k destroy |
+|---|---|---|---|---|---|---|---|
+| `main` `0ca3bbd` | 0.230 | 2.689 | 9.650 | 7.990 | 11.68 | 268.8 | 369.7 |
+| fixes 1, 2, 4, 13, 10 (`9400919`) | | 2.496 | 6.198 | 8.185 | 7.0 | 61.4 | 30.1 |
+| + 9 and buldoz-python#2 (3, 11, 12, provider exit) (`c226a01`) | 0.259 | 0.850 | 3.533 | 3.126 | 2.41 | 20.9 | 25.4 |
+| + 6, 5, 7 (`e96c7b2`) | 0.052 | 0.785 | 2.973 | 2.344 | 2.50 | 19.38 | 18.39 |
+| + linear delete wiring, completion queue (`62b3146`, median of 3) | 0.052 | **0.712** | **2.220** | **1.675** | **2.21** | **9.99** | **7.49** |
+
+Gains: no-op plan ×3.8 at 1k, ×5.3 at 5k; first apply ×4.3 at 1k, ×27 at
+5k; destroy ×4.8 at 1k, ×49 at 5k; `--help` ×4.4. 1k → 5k is now ×3.1 (plan),
+×4.5 (apply), ×4.5 (destroy): linear. Targets met: `--help` < 50 ms (52 ms
+with the harness's process accounting, 40 ms import time), no-op plan < 1 s
+at 1k and < 3 s at 5k.
+
+What each fix did (numbers of the fix list above):
+
+| # | commit | what | measured |
+|---|---|---|---|
+| 1 | `edf7fb9` | `plan()` trusts the IR `emit` validated (`ir_validated`); plan files, destroy and `run` without synth still validate | `validate_ir` 2 → 1 per run (−0.75 s at 1k with the old validator) |
+| 2 | `40f3ec5` | `_run_dag`: dependents map, waiting-deps counters, ready set in plan order | apply 5k 269 → 61 s (with 1, 4, 13, 10) |
+| 4 | `0779013` | heap `_topo`, same order (checked against the old one on 400 random graphs) | plan phase 5k 6.2 → 0.9 s |
+| 13 | `a68aef0` | executor workers = sum of the declared `max_inflight` (cap 256) | 32 workers for the fake (was 16) |
+| 10 | `9400919` | no plan-mode `identify` for `identity.assigned: provider` (05 § identify: such types can only answer `unknown_until_create`; the sentence is now explicit) | Identify RPCs of a 1k first apply 2,057 → 1,607 |
+| 9 | `927e8bd` | observe: one task per (backend, type) on a thread pool, at most `max_inflight` per backend kind (plain: 1), results merged in sorted group order; dicts in the `by_ids` path | identical output; with 30 types at 300 ms a page: ≈ 9 s → ≈ 0.3 s (not measurable on the fake's 3 types) |
+| — | `c226a01` | `BULDOZ_PYTHON_REV` → buldoz-python#2; plan file, lock and registry build use `buldoz_core.schema` validators; `close()` does not wait for executor threads | 1k plan no-op 2.50 → 0.85 s |
+| 6 | `bf0ebc9` | lazy imports (`cli`, PEP 562 `buldoz_engine/__init__`), `bdz --version` | `--help` 0.259 → 0.052 s |
+| 5 | `f0a02fc` | providers start in a background thread while synth runs; the run waits for them after synth | −0.06 to −0.08 s per command (synth overlaps `provider.start`) |
+| 7 | `e96c7b2` | executor keeps journal entry versions (no `get_journal`); thread-safe stores without the executor-wide lock; SQLite group commit (04 § SQLite layout ◆); S3 per-chain locks, no `deepcopy` | store calls per create 5 → 4 (≈ 4.2 with composites), commits shared; 1k apply 3.53 → 2.52 s, destroy 3.13 → 2.03 s |
+| — | `83b4c2d` | `_wire_dag`: dep → rows index instead of a rows scan per removed row; executor completions through a queue (`add_done_callback`) instead of `concurrent.futures.wait` | 5k apply 19.4 → 10.0 s, destroy 18.4 → 7.5 s |
+| 8 | `62b3146` | S3: the latest body per chain is remembered; the GET is skipped when the LIST names that key | S3 1k apply 45 → 27.5 s with 7 (below) |
+
+S3 store (VersityGW, 1 run): see [S3 store](#s3-store-the-quadratic-shard-rewrite-proposal).
+
+Left after these fixes:
+
+- **First apply and destroy are CPU-bound under the GIL**: 5k apply = 10 s
+  wall for 11.5 s of engine CPU, ≈ 2 ms per resource (gRPC/protobuf
+  conversion, JSON, JCS, SQLite, thread hand-offs). With a 20 ms API latency
+  at 32 in flight the API bound is ≈ 1 s per 1,000 creates (1,607 calls): the
+  "< 10 % engine overhead" target needs the Rust engine.
+- **No-op plan 5k (2.2 s)**: plan 0.80 s (diff, resolve, hash: per-resource
+  constants), observe 0.49 s (decoding 5,000 observations), synth 0.44 s
+  (the front-end subprocess), fixed ≈ 0.27 s (start, provider start).
+- **Provider start ≈ 0.19 s** is now hidden behind synth only when synth is
+  longer; for small projects it is the largest fixed cost (the provider's
+  own Python imports).
+- **S3 writes** stay O(shard) per write (proposal below).
+
+## CI perf guard
+
+`conformance/perf/test_perf_guard.py`, marker `perf`, excluded from the
+default run (`addopts = -m 'not perf'`), CI job `perf`: `uv run pytest -m
+perf conformance/perf`, serially, alone on its runner. It runs the bench
+lifecycle (`apply`, no-op `plan`, `apply --destroy`) at N=100 and N=1,000
+on SQLite, rates off (≈ 7 s locally), and checks:
+
+- **Exact counts** from `BULDOZ_PERF` (machine independent): one
+  `validate_ir` per run; no `get_journal` in apply; `append_journal` =
+  `update_journal` = N + N/20 (composite sub-steps), `put_resource` = 2N +
+  N/20; `Apply` RPCs = N + N/20, `Identify` = N − 9N/20; `ObserveBatch` ≤ 6
+  per apply, = 3 per no-op plan; a plan writes nothing and lists rows once.
+- **Scaling** (catches O(N²)): engine phase time at N=1,000 / N=100 ≤ 18
+  (apply), 15 (plan, observe); linear is 10, measured 10.7 / 6.8 / 5.1; the
+  old scheduler gave 19.7.
+- **Budgets** (generous, a slow runner passes, the old orders of magnitude
+  do not): `--help` 0.25 s, N=1,000 plan 5 s, apply 15 s, destroy 15 s.
+- `bdz --version`, and that `bdz --help` imports none of grpc,
+  cryptography, jsonschema, the stores or the provider client
+  (`packages/buldoz-engine/tests/test_perf.py`, default run).
+
+Not done: the job does not post `results.md` on pull requests.
+
+## Parallel test suite
+
+pytest-xdist, `--dist loadgroup`. The suite was already isolated: every
+fake cloud daemon and provider binds its own Unix socket in a temp dir,
+stores and projects live in `tmp_path`, S3 tests use a fresh prefix per test
+in the shared bucket, and the environment is patched with `monkeypatch`.
+One timing test (RB-11, list latency against a capped rebuild) raced under
+load; its latency is now 10 ms. The crash suite (lease TTL 1.5 s) passes in
+parallel too.
+
+| run (32 threads, load ≈ 8 from other jobs) | serial | `-n 4` | `-n auto` |
+|---|---|---|---|
+| main suite (`--ignore=conformance/crash`), S3 on | 556 s | 153 s | 50 s |
+| crash suite | 463 s | 119 s | 29 s |
+
+CI (`ubuntu-latest`, 4 vCPU): `-n 4` for both jobs, so ≈ 4× faster than
+serial (est. ≈ 3–4 min per job instead of ≈ 10–12). The perf guard is its own
+serial job.
+
+## S3 store: the quadratic shard rewrite (proposal)
+
+Measured (VersityGW, 1 run each, same day):
+
+| S3 store | 100 plan no-op | 100 apply | 100 destroy | 1k plan no-op | 1k apply | 1k destroy |
+|---|---|---|---|---|---|---|
+| `main` `0ca3bbd` | 0.962 | 4.520 | 5.087 | 1.347 | 45.1 | 50.2 |
+| `62b3146` | 0.679 | 3.129 | 3.587 | 1.012 | 27.5 | 30.3 |
+
+The apply is CPU-bound in the engine (31 s of CPU for 27.5 s): parsing and
+canonicalising a shard of N/16 rows per row write.
+
+◆ Proposal, not implemented (spec 04 § S3 layout would change). A row write
+is LIST + GET + PUT of a shard holding N/16 rows, so a first apply costs
+O(N²/16) bytes; `62b3146` only removes the GET when this process wrote the
+latest generation. Options, in order of preference:
+
+1. **Delta generations**: a generation is either a full snapshot or a delta
+   (the rows it changes + the floors it checked), naming its base
+   generation; readers fold the deltas since the last snapshot (bodies of
+   immutable generations are cached), a writer compacts into a snapshot
+   every K deltas or B bytes. Write cost O(row), read O(shard + K rows).
+   Floors stay in the shard (the fence check stays atomic with the row
+   write: a delta is only created at `n + 1` after the writer read `n`).
+2. **Shards that grow with the row count** (split a shard into two when it
+   passes R rows, recorded in `meta`): O(R) per write, but a split is a
+   multi-object step that needs its own crash protocol.
+3. One object per row + a manifest: the fence check is no longer atomic
+   with the row write; rejected.
+
+Not safe: remembering the latest generation number to skip the LIST
+(another writer's generation is invisible without it, and see below).
+
+**Finding: a stale writer can lose a write after GC.** `_collect` deletes
+generations older than `newest − history_generations` (16). A writer that
+LISTed `n` and stalls while others write `n+1 … n+17` sees its `PUT n+1
+If-None-Match: *` succeed (that key was deleted), and its write is silently
+behind the latest generation. Needs ≥ 16 writes to one shard during one
+stall, so unlikely, but not impossible on a busy stack (several runs on
+subtrees of one stack share its shards). Possible fix (spec 04): GC only
+generations whose `LastModified` is older than the lease TTL, and a writer
+whose LIST is older than its lease TTL re-lists before its PUT.
 
 ## Running it
 
@@ -269,6 +393,7 @@ uv run python -m bench --sizes 1000 --rates declared                  # provider
 uv run python -m bench --sizes 100,1000 --store s3                    # VersityGW on 127.0.0.1:19200
 uv run python -m bench --report bench/results/sqlite bench/results/s3 # print/merge tables
 BULDOZ_PERF=/tmp/perf.json bdz plan                                   # one run, any project
+uv run pytest -m perf conformance/perf                                # CI perf guard
 ```
 
 Profiles: `py-spy record --threads -r 200 --format raw -o out.raw --
