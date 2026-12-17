@@ -1,10 +1,17 @@
 # Fake provider
 
 `python -m buldoz_fake.provider`, started by the engine (or a test) through
-the go-plugin handshake (`buldoz_plugin.goplugin.launch`). It serves
+the go-plugin handshake (`buldoz_provider.goplugin.launch`). It serves
 `buldoz.v1.Extension` (provider.py) and the plain tfplugin6 surface
 (plain.py) and forwards everything to the fake cloud daemon ([PROTOCOL.md](PROTOCOL.md)); it keeps no state except
 per-phase credentials, in memory.
+
+Both surfaces are the provider SDK's registry-driven ones
+(buldoz-python's `buldoz_provider.extension` and `buldoz_provider.plain`, the
+code the AWS provider runs too), the daemon's `cloud.*` operations being
+their cloud operation API; the fake adds the daemon connection, `Describe`,
+its pid format and its Terraform names. What follows describes that shared
+behaviour as the fake shows it.
 
 | Environment | Meaning |
 |---|---|
@@ -83,7 +90,7 @@ always uses it. Values come in both `DynamicValue` encodings (step 4c), and
 each answer uses the encoding of the request's values:
 
 - **msgpack** — what Terraform and OpenTofu send: cty values encoded against
-  each schema's implied type (`buldoz_plugin.cty`). Dynamic attributes
+  each schema's implied type (`buldoz_provider.cty`). Dynamic attributes
   (registry arrays and objects) travel as `[type JSON, value]`; values the
   provider returns are typed the way Terraform types literals (list → tuple,
   object → object), so they equal the configuration Terraform compares them

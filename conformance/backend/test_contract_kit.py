@@ -6,7 +6,7 @@ from __future__ import annotations
 import grpc
 import pytest
 
-from buldoz_plugin.contract_kit import (
+from buldoz_provider.contract_kit import (
     CHECKS,
     PLAIN_CHECKS,
     ContractViolation,
@@ -16,9 +16,9 @@ from buldoz_plugin.contract_kit import (
     check_identify_recover,
     plain_check_lifecycle,
 )
-from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
-from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
-from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2, tfplugin6_pb2_grpc
+from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
+from buldoz_provider.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
+from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2, tfplugin6_pb2_grpc
 
 
 @pytest.mark.parametrize("check", CHECKS, ids=[c.__name__.removeprefix("check_") for c in CHECKS])
@@ -83,7 +83,7 @@ def test_cf02_plain_mode(check, encoding, provider, driver, control):
 
 def test_plain_msgpack_answers_in_msgpack_with_real_unknowns(provider, driver):
     """A msgpack request gets a msgpack answer; a create plan carries cty unknowns, no planned_private."""
-    from buldoz_plugin import cty
+    from buldoz_provider import cty
 
     kit = PlainKit(provider.channel, driver, encoding="msgpack")
     kit.configure()
@@ -104,7 +104,7 @@ def test_plain_msgpack_answers_in_msgpack_with_real_unknowns(provider, driver):
 
 def test_plain_surface_works_whatever_the_extension_flag(provider, driver):
     """A plain Terraform tool always uses tfplugin6: it must not depend on the extension flag."""
-    from buldoz_plugin.contract_kit import plain_check_lifecycle
+    from buldoz_provider.contract_kit import plain_check_lifecycle
 
     plain_check_lifecycle(PlainKit(provider.channel, driver))
 

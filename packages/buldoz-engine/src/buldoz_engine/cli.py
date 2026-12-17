@@ -890,12 +890,21 @@ def cmd_registry_upgrade(args: argparse.Namespace, out: Output) -> int:
 
 
 def cmd_sdk_stubs(args: argparse.Namespace, out: Output) -> int:
-    from .stubs import write_stubs
+    """Stubs are front-end codegen: the front-end package writes them
+    (``python -m buldoz.stubs``, buldoz-python), run in the interpreter synth
+    runs in, so they match the front-end programs run with."""
+    import subprocess
 
     project = _project(args)
     target = Path(args.out) if args.out else project.root / "typings"
-    written = write_stubs(project.registries, target)
-    out.event("stubs", files=[str(p) for p in written])
+    argv = [sys.executable, "-m", "buldoz.stubs", "--out", str(target),
+            *(f"{ns}={path}" for ns, path in sorted(project.registries.items()))]
+    proc = subprocess.run(argv, capture_output=True, text=True)
+    if proc.returncode != 0:
+        lines = proc.stderr.strip().splitlines()
+        raise CliError(f"sdk stubs: {lines[-1] if lines else f'exit {proc.returncode}'}")
+    written = json.loads(proc.stdout.strip().splitlines()[-1])
+    out.event("stubs", files=written)
     out.text(f"Wrote {len(written)} stub file(s) under {target}")
     return EXIT_OK
 

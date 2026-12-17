@@ -3,7 +3,7 @@
 A provider whose ``Extension.Describe`` answers ``UNIMPLEMENTED`` is a plain
 Terraform provider. ``BackendClient`` then hands every semantic operation to
 :class:`PlainBackend`, which maps it to tfplugin6 (or tfplugin5) RPCs with
-msgpack ``DynamicValue``s (``buldoz_plugin.cty``), following the operation
+msgpack ``DynamicValue``s (``buldoz_provider.cty``), following the operation
 mapping table of 05:
 
 =================  ==========================================================
@@ -56,12 +56,12 @@ from typing import TYPE_CHECKING, Any
 import grpc
 
 from buldoz_core.jcs import canonical_str
-from buldoz_plugin import cty
-from buldoz_plugin.gen.tfplugin5 import tfplugin5_pb2 as tf5
-from buldoz_plugin.gen.tfplugin5 import tfplugin5_pb2_grpc as tf5_grpc
-from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2 as tf6
-from buldoz_plugin.gen.tfplugin6 import tfplugin6_pb2_grpc as tf6_grpc
-from buldoz_plugin.goplugin import PluginClient, launch
+from buldoz_provider import cty
+from buldoz_provider.gen.tfplugin5 import tfplugin5_pb2 as tf5
+from buldoz_provider.gen.tfplugin5 import tfplugin5_pb2_grpc as tf5_grpc
+from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2 as tf6
+from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2_grpc as tf6_grpc
+from buldoz_provider.goplugin import PluginClient, launch
 
 if TYPE_CHECKING:  # pragma: no cover
     from .backend import BackendClient

@@ -141,7 +141,7 @@ class Project:
           **(proposal)** until binaries are published.
         - ``source = "<registry host>/<ns>/<name>"`` + exact ``version``: a plain
           Terraform provider, installed and checksum-verified on first use
-          (``buldoz_plugin.install``)."""
+          (``buldoz_provider.install``)."""
         out: dict[str, Any] = {}
         for kind, spec in self.provider_specs.items():
             env = {**os.environ, **{k: str(v) for k, v in (spec.get("env") or {}).items()}}
@@ -162,7 +162,7 @@ class Project:
                                       f"{module.split('.')[0]})")
                 out[kind] = {"command": [sys.executable, "-m", module], "env": env}
                 continue
-            from buldoz_plugin.install import InstallError, install
+            from buldoz_provider.install import InstallError, install
 
             try:
                 path, _ = install(source, str(spec["version"]))

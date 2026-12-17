@@ -22,7 +22,7 @@ LINUX_AMD64_SHA256 = "sha256:21a15ac74adb8ba499aab989a4248321b51946e5431219b56fc
 
 @pytest.fixture(scope="module")
 def provider_path():
-    from buldoz_plugin.install import current_platform, install
+    from buldoz_provider.install import current_platform, install
 
     path, pin = install(SOURCE, VERSION)
     if current_platform() == ("linux", "amd64"):
@@ -39,9 +39,9 @@ def socket_dir():
 
 
 def test_wp01_real_provider_handshake_and_metadata(provider_path, socket_dir):
-    from buldoz_plugin.gen.tfplugin5 import tfplugin5_pb2 as pb
-    from buldoz_plugin.gen.tfplugin5 import tfplugin5_pb2_grpc as rpc
-    from buldoz_plugin.goplugin import launch
+    from buldoz_provider.gen.tfplugin5 import tfplugin5_pb2 as pb
+    from buldoz_provider.gen.tfplugin5 import tfplugin5_pb2_grpc as rpc
+    from buldoz_provider.goplugin import launch
 
     client = launch([str(provider_path)], auto_mtls=False, versions=(5, 6), socket_dir=socket_dir, timeout=30)
     try:
@@ -60,9 +60,9 @@ def test_automtls_with_go_provider_fails_as_documented(provider_path, socket_dir
     """05 § Wire protocol, AutoMTLS caveat: go-plugin's P-521 certificates
     cannot be negotiated by gRPC's TLS stack. If this starts passing, the
     caveat (and the plaintext launch of plain providers) must be revisited."""
-    from buldoz_plugin.gen.tfplugin5 import tfplugin5_pb2 as pb
-    from buldoz_plugin.gen.tfplugin5 import tfplugin5_pb2_grpc as rpc
-    from buldoz_plugin.goplugin import PluginError, launch
+    from buldoz_provider.gen.tfplugin5 import tfplugin5_pb2 as pb
+    from buldoz_provider.gen.tfplugin5 import tfplugin5_pb2_grpc as rpc
+    from buldoz_provider.goplugin import PluginError, launch
 
     with pytest.raises((PluginError, Exception)) as excinfo:
         client = launch([str(provider_path)], auto_mtls=True, versions=(5, 6), socket_dir=socket_dir, timeout=30)

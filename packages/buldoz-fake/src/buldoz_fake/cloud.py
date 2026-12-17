@@ -25,10 +25,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from buldoz_core.jcs import canonical_str
+from buldoz_provider.tags import tag_map, tags_in_format
 
 from .cel_lite import evaluate
 from .registry import FakeRegistry, TypeSpec
-from .tags import tag_map, tags_in_format
 
 ERROR_CLASSES = (
     "Transient", "Throttled", "AlreadyExists", "PreconditionFailed", "DependencyViolation",

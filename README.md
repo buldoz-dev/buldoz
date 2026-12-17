@@ -11,19 +11,34 @@ build order in [docs/plan/build-order.md](docs/plan/build-order.md) (step 1 done
 
 ## Development
 
-Python 3.13 and [uv](https://docs.astral.sh/uv/):
+Python 3.13 and [uv](https://docs.astral.sh/uv/). The Python packages the
+engine builds on (the `buldoz` front-end, `buldoz-core`, `buldoz-provider`) live
+in [buldoz-dev/buldoz-python](https://github.com/buldoz-dev/buldoz-python),
+checked out next to this repository: the workspace takes them as path
+dependencies (`../buldoz-python`), and CI checks out the commit pinned in
+`BULDOZ_PYTHON_REV`.
 
 ```sh
+git clone git@github.com:buldoz-dev/buldoz-python.git ../buldoz-python
+git -C ../buldoz-python checkout "$(cat BULDOZ_PYTHON_REV)"
 uv sync                 # workspace + dev tools
 uv run pytest           # unit tests (packages/*/tests) + conformance suite
 uvx ruff check packages conformance
 ```
 
+**Decision: contracts are canonical in buldoz; language repositories carry
+copies.** The specs, JSON schemas, protos (`docs/specs/m0/proto`: ours and the
+vendored tfplugin/go-plugin ones) and test vectors live here; buldoz-python
+copies what it needs and generates its stubs from the copies, never pinning
+or checking out this repository ([spec index](docs/specs/m0/README.md)).
+`conformance/test_python_copies.py` fails when the copies of the pinned
+commit no longer match. A contract change: change it here, sync it there
+(`scripts/sync_contracts.py --from ../buldoz`), then bump `BULDOZ_PYTHON_REV`.
+
 | Path | What |
 |---|---|
-| `packages/buldoz-core` | canonical JSON (RFC 8785), hashing, IR validation, registry bundles |
+| `packages/buldoz-engine` | synth host, lock file, resolver, planner, observe, executor, the `buldoz`/`bdz` CLI |
 | `packages/buldoz-store` | state store: interface, SQLite, S3, store-rpc harness |
-| `packages/buldoz-plugin` | go-plugin client/server, tfplugin5/6 + extension stubs, provider installer, contract kit |
 | `packages/buldoz-fake` | fake cloud daemon and fake provider for the conformance suite |
 | `packages/buldoz-registry` | registry build tool (layers, CloudFormation import) |
 | `registry/upstream/cloudformation` | vendored CloudFormation schemas, input of the registry tool's tests |

@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 import adapter
-from conftest import ROOT, SPECS, load_json
+from conftest import FIXTURES, ROOT, SPECS, load_json
 
 SCHEMAS = {
     name: load_json(SPECS / name)
@@ -34,6 +34,16 @@ def validator(name: str) -> Draft202012Validator:
 
 def errors(name: str, doc) -> list[str]:
     return [f"{list(e.absolute_path)}: {e.message[:160]}" for e in validator(name).iter_errors(doc)]
+
+
+def test_ir01_doc_example_is_the_fixture_and_valid():
+    """IR-01: every example in 01-ir.md validates (fixtures/ir/base/example.json
+    is that example; the IR vectors themselves run in buldoz-python, on
+    buldoz-core: its conformance/test_ir.py)."""
+    md = (SPECS / "01-ir.md").read_text("utf-8")
+    example = json.loads(re.search(r"## Example\n\n```json\n(.*?)```", md, re.DOTALL).group(1))
+    assert example == load_json(FIXTURES / "ir" / "base" / "example.json")
+    assert adapter.validate_ir(example) == []
 
 
 @pytest.mark.parametrize("name", list(SCHEMAS))
