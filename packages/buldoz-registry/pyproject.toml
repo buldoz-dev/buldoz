@@ -10,7 +10,6 @@ dependencies = ["buldoz-core", "buldoz-engine", "pyyaml>=6.0"]
 bdz-registry = "buldoz_registry.__main__:main"
 
 [tool.uv.sources]
-buldoz-core = { workspace = true }
 buldoz-engine = { workspace = true }
 
 [build-system]

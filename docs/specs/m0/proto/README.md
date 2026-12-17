@@ -19,5 +19,8 @@
   each with a `NOTICE.md` ([05 § Proto sources](../05-backend.md#proto-sources)).
   `extension.proto` does not import them.
 - **Canonical here**: these files, like the JSON schemas next to the specs,
-  are the contracts; language packages generate their stubs from them
-  (`packages/buldoz-plugin/scripts/gen_protos.py`).
+  are the contracts. Language repositories carry copies and generate their
+  stubs from them (buldoz-python: `scripts/sync_contracts.py`, recording the
+  commit copied in its `CONTRACTS_REV`); they never pin or check out this
+  repository. This repository checks the copies of the language commits it
+  pins (`conformance/test_python_copies.py`).

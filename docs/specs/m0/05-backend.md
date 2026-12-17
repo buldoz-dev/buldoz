@@ -280,7 +280,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 
 - **Process model**: go-plugin conventions (magic-cookie env var, handshake
   line on stdout, gRPC over a Unix socket, AutoMTLS). Any Terraform provider
-  binary starts unchanged. Implementation: `packages/buldoz-plugin`
+  binary starts unchanged. Implementation: buldoz-python's `packages/buldoz-plugin`
   (`goplugin.py`), each detail traced to go-plugin / terraform-plugin-go source.
 - **AutoMTLS caveat** (found in step 4): go-plugin generates ECDSA **P-521**
   certificates, which gRPC's TLS stacks (BoringSSL; rustls/ring likewise)
@@ -398,10 +398,12 @@ unchanged, and the engine never needs a second code path for it.
 controller/stdio/broker protos are vendored **unmodified**, with their
 MPL-2.0 headers and a `NOTICE.md`, in [`docs/specs/m0/proto/`](proto/README.md),
 next to `buldoz/v1/extension.proto`, which is ours (Apache-2.0). All of them
-are contracts, canonical there: language packages generate their stubs from
-them (`packages/buldoz-plugin`, package licence `Apache-2.0 AND MPL-2.0`:
-MPL is file-level, so an unmodified MPL file can ship inside an Apache
-package).
+are canonical here: language repositories copy them byte for byte and
+generate their stubs from the copies (buldoz-python ships them in
+`buldoz-plugin`, package licence `Apache-2.0 AND MPL-2.0`: MPL is
+file-level, so an unmodified MPL file can ship inside an Apache package).
+This repository's suite checks the copies of the pinned buldoz-python
+commit (`conformance/test_python_copies.py`).
 
 ### Proto source check
 

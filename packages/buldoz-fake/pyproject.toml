@@ -6,10 +6,6 @@ license = "Apache-2.0"
 requires-python = ">=3.13"
 dependencies = ["jsonschema>=4.23", "buldoz-core", "buldoz-plugin"]
 
-[tool.uv.sources]
-buldoz-core = { workspace = true }
-buldoz-plugin = { workspace = true }
-
 [build-system]
 requires = ["hatchling>=1.25"]
 build-backend = "hatchling.build"

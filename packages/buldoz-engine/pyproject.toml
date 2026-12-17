@@ -11,9 +11,7 @@ buldoz = "buldoz_engine.cli:entry"
 bdz = "buldoz_engine.cli:entry"
 
 [tool.uv.sources]
-buldoz-core = { workspace = true }
 buldoz-store = { workspace = true }
-buldoz-plugin = { workspace = true }
 
 [build-system]
 requires = ["hatchling>=1.25"]

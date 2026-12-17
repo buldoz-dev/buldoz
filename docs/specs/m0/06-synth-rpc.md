@@ -28,7 +28,7 @@ engine ──spawn──► synth (python -P -s -m buldoz.synth <entry>)
   `emit` is an error (`NoEmit`); an uncaught exception is logged and exits 1
   (`ProgramFailed`). Timeouts: wall-clock limit (default 120 s, `Timeout`).
 - Implementation: engine side `packages/buldoz-engine` (`synth.py`),
-  program side `packages/buldoz-frontend` (`buldoz.synth`).
+  program side buldoz-python's `packages/buldoz-frontend` (`buldoz.synth`).
 
 ## Framing
 

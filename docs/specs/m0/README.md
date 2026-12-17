@@ -40,10 +40,16 @@ Machine-readable contracts (validated in CF-01):
 | [examples/](examples/) | Validated examples of each of the above | everyone |
 
 **Decision: contracts are canonical in this repository; language
-packages and repositories carry copies.** The JSON schemas, the protos and
-the language-neutral test vectors live here as the sources; language code
-generates from them or ships byte-for-byte copies, and this repository's
-suite checks those copies.
+repositories carry copies.** The JSON schemas, the protos and the
+language-neutral test vectors live here only as sources. A language
+repository (buldoz-python: the front-end, buldoz-core, the provider SDK)
+copies what it needs byte for byte and generates its stubs from the copies,
+recording the commit it copied from (buldoz-python: `scripts/sync_contracts.py`,
+`CONTRACTS_REV`); it never pins or checks out this repository. This
+repository pins each language repository (`BULDOZ_PYTHON_REV`) and its suite
+checks that the pinned copies still match the sources
+(`conformance/test_python_copies.py`). The same rule holds for any future
+language repository.
 
 ## Conventions used in all M0 docs
 

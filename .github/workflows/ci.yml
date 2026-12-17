@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# The Python packages (buldoz-dev/buldoz-python, private: read-only deploy key)
+# are path dependencies of this workspace (../buldoz-python): both jobs check
+# this repository out under buldoz/ and buldoz-python next to it, at the commit
+# pinned in BULDOZ_PYTHON_REV.
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -15,13 +20,29 @@ jobs:
     env:
       BULDOZ_TEST_S3_ENDPOINT: http://127.0.0.1:19200
       BULDOZ_TEST_REAL_PROVIDERS: "1"
+    defaults:
+      run:
+        working-directory: buldoz
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: buldoz
+
+      - name: Pinned buldoz-python commit
+        id: pin
+        run: echo "rev=$(tr -d '[:space:]' < BULDOZ_PYTHON_REV)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: buldoz-dev/buldoz-python
+          ref: ${{ steps.pin.outputs.rev }}
+          ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
+          path: buldoz-python
 
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
           enable-cache: true
+          cache-dependency-glob: buldoz/uv.lock
 
       # S3 with atomic If-None-Match for the S3 store tests (04 § S3 layout).
       # Service containers cannot pass the backend argument, hence docker run.
@@ -42,13 +63,29 @@ jobs:
   crash:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: buldoz
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: buldoz
+
+      - name: Pinned buldoz-python commit
+        id: pin
+        run: echo "rev=$(tr -d '[:space:]' < BULDOZ_PYTHON_REV)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          repository: buldoz-dev/buldoz-python
+          ref: ${{ steps.pin.outputs.rev }}
+          ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
+          path: buldoz-python
 
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.13"
           enable-cache: true
+          cache-dependency-glob: buldoz/uv.lock
 
       - run: uv sync --locked
       - run: uv run pytest conformance/crash
