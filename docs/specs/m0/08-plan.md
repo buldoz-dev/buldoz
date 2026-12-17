@@ -244,6 +244,22 @@ bdz apply <plan> [--expect-hash sha256:…]
    the hash a reviewer approved). Verify `store_id`, `stack`, the embedded
    registry entries, and each provider binary against `inputs.providers`
    (before starting it).
+   **◆ Proposal — authenticated plan files** (security review, 2026-12-17):
+   the hash in the name proves nothing against someone who rewrites a plan
+   and renames it after its new hash. `bdz plan` writes next to the file a
+   `<file>.auth` sidecar (mode `0600`), `{plan_hash, key_id, mac}`, `mac` =
+   HMAC-SHA256 under the run's HMAC key ([15](15-secrets.md#keys)) of
+   `buldoz/plan-auth/v1 \0 store_id \0 plan_hash`. Plans live outside the
+   store, and a plan job may not write to it ([10](10-credentials.md)), so
+   the store key is the anchor, not a store record. At apply, once the
+   store's HMAC key is known: a sidecar made with that key must match, else
+   `planfile.auth_invalid` (even with `--expect-hash`); a missing sidecar,
+   one made with another key, or no usable key → `planfile.unauthenticated`
+   unless `--expect-hash` vouches for the content. No sidecar is written by
+   a `--no-secrets` plan (no HMAC key) or by an older keyless store still
+   on the public legacy key ([15](15-secrets.md#prototype-decisions-step-14-proposals)):
+   apply those with `--expect-hash`. Copy the `.auth` file along with the
+   plan (CI artifacts).
 2. Refuse if a `runs` row already applied this `plan_hash` ("already applied",
    exit 4). A run that stopped at step 4 (`summary.aborted: stale plan`)
    does not count; re-applying it is stale again anyway.

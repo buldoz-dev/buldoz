@@ -188,7 +188,7 @@ change}]`).
 | `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |
 | `bdz synth [--out f]` | Run synth, print/write the IR. | 06, 12 |
 | `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode]` | Synth + observe + plan. Writes nothing to the store. | 08, 09, 10 |
-| `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…] [--destroy]` | Apply a plan file, or plan+confirm+apply. `--destroy` plans as if the program declared nothing (all owned resources deleted, `protect` still applies). | 08 |
+| `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…] [--destroy]` | Apply a plan file, or plan+confirm+apply. `--destroy` plans as if the program declared nothing (all owned resources deleted, `protect` still applies). **◆** A plan file needs its `.auth` sidecar, or `--expect-hash` ([08 § Apply](08-plan.md#apply)). | 08 |
 | `bdz show <plan>` / `bdz show <address>` | Render a plan / a resource (state + last observation + origin). | 08 |
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
 | `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either stack. | 03, 14 |

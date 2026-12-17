@@ -510,7 +510,8 @@ def _run(
             digest_ = plan_hash(artifact)
         if plan_only:
             with perf.phase("plan.write"):
-                path = str(write_plan(artifact, plan_dir)) if plan_dir is not None else None
+                path = (str(write_plan(artifact, plan_dir, mac_key=None if settings["hmac_key"] is None else hmac_key))
+                        if plan_dir is not None else None)
             return RunResult("planned", artifact, digest_, ir, observations, plan_path=path)
         perf.count("actions", len(artifact["actions"]))
         if not artifact["actions"] and not needs_bookkeeping(artifact, store):

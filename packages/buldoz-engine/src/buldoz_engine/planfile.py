@@ -18,15 +18,32 @@ planfile.hash_mismatch          the name's hash12 or ``--expect-hash`` differs
                                 from the hash of the content
 planfile.registry               an embedded entry differs from its entry hash,
                                 fails the entry schema, or names another type
+planfile.unauthenticated       (apply) the plan has no valid ``.auth`` sidecar
+                                for this store's HMAC key and no
+                                ``--expect-hash`` vouches for it
+planfile.auth_invalid           (apply) the sidecar's MAC, made with this
+                                store's key, does not match: the plan or the
+                                sidecar was modified (refused even with
+                                ``--expect-hash``)
 planfile.sensitive_literal      (write) the plan sends sensitive literal values
                                 it does not carry sealed (``sealed``, step 14:
                                 needs the store keys), or literals a
                                 --no-secrets plan could not hash
 ==============================  ==============================================
+
+Authentication (08 § Apply step 1 ◆): next to the plan, ``write_plan``
+writes ``<plan file>.auth``, ``{"plan_hash", "key_id", "mac"}`` with ``mac``
+the HMAC-SHA256, under the run's HMAC key (the store's, 15), of
+``buldoz/plan-auth/v1 \0 store_id \0 plan_hash``. Anyone who can rewrite
+the plan can recompute its hash and its name, not this MAC. No sidecar is
+written when the run has no HMAC key (``--no-secrets``) or only the public
+legacy key of an older keyless store.
 """
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -37,7 +54,10 @@ from typing import Any
 from buldoz_core import CanonicalizationError, canonicalize, digest
 from buldoz_core.schema import Validator, validator
 
-__all__ = ["EmbeddedRegistry", "PlanFileError", "load_plan", "plan_file_name", "write_plan"]
+__all__ = ["EmbeddedRegistry", "PlanFileError", "check_plan_auth", "load_plan", "plan_file_name", "write_plan"]
+
+_AUTH_DOMAIN = b"buldoz/plan-auth/v1"
+_PUBLIC_KEYS = (b"", b"buldoz-plan-hmac")  # no key; crypto.LEGACY_HMAC, public
 
 _NAME = re.compile(r"^(?P<stack>.+)\.(?P<hash12>[0-9a-f]{12})\.bdz-plan$")
 
@@ -72,8 +92,11 @@ def _sensitive_literals(value: Any, path: tuple = ()) -> list[tuple]:
     return [p for k, v in value.items() for p in _sensitive_literals(v, path + (k,))]
 
 
-def write_plan(artifact: Mapping[str, Any], directory: str | Path) -> Path:
-    """Write the artifact as ``<stack>.<hash12>.bdz-plan`` in ``directory``."""
+def write_plan(artifact: Mapping[str, Any], directory: str | Path, *,
+               mac_key: tuple[str, bytes] | None = None) -> Path:
+    """Write the artifact as ``<stack>.<hash12>.bdz-plan`` in ``directory``,
+    and its ``.auth`` sidecar when ``mac_key`` (the run's HMAC key) is a real
+    key."""
     sealed = artifact.get("sealed") or {}
     found = []
     for action in artifact.get("actions", []):
@@ -93,10 +116,65 @@ def write_plan(artifact: Mapping[str, Any], directory: str | Path) -> Path:
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / plan_file_name(artifact)
+    auth = _auth_path(path)
+    if mac_key is not None and mac_key[1] not in _PUBLIC_KEYS:
+        plan_hash = digest(artifact)
+        record = {"plan_hash": plan_hash, "key_id": mac_key[0],
+                  "mac": _plan_mac(mac_key[1], artifact["store_id"], plan_hash)}
+        tmp = auth.with_name(auth.name + ".tmp")
+        _write_private(tmp, canonicalize(record))
+        tmp.replace(auth)
+    else:
+        auth.unlink(missing_ok=True)
     tmp = path.with_suffix(".tmp")
     _write_private(tmp, canonicalize(artifact))
     tmp.replace(path)
     return path
+
+
+def _auth_path(path: Path) -> Path:
+    return path.with_name(path.name + ".auth")
+
+
+def _plan_mac(key: bytes, store_id: str, plan_hash: str) -> str:
+    message = b"\0".join((_AUTH_DOMAIN, store_id.encode(), plan_hash.encode()))
+    return hmac.new(key, message, hashlib.sha256).hexdigest()
+
+
+def check_plan_auth(path: str | Path, plan_hash: str, store_id: str, key: tuple[str, bytes] | None, *,
+                    expect_hash: str | None = None) -> None:
+    """08 § Apply step 1 ◆: the plan at ``path`` must carry a valid ``.auth``
+    sidecar made with ``key`` (the store's HMAC key), unless ``expect_hash``
+    (already checked against the content by ``load_plan``) vouches for it.
+    A sidecar made with this very key that does not match is refused
+    either way: something rewrote the plan or forged the sidecar."""
+    auth = _auth_path(Path(path))
+    usable = key is not None and key[1] not in _PUBLIC_KEYS
+    reason = None
+    try:
+        record = json.loads(auth.read_bytes())
+    except FileNotFoundError:
+        record, reason = None, f"no {auth.name} next to it"
+    except (OSError, ValueError) as exc:
+        record, reason = None, f"{auth.name} is unreadable ({exc})"
+    if record is not None and not usable:
+        reason = "this store has no HMAC key to check it with (keyless store not yet applied once, --no-secrets)"
+    elif isinstance(record, dict):
+        if record.get("key_id") != key[0]:
+            reason = f"{auth.name} was made with HMAC key {record.get('key_id')!r}, the store's is {key[0]!r}"
+        elif not (isinstance(record.get("mac"), str) and hmac.compare_digest(
+                record["mac"], _plan_mac(key[1], store_id, plan_hash))):
+            raise PlanFileError("planfile.auth_invalid",
+                                f"{auth.name} does not authenticate {Path(path).name} (plan {plan_hash}): "
+                                "the plan or its .auth file was modified")
+        else:
+            return
+    elif record is not None:
+        reason = f"{auth.name} is not a JSON object"
+    if expect_hash is None:
+        raise PlanFileError("planfile.unauthenticated",
+                            f"{Path(path).name} is not authenticated: {reason}. Apply a plan written by `bdz plan` "
+                            "with its .auth file, or pass --expect-hash with the hash you reviewed")
 
 
 def _write_private(path: Path, data: bytes) -> None:
