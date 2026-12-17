@@ -175,6 +175,14 @@ What the Python prototype settled where this spec left room. Each is a
   `{store, stack, purpose, key_id}` (`stack: "*"` for HMAC keys) so a KMS key
   policy can grant decrypt per stack. Providers list the schemes they serve in
   `capabilities.kek_schemes`. The engine never talks to a KMS itself.
+- **◆ Proposal — trusted KEKs** (security review, 2026-12-17): the engine
+  wraps and unwraps only with a KEK the project trusts — the configured
+  one, one listed in `buldoz.toml` `[store] keks`
+  ([13](13-cli-config.md#buldoztoml)), or any passphrase KEK (the passphrase
+  authenticates the wrapping, `meta` never holds it). A key record or
+  `encryption.kek` naming another `kms:` KEK is refused (`kek_not_allowed`).
+  **Migration**: a store whose key records use a `kms:` KEK that no job
+  passes explicitly must list it in `[store] keks`.
 - **Passphrase KEK** (proposal): `passphrase:argon2id:<salt>` for local
   SQLite stores; the passphrase comes from `settings.encryption.passphrase`
   or `BULDOZ_PASSPHRASE`, never from the store. `age` recipients are not

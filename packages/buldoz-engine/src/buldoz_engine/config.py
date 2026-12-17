@@ -123,6 +123,9 @@ class Project:
             out["refresh"] = copy.deepcopy(self.refresh)
         if self.credentials:
             out["credentials"] = copy.deepcopy(self.credentials)
+        keks = (self.raw.get("store") or {}).get("keks")
+        if keks:
+            out["encryption"] = {"allowed_keks": list(keks)}
         if self.previous_stacks:
             out["previous_stacks"] = list(self.previous_stacks)
         return out
@@ -310,6 +313,9 @@ def load_project(
                 for p in proj.get("previous_stacks") or []]
 
     # ---- store
+    keks = (merged.get("store") or {}).get("keks", [])
+    if not isinstance(keks, list) or not all(isinstance(k, str) and ":" in k for k in keks):
+        raise ConfigError("[store] keks is a list of KEK URIs (kms:[<backend>@]<key>, passphrase:…)")
     store_url = store or environ.get("BULDOZ_STORE") or (merged.get("store") or {}).get("url") or DEFAULT_STORE
     store_url = _absolute_store(str(store_url), base)
 

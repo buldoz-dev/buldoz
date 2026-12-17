@@ -76,7 +76,8 @@ class EncryptionError(Exception):
     this stack/store, and none may be created here), ``denied`` (no decrypt
     rights: the ``secrets`` phase is absent or refused), ``corrupt`` (a
     ciphertext does not match its associated data), ``key_in_use``,
-    ``unknown_key``, ``no_kek``."""
+    ``unknown_key``, ``no_kek``, ``kek_not_allowed`` (a key record names a
+    KEK the project does not trust)."""
 
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -246,10 +247,18 @@ class Keys:
     else ``meta.encryption.kek``). ``create``: whether missing keys may be
     created (False under a read-only store: a plan creates nothing).
     ``secrets``: False for ``--no-secrets`` (10): no key is unwrapped at all,
-    not even the HMAC key (15 § Plan without secrets)."""
+    not even the HMAC key (15 § Plan without secrets).
+
+    ``allowed_keks`` (``[store] keks`` of ``buldoz.toml``, 13): the KEK URIs
+    this project trusts. ``meta`` is written by whoever can write the store,
+    so a ``kms:`` KEK named only there (a planted key record, or a planted
+    ``encryption.kek`` new keys would be wrapped with) is refused unless it
+    is ``kek`` or listed here. Passphrase KEKs are always accepted: their
+    wrapping is authenticated by the passphrase, which ``meta`` never holds."""
 
     def __init__(self, store: Any, store_id: str, *, keks: Mapping[str, Any], kek: str | None = None,
-                 mode: str | None = None, create: bool = True, secrets: bool = True):
+                 mode: str | None = None, create: bool = True, secrets: bool = True,
+                 allowed_keks: Iterable[str] = ()):
         self.store = store
         self.store_id = store_id
         self.keks = dict(keks)
@@ -257,6 +266,7 @@ class Keys:
         self._mode = mode
         self.create = create
         self.secrets = secrets
+        self.allowed_keks = frozenset(allowed_keks)
         self._plain: dict[str, bytes] = {}  # key id -> plaintext key (memory only)
         self._lock = threading.RLock()
         self._cached: tuple[dict[str, Any], int] | None = None
@@ -292,7 +302,16 @@ class Keys:
         kek = self._kek or (meta.get("encryption") or {}).get("kek")
         if not kek:
             raise EncryptionError("no_kek", "no key-encryption key configured (settings encryption.kek)")
-        return kek
+        return self._trusted(kek)
+
+    def _trusted(self, kek: str) -> str:
+        """``kek`` if this project trusts it (see ``allowed_keks``)."""
+        if kek.split(":", 1)[0] == "passphrase" or kek == self._kek or kek in self.allowed_keks:
+            return kek
+        raise EncryptionError("kek_not_allowed",
+                              f"the store names KEK {kek!r}, which this project does not trust: list it in "
+                              "buldoz.toml [store] keks if it is yours (a key record naming another KEK may "
+                              "have been planted by whoever can write the store)")
 
     def _impl(self, kek: str) -> Any:
         scheme = kek.split(":", 1)[0]
@@ -348,8 +367,8 @@ class Keys:
         with self._lock:
             if key_id in self._plain:
                 return self._plain[key_id]
-        plain = self._impl(record["kek"]).unwrap(record["kek"], base64.b64decode(record["wrapped"]),
-                                                 self._context(stack, purpose, key_id))
+        kek = self._trusted(record["kek"])
+        plain = self._impl(kek).unwrap(kek, base64.b64decode(record["wrapped"]), self._context(stack, purpose, key_id))
         with self._lock:
             self._plain[key_id] = plain
         return plain

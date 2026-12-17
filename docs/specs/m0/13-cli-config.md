@@ -38,6 +38,7 @@ db_password = { secret = "ssm:/demo/db-password" }   # Config().require_secret("
 
 [store]
 url = "sqlite:.buldoz/state.db" # or "s3://bucket/prefix?region=eu-west-3"
+keks = []                         # ◆ KEKs this project trusts: ["kms:aws.paris@alias/buldoz"] (15 § Keys)
 
 [registries]
 aws = "2026.12"                   # resolved to a root hash in buldoz.lock
@@ -75,6 +76,14 @@ base = "web_identity"
   changes what the program declares (that's the program). The two exceptions
   are `stack` and `previous_stacks`: they name the stack rather than its
   content, and are templated with config values like it.
+- **◆ Proposal** (security review, 2026-12-17): `[store] keks` is not the
+  KEK's location but a **trust anchor**: the KEK URIs this project accepts
+  in the store's key records. `meta` is writable by whoever can write the
+  store, so a `kms:` KEK named only there (a planted data key wrapped under
+  an attacker's KMS key, or a planted `encryption.kek` new keys would be
+  wrapped with) is refused (`kek_not_allowed`) unless it is listed here or
+  given explicitly (`settings.encryption.kek`). Passphrase KEKs need no
+  entry: their wrapping is authenticated by the passphrase.
 
 ### Providers
 

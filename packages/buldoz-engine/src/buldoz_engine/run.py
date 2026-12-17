@@ -755,7 +755,8 @@ def run_keys(store: Any, store_id: str, settings: Mapping[str, Any], auth: Any, 
     keys = Keys(store, store_id, keks={
         "passphrase": PassphraseKek(enc.get("passphrase") or passphrase()),
         "kms": ProviderKek(auth),
-    }, kek=enc.get("kek"), mode=enc.get("mode"), create=create, secrets=secrets)
+    }, kek=enc.get("kek"), mode=enc.get("mode"), create=create, secrets=secrets,
+        allowed_keks=enc.get("allowed_keks") or ())
     return keys if keys.configured else None
 
 
