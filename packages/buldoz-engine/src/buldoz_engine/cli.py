@@ -26,6 +26,7 @@ from typing import Any
 
 from buldoz_store.api import Conflict, Locked, NotFound, Store
 
+from . import perf
 from .config import CONFIG_FILE, ConfigError, Project, load_project
 from .crypto import Redactor
 
@@ -117,7 +118,7 @@ def open_store(url: str, *, create: bool = True) -> Store:
     except PartialCopy as exc:
         store.close()
         raise CliError(str(exc)) from None
-    return store
+    return perf.wrap_store(store)
 
 
 def env_secrets(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -1048,6 +1049,7 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None, prog: str | None = None) -> int:
+    perf.mark("main")
     prog = prog or Path(sys.argv[0]).name or "bdz"
     parser = build_parser("bdz" if prog not in ("buldoz",) else prog)
     args = parser.parse_args(argv)
@@ -1056,7 +1058,8 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
             setattr(args, name, None)
     out = Output(bool(args.json), args.verbose or 0)
     try:
-        code = args.func(args, out)
+        with perf.phase("cli.command"):
+            code = args.func(args, out)
     except CliError as exc:
         out.error(str(exc))
         code = exc.code

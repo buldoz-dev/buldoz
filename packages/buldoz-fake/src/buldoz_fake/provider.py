@@ -52,6 +52,10 @@ from .registry import FakeRegistry, TypeSpec
 
 SOCKET_ENV = "BULDOZ_FAKE_SOCKET"
 REGISTRY_ENV = "BULDOZ_FAKE_REGISTRY"
+# Benchmarks (bench/): JSON overriding the declared concurrency, e.g.
+# {"max_inflight": 64, "rates_per_second": {}} (no rate limit).
+CONCURRENCY_ENV = "BULDOZ_FAKE_CONCURRENCY"
+DEFAULT_CONCURRENCY = {"max_inflight": 32, "rates_per_second": {"fake:mutate": 50.0, "fake:read": 200.0}}
 DEFAULT_REGISTRY = Path(__file__).resolve().parents[4] / "docs" / "specs" / "m0" / "fake-registry"
 
 
@@ -107,10 +111,12 @@ class Extension(_RegistryExtension):
                                          owned_types=owned_types),
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
             pid_format="fake/<partition>/<account>/<region|->/<type>/<JCS of the primary identifier>",
-            concurrency=pb.Concurrency(max_inflight=32,
-                                       rates_per_second={"fake:mutate": 50.0, "fake:read": 200.0},
-                                       op_family={name: families for name in self._index}),
+            concurrency=pb.Concurrency(**_concurrency(), op_family={name: families for name in self._index}),
         )
+
+
+def _concurrency() -> dict[str, Any]:
+    return {**DEFAULT_CONCURRENCY, **json.loads(os.environ.get(CONCURRENCY_ENV) or "{}")}
 
 
 # --------------------------------------------------------------------------- main

@@ -59,6 +59,7 @@ from typing import Any
 from buldoz_core.hashing import digest, digest_bytes
 from buldoz_core.ir import ir_schema, semantic_hash, validate_ir
 
+from . import perf
 from .lock import LockFile, LockMiss, SensitiveValue
 from .resolver import ResolveFailed, Resolver
 
@@ -298,9 +299,10 @@ class _Session:
 
     def _emit(self, params: dict[str, Any]) -> dict[str, Any]:
         ir = params["ir"]
-        diagnostics = [
-            {"code": d.code, "message": d.message, "path": list(d.path)} for d in validate_ir(ir)
-        ]
+        with perf.phase("validate_ir"):
+            diagnostics = [
+                {"code": d.code, "message": d.message, "path": list(d.path)} for d in validate_ir(ir)
+            ]
         if not diagnostics:
             diagnostics += self._cross_check(ir)
         if diagnostics:

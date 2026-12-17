@@ -45,6 +45,7 @@ commit no longer match. A contract change: change it here, sync it there
 | `conformance/` | the suite every implementation must pass; reaches code only via `adapter.py` |
 | `conformance/fixtures/` | language-neutral test data (RFC 8785 vectors, IR cases) |
 | `docs/specs/m0` | the contracts |
+| `bench/` | benchmark harness, not shipped: `uv run python -m bench` ([docs/plan/perf.md](docs/plan/perf.md)) |
 
 ### Providers
 

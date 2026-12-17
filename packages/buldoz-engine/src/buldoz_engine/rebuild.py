@@ -43,6 +43,7 @@ from typing import Any
 from buldoz_core.registry import Bundle
 from buldoz_store.api import NotFound, ReadOnlyStore, Row, Store
 
+from . import perf
 from .backend import BackendClient, IdentityMismatch, ProviderError
 from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import EncryptionError, Keys, SealedStore
@@ -715,7 +716,8 @@ def rebuild(
         report.status, report.message = "refused", str(exc)
         return report
 
-    clients, started = _clients(providers)
+    with perf.phase("provider.start"):
+        clients, started = _clients(providers)
     all_backends: dict[str, Any] = dict(backends or {})
     auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
     for kind, client in clients.items():
@@ -748,10 +750,12 @@ def rebuild(
                                         hmac_key=hmac_key)
             base = ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients, auth=auth)
             lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
-            synth = run_synth(entry, hello=hello, resolver=KnowledgeResolver(base, knowledge), lock=lock, mode=mode,
-                              timeout=synth_timeout)
+            with perf.phase("synth"):
+                synth = run_synth(entry, hello=hello, resolver=KnowledgeResolver(base, knowledge), lock=lock,
+                                  mode=mode, timeout=synth_timeout)
             all_backends.update(synth.ir.get("backends", {}))
-            resolved, _ = resolve(synth.ir, bundles)
+            with perf.phase("resolve"):
+                resolved, _ = resolve(synth.ir, bundles)
             report.exports = [{"name": c["name"], "change": c["change"]} for c in
                               _export_changes(resolved.get("outputs") or {}, store.get_exports(stack)[0], {})]
         for data in (r.data for r in store.list_resources(stack)):
@@ -777,13 +781,16 @@ def rebuild(
         work = _Rebuild(store=store, stack=stack, store_id=store_id, bundles=bundles, clients=clients,
                         backends=all_backends, codecs=codecs, hmac_key=hmac_key, resolved=resolved,
                         secrets=secret_values, report=report, keys=keys, settings=settings)
-        work.discover()
-        _apply(work, store=store, stack=stack, bundles=bundles, clients=clients, backends=all_backends,
-               dry_run=dry_run, prune=prune, settings=settings, report=report)
+        with perf.phase("rebuild.discover"):
+            work.discover()
+        with perf.phase("rebuild.write"):
+            _apply(work, store=store, stack=stack, bundles=bundles, clients=clients, backends=all_backends,
+                   dry_run=dry_run, prune=prune, settings=settings, report=report)
         return report
     finally:
-        for client in started:
-            client.close()
+        with perf.phase("provider.stop"):
+            for client in started:
+                client.close()
 
 
 def _apply(work: _Rebuild, *, store: Store, stack: str, bundles: Mapping[str, Bundle],

@@ -38,6 +38,7 @@ from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_provider.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
 from buldoz_provider.goplugin import PluginClient, launch
 
+from . import perf
 from . import plain as _plain
 
 __all__ = [
@@ -283,10 +284,12 @@ class BackendClient:
         self._socket_dir = tempfile.mkdtemp(prefix="trb-", dir="/tmp")
         os.chmod(self._socket_dir, 0o700)
         env = {**os.environ, **(self._env or {})}
-        self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
-                              socket_dir=self._socket_dir, timeout=self._timeout)
-        self._stub = pb_grpc.ExtensionStub(self._client.channel)
-        self.description = self._describe()
+        with perf.phase("provider.launch"):
+            self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
+                                  socket_dir=self._socket_dir, timeout=self._timeout)
+        self._stub = perf.wrap_stub(pb_grpc.ExtensionStub(self._client.channel))
+        with perf.phase("provider.describe"):
+            self.description = self._describe()
         return self
 
     def close(self) -> None:
