@@ -141,6 +141,11 @@ All leases of a stack live in **one lease record** per stack:
   write happened or not); a batch costs one fsync instead of one per write.
   Such a handle is safe to share between threads; a store that is not says
   so and the engine serializes its calls.
+- **◆ Proposal** (security review, 2026-12-17): the database file is
+  created owner-only (`0600`) whatever the umask, and `.buldoz/` `0700`;
+  SQLite gives the `-wal` and `-shm` files the database file's mode. An
+  existing file keeps its mode. Plan files (`.buldoz/plans/`) are written
+  the same way ([08](08-plan.md#artifact)).
 
 ## S3 layout
 

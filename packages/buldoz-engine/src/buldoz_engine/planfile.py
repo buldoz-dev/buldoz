@@ -28,6 +28,7 @@ planfile.sensitive_literal      (write) the plan sends sensitive literal values
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -90,12 +91,23 @@ def write_plan(artifact: Mapping[str, Any], directory: str | Path) -> Path:
                             "(settings encryption.kek, `bdz state keys init`) so they travel sealed, plan with "
                             "the secrets phase (a plan made without secrets cannot carry them), or use secret()")
     directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / plan_file_name(artifact)
     tmp = path.with_suffix(".tmp")
-    tmp.write_bytes(canonicalize(artifact))
+    _write_private(tmp, canonicalize(artifact))
     tmp.replace(path)
     return path
+
+
+def _write_private(path: Path, data: bytes) -> None:
+    """Write ``data`` to ``path`` owner-only (``0600``), whatever the umask:
+    plan files carry sealed literals and HMACs of secrets (15)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)  # a leftover file keeps its old mode through O_CREAT
+        os.write(fd, data)
+    finally:
+        os.close(fd)
 
 
 def load_plan(path: str | Path, *, expect_hash: str | None = None) -> tuple[dict[str, Any], str]:

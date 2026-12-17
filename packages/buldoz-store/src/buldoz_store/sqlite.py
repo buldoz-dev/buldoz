@@ -13,6 +13,10 @@ in one transaction, committed (one fsync) by the last of them. A write call
 returns only once the transaction holding it is committed. Per call this is
 what one transaction per write gives (same checks, same order, durable on
 return), with one fsync per batch instead of one per write.
+
+The database file is created owner-only (``0600``) whatever the umask;
+SQLite gives its ``-wal`` and ``-shm`` files the database file's mode
+(04 § SQLite layout).
 """
 
 from __future__ import annotations
@@ -113,6 +117,17 @@ def new_store_id() -> str:
     return base64.b32encode(os.urandom(16)).decode().rstrip("=").lower()
 
 
+def _create_private(path: Path) -> None:
+    """Create the database file ``0600`` (not the umask's mode) if it does not
+    exist yet: state rows hold HMACs, encrypted fields and the store keys'
+    wrapped forms. An existing file keeps its mode (the owner chose it)."""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return
+    os.close(fd)
+
+
 def _dump(value: Any) -> str:
     return canonicalize(value).decode("utf-8")
 
@@ -140,6 +155,7 @@ class SQLiteStore:
         self._batch = 0  # number of the open (or last) write transaction
         self._committed = 0  # last batch whose COMMIT finished
         self._commit_errors: dict[int, BaseException] = {}
+        _create_private(self.path)
         self._db.execute("PRAGMA journal_mode=WAL")
 
     @property
