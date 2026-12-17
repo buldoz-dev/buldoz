@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 
 from buldoz_fake.client import FakeCloudClient
-from buldoz_plugin.contract_kit import Sample
-from buldoz_plugin.goplugin import launch
+from buldoz_provider.contract_kit import Sample
+from buldoz_provider.goplugin import launch
 
 REGISTRY = Path(__file__).resolve().parents[2] / "docs" / "specs" / "m0" / "fake-registry"
 INSTANCE = {"partition": "fake", "account": "111111111111", "region": "eu-west-3"}

@@ -85,7 +85,7 @@ version = "0.1.0"
 source = { editable = "packages/buldoz-engine" }
 dependencies = [
     { name = "buldoz-core" },
-    { name = "buldoz-plugin" },
+    { name = "buldoz-provider" },
     { name = "buldoz-store" },
     { name = "cel-expr-python" },
     { name = "cryptography" },
@@ -95,7 +95,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "buldoz-core", editable = "../buldoz-python/packages/buldoz-core" },
-    { name = "buldoz-plugin", editable = "../buldoz-python/packages/buldoz-plugin" },
+    { name = "buldoz-provider", editable = "../buldoz-python/packages/buldoz-provider" },
     { name = "buldoz-store", editable = "packages/buldoz-store" },
     { name = "cel-expr-python", specifier = ">=0.1.4" },
     { name = "cryptography", specifier = ">=44" },
@@ -108,21 +108,21 @@ version = "0.1.0"
 source = { editable = "packages/buldoz-fake" }
 dependencies = [
     { name = "buldoz-core" },
-    { name = "buldoz-plugin" },
+    { name = "buldoz-provider" },
     { name = "jsonschema" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "buldoz-core", editable = "../buldoz-python/packages/buldoz-core" },
-    { name = "buldoz-plugin", editable = "../buldoz-python/packages/buldoz-plugin" },
+    { name = "buldoz-provider", editable = "../buldoz-python/packages/buldoz-provider" },
     { name = "jsonschema", specifier = ">=4.23" },
 ]
 
 [[package]]
-name = "buldoz-plugin"
+name = "buldoz-provider"
 version = "0.1.0"
-source = { editable = "../buldoz-python/packages/buldoz-plugin" }
+source = { editable = "../buldoz-python/packages/buldoz-provider" }
 dependencies = [
     { name = "cryptography" },
     { name = "grpcio" },
@@ -183,7 +183,7 @@ dev = [
     { name = "buldoz-core" },
     { name = "buldoz-engine" },
     { name = "buldoz-fake" },
-    { name = "buldoz-plugin" },
+    { name = "buldoz-provider" },
     { name = "buldoz-registry" },
     { name = "buldoz-store" },
     { name = "grpcio-tools" },
@@ -198,7 +198,7 @@ dev = [
     { name = "buldoz-core", editable = "../buldoz-python/packages/buldoz-core" },
     { name = "buldoz-engine", editable = "packages/buldoz-engine" },
     { name = "buldoz-fake", editable = "packages/buldoz-fake" },
-    { name = "buldoz-plugin", editable = "../buldoz-python/packages/buldoz-plugin" },
+    { name = "buldoz-provider", editable = "../buldoz-python/packages/buldoz-provider" },
     { name = "buldoz-registry", editable = "packages/buldoz-registry" },
     { name = "buldoz-store", editable = "packages/buldoz-store" },
     { name = "grpcio-tools", specifier = "==1.86.0" },

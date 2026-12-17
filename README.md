@@ -12,7 +12,7 @@ build order in [docs/plan/build-order.md](docs/plan/build-order.md) (step 1 done
 ## Development
 
 Python 3.13 and [uv](https://docs.astral.sh/uv/). The Python packages the
-engine builds on (the `buldoz` front-end, `buldoz-core`, `buldoz-plugin`) live
+engine builds on (the `buldoz` front-end, `buldoz-core`, `buldoz-provider`) live
 in [buldoz-dev/buldoz-python](https://github.com/buldoz-dev/buldoz-python),
 checked out next to this repository: the workspace takes them as path
 dependencies (`../buldoz-python`), and CI checks out the commit pinned in

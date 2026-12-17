@@ -280,7 +280,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 
 - **Process model**: go-plugin conventions (magic-cookie env var, handshake
   line on stdout, gRPC over a Unix socket, AutoMTLS). Any Terraform provider
-  binary starts unchanged. Implementation: buldoz-python's `packages/buldoz-plugin`
+  binary starts unchanged. Implementation: buldoz-python's `packages/buldoz-provider`
   (`goplugin.py`), each detail traced to go-plugin / terraform-plugin-go source.
 - **AutoMTLS caveat** (found in step 4): go-plugin generates ECDSA **P-521**
   certificates, which gRPC's TLS stacks (BoringSSL; rustls/ring likewise)
@@ -299,7 +299,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 - **Values**: tfplugin5/6 `DynamicValue`s are cty values encoded against the
   schema's implied type — msgpack from Terraform tools (the engine sends
   msgpack too), JSON only in stored state (`UpgradeResourceState`). The
-  codec, with its go-cty sources, is `buldoz_plugin.cty` (step 4c).
+  codec, with its go-cty sources, is `buldoz_provider.cty` (step 4c).
 - **Protocol 5 too.** Almost every Terraform provider still serves only
   protocol **5** (registry.opentofu.org, 2026-12-05: aws, google, azurerm,
   awscc, kubernetes, helm, github, random, null, time, tls, local, http; of
@@ -400,7 +400,7 @@ MPL-2.0 headers and a `NOTICE.md`, in [`docs/specs/m0/proto/`](proto/README.md),
 next to `buldoz/v1/extension.proto`, which is ours (Apache-2.0). All of them
 are canonical here: language repositories copy them byte for byte and
 generate their stubs from the copies (buldoz-python ships them in
-`buldoz-plugin`, package licence `Apache-2.0 AND MPL-2.0`: MPL is
+`buldoz-provider`, package licence `Apache-2.0 AND MPL-2.0`: MPL is
 file-level, so an unmodified MPL file can ship inside an Apache package).
 This repository's suite checks the copies of the pinned buldoz-python
 commit (`conformance/test_python_copies.py`).

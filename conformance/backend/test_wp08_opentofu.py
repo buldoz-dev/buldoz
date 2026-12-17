@@ -2,7 +2,7 @@
 surface — create → no-op plan → in-place update → destroy — with cty msgpack
 values, real unknowns and Terraform core's consistency checks.
 
-Setup: the pinned OpenTofu release (``buldoz_plugin.tools.opentofu``,
+Setup: the pinned OpenTofu release (``buldoz_provider.tools.opentofu``,
 SHA-256 checked) with a CLI config whose ``dev_overrides`` point
 ``buldoz.dev/test/fake`` at a directory holding ``terraform-provider-fake``,
 a launcher script that runs ``python -m buldoz_fake.provider`` against this
@@ -59,7 +59,7 @@ output "id" { value = fake_tagged.wp08.Id }
 
 @pytest.fixture(scope="module")
 def tofu() -> Path:
-    from buldoz_plugin.tools import opentofu
+    from buldoz_provider.tools import opentofu
 
     return opentofu()
 

@@ -1,7 +1,7 @@
 """Engine-side backend client (docs/specs/m0/05-backend.md, step 8a).
 
 One ``BackendClient`` per backend *kind* (one provider process): it is
-launched through go-plugin (``buldoz_plugin.goplugin.launch``, AutoMTLS on),
+launched through go-plugin (``buldoz_provider.goplugin.launch``, AutoMTLS on),
 negotiates the ``buldoz.v1`` extension with ``Describe`` (a provider without
 it is a plain Terraform provider: the fallback layer is build-order step 17,
 see below), checks the identity of every (backend
@@ -34,9 +34,9 @@ from typing import Any
 import grpc
 from google.protobuf import timestamp_pb2
 
-from buldoz_plugin.gen.buldoz.v1 import extension_pb2 as pb
-from buldoz_plugin.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
-from buldoz_plugin.goplugin import PluginClient, launch
+from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
+from buldoz_provider.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
+from buldoz_provider.goplugin import PluginClient, launch
 
 from . import plain as _plain
 

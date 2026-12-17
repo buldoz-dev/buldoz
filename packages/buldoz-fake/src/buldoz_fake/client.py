@@ -11,19 +11,11 @@ import socket
 import threading
 from typing import Any
 
+from buldoz_provider.errors import CloudError
+
 from . import framing
 
-
-class CloudError(Exception):
-    """An error answered by the daemon: a 05 taxonomy ``error_class``."""
-
-    def __init__(self, error: dict[str, Any]):
-        super().__init__(f"{error.get('class')}/{error.get('code')}: {error.get('message')}")
-        self.error_class = error.get("class")
-        self.code = error.get("code")
-        self.message = error.get("message")
-        self.retry_after = error.get("retry_after")
-        self.raw = error
+__all__ = ["CloudError", "ConnectionDropped", "FakeCloudClient"]
 
 
 class ConnectionDropped(Exception):
