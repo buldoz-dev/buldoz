@@ -90,6 +90,28 @@ base = "web_identity"
   (`providers` section, [06](06-synth-rpc.md#lock-file)), and the plan pins
   the hash it used ([08](08-plan.md#artifact)); a different binary at apply
   is refused. Binaries are cached in `~/.cache/buldoz/providers/<hash>/`.
+- **◆ Proposal — pins enforced** (security review, 2026-12-17), for plain
+  Terraform providers:
+  - `hashes` are the release archive's (zip) SHA-256 for **every** platform
+    the registry lists (`packages`, `zh:`), `executables` the unpacked
+    executable's SHA-256 on the platforms where it was installed
+    ([lock.schema.json](lock.schema.json)).
+  - Install checks the archive against the registry `shasum`, the
+    `SHA256SUMS` file and the lock's pin, and the **OpenPGP signature of
+    `SHA256SUMS`** against a signing-key fingerprint pinned in Buldoz
+    (OpenTofu's key for `registry.opentofu.org/hashicorp|opentofu`,
+    HashiCorp's for `registry.terraform.io/hashicorp`) or listed in the
+    entry's `signing_keys = ["<fingerprint>"]` — never against the key the
+    same registry answer carries alone. `gpg` runs in a throw-away home;
+    without GnuPG the install fails.
+  - A cached copy is used only if its executable hashes to the value
+    recorded at install and, when the lock pins it, to `executables`;
+    a mismatch is refused, never silently replaced. With both hashes
+    pinned, a cached copy needs no registry call.
+  - Strict mode (`--locked`, CI) refuses a provider the lock does not pin,
+    pinned for another source or version, or without this platform's
+    hash; resolve mode records the pin. A registry answer differing from
+    the pin fails in both modes.
 
 ### Provider environment
 

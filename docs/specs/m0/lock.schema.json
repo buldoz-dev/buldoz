@@ -257,7 +257,17 @@
           "additionalProperties": {
             "$ref": "#/$defs/hash"
           },
-          "description": "SHA-256 of the provider binary per platform."
+          "description": "SHA-256 of the provider's release archive (zip) per platform: every platform the registry lists, so a lock written on one platform verifies the others. The archive's SHA256SUMS signature is checked against a pinned signing key at install (13-cli-config.md#providers)."
+        },
+        "executables": {
+          "type": "object",
+          "propertyNames": {
+            "pattern": "^(linux|darwin|windows|freebsd)_(amd64|arm64|arm|386)$"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/hash"
+          },
+          "description": "(proposal) SHA-256 of the unpacked provider executable on the platforms where it was installed: a cached copy is verified against it (13-cli-config.md#providers)."
         }
       },
       "additionalProperties": false
