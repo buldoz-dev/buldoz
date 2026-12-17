@@ -228,6 +228,20 @@ What the Python prototype settled where this spec left room. Each is a
   `stack`, `status`, `plan_hash`. Exports and readers are sealed whole.
   Without the stack's data key `state list` shows addresses only and writes
   are refused.
+- **◆ Proposal — `full` mode refuses plaintext** (security review,
+  2026-12-17): once a store is in `full` mode, a row, journal entry, export
+  set or reader list of a stack without its sealed payload (`$p`) is refused
+  (`encryption.corrupt`) instead of read as plaintext — otherwise anyone
+  with write access to the store could plant rows the engine acts on.
+  Stacks that already held plaintext when the mode came into force are
+  listed in `encryption.plaintext_stacks` ([03](03-state.md#meta--authoritative-one-row-per-store)) and read
+  as they are until `bdz state rekey -s <stack>` reseals them (rows, open
+  journal entries refused first, exports, readers) and drops the stack from
+  the list. Run records stay readable in clear (history only; the engine
+  does not act on them). **Migration:** a `full`-mode store made before
+  this change has no list and keeps accepting plaintext in every stack
+  until its first `bdz state rekey`, which records the list (every other
+  stack); rekey each stack to close it.
 - **Plan files** ([08](08-plan.md#artifact)) (proposal): sensitive literals
   of the program and values derived from secrets travel encrypted in a
   top-level `sealed` map (HMAC value → `enc` under the stack data key,

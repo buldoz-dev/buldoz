@@ -226,7 +226,8 @@ def _fresh(meta: Mapping[str, Any]) -> bool:
     return not meta.get("hmac_keys") and not (meta.get("encryption") or {}).get("keys")
 
 
-def _fix_mode(meta: dict[str, Any], mode: str | None, kek: str | None) -> None:
+def _fix_mode(meta: dict[str, Any], mode: str | None, kek: str | None,
+              stacks: Callable[[], list[str]] | None = None) -> None:
     """Creating the first key records the store's mode and KEK (15 § mode:
     fixed once; `state init` defaults to ``fields``)."""
     if not _fresh(meta):
@@ -237,6 +238,15 @@ def _fix_mode(meta: dict[str, Any], mode: str | None, kek: str | None) -> None:
     enc.setdefault("mode", "fields")
     if kek:
         enc["kek"] = kek
+    _mark_plaintext_stacks(enc, stacks)
+
+
+def _mark_plaintext_stacks(enc: dict[str, Any], stacks: Callable[[], list[str]] | None) -> None:
+    """``mode: full`` coming into force: from now on a stack's rows, journal,
+    exports and readers must be sealed, except in the stacks that already
+    hold plaintext ones (``plaintext_stacks``, until `bdz state rekey`)."""
+    if enc.get("mode") == "full" and "plaintext_stacks" not in enc:
+        enc["plaintext_stacks"] = sorted(stacks()) if stacks is not None else []
 
 
 class Keys:
@@ -297,6 +307,25 @@ class Keys:
             return self._mode
         return (meta.get("encryption") or {}).get("mode") or self._mode or "fields"
 
+    def plaintext_stacks(self) -> frozenset[str] | None:
+        """``mode: full``: the stacks whose plaintext rows (written before
+        the mode came into force) are still accepted; None for a store made
+        full before this list existed (every stack, until rekeyed)."""
+        meta, _ = self._meta()
+        listed = (meta.get("encryption") or {}).get("plaintext_stacks")
+        return None if listed is None else frozenset(listed)
+
+    def resealed(self, stack: str) -> None:
+        """`bdz state rekey` sealed everything of ``stack``: its plaintext is
+        no longer accepted."""
+        def change(meta: dict[str, Any]) -> None:
+            enc = meta.setdefault("encryption", {})
+            listed = enc.get("plaintext_stacks")
+            if listed is None:
+                listed = self.store.list_stacks()
+            enc["plaintext_stacks"] = sorted(set(listed) - {stack})
+        self._update_meta(change)
+
     def kek(self) -> str:
         meta, _ = self._meta()
         kek = self._kek or (meta.get("encryption") or {}).get("kek")
@@ -353,6 +382,7 @@ class Keys:
             enc.setdefault("keys", [])
             enc["mode"] = enc.get("mode") or mode
             enc["kek"] = kek
+            _mark_plaintext_stacks(enc, self.store.list_stacks)
         self._update_meta(change)
         self.hmac_key(create=True)
         for stack in stacks:
@@ -404,7 +434,7 @@ class Keys:
         created: dict[str, Any] = {}
 
         def change(meta: dict[str, Any]) -> tuple[str, bytes]:
-            _fix_mode(meta, self._mode, self._kek)
+            _fix_mode(meta, self._mode, self._kek, self.store.list_stacks)
             keys = meta.setdefault("hmac_keys", [])
             live = [k for k in keys if k.get("status") == "active"]
             if live:
@@ -449,7 +479,7 @@ class Keys:
         created: dict[str, bytes] = {}
 
         def change(meta: dict[str, Any]) -> str:
-            _fix_mode(meta, self._mode, self._kek)
+            _fix_mode(meta, self._mode, self._kek, self.store.list_stacks)
             enc = meta.setdefault("encryption", {"mode": self._mode or "fields", "keys": []})
             keys = enc.setdefault("keys", [])
             live = [k for k in keys if k.get("stack") == stack and k.get("status") == "active"]
@@ -782,12 +812,21 @@ class SealedStore:
     Reads decrypt transparently; without decrypt rights (``keys.secrets``
     False, or the KEK refuses) rows come back sealed — ``{pid, status,
     "$sealed": true}`` — so ``state list`` shows addresses only, and writes
-    are refused."""
+    are refused.
+
+    A row, journal entry, export set or readers entry stored **without** its
+    sealed payload is refused (``corrupt``): whoever can write the store must
+    not be able to slip in plaintext the engine would act on. Only stacks
+    holding plaintext from before the mode came into force
+    (``encryption.plaintext_stacks``) are read as they are, until `bdz state
+    rekey` seals them. Run records are read either way (nothing is acted on
+    from them but a plan hash)."""
 
     def __init__(self, store: Any, keys: Keys, store_id: str):
         self._store = store
         self._keys = keys
         self._store_id = store_id
+        self._plaintext_ok = keys.plaintext_stacks()
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._store, name)
@@ -800,8 +839,16 @@ class SealedStore:
         out["$p"] = self._keys.encrypt_blob(stack, aad, rest)
         return out
 
-    def _open(self, stack: str, aad: list[Any], stored: Mapping[str, Any]) -> dict[str, Any]:
+    def _plaintext(self, stack: str, what: str) -> None:
+        if self._plaintext_ok is not None and stack not in self._plaintext_ok:
+            raise EncryptionError("corrupt", f"{what} of stack {stack!r} is stored in plaintext in a `full` mode "
+                                             "store (written outside Buldoz?): refused")
+
+    def _open(self, stack: str, aad: list[Any], stored: Mapping[str, Any], *, lenient: bool = False
+              ) -> dict[str, Any]:
         if "$p" not in stored:
+            if not lenient:
+                self._plaintext(stack, "/".join(map(str, aad[2:])))
             return dict(stored)  # written before full mode: plaintext
         try:
             rest = self._keys.decrypt(stack, aad, stored["$p"])
@@ -883,7 +930,7 @@ class SealedStore:
     def _run(self, run: dict[str, Any] | None) -> dict[str, Any] | None:
         if run is None:
             return None
-        out = self._open(run["stack"], [self._store_id, run["stack"], "run", run["run_id"]], run)
+        out = self._open(run["stack"], [self._store_id, run["stack"], "run", run["run_id"]], run, lenient=True)
         summary = out.get("summary")
         if isinstance(summary, Mapping) and "$p" in summary:
             try:
@@ -905,6 +952,8 @@ class SealedStore:
         exports, version = self._store.get_exports(stack)
         if "$p" in exports:
             exports = self._keys.decrypt(stack, [self._store_id, stack, "exports"], exports["$p"])
+        elif exports:
+            self._plaintext(stack, "the export set")
         return exports, version
 
     def put_exports(self, stack: str, exports: dict[str, Any], expected_version: int | None, fence: int) -> int:
@@ -922,6 +971,8 @@ class SealedStore:
             if len(entries) == 1 and "$p" in entries[0]:
                 entries = self._keys.decrypt(producer, [self._store_id, producer, "readers", consumer],
                                              entries[0]["$p"])
+            elif entries:
+                self._plaintext(producer, f"the readers entry of {consumer}")
             out[consumer] = entries
         return out
 

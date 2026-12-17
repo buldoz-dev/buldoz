@@ -76,9 +76,13 @@ def delete_key(keys: Keys | None, key_id: str, **kwargs: Any) -> None:
 def rekey(keys: Keys | None, view: Any, stack: str, *, ttl: float = 60.0) -> int:
     """``bdz state rekey --stack S``: every encrypted field under a retired key
     re-encrypted with the active one now (in ``full`` mode: every row
-    re-sealed). Takes an exclusive lease on the stack. Returns the rows rewritten."""
+    re-sealed, and the export set and readers entries too; the stack's
+    plaintext is refused from then on, 15 § mode: full). Takes an exclusive
+    lease on the stack. Returns the rows rewritten."""
     keys = _require(keys)
     store_id = keys.store_id
+    if keys.mode == "full" and keys.store.open_journal(stack):
+        raise EncryptionError("corrupt", f"stack {stack!r} has open journal entries: `bdz recover` first")
     run_id = new_run_id()
     lease = view.acquire(stack, "", "exclusive", {"run_id": run_id, "host": socket.gethostname(),
                                                   "pid": os.getpid()}, ttl)
@@ -95,6 +99,13 @@ def rekey(keys: Keys | None, view: Any, stack: str, *, ttl: float = 60.0) -> int
                              only_retired=True)
             view.put_resource(stack, row.address, data, row.row_version, lease.fence, observation_only=True)
             written += 1
+        if full:
+            exports, version = view.get_exports(stack)
+            if version is not None:
+                view.put_exports(stack, exports, version, lease.fence)
+            for consumer, entries in view.list_readers(stack).items():
+                view.put_readers(stack, consumer, entries)
+            keys.resealed(stack)
     finally:
         view.release(lease)
     return written
