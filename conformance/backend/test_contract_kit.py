@@ -46,6 +46,41 @@ def test_cf02_lists_lagging_behind_creates_are_waited_for(check, provider, drive
         check(make(provider.channel, driver))
 
 
+THROTTLED = [check_create_and_observe, check_identify_recover, plain_check_lifecycle]
+
+
+def _throttle(control, times: int, ops: tuple[str, ...]) -> None:
+    """The next ``times`` calls ``ops`` on fake:Tagged answer Throttled, as SQS did."""
+    for op in ops:
+        control.control("fail", op=op, type="fake:Tagged", times=times,
+                        error={"class": "Throttled", "code": "RequestThrottled", "message": "Request is throttled.",
+                               "retry_after": 0.05})
+
+
+@pytest.mark.parametrize("check", THROTTLED, ids=[c.__name__ for c in THROTTLED])
+def test_cf02_throttled_answers_are_asked_again(check, provider, driver, control):
+    """Real AWS throttled the kit's SQS calls (M4 night of 12-17: a recover by
+    ``pid_expected`` answered THROTTLED, ``ListResource`` a ``Throttled:
+    RequestThrottled`` diagnostic). The kit calls the provider as the engine
+    does: a throttled answer is asked again after its ``retry_after`` (the
+    error-class checks still see an injected Throttled: test_cf02_*_mode).
+    Answers taken as they come, the same provider fails the check. Plain mode:
+    searches only (the night's case); a create whose read-back is throttled
+    fails its ApplyResourceChange, which the kit never asks again."""
+    ops = ("read", "list")
+    if check is plain_check_lifecycle:
+        control.control("extension", on=False)
+        ops = ("list",)
+    make = PlainKit if check is plain_check_lifecycle else Kit
+    _throttle(control, 2, ops)
+    check(make(provider.channel, driver))
+    _throttle(control, 2, ops)
+    kit = make(provider.channel, driver)
+    kit.retrying = False
+    with pytest.raises(ContractViolation):
+        check(kit)
+
+
 def test_extension_off_makes_every_extension_rpc_unimplemented(provider, control):
     """Plain-provider mode hook (07 § Plain-provider mode): 4b builds the fallback on it."""
     stub = pb_grpc.ExtensionStub(provider.channel)
