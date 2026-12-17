@@ -433,6 +433,7 @@ processes with a `--deadline`. Crash points `K1`…`K8` are fault-hook names
 | RB-11 | ◆ Proposal: index off, `latency` on listings: `max_inflight = 1` → one listing in flight; `max_inflight = 4` → more than one and never more than 4 at the cloud (`inflight`) and in the report (`peak_inflight`); no setting → bounded by the provider's `describe` cap; identical reports. |
 | RB-12 | ◆ Proposal: a listing answered `Throttled` (with `retry_after`) is listed again: same report, no `partial`, `throttled`/`retries` counted; out of `max_attempts` → reported `partial` as before. |
 | RB-13 | ◆ Proposal: provider without the capability → every type listed (`owner_index: unsupported`), identical report; types left out of the index's `complete_for` are still listed; an index error → every type listed (`failed` + the error); a `Throttled` index is asked again. |
+| RB-14 | ◆ Proposal: objects whose address marker was removed out of band (store and stack markers kept): with the IR, a natural-key type is placed at its address by its key, a provider-assigned one becomes an `owned, address unknown` row the next plan deletes; without the IR both are `owned, address unknown` rows, and a program declaring nothing of them deletes them (the nightly sweep's case, buldoz-aws night of 12-17). |
 
 ## F. Secrets & migrations (`SE-`, `MG-`)
 

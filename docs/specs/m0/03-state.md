@@ -434,6 +434,12 @@ Details settled by the prototype (step 13, **(proposal)**,
 - Natural-key lookups (IR only) accept an object carrying our markers for the
   address, or no markers at all for `natural_key` types; a `tags` type found
   without markers is not proven ours (reported, no row).
+- **(proposal)** An object carrying our store and stack markers but no address
+  marker (removed out of band; buldoz-aws nightly of 12-17: a VPC no sweep
+  could delete) is ours and never silently dropped: a natural-key lookup (IR)
+  that matches it places it at that address (the next plan restores the
+  marker); otherwise it is rebuilt `owned, address unknown`, `?` + the digest
+  of its pid.
 - A pid already tracked by a live row of the stack keeps that row untouched
   (rebuild only fills what is missing); a `?<digest>` row is replaced when the
   object is now matched to an address.
