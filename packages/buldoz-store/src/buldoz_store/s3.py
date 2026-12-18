@@ -17,6 +17,7 @@ import email.utils
 import hashlib
 import json
 import random
+import secrets
 import threading
 import time
 from collections.abc import Callable
@@ -53,6 +54,17 @@ __all__ = ["S3Store"]
 
 _WIDTH = 12  # zero padding of generation / seq / version numbers
 _MAX_ATTEMPTS = 400
+# User metadata of a generation (04 § S3 layout): the random token of the
+# create that wrote it, and the token of the generation it was written on.
+_TOKEN = "bdz-w"
+_PREV = "bdz-p"
+# GC deletes a generation only once the next one is this old (store time), and
+# a write that took less than _GC_AGE_S - _GC_MARGIN_S from its LIST cannot
+# have landed behind newer generations (_put_gen). The margin covers the
+# whole-second resolution of Date and Last-Modified and clock skew between
+# the store's front ends.
+_GC_AGE_S = 10.0
+_GC_MARGIN_S = 3.0
 
 
 class _Exists(Exception):
@@ -65,6 +77,21 @@ class _Missing(Exception):
 
 def _num(n: int) -> str:
     return f"{n:0{_WIDTH}d}"
+
+
+def _date_of(response: dict[str, Any]) -> float | None:
+    """The Date header of a response (store time)."""
+    date = response.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("date")
+    return email.utils.parsedate_to_datetime(date).timestamp() if date else None
+
+
+def _gen_of(key: str) -> int:
+    return int(key.rsplit("/", 1)[1][:-5])
+
+
+def _clock() -> float:
+    """Seconds on a clock that keeps running during suspend (04 § Time)."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME) if hasattr(time, "CLOCK_BOOTTIME") else time.monotonic()
 
 
 def _shard_of(address: str, shards: int) -> int:
@@ -106,11 +133,12 @@ class S3Store:
         self._prefix_locks: dict[str, threading.Lock] = {}
         self._prefix_locks_guard = threading.Lock()
         self._indexed: set[tuple[str, str]] = set()  # run-index markers this process wrote or found
-        # The last generation body this process wrote or read, per prefix
-        # (chain). A generation is create-only, never rewritten: a key always
-        # holds the same bytes, so when the LIST names that key as the latest,
-        # no GET is needed (the chain's writer is usually this process).
-        self._bodies: dict[str, tuple[str, bytes]] = {}
+        # The last generation body (and writer token) this process wrote or
+        # read, per prefix (chain). A generation is create-only, never
+        # rewritten: a key the LIST names as the newest always holds the same
+        # bytes (a key re-created after GC is never the newest, see _put_gen),
+        # so no GET is needed then (the chain's writer is usually this process).
+        self._bodies: dict[str, tuple[str, bytes, str]] = {}
         self._bodies_lock = threading.Lock()
 
     # ------------------------------------------------------------------ s3 plumbing
@@ -119,9 +147,9 @@ class S3Store:
         return "/".join(p for p in (self.prefix, *parts) if p)
 
     def _note_date(self, response: dict[str, Any]) -> None:
-        date = response.get("ResponseMetadata", {}).get("HTTPHeaders", {}).get("date")
-        if date:
-            self._last_date = email.utils.parsedate_to_datetime(date).timestamp()
+        date = _date_of(response)
+        if date is not None:
+            self._last_date = date
 
     def now(self) -> float:
         """Store time: the Date header of the store's latest response (04 § Time)."""
@@ -159,46 +187,157 @@ class S3Store:
                 return keys, prefixes
             kwargs["ContinuationToken"] = page["NextContinuationToken"]
 
-    def _get(self, key: str) -> Any:
+    def _get(self, key: str) -> tuple[Any, str]:
+        """(content, writer token) of one generation."""
         with self._bodies_lock:
-            cached_key, body = self._bodies.get(key.rsplit("/", 1)[0], ("", b""))
+            cached_key, body, token = self._bodies.get(key.rsplit("/", 1)[0], ("", b"", ""))
         if cached_key != key:
-            body = self._call("get_object", Key=key)["Body"].read()
-            self._remember(key, body)
-        return json.loads(body) if body else None
+            response = self._call("get_object", Key=key)
+            body = response["Body"].read()
+            token = response.get("Metadata", {}).get(_TOKEN, "")
+            self._remember(key, body, token)
+        return (json.loads(body) if body else None), token
 
     def _create(self, key: str, value: Any) -> None:
-        body = canonicalize(value)
+        """Create-only marker (run index, plan index): no chain, no token."""
         self._call(
             "put_object",
             Key=key,
-            Body=body,
+            Body=canonicalize(value),
             IfNoneMatch="*",
             ContentType="application/json",
         )
-        self._remember(key, body)
 
-    def _remember(self, key: str, body: bytes) -> None:
+    def _remember(self, key: str, body: bytes, token: str) -> None:
         with self._bodies_lock:
-            self._bodies[key.rsplit("/", 1)[0]] = (key, body)
+            self._bodies[key.rsplit("/", 1)[0]] = (key, body, token)
+
+    def _forget(self, key: str) -> None:
+        with self._bodies_lock:
+            chain = key.rsplit("/", 1)[0]
+            if self._bodies.get(chain, ("",))[0] == key:
+                del self._bodies[chain]
 
     # ------------------------------------------------------------------ generation chains
 
-    def _latest(self, prefix: str) -> tuple[int, Any, list[str]]:
-        """(generation, content, keys) of the newest generation; (0, None, []) if none."""
+    def _read(self, prefix: str) -> tuple[int, Any, list[tuple[str, float]], str]:
+        """(generation, content, [(key, last_modified)], writer token) of the
+        newest generation; (0, None, [], "") if none."""
         for _ in range(_MAX_ATTEMPTS):
-            keys, _ = self._list(prefix, delimiter="/")
-            gens = sorted(k for k in keys if k.endswith(".json"))
+            gens = self._list_gens(prefix)
             if not gens:
-                return 0, None, []
+                return 0, None, [], ""
             try:
-                return int(gens[-1].rsplit("/", 1)[1][:-5]), self._get(gens[-1]), gens
+                content, token = self._get(gens[-1][0])
             except _Missing:
                 continue  # garbage-collected between LIST and GET: re-list
+            return _gen_of(gens[-1][0]), content, gens, token
         raise Unavailable(f"could not read {prefix}")
+
+    def _list_gens(self, prefix: str) -> list[tuple[str, float]]:
+        """The generations of a chain, oldest first: (key, Last-Modified)."""
+        out: list[tuple[str, float]] = []
+        kwargs: dict[str, Any] = {"Prefix": self._key(prefix) + "/", "Delimiter": "/"}
+        while True:
+            page = self._call("list_objects_v2", **kwargs)
+            out += [(o["Key"], o["LastModified"].timestamp()) for o in page.get("Contents", [])
+                    if o["Key"].endswith(".json")]
+            if not page.get("IsTruncated"):
+                return sorted(out)
+            kwargs["ContinuationToken"] = page["NextContinuationToken"]
+
+    def _latest(self, prefix: str) -> tuple[int, Any, list[tuple[str, float]]]:
+        """(generation, content, keys) of the newest generation; (0, None, []) if none."""
+        gen, content, keys, _ = self._read(prefix)
+        return gen, content, keys
 
     def _gen_key(self, prefix: str, gen: int) -> str:
         return self._key(prefix, _num(gen) + ".json")
+
+    def _put_gen(self, prefix: str, gen: int, value: Any, prev_token: str, listed_at: float | None) -> bool:
+        """Create generation ``gen`` of the chain ``prefix`` on top of the
+        newest one, ``gen - 1`` (writer token ``prev_token``), which a LIST
+        sent at ``listed_at`` (``_clock``) named. ``listed_at`` None: a first
+        generation nothing was listed for.
+
+        True: the write is in the chain. False: it lost, to another writer's
+        ``gen`` (412), or because it landed behind newer generations: ``gen``
+        had been created by another writer and garbage-collected meanwhile, so
+        the If-None-Match create succeeded although the slot was taken
+        (04 § S3 layout). A generation that landed behind is never the newest
+        (GC never deletes the newest), so no reader ever sees it; it is deleted.
+
+        Each generation carries as user metadata a random token of the create
+        that wrote it and the token of the generation it was written on: a 412
+        on our own retried PUT (the first attempt committed, its response was
+        lost) is recognised as ours, and so is a newer generation built on ours.
+
+        Telling "landed behind" apart (04 § S3 layout, GC): GC deletes a
+        generation only once the next one is ``_GC_AGE_S`` old (store time).
+        Our slot was free when we listed, so if another writer took it and it
+        was collected before our PUT landed, more than ``_GC_AGE_S`` passed
+        between our LIST and the end of our PUT: a faster write cannot have
+        landed behind and is not checked (the usual case: no extra request).
+        A slower one is checked (``_landed_behind``)."""
+        key = self._gen_key(prefix, gen)
+        body = canonicalize(value)
+        token = secrets.token_hex(12)
+        sent = _clock()
+        try:
+            self._call("put_object", Key=key, Body=body, IfNoneMatch="*", ContentType="application/json",
+                       Metadata={_TOKEN: token, _PREV: prev_token})
+        except _Exists:
+            if self._token_of(key, _TOKEN) != token:
+                return False
+            # ours: an earlier attempt of this same request committed it
+        slow = listed_at is None or _clock() - listed_at >= _GC_AGE_S - _GC_MARGIN_S
+        if slow and self._landed_behind(prefix, gen, token, sent):
+            self._forget(key)
+            try:
+                self._call("delete_object", Key=key)
+            except (_Missing, Unavailable):
+                pass  # best effort: never read (not the newest); GC deletes it later
+            return False
+        self._remember(key, body, token)
+        return True
+
+    def _landed_behind(self, prefix: str, gen: int, token: str, sent: float) -> bool:
+        """After a slow create of ``gen`` (token ``token``, PUT sent at ``sent``):
+        did it land behind newer generations? (``_put_gen``) LIST ours and
+        what follows it: nothing (ours is the newest); ``gen + 1`` built on
+        ours (it was the newest: every ``gen + 1`` was built on the newest
+        ``gen``) or on another one (behind); ``gen + 1`` collected: behind,
+        unless enough time passed since ours was written for ``gen + 1`` to
+        be built on it and collected (``Unavailable``: outcome unknown)."""
+        key = self._gen_key(prefix, gen)
+        page = self._call("list_objects_v2", Prefix=self._key(prefix) + "/",
+                          StartAfter=self._gen_key(prefix, gen - 1), MaxKeys=2)
+        listed_at = _date_of(page) or float("inf")  # store time of the LIST
+        items = [(o["Key"], o["LastModified"].timestamp()) for o in page.get("Contents", [])]
+        ours = items[0][1] if items and items[0][0] == key else None  # its Last-Modified
+        later = [k for k, _ in items if k > key]
+        if not later:
+            if ours is None:
+                raise Unavailable(f"s3: outcome of the write of {key} is unknown (not listed)")
+            return False  # the newest
+        if later[0] == self._gen_key(prefix, gen + 1):
+            built_on = self._token_of(later[0], _PREV)
+            if built_on is not None:
+                return built_on != token  # every generation gen + 1 was built on the newest gen
+        # gen + 1 is gone. Had ours been the newest, gen + 1 was created after
+        # it and could only be collected _GC_AGE_S after ours was written.
+        if ours is not None and listed_at < ours + _GC_AGE_S - _GC_MARGIN_S:
+            return True
+        if ours is None and _clock() - sent < _GC_AGE_S - _GC_MARGIN_S:
+            return True
+        raise Unavailable(f"s3: outcome of the write of {key} is unknown (stalled after its PUT)")
+
+    def _token_of(self, key: str, name: str) -> str | None:
+        """A metadata token of a generation; None if the generation is gone."""
+        try:
+            return self._call("head_object", Key=key).get("Metadata", {}).get(name, "")
+        except _Missing:
+            return None
 
     def _update(self, prefix: str, mutate: Callable[[Any], Any]) -> tuple[int, Any]:
         """Optimistic loop: ``mutate(current_or_None)`` returns the next content
@@ -206,11 +345,10 @@ class S3Store:
         ``current`` is parsed afresh for each attempt: ``mutate`` may change it."""
         with self._prefix_lock(prefix):
             for attempt in range(_MAX_ATTEMPTS):
-                gen, current, keys = self._latest(prefix)
+                listed_at = _clock()
+                gen, current, keys, token = self._read(prefix)
                 new = mutate(current)
-                try:
-                    self._create(self._gen_key(prefix, gen + 1), new)
-                except _Exists:
+                if not self._put_gen(prefix, gen + 1, new, token, listed_at):
                     time.sleep(random.uniform(0, min(0.002 * (attempt + 1), 0.05)))
                     continue
                 self._collect(keys, gen + 1)
@@ -224,14 +362,22 @@ class S3Store:
                 lock = self._prefix_locks[prefix] = threading.Lock()
             return lock
 
-    def _collect(self, keys: list[str], newest: int) -> None:
+    def _collect(self, keys: list[tuple[str, float]], newest: int) -> None:
+        """Delete old generations, oldest first, best effort: those more than
+        ``history_generations`` behind ``newest`` whose next generation is at
+        least ``_GC_AGE_S`` old (store time; ``_put_gen`` relies on it). Stops
+        at the first one kept or not deleted."""
         keep = int(self._settings.get("history_generations", 16))
-        for key in keys:
-            if int(key.rsplit("/", 1)[1][:-5]) <= newest - keep:
-                try:
-                    self._call("delete_object", Key=key)
-                except (_Missing, Unavailable):
-                    pass  # best effort
+        horizon = self._last_date - _GC_AGE_S
+        # the last listed one is followed by the generation just written
+        following = [modified for _, modified in keys[1:]] + [float("inf")]
+        for (key, _), next_modified in zip(keys, following, strict=False):
+            if _gen_of(key) > newest - keep or next_modified > horizon:
+                return
+            try:
+                self._call("delete_object", Key=key)
+            except (_Missing, Unavailable):
+                return
 
     # ------------------------------------------------------------------ lifecycle
 
@@ -256,10 +402,8 @@ class S3Store:
             "settings": {"tombstone_retention_days": 30, "shards": 16, "history_generations": 16,
                          **options.get("settings", {})},
         }
-        try:
-            store._create(store._gen_key("meta", 1), meta)
-        except _Exists:
-            raise Conflict(f"store {url} is already initialized") from None
+        if not store._put_gen("meta", 1, meta, "", None):
+            raise Conflict(f"store {url} is already initialized")
         store._settings = meta["settings"]
         return store
 
@@ -294,13 +438,12 @@ class S3Store:
         return meta, gen
 
     def put_meta(self, meta: dict[str, Any], expected_version: int) -> int:
-        gen, _, keys = self._latest("meta")
+        listed_at = _clock()
+        gen, _, keys, token = self._read("meta")
         if gen != expected_version:
             raise Conflict("meta changed", current_version=gen)
-        try:
-            self._create(self._gen_key("meta", gen + 1), meta)
-        except _Exists:
-            raise Conflict("meta changed", current_version=gen + 1) from None
+        if not self._put_gen("meta", gen + 1, meta, token, listed_at):
+            raise Conflict("meta changed", current_version=self._latest("meta")[0])
         self._collect(keys, gen + 1)
         self._settings = meta.get("settings", self._settings)
         return gen + 1
@@ -462,10 +605,9 @@ class S3Store:
 
     def begin_run(self, run: dict[str, Any]) -> None:
         run = {"status": "running", **run}
-        try:
-            self._create(self._gen_key(self._run_prefix(run["run_id"]), 1), run)
-        except _Exists:
-            raise Conflict(f"run {run['run_id']} exists") from None
+        # only this run creates its first generation: none can have been collected
+        if not self._put_gen(self._run_prefix(run["run_id"]), 1, run, "", _clock()):
+            raise Conflict(f"run {run['run_id']} exists")
         self._index_run(run["stack"], run["run_id"])
         if run.get("plan_hash"):
             try:
@@ -527,10 +669,9 @@ class S3Store:
                 raise ValueError(f"journal entry needs {key!r}")
         entry.setdefault("status", "intent")
         self._check_run_alive(entry["run_id"])
-        try:
-            self._create(self._gen_key(self._entry_prefix(entry["run_id"], entry["seq"]), 1), entry)
-        except _Exists:
-            raise Conflict(f"journal entry {entry['run_id']}#{entry['seq']} exists") from None
+        # only this run creates its entries: none can have been collected
+        if not self._put_gen(self._entry_prefix(entry["run_id"], entry["seq"]), 1, entry, "", _clock()):
+            raise Conflict(f"journal entry {entry['run_id']}#{entry['seq']} exists")
         self._index_run(entry["stack"], entry["run_id"])
         return 1
 
@@ -545,7 +686,8 @@ class S3Store:
         writer_run: str | None = None,
     ) -> int:
         prefix = self._entry_prefix(run_id, seq)
-        version, entry, keys = self._latest(prefix)
+        listed_at = _clock()
+        version, entry, keys, token = self._read(prefix)
         if entry is None:
             raise NotFound(f"no journal entry {run_id}#{seq}")
         if version != expected_version:
@@ -557,10 +699,8 @@ class S3Store:
         self._check_run_alive(writer_run or run_id)
         entry.update(patch)
         entry["status"] = new_status
-        try:
-            self._create(self._gen_key(prefix, version + 1), entry)
-        except _Exists:
-            raise Conflict(f"journal entry {run_id}#{seq} changed", current_version=version + 1) from None
+        if not self._put_gen(prefix, version + 1, entry, token, listed_at):
+            raise Conflict(f"journal entry {run_id}#{seq} changed", current_version=self._latest(prefix)[0])
         self._collect(keys, version + 1)
         return version + 1
 
@@ -677,14 +817,13 @@ class S3Store:
         if top is not None and top > fence:
             raise LeaseLost(f"a newer lease (fence {top}) exists in stack {stack}")
         prefix = f"stacks/{stack}/exports"
-        gen, _, keys = self._latest(prefix)
+        listed_at = _clock()
+        gen, _, keys, token = self._read(prefix)
         if gen != (expected_version or 0):
             raise Conflict(f"exports of {stack} are at version {gen or None}", current_version=gen or None)
         new = version if version is not None else gen + 1  # a copy creates generation `version` directly
-        try:
-            self._create(self._gen_key(prefix, new), exports)
-        except _Exists:
-            raise Conflict(f"exports of {stack} changed", current_version=new) from None
+        if not self._put_gen(prefix, new, exports, token, listed_at):
+            raise Conflict(f"exports of {stack} changed", current_version=self._latest(prefix)[0] or None)
         self._collect(keys, new)
         return new
 

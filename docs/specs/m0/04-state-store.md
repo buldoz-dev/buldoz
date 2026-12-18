@@ -189,6 +189,38 @@ numeric order.
   `settings.history_generations` (default 16); a reader whose `GET` races
   that deletion re-lists. The retained generations are the history
   (`bdz state history <address>`).
+- ◆ **(proposal, correctness review 2026-12-18) Writes that land behind,
+  and retried PUTs.** Deleting generation `n + 1` frees its key: a writer
+  that listed `n`, then stalled while others created `n + 1 … n + 17` and
+  GC deleted `n + 1`, would see its `PUT n + 1` succeed behind the newest
+  generation, its write lost though reported done. And a PUT whose first
+  attempt committed but whose response was lost gets, on the SDK's retry,
+  the `412` of its own write. Within the create-only layout:
+  - Each generation carries user metadata `bdz-w` (a random token of the
+    create that wrote it) and `bdz-p` (the token of the generation it was
+    written on). A `412` whose key holds our `bdz-w` is our own write.
+  - GC deletes a generation only once it is `history_generations` behind
+    **and** the next generation is at least 10 s old (`Last-Modified`
+    against the store time of the GC's last response), oldest first,
+    stopping at the first one kept or not deleted.
+  - A writer measures, on a clock that keeps running during suspend, from
+    before its LIST to the end of its PUT. Below 10 s − 3 s (whole-second
+    store times, skew between front ends) its slot cannot have been taken
+    and collected meanwhile: no check, no extra request. Slower, it LISTs
+    its generation and the next: none (newest, done); `n + 2` whose
+    `bdz-p` is its token (built on it, done) or not (behind); `n + 2`
+    gone, which had it been built on ours needs 10 s after ours was
+    written (its `Last-Modified`, against the LIST's `Date`): behind if
+    less, else `Unavailable` (outcome unknown). A write that landed
+    behind is never the newest (GC never deletes the newest, so nobody
+    reads it); the writer deletes it and treats it as a lost race (`412`):
+    retry, or `Conflict` for the single-attempt writes (`put_meta`,
+    `update_journal`, `put_exports`). `init` (meta generation 1, which a
+    concurrent `init` also creates) is always checked.
+  - Cost: GC keeps the generations of the last 10 s on top of the last
+    16. Rejected: re-listing after every write (one more request each);
+    overwriting old generations with tombstones (keys never freed, but
+    the LIST of a chain grows without bound).
 - **Sharding.** `shard = sha256(address)[0] mod S`, `S` fixed at stack
   creation (`meta.settings.shards`, default 16). One object per row would
   make `list_resources` cost one GET per resource (the Terraform slowness we
