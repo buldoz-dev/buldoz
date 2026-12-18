@@ -317,7 +317,11 @@ rules are in [03 § Replace](03-state.md#replace); in the plan:
   write.
 - `replace.delete` deletes the deposed object and removes it from the list.
 - A crash in between leaves a `deposed` entry; the next plan contains a
-  `delete` action for it (kind `delete`, `reason: deposed`).
+  `delete` action for it (kind `delete`, `reason: deposed`). **◆**
+  (proposal, review of 12-18) Like `replace.delete`, it runs after the
+  ready action of every dependent of the address (and after the delete of
+  a removed row naming it in its `deps`): until they are updated, they may
+  still reference the old object.
 - Both objects carry the same address marker. With state, that is
   unambiguous; after a state loss, `rebuild` reports it as a conflict
   (RB-03) and never picks one.

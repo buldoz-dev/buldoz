@@ -1043,10 +1043,18 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
             continue
         for other in row_dependents.get(address, ()):
             after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
-    for roles in by_node.values():
+    for address, roles in by_node.items():
         for role, action_id in roles.items():
             if role.startswith("deposed"):
                 after(action_id, roles.get("create") or roles.get("main"))
+                # an old object may still be referenced until its dependents are
+                # updated to the new one (a CBD replace whose dependent failed in an
+                # earlier run): deleted after them, as R5 is (03 § Replace)
+                for dependent in dependents.get(address, ()):
+                    after(action_id, ready_id(dependent))
+                for other in row_dependents.get(address, ()):
+                    if other not in nodes:
+                        after(action_id, by_node.get(other, {}).get("main"))
 
 
 def _unknowns(actions, diffs, knowledge, by_node, nodes, entries) -> list[dict[str, Any]]:
