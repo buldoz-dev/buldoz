@@ -493,7 +493,7 @@ class _Recover:
             if steps and status == "live":
                 status = "partial"
         tag_prop = ((type_entry.get("ownership") or {}).get("tag_property") or [None])[0]
-        owned = set()
+        owned = set(data.get("owned_tags") or [])  # the keys the create applied, when it sent tags
         if tag_prop and isinstance(inputs.get(tag_prop), list):
             owned = {t["Key"] for t in inputs[tag_prop]}
         elif tag_prop and isinstance(inputs.get(tag_prop), dict):
@@ -502,7 +502,7 @@ class _Recover:
             "pid": obs["pid"], "identifier": obs["identifier"], "status": status,
             "applied_inputs": inputs, "applied_hash": digest(inputs), "applied_at": _iso(),
             "applied_run": entry["run_id"], "observed": stored, "observed_at": _iso(), "observed_via": "read",
-            "generation": generation, "owned_tags": sorted(owned | set(data.get("owned_tags") or [])),
+            "generation": generation, "owned_tags": sorted(owned),
             "row_schema": 1,
         })
         data.setdefault("origin", {"file": "<state>", "line": 1})

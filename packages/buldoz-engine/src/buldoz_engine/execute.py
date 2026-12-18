@@ -1300,7 +1300,9 @@ class Executor:
         node = self.nodes.get(address, {})
         entry = self._entry(action["type"])
         tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
-        owned = set()
+        # 03 § owned_tags: the keys this write applied (a key removed from the
+        # program was removed from the object by it); unchanged without tags sent
+        owned = set((base or {}).get("owned_tags") or [])
         if tag_prop and isinstance(applied.get(tag_prop), (list, dict)):
             tags = applied[tag_prop]
             owned = {t["Key"] for t in tags} if isinstance(tags, list) else set(tags)
@@ -1322,7 +1324,7 @@ class Executor:
             "lifecycle": copy.deepcopy(node.get("lifecycle") or {}) if node else data.get("lifecycle", {}),
             "deps": list(node["deps"]) if node else data.get("deps", []),
             "origin": dict(action.get("origin") or data.get("origin") or {"file": "<state>", "line": 1}),
-            "owned_tags": sorted(owned | set(data.get("owned_tags") or [])),
+            "owned_tags": sorted(owned),
             "generation": generation,
             "row_schema": 1,
         })
