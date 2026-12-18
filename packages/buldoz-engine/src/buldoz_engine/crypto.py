@@ -89,7 +89,14 @@ def _now() -> str:
 
 
 def _parse(ts: str) -> datetime:
-    return datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=UTC)
+    """A UTC timestamp, with or without fractions of a second (key records
+    have them; run records, ``execute._iso``, do not)."""
+    for form in ("%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return datetime.strptime(ts, form).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+    raise ValueError(f"not a UTC timestamp: {ts!r}")
 
 
 def is_enc(value: Any) -> bool:
@@ -576,7 +583,10 @@ class Keys:
             raise EncryptionError("unknown_key", f"no key {key_id!r}")
         if record.get("status") == "active":
             raise EncryptionError("key_in_use", f"{key_id} is active: rotate first")
-        users = key_references(self.store, key_id)
+        # full mode: the HMACs and the fields' keys are inside the sealed
+        # payloads, and a run's started_at too: read them through the view
+        view = SealedStore(self.store, self, self.store_id) if self.mode == "full" else None
+        users = key_references(self.store, key_id, view=view)
         if users:
             raise EncryptionError("key_in_use", f"{key_id} is still referenced by {users[0]}"
                                   + (f" and {len(users) - 1} more" if len(users) > 1 else "")
@@ -592,9 +602,9 @@ class Keys:
                 raise EncryptionError("key_in_use", f"{key_id}: S3 noncurrent object versions younger than the "
                                       "retention may still use it")
             for stack in self.store.list_stacks():
-                for entry in _running_runs(self.store, stack):
+                for entry in _running_runs(view or self.store, stack):
                     started = entry.get("started_at")
-                    if started and _parse(started) < retired:
+                    if not started or _parse(started) < retired:  # unknown: may have used it
                         raise EncryptionError("key_in_use", f"{key_id}: run {entry['run_id']} started before the "
                                               "rotation and is still running")
 
@@ -646,15 +656,31 @@ def _key_ids(value: Any, out: set[str]) -> set[str]:
     return out
 
 
-def key_references(store: Any, key_id: str) -> list[str]:
+def key_references(store: Any, key_id: str, *, view: Any = None) -> list[str]:
     """``stack/address`` of every row, open journal entry, export set and
-    readers entry naming ``key_id``."""
+    readers entry naming ``key_id``. ``view`` (``mode: full``, a
+    ``SealedStore``): the same read decrypted as well, since the HMACs and
+    field keys are inside the sealed payloads (the raw read sees the keys
+    sealing them); refused (``denied``) where it cannot be decrypted."""
+    users = _references(store, key_id)
+    if view is not None:
+        users += [u for u in _references(view, key_id, opened=True) if u not in users]
+    return users
+
+
+def _references(store: Any, key_id: str, *, opened: bool = False) -> list[str]:
+    def check(what: str, value: Any) -> None:
+        if opened and isinstance(value, Mapping) and value.get("$sealed"):
+            raise EncryptionError("denied", f"{what}: no decrypt rights, its key references cannot be checked")
+
     users = []
     for stack in store.list_stacks():
         for row in store.list_resources(stack, include_gone=True):
+            check(f"{stack}/{row.address}", row.data)
             if key_id in _key_ids(row.data, set()):
                 users.append(f"{stack}/{row.address}")
         for entry in store.open_journal(stack):
+            check(f"journal {entry.get('run_id')}#{entry.get('seq')}", entry)
             if key_id in _key_ids(entry, set()):
                 users.append(f"journal {entry.get('run_id')}#{entry.get('seq')}")
         if key_id in _key_ids(store.get_exports(stack)[0], set()):

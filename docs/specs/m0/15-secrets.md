@@ -108,7 +108,11 @@ hmac_keys: […]            # unchanged, store-wide (03)
   created before the rotation and not yet expired (plans older than
   `settings.plan_max_age`, default 7 days, are refused at apply anyway), or
   S3 object versions younger than the bucket's noncurrent-version
-  retention. The same rules apply to HMAC keys.
+  retention. The same rules apply to HMAC keys. In `full` mode the scan and the run
+  check read the store decrypted as well (HMACs, field keys and a run's
+  `started_at` are inside the sealed payloads); what cannot be decrypted
+  refuses the deletion, and so does a running run whose start is unknown.
+  `bdz state hmac-audit` reads the same way.
 - **Moves** ([14](14-stack-moves.md)): the associated data contains stack and
   address, so a move re-encrypts each encrypted field under the destination
   key. A move of a row with encrypted fields needs the `secrets` phase.

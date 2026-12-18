@@ -808,11 +808,13 @@ def cmd_state_hmac_audit(args: argparse.Namespace, out: Output) -> int:
     try:
         meta, _ = store.meta()
         report = []
-        for key in meta.get("hmac_keys") or []:
-            if key.get("status") == "active":
-                continue
-            users = key_references(store, key["key_id"])
-            report.append({"key_id": key["key_id"], "status": key.get("status"), "references": users})
+        retired = [k for k in meta.get("hmac_keys") or [] if k.get("status") != "active"]
+        full = (meta.get("encryption") or {}).get("mode") == "full"
+        # full mode: the HMACs are inside the sealed payloads, read them decrypted
+        with _keys_session(project, store, args, secrets=full and bool(retired)) as (keys, view):
+            for key in retired:
+                users = key_references(store, key["key_id"], view=view if full and keys is not None else None)
+                report.append({"key_id": key["key_id"], "status": key.get("status"), "references": users})
     finally:
         store.close()
     out.event("hmac_audit", keys=report)

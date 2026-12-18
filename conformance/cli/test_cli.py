@@ -309,21 +309,23 @@ def test_redaction_of_secrets(project):
         assert secret not in result.stdout + result.stderr, args
 
 
-def test_state_hmac_audit_lists_rows_on_a_retired_key(project):
+@pytest.mark.parametrize("encryption", ["fields", "full"])
+def test_state_hmac_audit_lists_rows_on_a_retired_key(project, encryption):
     """SE-03 (03 § HMAC key): after `state keys rotate --hmac`, rows still hold
-    HMACs under the retired key until their next apply."""
+    HMACs under the retired key until their next apply. In `full` mode the
+    HMACs are inside the sealed payloads: the audit reads them decrypted."""
     project.write_toml('', entry="secret.py")
     text = (project.root / "buldoz.toml").read_text().replace(
         '[config]\n', '[config]\ndb_password = { secret = "env:DB_PASSWORD" }\n')
     (project.root / "buldoz.toml").write_text(text)
     env = {"DB_PASSWORD": "another-secret-password-42", "BULDOZ_PASSPHRASE": "audit-passphrase"}
-    init = project.bdz("state", "init", "--kek", "passphrase", env=env)
+    init = project.bdz("state", "init", "--kek", "passphrase", "--encryption", encryption, env=env)
     assert init.code == 0, init.stderr
     applied = project.bdz("apply", "--yes", env=env)
     assert applied.code == 0, applied.stderr
-    assert project.bdz("state", "hmac-audit", "--json").event("hmac_audit")["keys"] == []
+    assert project.bdz("state", "hmac-audit", "--json", env=env).event("hmac_audit")["keys"] == []
     assert project.bdz("state", "keys", "rotate", "--hmac", env=env).code == 0
-    audit = project.bdz("state", "hmac-audit", "--json")
+    audit = project.bdz("state", "hmac-audit", "--json", env=env)
     assert audit.code == 0, audit.stderr
     [retired] = audit.event("hmac_audit")["keys"]
     assert retired["status"] == "retired" and any(r.endswith("/secret") for r in retired["references"])

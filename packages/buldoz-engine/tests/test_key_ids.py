@@ -80,3 +80,38 @@ def test_a_key_still_sealing_exports_or_readers_is_not_deleted(store, what):
         assert sealed.get_exports("s")[0] == {"url": {"value": "A"}}
     else:
         assert sealed.list_readers("s") == {"consumer": [{"name": "url"}]}
+
+
+def _old_run(view, stack="s", run_id="01J0000000000000000000OLDR"):
+    """A run started before any rotation of the test, still running, with an
+    open entry (how `keys delete` finds running runs)."""
+    view.begin_run({"run_id": run_id, "stack": stack, "kind": "apply", "status": "running",
+                    "started_at": "2026-01-01T00:00:00Z"})  # execute._iso: no fractions
+    view.append_journal({"run_id": run_id, "seq": 1, "stack": stack, "address": "a", "op": "create"}, 0)
+
+
+@pytest.mark.parametrize("mode", ["fields", "full"])
+def test_a_key_retired_while_a_run_was_running_is_not_deleted(store, mode):
+    keys = _keys(store, new_passphrase_kek(), mode=mode)
+    keys.init(mode=mode, stacks=["s"])
+    view = SealedStore(store, keys, keys.store_id) if mode == "full" else store
+    _old_run(view)
+    keys.rotate()  # the HMAC key: nothing references hmac-key-1
+    keys.refresh()
+    with pytest.raises(EncryptionError, match="still running") as info:
+        keys.delete("hmac-key-1", now=LATER)
+    assert info.value.code == "key_in_use"
+
+
+def test_full_mode_hmac_references_inside_sealed_rows_count(store):
+    keys = _keys(store, new_passphrase_kek())
+    keys.init(mode="full", stacks=["s"])
+    view = SealedStore(store, keys, keys.store_id)
+    hk, h = keys.hmac("a password")
+    view.put_resource("s", "a", {"pid": "p1", "status": "live",
+                                 "applied_inputs": {"Password": {"$t": "hmac", "k": hk, "v": h}}}, None, 0)
+    keys.rotate()
+    keys.refresh()
+    with pytest.raises(EncryptionError, match="s/a") as info:
+        keys.delete(hk, now=LATER)
+    assert info.value.code == "key_in_use"
