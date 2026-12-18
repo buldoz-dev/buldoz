@@ -13,7 +13,8 @@ Where each point is reached (docs/plan/step9-recover.md § Crash points):
   call; ``C4`` after the provider answered Done, before the row write;
   ``C5`` after the row write, before the journal entry is closed. Every
   journaled mutation passes them (create, update, composite step, delete);
-  ``@n`` picks one.
+  ``@n`` picks one. C1 is also reached before each re-send of a lost
+  operation, once the re-send is journaled (05 § poll).
 - ``R1…R7`` / ``D1…D4``: after the replace step of that number (03 §
   Replace); ``R7``/``D3`` sit between their row write and the journal close.
 - ``X1…X6``: after the move step of that number (14 § Move protocol).

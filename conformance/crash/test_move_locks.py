@@ -86,8 +86,10 @@ def test_mv06_paused_mover_is_fenced_out_by_recover(moves):
     moves.run(DST, {})
     pid = moves.row(SRC, "x")["pid"]
     dest = {"resources": [tagged("vpc", object="mv-x", alias=[SRC, "x"])]}
+    # lease_ttl 1.5 s, not less: on a loaded 2-vCPU runner a shorter lease lapses before
+    # X4 is written and the mover aborts early; the 6 s pause still outlasts it.
     proc = moves.start(DST, dest, fault="store:renew_fail,pause:X4=6",
-                       settings={"lease_ttl": 0.6, "lock_timeout": 30.0})
+                       settings={"lease_ttl": 1.5, "lock_timeout": 30.0})
     try:
         deadline = time.monotonic() + 60
         while moves.row(DST, "vpc") is None:  # X4 written: the mover now sleeps, its leases lapse

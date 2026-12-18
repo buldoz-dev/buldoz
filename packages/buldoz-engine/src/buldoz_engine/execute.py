@@ -7,6 +7,7 @@ Per action (03 § Write protocol)::
     row.put(status=creating|deleting|moving…)   only where the protocol says so
     backend.apply(…)                one call per composite step
     Pending → journal.update(pending, lro_token, identifier); poll until done
+              (a lost operation is sent again: journal.update(resends) first)
     row.put(applied_*, observed from the response, …)
     journal.update(done | failed)
 
@@ -278,7 +279,7 @@ class Executor:
         self._inflight: dict[str, _Inflight] = {}
         self._created_at: dict[str, float] = {}  # address -> monotonic time of its create in this run
         self._stats = {"retries": 0, "throttled": 0, "credential_refreshes": 0, "precondition_retries": 0,
-                       "identified_existing": 0, "lag_waits": 0}
+                       "identified_existing": 0, "lag_waits": 0, "resends": 0}
         self._suspects: list[dict[str, Any]] = []  # post-apply perpetual-diff suspects (step 16)
         self._rows: dict[str, Row] = {}
         self._foreign: dict[tuple[str, str], Row] = {}  # move sources in other stacks (14)
@@ -731,9 +732,10 @@ class Executor:
         if (address, seq) in self._local.open:
             self._local.open.remove((address, seq))
 
-    def _client_token(self, address: str, op: str, step: str = "") -> str:
-        """03 § journal: deterministic per (run, address, op, step), reused on retries."""
-        return hashlib.sha256(f"{self.run_id}|{address}|{op}|{step}|0".encode()).hexdigest()[:32]
+    def _client_token(self, address: str, op: str, step: str = "", send: int = 0) -> str:
+        """03 § journal: deterministic per (run, address, op, step), reused on
+        retries; ``send`` > 0: the n-th re-send of a lost operation (05 § poll)."""
+        return hashlib.sha256(f"{self.run_id}|{address}|{op}|{step}|{send}".encode()).hexdigest()[:32]
 
     def _markers(self, backend_id: str, address: str) -> dict[str, str]:
         return marker_tags(self.codecs.get(backend_id), self.store_id, self.stack, address)
@@ -956,6 +958,9 @@ class Executor:
         markers = self._markers(backend_id, address) if ownership else None
         precondition_retried = False
         lost = [False]  # an attempt of this entry may have created the object (its answer was lost)
+        tokens = [token]  # the client token of each send (a lost operation is sent again: 05 § poll)
+        made: list[Any] = [None]  # the identifier a create's Pending gave
+        resends: list[dict[str, Any]] = []  # journaled (03 § journal `resends`)
 
         def send() -> Done | Pending:
             # the deadline goes with the call: the provider stops waiting at it,
@@ -963,83 +968,125 @@ class Executor:
             try:
                 return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
                                     identifier=identifier, step=step, prior=prior, ownership_tags=markers,
-                                    client_token=token, deadline=self._wall(deadline))
+                                    client_token=tokens[-1], deadline=self._wall(deadline))
             except ProviderError as exc:
                 if exc.outcome_unknown or (exc.error_class in _MAYBE_DONE and not exc.refresh_credentials):
                     lost[0] = True  # (expired credentials: refused, nothing done)
                 raise
 
         existing = None
-        tokens = ((client.description or {}).get("capabilities") or {}).get("client_token", True) is not False
-        if op == "create" and (self._idempotency(type_name) != "client_token" or not tokens):
+        honoured = ((client.description or {}).get("capabilities") or {}).get("client_token", True) is not False
+        if op == "create" and (self._idempotency(type_name) != "client_token" or not honoured):
             # A retried create is not deduplicated by the provider (no client
             # token, or a plain provider that drops it): look for the object of
             # the first attempt before sending it again (03 § Recover).
             def existing() -> Done | None:
-                return self._existing_create(action, desired, token, lost=lost[0])
+                return self._existing_create(action, desired, tokens[-1], lost=lost[0])
 
         try:
-            while True:
-                try:
-                    result = self._attempts(action, outcome, seq, op, deadline, send, step=step,
-                                            before_retry=existing)
-                    break
-                except ProviderError as exc:
-                    cls = exc.error_class
-                    if cls == "PreconditionFailed" and op == "update" and identifier is not None:
-                        if precondition_retried:
-                            raise
-                        fresh = self._reobserve(action, identifier)
-                        if fresh is None:
-                            raise ProviderError("NotFound", f"{address}: deleted outside during apply",
-                                                code=exc.code) from None
-                        if not _intent_holds(desired, prior.get("observed"), fresh.get("properties") or {},
-                                             self.hmac_key):
+            while True:  # one pass per send of the operation (a lost one is sent again)
+                while True:
+                    try:
+                        result = self._attempts(action, outcome, seq, op, deadline, send, step=step,
+                                                before_retry=existing)
+                        break
+                    except ProviderError as exc:
+                        cls = exc.error_class
+                        if cls == "PreconditionFailed" and op == "update" and identifier is not None:
+                            if precondition_retried:
+                                raise
+                            fresh = self._reobserve(action, identifier)
+                            if fresh is None:
+                                raise ProviderError("NotFound", f"{address}: deleted outside during apply",
+                                                    code=exc.code) from None
+                            if not _intent_holds(desired, prior.get("observed"), fresh.get("properties") or {},
+                                                 self.hmac_key):
+                                raise ProviderError(
+                                    "PreconditionFailed",
+                                    f"{address}: changed during apply (the object changed after the plan observed it; "
+                                    "plan again)", code=exc.code) from None
+                            with self._lock:
+                                self._stats["precondition_retries"] += 1
+                            precondition_retried = True
+                            prior = {**prior, "observed": fresh.get("properties") or {}, "etag": fresh.get("etag", "")}
+                            continue
+                        if cls == "AlreadyExists" and op == "create":
+                            found = self._existing_create(action, desired, tokens[-1], lost=lost[0])
+                            if found is not None:
+                                result = found
+                                break
                             raise ProviderError(
-                                "PreconditionFailed",
-                                f"{address}: changed during apply (the object changed after the plan observed it; "
-                                "plan again)", code=exc.code) from None
-                        with self._lock:
-                            self._stats["precondition_retries"] += 1
-                        precondition_retried = True
-                        prior = {**prior, "observed": fresh.get("properties") or {}, "etag": fresh.get("etag", "")}
-                        continue
-                    if cls == "AlreadyExists" and op == "create":
-                        found = self._existing_create(action, desired, token, lost=lost[0])
-                        if found is not None:
-                            result = found
-                            break
-                        raise ProviderError(
-                            "AlreadyExists",
-                            f"{address}: an object with this identity already exists and is not owned by this "
-                            "stack; adopt it with ResourceOptions(import_=...) or rename the resource",
-                            code=exc.code) from None
-                    if cls == "NotFound" and op == "update":
-                        raise ProviderError(
-                            "NotFound", f"{address}: deleted outside (it is not recreated in this run; plan again)",
-                            code=exc.code) from None
-                    if cls == "Forbidden":
-                        raise ProviderError(
-                            "Forbidden",
-                            f"{exc.message} (credentials of phase apply for backend {backend_id})",
-                            code=exc.code) from None
-                    raise
-            while isinstance(result, Pending):
-                # the provider accepted the call: from now on, a failure (a poll that
-                # fails, the deadline) does not say whether the operation completes
-                lost[0] = True
-                self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
-                                                    "outcome": {"identifier": result.identifier}})
-                if time.monotonic() > deadline:
-                    # still running in the cloud: whether it ends well is not known
-                    raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
-                                        code="DeadlineExceeded", outcome_unknown=True)
-                time.sleep(min(max(result.retry_after, 0.02), 2.0))
-                token_ = result.lro_token
-                result = self._attempts(
-                    action, outcome, seq, "poll", deadline,
-                    lambda token_=token_: client.poll(backend_id, config, type_name=type_name, lro_token=token_,
-                                                      deadline=self._wall(deadline)))
+                                "AlreadyExists",
+                                f"{address}: an object with this identity already exists and is not owned by this "
+                                "stack; adopt it with ResourceOptions(import_=...) or rename the resource",
+                                code=exc.code) from None
+                        if cls == "NotFound" and op == "update":
+                            raise ProviderError(
+                                "NotFound", f"{address}: deleted outside (it is not recreated in this run; plan again)",
+                                code=exc.code) from None
+                        if cls == "Forbidden":
+                            raise ProviderError(
+                                "Forbidden",
+                                f"{exc.message} (credentials of phase apply for backend {backend_id})",
+                                code=exc.code) from None
+                        raise
+                dead: ProviderError | None = None
+                while isinstance(result, Pending):
+                    # the provider accepted the call: from now on, a failure (a poll that
+                    # fails, the deadline) does not say whether the operation completes
+                    lost[0] = True
+                    if result.identifier is not None:
+                        made[0] = result.identifier
+                    self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
+                                                        "outcome": {"identifier": made[0]}})
+                    if time.monotonic() > deadline:
+                        # still running in the cloud: whether it ends well is not known
+                        raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
+                                            code="DeadlineExceeded", outcome_unknown=True)
+                    time.sleep(min(max(result.retry_after, 0.02), 2.0))
+                    token_ = result.lro_token
+                    try:
+                        result = self._attempts(
+                            action, outcome, seq, "poll", deadline,
+                            lambda token_=token_: client.poll(backend_id, config, type_name=type_name,
+                                                              lro_token=token_, deadline=self._wall(deadline)))
+                    except ProviderError as exc:
+                        # 05 § poll ◆: a token still answering a retryable error once
+                        # its retries are spent names an operation the provider lost
+                        # (restarted) or one that failed retryably (Cloud Control's
+                        # FAILED with ErrorCode Throttling…): polling it again cannot
+                        # end. The operation is sent again, within the deadline.
+                        if exc.error_class not in _RETRIED or getattr(exc, "deadline_reached", False) \
+                                or time.monotonic() >= deadline:
+                            raise
+                        dead = exc
+                        break
+                if dead is None:
+                    break
+                if len(tokens) > self.max_attempts:
+                    raise ProviderError(dead.error_class, f"{dead.message} (gave up after sending the operation "
+                                        f"{len(tokens)} times)", code=dead.code, retry_after=dead.retry_after)
+                if op == "create":
+                    found = self._lost_create(action, desired, tokens[-1], made[0], dead)
+                    if found is not None:
+                        result = found
+                        break
+                elif op == "update" and prior.get("etag"):
+                    # the lost update may have been applied: the re-send's
+                    # precondition is the object as it is now, not as planned
+                    fresh = self._reobserve(action, identifier)
+                    if fresh is None:
+                        raise ProviderError("NotFound", f"{address}: deleted outside during apply", code=dead.code)
+                    prior = {**prior, "etag": fresh.get("etag", "")}
+                tokens.append(self._client_token(address, op, step, len(tokens)))
+                resends.append({"client_token": tokens[-1], "after": {"class": dead.error_class, "code": dead.code},
+                                "at": _iso()})
+                # 03 § Write protocol: the re-send is journaled before it is made (its
+                # client token; the lost LRO token cleared: recover never polls it)
+                self._journal_update(address, seq, {"lro_token": "", "resends": list(resends)})
+                with self._lock:
+                    self._stats["resends"] += 1
+                self.faults.hit("C1")
         except ProviderError as exc:
             if op == "create" and lost[0] and not exc.outcome_unknown:
                 # 05 § apply: an attempt of this entry may have created the object
@@ -1112,8 +1159,10 @@ class Executor:
             if cls == "Throttled" and limiter is not None:
                 pause = 0.0  # the limiter holds the family back for retry_after
             if time.monotonic() + pause > deadline:
-                raise ProviderError(cls, f"{error.message} (deadline reached after {attempt} attempts)",
-                                    code=error.code, outcome_unknown=error.outcome_unknown) from None
+                stop = ProviderError(cls, f"{error.message} (deadline reached after {attempt} attempts)",
+                                     code=error.code, outcome_unknown=error.outcome_unknown)
+                stop.deadline_reached = True  # nothing more is sent for this action (a lost LRO: 05 § poll)
+                raise stop from None
             with self._lock:
                 self._stats["retries"] += 1
             try:
@@ -1219,6 +1268,40 @@ class Executor:
             with self._lock:
                 self._stats["lag_waits"] += 1
             time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
+
+    def _lost_create(self, action: Mapping[str, Any], desired: Mapping[str, Any] | None, token: str,
+                     identifier: Any, lost: ProviderError) -> Done | None:
+        """05 § poll ◆: the create's operation is lost (its token answers a
+        retryable error). What it made, if anything, is looked for before the
+        create is sent again with a new client token — never a duplicate:
+
+        - an identifier is known (its Pending gave one): the create is not sent
+          again; the object is read by it — found, it is the result; absent,
+          the outcome is unknown (the entry stays open for recover);
+        - none is known: only a type whose objects prove they are this
+          address's (ownership markers on create) or that the cloud refuses
+          twice (a natural key) is sent again, after a lookup like a lost
+          create answer's (markers, client token, natural key; ``observe.lag``
+          waited for) found nothing. Otherwise the outcome is unknown.
+
+        Returns the object found, or None: send the create again."""
+        address = action["address"]
+        if identifier is not None:
+            obs = self._observe_one(action, identifier)
+            if obs is None:
+                raise ProviderError(lost.error_class, f"{lost.message}; {address}: its operation is lost and the "
+                                    "object it named is not found", code=lost.code, outcome_unknown=True)
+            with self._lock:
+                self._stats["identified_existing"] += 1
+            return Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
+                        obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
+        ownership = self._entry(action["type"]).get("ownership") or {}
+        provable = bool(ownership.get("tag_property") and ownership.get("tag_on_create"))
+        if not provable and self._idempotency(action["type"]) != "natural_key":
+            raise ProviderError(lost.error_class, f"{lost.message}; {address}: its operation is lost, and nothing "
+                                "would tell a second object from the one it may have made: not sent again",
+                                code=lost.code, outcome_unknown=True)
+        return self._existing_create(action, desired, token, lost=True)
 
     def _tracked_pids(self, action: Mapping[str, Any]) -> list[str]:
         """The objects the row at ``action``'s address tracks that still exist

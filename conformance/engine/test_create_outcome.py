@@ -108,15 +108,18 @@ def test_a_sink_write_failing_after_the_create_never_orphans_the_object(engine, 
 
 def test_a_create_whose_polls_fail_stays_open_and_is_recovered(engine, control):
     """The long-running create was accepted (Pending), then every poll
-    failed: whether the operation completes is unknown, whatever the type's
-    idempotency (finding 3: a client-token type was undone and closed
-    `failed`; the object, made anyway, was created again by the next run).
-    The lookup misses it (its lists lag), so the entry stays open; the next
-    apply's recover finds it by the journaled identifier."""
+    failed until the create's deadline: whether the operation completes is
+    unknown, whatever the type's idempotency (finding 3: a client-token type
+    was undone and closed `failed`; the object, made anyway, was created again
+    by the next run). The lookup misses it (its lists lag), so the entry stays
+    open; the next apply's recover finds it by the journaled identifier. (Polls
+    failing before the deadline, with retries spent: the operation is lost and
+    the object is read by its identifier, EN-51.)"""
     control.control("lro", type="fake:Slow", polls=3)
     control.control("list_lag", type="fake:Slow", lists=2)
-    control.control("fail", op="poll", error="Transient", times=2)
-    result = engine.run(PROGRAM, case="slow", settings={"max_attempts": 2, "retry_base": 0.01})
+    control.control("fail", op="poll", error="Transient", times=10_000)
+    result = engine.run(PROGRAM, case="slow", create_timeout="1s",
+                        settings={"max_attempts": 10_000, "retry_base": 0.05, "retry_cap": 0.2})
     slow = by_address(result)["slow"]
     assert slow["status"] == "failed" and "stays open" in slow["error"]["message"], slow
     assert [(e["address"], e["op"]) for e in engine.info()["open_journal"]] == [("slow", "create")]

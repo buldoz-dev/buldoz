@@ -166,7 +166,7 @@ Source of truth: `conformance/plain_skips.py`.
 | CR-* (whole suite) | the suite's program reads `db_password` from the fake's secret store; `get_secret` has no tfplugin fallback. Per-phase instances: WP-07 |
 | EN-21 | no `unowned_since` selector: no orphan-suspect listing |
 | EN-22, EN-23 (both) | no composite steps: the whole resource is one call (WP-04) |
-| EN-24 rejected token, EN-25 | no LRO token: nothing to resume (WP-03) |
+| EN-24 rejected token, EN-25, EN-51 (all, crash too) | no LRO token: nothing to resume or lose (WP-03) |
 | EN-26 | a plain provider waits inside its call (internal polling): the engine cannot stop it at the lease deadline |
 | EN-39 | a plain provider polls a long-running delete inside its call: the engine's delete deadline cannot stop it (the provider's own LRO limit does) |
 | EN-29 (both) | secret sinks need a Buldoz provider |

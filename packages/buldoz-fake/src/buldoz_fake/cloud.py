@@ -118,6 +118,9 @@ class Operation:
     obj: Obj
     polls_left: int
     result: dict[str, Any] | None = None
+    # control.lose_operation: every poll answers this error (the provider lost the request)
+    lost: dict[str, Any] | None = None
+    anonymous: bool = False  # its Pending answers carry no identifier
 
 
 class FakeCloud:
@@ -145,6 +148,8 @@ class FakeCloud:
         self.list_lag_lookups: set[str] = set()  # types whose by_natural_key lookups lag too
         self.throttles: dict[str, dict[str, float]] = {}
         self.lro_polls: dict[str, int] = {}
+        self.lro_ops: dict[str, set[str]] = {}  # type -> ops answering Pending (control.lro ops), else the registry's
+        self.lost_operations: list[dict[str, Any]] = []  # control.lose_operation rules
         self.profiles: dict[Instance, str] = {}
         # BULDOZ_FAKE_EXTENSION=off: start (and reset) as a plain Terraform
         # provider, for the engine suites' extension-off run (step 17).
@@ -543,17 +548,44 @@ class FakeCloud:
         if out_of_band:
             return {"done": self._view(obj)}
         self._failed_after_create(obj, self._address_of(tags))
-        if "create" in spec.lro:
+        if "create" in self._lro(spec):
             obj.status = "creating"
             return {"pending": self._operation("create", obj)}
         result = {"done": {**self._view(obj), "generated": generated}}
         self._lose("create", type, self._address_of(tags))
         return result
 
+    def _lro(self, spec: TypeSpec) -> set[str]:
+        return self.lro_ops.get(spec.name, spec.lro)
+
     def _operation(self, op: str, obj: Obj) -> dict[str, Any]:
         token = f"op-{secrets.token_hex(8)}"
-        self.operations[token] = Operation(token, op, obj, self.lro_polls.get(obj.type, DEFAULT_LRO_POLLS))
+        operation = Operation(token, op, obj, self.lro_polls.get(obj.type, DEFAULT_LRO_POLLS))
+        self.operations[token] = operation
+        for rule in self.lost_operations:
+            if rule["times"] > 0 and rule.get("op") in (None, op) and rule.get("type") in (None, obj.type):
+                rule["times"] -= 1
+                operation.lost, operation.anonymous = rule, bool(rule.get("anonymous"))
+                self._settle_lost(operation)
+                break
+        if operation.anonymous:
+            return {"token": token}
         return {"token": token, "identifier": dict(obj.identifier), "pid": obj.pid}
+
+    def _settle_lost(self, op: Operation) -> None:
+        """What became of a lost operation in the cloud (control.lose_operation
+        ``outcome``): ``completes`` — it went on and finished (the provider only
+        lost its record of it); ``fails`` — it ended leaving nothing (a create's
+        object is gone, a delete's object stays)."""
+        if op.lost["outcome"] == "completes":
+            if op.op == "delete":
+                self._remove(op.obj)
+            else:
+                op.obj.status = "available"
+        elif op.op == "create":
+            self._remove(op.obj)
+        else:
+            op.obj.status = "available"
 
     def poll(self, token: str) -> dict[str, Any]:
         self._log("poll", {"token": token})
@@ -561,8 +593,15 @@ class FakeCloud:
         op = self.operations.get(token)
         if op is None:
             raise FakeError("NotFound", "OperationNotFound", f"no operation {token}")
+        if op.lost is not None:
+            err = op.lost["error"]
+            raise FakeError(err["class"], err.get("code", "OperationLost"),
+                            err.get("message", f"operation {token} is unknown to the provider (injected)"),
+                            err.get("retry_after"))
         if op.polls_left > 0:
             op.polls_left -= 1
+            if op.anonymous:
+                return {"pending": {"token": token, "polls_left": op.polls_left}}
             return {"pending": {"token": token, "identifier": dict(op.obj.identifier), "pid": op.obj.pid,
                                 "polls_left": op.polls_left}}
         if op.result is None:
@@ -648,7 +687,7 @@ class FakeCloud:
         obj.generation += 1
         self._computed(spec, obj)
         self._start_lag(obj, previous)
-        if "update" in spec.lro:
+        if "update" in self._lro(spec):
             obj.status = "updating"
             return {"pending": self._operation("update", obj)}
         result = {"done": self._written(obj)}
@@ -672,7 +711,7 @@ class FakeCloud:
                    for o in self.objects.values()):
                 raise FakeError("DependencyViolation", "HasDependents",
                                 f"{type} {identifier} still has {child_type} children")
-        if "delete" in spec.lro:
+        if "delete" in self._lro(spec):
             obj.status = "deleting"
             return {"pending": self._operation("delete", obj)}
         self._remove(obj)
@@ -1039,10 +1078,40 @@ class FakeCloud:
             self.latency.pop(op, None)
         return {}
 
-    def control_lro(self, type: str, polls: int) -> dict[str, Any]:
+    def control_lro(self, type: str, polls: int, ops: list[str] | None = None) -> dict[str, Any]:
+        """``polls`` before an operation of ``type`` completes; ``ops``: which of
+        create/update/delete answer Pending (default: the registry's ``lro``)."""
         self._spec(type)
         self.lro_polls[type] = int(polls)
+        if ops is not None:
+            bad = set(ops) - {"create", "update", "delete"}
+            if bad:
+                raise FakeError("Invalid", "BadRule", f"lro ops are create, update, delete: not {sorted(bad)}")
+            self.lro_ops[type] = set(ops)
         return {}
+
+    def control_lose_operation(self, error: str | dict[str, Any] = "Transient", op: str | None = None,
+                               type: str | None = None, times: int = 1, outcome: str = "completes",
+                               anonymous: bool = False) -> dict[str, Any]:
+        """The next ``times`` long-running operations (of ``op``/``type``) are
+        lost by the provider: every poll of their token answers ``error`` (a
+        provider restarted and lost its in-memory record of the request; Cloud
+        Control's ``FAILED`` status with a retryable ``ErrorCode``). ``outcome``:
+        what became of the operation in the cloud — ``completes`` (it finished)
+        or ``fails`` (it left nothing: a create's object is gone, a delete's
+        object stays; not for an update, whose writes the fake does not undo).
+        ``anonymous``: its Pending answers carry no identifier (a Cloud Control
+        create whose identifier is not known yet)."""
+        err = {"class": error} if isinstance(error, str) else dict(error)
+        if err.get("class") not in ERROR_CLASSES:
+            raise FakeError("Invalid", "BadErrorClass", f"unknown error class {err.get('class')!r}")
+        if outcome not in ("completes", "fails") or (outcome == "fails" and op not in ("create", "delete")):
+            raise FakeError("Invalid", "BadRule", "outcome: completes, or fails for a create or a delete")
+        if op not in (None, "create", "update", "delete"):
+            raise FakeError("Invalid", "BadRule", f"op {op!r}: create, update or delete")
+        self.lost_operations.append({"op": op, "type": type, "times": int(times), "error": err,
+                                     "outcome": outcome, "anonymous": bool(anonymous)})
+        return {"rules": len(self.lost_operations)}
 
     def control_profile(self, instance: dict[str, Any], name: str) -> dict[str, Any]:
         if name not in PROFILES:

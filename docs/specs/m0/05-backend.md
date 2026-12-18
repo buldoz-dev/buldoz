@@ -178,7 +178,8 @@ deadline: …                    # from lifecycle.timeouts
 - `Done { identifier, properties?, private? }` — `properties` when the
   response carries the new state (saves a read; `observed_via = apply`).
 - `Pending { lro_token, identifier?, retry_after }` — `identifier` as soon as
-  known (lets recover find the object without the token).
+  known (lets recover find the object without the token, and the executor
+  read it instead of sending a lost create again: § poll).
 
 ### `poll(lro_token, deadline) → Done | Pending | Error`
 
@@ -190,6 +191,42 @@ operation again (the AWS provider encodes partition, account, region, op,
 type, Cloud Control request token and, for a delete, the identifier). A token
 the provider no longer recognizes (operation history expired) is `NotFound`:
 `recover` then falls back on `identify` with the journal's clues.
+
+**◆ Lost operation** (proposal, review of 12-18 follow-up). A token still
+answering a retryable error (`Throttled`, `Transient`, `OperationInProgress`)
+once the poll's retries are spent ([§ Executor details](#error-taxonomy):
+same budget, before the deadline) names an operation the provider lost — it
+restarted and forgot an in-memory request — or one that ended `FAILED` with a
+retryable code (Cloud Control's `ErrorCode` `Throttling`,
+`ServiceInternalError`, `ResourceConflict`): polling it again cannot end. The
+executor sends the operation again, with a **new client token** (the n-th
+re-send: `hash(run_id, address, op, step, n)`; the first one would give back
+the failed request), at most `max_attempts` times and never past the
+deadline:
+
+- **update, composite step, delete**: sent again as they are (put-style; a
+  delete answering `NotFound` is done). An update sent with an `etag` re-reads
+  the object first and sends the etag it has now: the lost update may have
+  been applied.
+- **create, an identifier known** (a `Pending` named it): never sent again.
+  The object is read by that identifier: present, it is the create's result;
+  absent, the outcome is unknown (§ apply: the entry stays open for recover).
+- **create, no identifier known**: sent again only for a type whose objects
+  prove they are this address's (`tag_on_create` with a tag property: the
+  markers) or that the cloud refuses twice (`idempotency: natural_key`), and
+  only after the lookup of a lost create answer (markers, client token,
+  natural key; `observe.lag` waited for) found nothing. Any other type is not
+  sent again (outcome unknown): a second object could not be told from the
+  one the lost operation may have made.
+
+The re-send is journaled before it is sent ([03 § journal](03-state.md#journal--authoritative-append-mostly)
+`resends`, the lost `lro_token` cleared): recover never polls a dead token,
+and a crash before the new token is journaled leaves a `pending` entry
+without one, resolved by the `intent` rules. The gap left: a create the
+provider lost while the cloud still runs it, its object not yet visible to
+the lookup. A provider whose operations can outlive its process names the
+identifier in `Pending` as soon as it knows it; a type whose lists lag
+declares `observe.lag`.
 
 ### `import(type, identifier) → Observation + private`
 

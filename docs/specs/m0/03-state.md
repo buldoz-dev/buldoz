@@ -191,11 +191,13 @@ Key: `(run_id, seq)`; `seq` is dense per run starting at 1.
 | `outcome` | `{identifier?, error?: {class, path, raw, correlation_id}}` |
 | `started_at`, `updated_at` | |
 | `attempt` | Retry counter for the same intent. |
+| `resends` | **◆** (proposal, review of 12-18 follow-up) `[{client_token, after: {class, code}, at}]`: each time a lost long-running operation was sent again ([05 § poll](05-backend.md#polllro_token-deadline--done--pending--error)), journaled before the call, with the lost `lro_token` cleared. |
 | `fence` | Lease fencing token in force when written ([04](04-state-store.md#leases-and-fencing)). |
 
 - `client_token` is deterministic: `hash(run_id, address, op, step, attempt=0)`
   truncated to the API's limit. Reused on retries of the same intent, so APIs
-  that accept one (EC2 `ClientToken`, Cloud Control) deduplicate.
+  that accept one (EC2 `ClientToken`, Cloud Control) deduplicate. **◆** The
+  n-th re-send of a lost operation uses `n` instead of 0 (`resends`).
 - `call_digest` is the hash of the request sent (secrets HMACed), enough to
   verify a replay would send the same thing.
 - Journal entries are never deleted while their run is not `finished`.
@@ -290,7 +292,11 @@ injects a crash at each numbered point.
               ── crash point C5: row written, journal not closed
 ```
 
-C1 is between 1 and 2 (intent recorded, nothing sent).
+C1 is between 1 and 2 (intent recorded, nothing sent). **◆** (proposal,
+review of 12-18 follow-up) A lost long-running operation sent again
+([05 § poll](05-backend.md#polllro_token-deadline--done--pending--error))
+repeats 2–3b under the same entry: `resends` journaled (the lost
+`lro_token` cleared), C1, the call.
 
 - **Order is the guarantee** (fixed in step 9): the intent is journaled
   *before* the transitional row, and the row is written *before* the entry is
@@ -383,7 +389,7 @@ processes journal entries not in a terminal status, oldest first:
 | `intent`, op `create` | Find the resource: by `pid_expected` (derived identity), by journaled `identifier`, by ownership tags (`tags` strategy), by `client_token` (backend `identify`), by natural key. **◆** (proposal, review of 12-18) What is found must be proven ours: the journaled identifier, our markers, or — no markers to prove it (tagless, or a create-then-tag type), none of another owner — exactly what the entry sent; a namesake is not found. Found → treat as done, observe, write row — except when the type has a **generated secret** that cannot be read back and no sink holds it: then the row is `tainted` (replace needed). Not found → `abandoned`, row deleted (`delete_resource`) — **◆** (proposal, review of 12-18) except a recreate after a delete outside, whose `creating` row keeps the deleted object's pid and goes back to `live`, and a row with `deposed` objects, which becomes a tombstone keeping them for the next plan's deletes. Replace entries: [§ Replace](#replace). |
 | `intent`, op `update`/`step` | Observe; if observed matches the intent's inputs on the covered paths → done; else `abandoned` (the next plan redoes it — steps are idempotent). |
 | `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live` — **◆** to its status before the delete, journaled as `prior_status` in the intent (`tainted`, `partial` are kept; proposal, review of 12-18); a failed delete call does the same. |
-| `pending` | `poll(lro_token)` and continue the normal protocol; if the token is rejected, fall back to the `intent` rules using the journaled `identifier`. |
+| `pending` | `poll(lro_token)` and continue the normal protocol; if the token is rejected, fall back to the `intent` rules using the journaled `identifier`. **◆** (proposal, review of 12-18 follow-up) An empty `lro_token` (a re-send journaled, its answer not: `resends`) goes to the `intent` rules at once. |
 | op `sink` | Read the sink's tags (`Extension.SecretMeta`, never the value): same pid and generation → done; older or absent → the value is lost: row `tainted`. |
 | Transitional row, no open entry | `creating` (DBR after D3/D4: the old object deleted, the new one not created) → row removed, the next plan creates; `replacing` set → cleared; `deleting` or a `deposed` object `deleting` → observed: absent → gone, present → `live`. |
 | op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-stack-moves.md#recover). Takes the leases of both stacks (ordered). |

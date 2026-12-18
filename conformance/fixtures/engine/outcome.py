@@ -14,9 +14,13 @@ if case == "sink":  # a generated secret written to a sink
     fake.Secretive("res", owner="owner-1", password=config.require_secret("db_password"),
                    sinks={"secret": "ssm:fake.default@/outcome/secret"})
 
-if case == "slow":  # a long-running create (`create_timeout`, a Go duration)
-    fake.Slow("slow", name="slow-x",
+if case == "slow":  # a long-running create (`create_timeout`, a Go duration; `capacity`: an update)
+    capacity = config.get("capacity")
+    fake.Slow("slow", name="slow-x", **({"capacity": int(capacity)} if capacity else {}),
               opts=ResourceOptions(custom_timeouts=CustomTimeouts(create=config.get("create_timeout") or "30s")))
+
+if case == "opaque":  # a client-token type without markers (state_only)
+    fake.Opaque("opaque", payload="p-1")
 
 if case == "tagged":  # a client-token type
     fake.Tagged("tagged", name="tagged-1")
