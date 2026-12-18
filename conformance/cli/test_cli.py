@@ -137,6 +137,14 @@ def test_cl04_exit_0_1_2(project):
     assert project.bdz("apply", "--yes").code == 0  # nothing to do
     assert project.bdz("plan", "--detailed-exitcode").code == 0
     assert project.bdz("plan", "-e", "nope").code == 1
+    # a usage error is an error (1), never 2 ("changes planned" for CI)
+    bad = project.bdz("plan", "--detailed-exitcode", "--refresh=bogus")
+    assert bad.code == 1 and "--refresh" in bad.stderr
+    assert project.bdz("plan", "--no-such-flag").code == 1
+    bad = project.bdz("plan", "--json", "--refresh=bogus")
+    assert bad.code == 1 and bad.events[-1] == {"event": "exit", "code": 1}
+    assert bad.events[0]["event"] == "error" and "--refresh" in bad.events[0]["message"]
+    assert project.bdz("--version").code == 0
     # apply without a terminal and without --yes: refused before any mutation
     declined = project.bdz("apply", "-c", "v=3", "-s", STACK)
     assert declined.code == 1 and "--yes" in declined.stderr

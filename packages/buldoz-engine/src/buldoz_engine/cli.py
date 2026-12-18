@@ -961,8 +961,22 @@ class _Version(argparse.Action):
         parser.exit()
 
 
+class _UsageError(Exception):
+    def __init__(self, parser: argparse.ArgumentParser, message: str):
+        super().__init__(message)
+        self.parser = parser
+
+
+class _Parser(argparse.ArgumentParser):
+    """A usage error is exit 1 like any error (13), not argparse's 2: 2 means
+    "changes planned" under ``--detailed-exitcode``. ``main`` reports it."""
+
+    def error(self, message: str) -> Any:  # type: ignore[override]
+        raise _UsageError(self, message)
+
+
 def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=prog, description="Buldoz: infrastructure as code")
+    parser = _Parser(prog=prog, description="Buldoz: infrastructure as code")
     parser.add_argument("--version", action=_Version, help="print the engine version and exit")
     _global_options(parser, sub=False)
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -1086,7 +1100,15 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     perf.mark("main")
     prog = prog or Path(sys.argv[0]).name or "bdz"
     parser = build_parser("bdz" if prog not in ("buldoz",) else prog)
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except _UsageError as exc:
+        out = Output("--json" in (sys.argv[1:] if argv is None else argv))
+        if not out.json:
+            exc.parser.print_usage(sys.stderr)
+        out.error(f"{exc.parser.prog}: {exc}")
+        out.event("exit", code=EXIT_ERROR)
+        return EXIT_ERROR
     from buldoz_store.api import Locked
 
     from .config import ConfigError

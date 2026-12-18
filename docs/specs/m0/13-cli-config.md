@@ -237,3 +237,6 @@ or plan already applied · `5` lease held by another run · `6` apply
 finished with some actions `failed`, `stale`, `exceeded` or `blocked` (the
 rest applied) · `7` **(proposal, M6)** reconcile iteration ended with a plan
 awaiting approval or held actions ([17 § CLI additions](17-reconciler.md#cli-additions)).
+A usage error (unknown flag, invalid value) is `1`, with the usual `exit`
+event under `--json`, never the argument parser's customary `2`, which CI
+would read as "changes planned".
