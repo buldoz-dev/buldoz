@@ -545,7 +545,9 @@ def _run(
         except (IdentityMismatch, CredentialError) as exc:
             return RunResult("refused", artifact, digest_, ir, observations, message=str(exc))
         run_id = settings.get("_run_id") or new_run_id()  # the reconciler's iteration names its run (17)
-        synth_inputs = {"ir_hash": last_synth[0].ir_hash, "lock_hash": last_synth[0].lock_hash}  # 03 § runs
+        # 03 § runs: the synth's inputs (none for a destroy from state: no program ran)
+        synth_inputs = ({"ir_hash": last_synth[0].ir_hash, "lock_hash": last_synth[0].lock_hash}
+                        if last_synth else {})
         settings["_run_fields"] = {**synth_inputs, **(settings.get("_run_fields") or {})}
         executor = Executor(
             store=store, clients=clients, backends=all_backends, ir=resolved, registries=bundles,
