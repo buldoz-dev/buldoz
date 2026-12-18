@@ -171,3 +171,25 @@ def test_sy10_lock_hash_covers_only_consumed_entries(program_dir):
     lock_path.write_text(json.dumps(lock, indent=2, sort_keys=True))
     second = run(program_dir, "lookup.py", mode="strict")
     assert second["lock_hash"] == first["lock_hash"] == second["ir"]["lock_hash"]
+
+
+@pytest.mark.parametrize("keep", [False, True])
+def test_the_synth_temp_dir_is_removed(program_dir, tmp_path, monkeypatch, keep):
+    """◆ (review of 12-18, DX audit E7): every synth left its `buldoz-synth-*`
+    directory behind (≈266k of them in /tmp on one machine). It is removed
+    when the synth ends, failed or not; `BULDOZ_SYNTH_KEEP_TMP=1` keeps it."""
+    import tempfile
+
+    temp_root = tmp_path / "tmp"
+    temp_root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp_root))
+    if keep:
+        monkeypatch.setenv("BULDOZ_SYNTH_KEEP_TMP", "1")
+    else:
+        monkeypatch.delenv("BULDOZ_SYNTH_KEEP_TMP", raising=False)
+    run(program_dir, "deterministic.py")
+    with pytest.raises(adapter.SynthFailed):
+        run(program_dir, "no_emit.py")
+    left = sorted(p.name for p in temp_root.iterdir())
+    assert len(left) == (2 if keep else 0), left
+    assert all(name.startswith("buldoz-synth-") for name in left)

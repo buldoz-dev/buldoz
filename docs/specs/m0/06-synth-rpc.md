@@ -22,7 +22,9 @@ engine ──spawn──► synth (python -P -s -m buldoz.synth <entry>)
   stdout/stderr (captured as logs).
 - Environment is scrubbed to an allowlist (`BULDOZ_*`, locale, `PATH`),
   plus `PYTHONHASHSEED=0` and `BULDOZ_SYNTH_TMP` (the per-run temp dir,
-  the only writable place); no other `PYTHON*` variable. User configuration
+  the only writable place; ◆ removed when the synth ends, kept with
+  `BULDOZ_SYNTH_KEEP_TMP=1` in the engine's environment for debugging —
+  review of 12-18, DX audit E7: every run left its directory behind); no other `PYTHON*` variable. User configuration
   reaches the program through the `hello` message, not env vars.
 - Exit: the program ends by sending `emit` with the IR; exit code 0 without
   `emit` is an error (`NoEmit`); an uncaught exception is logged and exits 1
