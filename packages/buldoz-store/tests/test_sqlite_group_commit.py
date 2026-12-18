@@ -89,3 +89,24 @@ def test_one_thread_commits_every_write(tmp_path):
     store.put_resource("s", "a", {"status": "live", "n": 1}, 1, fence)
     assert store._batch - before == 3
     assert SQLiteStore.open(tmp_path / "state.db").get_resource("s", "a").row_version == 2
+
+
+def test_sqlite_errors_are_store_errors(tmp_path):
+    """A busy timeout, a full disk, an I/O error: `Unavailable` (04 § Operations,
+    a closed error set; the executor aborts on a store error), never a raw
+    sqlite3 exception taken for an ordinary action failure."""
+    from buldoz_store.api import StoreError, Unavailable
+
+    store, fence = _store(tmp_path)
+    store.put_resource("s", "a", {"v": 1}, None, fence)
+    store._write_db().execute("PRAGMA query_only=1")  # every write now fails inside SQLite
+    with pytest.raises(Unavailable):
+        store.put_resource("s", "a", {"v": 2}, 1, fence)
+    store._write_db().execute("PRAGMA query_only=0")
+    assert store.put_resource("s", "a", {"v": 2}, 1, fence).row_version == 2  # the handle still works
+    other = SQLiteStore.open(tmp_path / "state.db")
+    other._write_db().execute("DROP TABLE runs")
+    with pytest.raises(StoreError):
+        store.get_run("r")
+    with pytest.raises(Unavailable):
+        store.begin_run({"run_id": "r", "stack": "s"})

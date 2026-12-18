@@ -22,6 +22,7 @@ SQLite gives its ``-wal`` and ``-shm`` files the database file's mode
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import os
 import sqlite3
@@ -37,14 +38,17 @@ from buldoz_core import canonicalize
 from .api import (
     JOURNAL_TERMINAL,
     JOURNAL_TRANSITIONS,
+    RPC_METHODS,
     SUPPORTED_STATE_VERSION,
     Conflict,
+    Corrupt,
     IllegalTransition,
     Lease,
     LeaseLost,
     Locked,
     NotFound,
     Row,
+    Unavailable,
     VersionTooNew,
     covers,
     new_dev_hmac_key,
@@ -706,6 +710,23 @@ class SQLiteStore:
         return Row(stack, address, data, rv, cv)
 
 
+def _store_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """SQLite's own errors as store errors (04 § Operations: a closed set):
+    a busy timeout, a full disk or an I/O error is ``Unavailable`` (the
+    executor aborts the run, entries stay open for recover), anything else
+    from SQLite ``Corrupt``. Never a raw ``sqlite3`` exception, which callers
+    would take for an ordinary failure."""
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except sqlite3.OperationalError as exc:
+            raise Unavailable(f"sqlite: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise Corrupt(f"sqlite: {exc}") from exc
+    return wrapper
+
+
 def _initial_versions(expected_version: int | None, versions: list[int] | None) -> tuple[int, int]:
     """``versions`` (``bdz state copy``, proposal): the ``[row_version,
     content_version]`` a created row takes instead of ``[1, 1]``, so a copy
@@ -786,3 +807,12 @@ class _Tx:
             "ON CONFLICT (stack) DO UPDATE SET fence_counter = excluded.fence_counter, leases = excluded.leases",
             (stack, counter, _dump([x.to_wire() for x in leases])),
         )
+
+
+for _name in (*RPC_METHODS, "raw_put_resource"):
+    _attr = SQLiteStore.__dict__.get(_name)
+    if isinstance(_attr, classmethod):
+        setattr(SQLiteStore, _name, classmethod(_store_errors(_attr.__func__)))
+    elif callable(_attr):
+        setattr(SQLiteStore, _name, _store_errors(_attr))
+del _name, _attr

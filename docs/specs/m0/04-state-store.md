@@ -132,6 +132,9 @@ All leases of a stack live in **one lease record** per stack:
   updated in the same transaction as the writes they guard.
 - File path default: `.buldoz/state.db` next to the program; MUST be
   git-ignored by `bdz init`.
+- Errors stay in the closed set: a busy timeout, a full disk or an I/O
+  error is `Unavailable` (the run aborts, its entries stay open for
+  recover), any other SQLite error `Corrupt`.
 - ◆ **(proposal, perf)** Group commit: the writes one process makes through
   one store handle (the executor's threads share it) may share a `BEGIN
   IMMEDIATE` transaction, each write in its own savepoint (a failed check
