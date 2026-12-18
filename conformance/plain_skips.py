@@ -58,6 +58,8 @@ SKIPS: dict[str, str] = {
     "conformance/crash/test_crash.py::test_en23_tag_call_failing_inside_create_keeps_the_object": STEPS,
     "conformance/crash/test_crash.py::test_en24_rejected_token_falls_back_to_the_journaled_identifier": LRO,
     "conformance/crash/test_crash.py::test_en25_lro_resumed_from_the_journaled_token": LRO,
+    "conformance/crash/test_crash.py::test_en51_": LRO,
+    "conformance/engine/test_lost_operation.py": LRO,
     "conformance/crash/test_crash.py::test_en26_no_cloud_call_after_the_lease_deadline": LEASE,
     "conformance/engine/test_lifecycle_only.py::test_en39_delete_timeout_of_a_removed_resource_comes_from_its_row":
         "a plain provider polls a long-running delete inside its call: the engine's delete deadline cannot stop "

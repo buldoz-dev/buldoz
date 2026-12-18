@@ -37,6 +37,7 @@ CONTROL_METHODS = {
     "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "list_lag", "throttle", "lro",
     "profile", "extension", "stable_computed", "calls", "objects", "reset", "events_expire", "respell",
     "deny_credentials", "expire_credentials", "kms_restrict", "owned_types", "latency",
+    "lose_operation",
 }
 DAEMON_CONTROL = {"wait_event", "release", "abandon", "ping", "inflight"}
 

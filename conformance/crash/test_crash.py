@@ -118,6 +118,45 @@ def test_en25_lro_resumed_from_the_journaled_token(crash):
     assert len(crash.objects("fake:Slow")) == 1
 
 
+# --------------------------------------------------------------------------- EN-51 (re-sent lost operation)
+
+LOST = {"max_attempts": 2, "retry_base": 0.01}
+
+
+def test_en51_crash_before_a_re_sent_create_abandons_nothing_made(crash):
+    """The create's operation is lost (it left nothing, its Pending named no
+    object); the re-send is journaled (new client token, lost LRO token
+    cleared), then the engine dies before sending it (C1, second time):
+    recover never polls the lost token, finds nothing, abandons; the next
+    apply creates one object."""
+    crash.control.control("lose_operation", op="create", type="fake:Slow", outcome="fails", anonymous=True)
+    crash.crash("C1@2", settings=LOST, kind="slow")
+    [entry] = crash.open_entries()
+    assert entry["status"] == "pending" and entry["lro_token"] == "" and len(entry["resends"]) == 1
+    since = crash.last_call()
+    report = crash.recover(kind="slow")
+    assert [e["resolution"] for e in report["entries"]] == ["abandoned"], report
+    assert "poll" not in {c["op"] for c in crash.calls(since)}
+    crash.converge(kind="slow")
+    assert len(crash.objects("fake:Slow")) == 1
+
+
+def test_en51_crash_while_polling_a_re_sent_create_resumes_its_token(crash):
+    """The re-sent create was accepted and its token journaled; the engine
+    dies while polling it (C2 on the poll): recover resumes that token — no
+    third create, one object."""
+    crash.control.control("lro", type="fake:Slow", polls=3)
+    crash.control.control("lose_operation", op="create", type="fake:Slow", outcome="fails", anonymous=True)
+    crash.crash_held("C2", "poll", None, settings=LOST, kind="slow")
+    [entry] = crash.open_entries()
+    assert entry["status"] == "pending" and entry["lro_token"] and len(entry["resends"]) == 1
+    report = crash.recover(kind="slow")
+    assert [e["resolution"] for e in report["entries"]] == ["done"], report
+    crash.converge(kind="slow")
+    assert len(crash.objects("fake:Slow")) == 1
+    assert len([c for c in crash.calls() if c["op"] == "create" and c["type"] == "fake:Slow"]) == 2
+
+
 # --------------------------------------------------------------------------- EN-44 (recover)
 
 
