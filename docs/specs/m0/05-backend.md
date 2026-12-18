@@ -153,6 +153,17 @@ deadline: …                    # from lifecycle.timeouts
   happened. A create with an unknown outcome is never journaled `failed`:
   the executor asks `identify(recover)` once and, finding its own object,
   records it; else the entry and the `creating` row stay open for `recover`.
+  **◆** (proposal, review of 12-18) A create's outcome is also unknown
+  when **any** attempt of its entry may have made the object (a `Transient`
+  or `OperationInProgress` answer, then retries that gave up, whatever the
+  last error) and once the provider accepted it (`Pending`): a poll that
+  fails leaves it unknown. This holds for every idempotency — a client
+  token is no recover clue — and recover reports orphan suspects for
+  tagless client-token types as for non-idempotent ones. The planner adopts
+  an object observed at an address without a row when it carries this
+  store's, stack's and address's markers (the object of a create whose
+  entry recover abandoned before it became visible), never creating a
+  second one.
 - **Definite errors ◆** (proposal, review of 12-17). A create answering an
   error of any class but `Transient` and `OperationInProgress` has left no
   object: a provider that made the object and then saw it fail while

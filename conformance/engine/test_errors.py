@@ -263,11 +263,18 @@ def test_create_failing_retryably_on_a_non_idempotent_type_stays_open_for_recove
     assert len(objects(control, "fake:TaggedLate", Description="late-1")) == 1
 
 
-def test_create_failing_retryably_on_a_client_token_type_is_closed(engine, control):
-    """Same failure on a client-token type: a retry with the token would have
-    returned the object, so nothing can exist; the entry is closed failed."""
+def test_create_failing_retryably_on_a_client_token_type_stays_open_for_recover(engine, control):
+    """Same failure on a client-token type: a `Transient` answer does not say
+    whether an earlier attempt made the object (the provider may fail before
+    its token check), and the token is not a recover clue: the entry stays
+    open too (review of 12-18, finding 3; it was closed `failed`, and an
+    object made by a lost attempt was duplicated by the next run)."""
     control.control("fail", op="create", type="fake:Opaque", error="Transient", times=3)
     result = engine.run(PROGRAM, settings={"max_attempts": 3, "retry_base": 0.01})
-    assert by_address(result)["op"]["status"] == "failed"
-    assert engine.info()["open_journal"] == []
-    assert "op" not in engine.state()
+    op = by_address(result)["op"]
+    assert op["status"] == "failed" and "stays open" in op["error"]["message"]
+    assert [(e["address"], e["op"]) for e in engine.info()["open_journal"]] == [("op", "create")]
+    result = engine.run(PROGRAM)  # recovers first (nothing was made), then creates
+    assert [e["resolution"] for e in result["recovery"]["entries"]] == ["abandoned"]
+    assert_done(result)
+    assert len(objects(control, "fake:Opaque", Payload="p")) == 1

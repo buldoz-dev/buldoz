@@ -363,6 +363,12 @@ def plan(
                     knowledge.replaced.add(address)
                 else:
                     raise PlanError.one("plan.adopt_missing", f"{address}: nothing to adopt", node.get("origin"))
+            elif _unrecorded_own_object(address, obs, entries[address], codec_for(node["backend"]), store_id, stack,
+                                        (state.get(address) or {}).get("data")):
+                # 03 § Write protocol: a create whose outcome was lost made this
+                # object (our store, stack and address markers) and no row
+                # tracks it: adopt it, a create would duplicate it
+                decisions[address] = {"kind": "adopt", "identifier": obs["identifier"], "unrecorded": True}
             else:
                 decisions[address] = {"kind": "create", "reason": "new resource"}
                 knowledge.replaced.add(address)
@@ -466,6 +472,8 @@ def plan(
             add({**base, "kind": "create", "after": after, "reason": decision["reason"]}, "main")
         elif decision["kind"] == "adopt":
             reason = "adopt existing object"
+            if decision.get("unrecorded"):
+                reason = "adopt the object a create whose outcome was lost made (it carries this address's markers)"
             if decision.get("takeover"):
                 reason += f" (takeover from store {decision['takeover'].get('managed_by')})"
             add({**base, "kind": "adopt", "after": after, "reason": reason}, "main")
@@ -662,7 +670,7 @@ def plan(
         "preconditions": preconditions,
         "registry": registry,
         "backends": {b: copy.deepcopy(dict(all_backends[b])) for b in sorted(used_backends) if b in all_backends},
-        "nodes": _apply_nodes(actions, nodes, knowledge),
+        "nodes": _apply_nodes(actions, nodes, knowledge, decisions),
         "actions": actions,
         "unknowns": unknowns,
         "exports": exports,
@@ -708,6 +716,23 @@ def _markers_of(obs: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping
     keys = codec["keys"]
     found = {role: tags[key] for role, key in keys.items() if key in tags}
     return found or None
+
+
+def _unrecorded_own_object(address: str, obs: Mapping[str, Any] | None, entry: Mapping[str, Any],
+                           codec: Mapping[str, Any], store_id: str, stack: str,
+                           row: Mapping[str, Any] | None) -> bool:
+    """An object observed at ``address``, which has no live row, carrying this
+    store's, stack's and address's markers: made by a create whose outcome was
+    lost (03 § Write protocol). Not an object a tombstoned or deposed entry of
+    the row names (a list lagging behind a delete still shows it)."""
+    if not obs or obs.get("absent") or not obs.get("pid") or not isinstance(obs.get("identifier"), Mapping):
+        return False
+    known = {(row or {}).get("pid")} | {d.get("pid") for d in (row or {}).get("deposed") or []}
+    if obs["pid"] in known:
+        return False
+    ours = {"managed_by": _encode_marker(store_id, codec), "stack": _encode_marker(stack, codec),
+            "address": _encode_marker(address, codec)}
+    return _markers_of(obs, entry, codec) == ours
 
 
 def _adopt_decision(node: Mapping[str, Any], obs: Mapping[str, Any], entry: Mapping[str, Any],
@@ -1155,7 +1180,7 @@ def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_export
     return out
 
 
-def _apply_nodes(actions, nodes, knowledge) -> dict[str, Any]:
+def _apply_nodes(actions, nodes, knowledge, decisions) -> dict[str, Any]:
     """08 § Artifact ``nodes``: what the executor needs of each acted node,
     without property values (a plan file carries no program): lifecycle
     (``replace_on`` resolved to plan values), dependency addresses, addresses
@@ -1179,6 +1204,8 @@ def _apply_nodes(actions, nodes, knowledge) -> dict[str, Any]:
             item["sinks"] = dict(node["sinks"])
         if node.get("adopt"):
             item["adopt"] = copy.deepcopy(node["adopt"])
+        elif (decisions.get(address) or {}).get("unrecorded"):  # the observed object of a lost create
+            item["adopt"] = {"identifier": copy.deepcopy(decisions[address]["identifier"])}
         out[address] = item
     return out
 

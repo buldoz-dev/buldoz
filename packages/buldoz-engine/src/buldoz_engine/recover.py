@@ -398,8 +398,10 @@ class _Recover:
             self._drop(address)
         else:  # CBD: the row still tracks the old object
             self._put(address, {k: v for k, v in row.data.items() if k != "replacing"})
-        idempotency = (type_entry.get("ownership") or {}).get("idempotency") or "none"
-        if idempotency == "none":
+        ownership = type_entry.get("ownership") or {}
+        idempotency = ownership.get("idempotency") or "none"
+        # a client token is no recover clue: a tagless client-token type is as blind as a non-idempotent one
+        if idempotency == "none" or (idempotency == "client_token" and not ownership.get("tag_property")):
             self._orphans(entry, type_name, backend_id)
         self._close(entry, "abandoned", "object not found")
         for sink in self._sinks_of(entry):

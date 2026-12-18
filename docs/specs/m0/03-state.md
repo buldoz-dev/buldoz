@@ -385,7 +385,7 @@ processes journal entries not in a terminal status, oldest first:
 | op `sink` | Read the sink's tags (`Extension.SecretMeta`, never the value): same pid and generation → done; older or absent → the value is lost: row `tainted`. |
 | Transitional row, no open entry | `creating` (DBR after D3/D4: the old object deleted, the new one not created) → row removed, the next plan creates; `replacing` set → cleared; `deleting` or a `deposed` object `deleting` → observed: absent → gone, present → `live`. |
 | op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-stack-moves.md#recover). Takes the leases of both stacks (ordered). |
-| Non-idempotent create not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
+| Non-idempotent create (**◆** or a tagless `client_token` one: the token is no recover clue) not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
 
 Recover never calls `apply`: it only observes, polls, identifies, reads
 sink tags and fixes state. It is a run of its own (`kind: recover`): it
