@@ -70,7 +70,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `mutate` | `pid, patch` | out-of-band change (drift); recomputes derived/provider-computed attributes |
 | `delete` | `pid` | out-of-band delete |
 | `create` | `instance, type, properties` | out-of-band create (foreign resources): no tag-on-create restriction, not logged, no faults |
-| `fail` | `op, error, type?, address?, times?=1, step?` | next matching calls fail with `error` (a class name or `{class, code?, message?, retry_after?}`); `address` matches the value of a tag whose key ends in `address` (the encoded address marker) on the request or the object; `step` matches an update's composite step |
+| `fail` | `op, error, type?, address?, times?=1, step?` | next matching calls fail with `error` (a class name or `{class, code?, message?, retry_after?}`); `address` matches the value of a tag whose key ends in `address` (the encoded address marker) on the request or the object; `step` matches an update's composite step; `created` (◆, `op: create` only): the object is made first, then rolled back (deleted) and the error returned — a provider whose wait saw the new object fail (engine 05 § apply) |
 | `lose_response` | `op, type?, times?=1` | perform the call, then answer `Transient`/`ResponseLost` (C2 without a crash) |
 | `crash_at` | `point` (`C2`\|`C3`), `op?, type?, times?=1` | after the matching call is performed (`C3`: only if it returned `pending`), **hold** its response and publish an event |
 | `wait_event` | `timeout?=10` | next held-response event `{id, point, op, type, client_token, pending, done_pid}` or `null` |

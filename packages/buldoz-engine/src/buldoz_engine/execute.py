@@ -79,6 +79,9 @@ _NOT_DONE = ("failed", "blocked", "stale", "exceeded")
 _RETRIED = frozenset({"Transient", "Throttled", "OperationInProgress"})
 # Executor threads at most, whatever the providers declare (sum of max_inflight).
 _MAX_WORKERS = 256
+# Classes of a create attempt that may have created the object (its answer lost, or
+# the provider gave up waiting for it to settle): a later match may be that object.
+_MAYBE_DONE = frozenset({"Transient", "OperationInProgress"})
 
 
 def new_run_id(now: float | None = None) -> str:
@@ -556,8 +559,12 @@ class Executor:
         handler: Callable[[Mapping[str, Any], ActionOutcome], None] = getattr(
             self, "_do_" + action["kind"].replace(".", "_"))
         self._local.open = []
+        self._local.settle = []
         try:
             handler(action, outcome)
+            # rows written, entries closed: read back what may have been stale
+            # (EN-45) before dependents see the action done
+            self._settle_pending(read=True)
             if outcome.status == "pending":
                 outcome.status = "done"
         except Exceeded as exc:
@@ -585,6 +592,8 @@ class Executor:
         except Exception as exc:  # noqa: BLE001 - recorded on the action, the run goes on
             outcome.status = "failed"
             outcome.error = {"class": "Fatal", "message": f"{type(exc).__name__}: {exc}"}
+        if self._local.settle:
+            self._settle_pending(read=False)  # the action failed after a write: report, do not read
         if outcome.error:
             outcome.error = self.redactor(outcome.error)  # 15 § Redaction: errors may echo a value
         if outcome.status == "failed":
@@ -851,19 +860,31 @@ class Executor:
     def _deadline(self, address: str, op: str) -> float:
         """``lifecycle.timeouts[op]`` of the node (the plan's ``nodes``), else —
         a resource removed from the program has no node — of its state row,
-        which keeps the lifecycle of its last apply (03; fix-engine-followups)."""
+        which keeps the lifecycle of its last apply (03; fix-engine-followups);
+        else the registry's default for the type (02 ``timeouts``)."""
         node = self.nodes.get(address)
+        row = self._rows.get(address)
         if node is not None:
             lifecycle = node.get("lifecycle") or {}
         else:
-            row = self._rows.get(address)
             lifecycle = (row.data.get("lifecycle") if row is not None else None) or {}
         timeouts = lifecycle.get("timeouts") or {}
         iso = timeouts.get(op)
+        type_name = (node or {}).get("type") or (row.data.get("type") if row is not None else None)
+        if not iso and type_name:
+            try:
+                iso = (self._entry(type_name).get("timeouts") or {}).get(op)
+            except (KeyError, LookupError):
+                iso = None
         seconds = _DEFAULT_TIMEOUT
         if iso:
             seconds = _iso_duration(iso)
         return time.monotonic() + seconds
+
+    @staticmethod
+    def _wall(deadline: float) -> _dt.datetime:
+        """A monotonic deadline as the wall-clock instant sent to the provider (05 § apply)."""
+        return _dt.datetime.now(_dt.UTC) + _dt.timedelta(seconds=deadline - time.monotonic())
 
     # ------------------------------------------------------------------ provider calls
 
@@ -880,11 +901,19 @@ class Executor:
         prior = dict(prior or {})
         markers = self._markers(backend_id, address) if ownership else None
         precondition_retried = False
+        lost = [False]  # an attempt of this entry may have created the object (its answer was lost)
 
         def send() -> Done | Pending:
-            return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
-                                identifier=identifier, step=step, prior=prior, ownership_tags=markers,
-                                client_token=token)
+            # the deadline goes with the call: the provider stops waiting at it,
+            # and the RPC lasts until then (backend.mutation_timeout)
+            try:
+                return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
+                                    identifier=identifier, step=step, prior=prior, ownership_tags=markers,
+                                    client_token=token, deadline=self._wall(deadline))
+            except ProviderError as exc:
+                if exc.outcome_unknown or (exc.error_class in _MAYBE_DONE and not exc.refresh_credentials):
+                    lost[0] = True  # (expired credentials: refused, nothing done)
+                raise
 
         existing = None
         tokens = ((client.description or {}).get("capabilities") or {}).get("client_token", True) is not False
@@ -893,7 +922,7 @@ class Executor:
             # token, or a plain provider that drops it): look for the object of
             # the first attempt before sending it again (03 § Recover).
             def existing() -> Done | None:
-                return self._existing_create(action, desired, token)
+                return self._existing_create(action, desired, token, lost=lost[0])
 
         while True:
             try:
@@ -920,7 +949,7 @@ class Executor:
                     prior = {**prior, "observed": fresh.get("properties") or {}, "etag": fresh.get("etag", "")}
                     continue
                 if cls == "AlreadyExists" and op == "create":
-                    found = self._existing_create(action, desired, token)
+                    found = self._existing_create(action, desired, token, lost=lost[0])
                     if found is not None:
                         result = found
                         break
@@ -943,13 +972,15 @@ class Executor:
             self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
                                                 "outcome": {"identifier": result.identifier}})
             if time.monotonic() > deadline:
+                # still running in the cloud: whether it ends well is not known
                 raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
-                                    code="DeadlineExceeded")
+                                    code="DeadlineExceeded", outcome_unknown=True)
             time.sleep(min(max(result.retry_after, 0.02), 2.0))
             token_ = result.lro_token
             result = self._attempts(
                 action, outcome, seq, "poll", deadline,
-                lambda token_=token_: client.poll(backend_id, config, type_name=type_name, lro_token=token_))
+                lambda token_=token_: client.poll(backend_id, config, type_name=type_name, lro_token=token_,
+                                                  deadline=self._wall(deadline)))
         return result
 
     def _attempts(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, op: str, deadline: float,
@@ -1008,7 +1039,7 @@ class Executor:
             # _consistency_retry checks on every failure, not by max_attempts.
             if attempt >= self.max_attempts and not consistency:
                 raise ProviderError(cls, f"{error.message} (gave up after {attempt} attempts)", code=error.code,
-                                    retry_after=error.retry_after) from None
+                                    retry_after=error.retry_after, outcome_unknown=error.outcome_unknown) from None
             cap = self.consistency_cap if consistency else self.retry_cap
             pause = error.retry_after if error.retry_after else random.uniform(
                 0, min(cap, self.retry_base * (2 ** attempt)))
@@ -1016,7 +1047,7 @@ class Executor:
                 pause = 0.0  # the limiter holds the family back for retry_after
             if time.monotonic() + pause > deadline:
                 raise ProviderError(cls, f"{error.message} (deadline reached after {attempt} attempts)",
-                                    code=error.code) from None
+                                    code=error.code, outcome_unknown=error.outcome_unknown) from None
             with self._lock:
                 self._stats["retries"] += 1
             try:
@@ -1061,10 +1092,16 @@ class Executor:
         return min(self.consistency_cap, self.retry_base * (2 ** attempt))
 
     def _existing_create(self, action: Mapping[str, Any], desired: Mapping[str, Any] | None,
-                         token: str) -> Done | None:
+                         token: str, *, lost: bool = False) -> Done | None:
         """After AlreadyExists or a lost create response: identify the object; if it
         carries this stack's ownership markers it is ours (the first attempt
         created it) and the create is done; otherwise None.
+
+        A tagless type found by its natural key has no markers to prove it
+        (05 § Executor details): it is ours only when ``lost`` — an attempt of
+        this same journal entry may have created it, its answer lost — and it
+        is exactly what that attempt sent (a lost AddPermission answer, then
+        AlreadyExists on the retry).
 
         A type whose lists lag (registry ``observe.lag``) may not show the
         object the first attempt created yet: nothing found is asked again
@@ -1085,7 +1122,8 @@ class Executor:
                 return None
             obs = self._observe_one(action, found["found"]["identifier"]) if "found" in found else None
             if obs is not None:
-                if not self._owned(action["type"], obs, markers):
+                if not (self._owned(action["type"], obs, markers)
+                        or (lost and self._lost_tagless(action, obs, desired))):
                     return None
                 with self._lock:
                     self._stats["identified_existing"] += 1
@@ -1097,6 +1135,18 @@ class Executor:
             with self._lock:
                 self._stats["lag_waits"] += 1
             time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
+
+    def _lost_tagless(self, action: Mapping[str, Any], obs: Mapping[str, Any],
+                      desired: Mapping[str, Any] | None) -> bool:
+        """A tagless ``natural_key`` object equal to what this create sent."""
+        entry = self._entry(action["type"])
+        ownership = entry.get("ownership") or {}
+        if ownership.get("tag_property") or ownership.get("idempotency") != "natural_key" or desired is None:
+            return False
+        config = (self.backends.get(action["backend"]) or {}).get("config", {})
+        ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
+        return not perpetual_diff_suspects(address=action["address"], type_name=action["type"], entry=entry,
+                                           sent=desired, returned=obs.get("properties") or {}, ctx=ctx, quiet=True)
 
     def _owned(self, type_name: str, obs: Mapping[str, Any], markers: Mapping[str, str]) -> bool:
         entry = self._entry(type_name)
@@ -1158,8 +1208,13 @@ class Executor:
 
     def _row_data(self, action: Mapping[str, Any], *, done: Done, applied: Mapping[str, Any],
                   stored_observed: Mapping[str, Any], base: Mapping[str, Any] | None,
-                  generation: int, substeps: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                  generation: int, substeps: Mapping[str, Any] | None = None,
+                  before: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """The row after a write. ``before``: the observation before the write
+        (default: ``base``'s), for the post-apply check."""
         address = action["address"]
+        before = {"observed": dict(before if before is not None else (base or {}).get("observed") or {}),
+                  "applied": dict((base or {}).get("applied_inputs") or {})}
         node = self.nodes.get(address, {})
         entry = self._entry(action["type"])
         tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
@@ -1200,15 +1255,22 @@ class Executor:
             data["substeps"] = dict(substeps)
         for transient in ("replacing", "move", "tombstone", "applied_unknown"):
             data.pop(transient, None)
-        self._post_apply(action, entry, done, applied, data)
+        self._post_apply(action, entry, done, applied, data, before)
         return data
 
     def _post_apply(self, action: Mapping[str, Any], entry: Mapping[str, Any], done: Done,
-                    applied: Mapping[str, Any], data: dict[str, Any]) -> None:
+                    applied: Mapping[str, Any], data: dict[str, Any], before: Mapping[str, Any]) -> None:
         """After a successful write (step 16): record the registry revision the
         row was applied under (``registry``, the plan banner of 11 § Pinning),
         and compare sent vs returned (perpetual-diff suspects, 11 § Finding
-        missing normalizers) when the provider returned the object."""
+        missing normalizers) when the provider returned the object.
+
+        On a type whose reads lag (registry ``observe.lag``), a difference
+        that looks like a stale replica — the property this write changed
+        read back with its value before the write — is read again, but only
+        once the row is written (``_settle_pending``): never between the call
+        and the row. Any other difference (a normalizer gap) is reported at
+        once, without waiting."""
         bundle = self.registries.get(action["type"].split(":", 1)[0])
         if bundle is not None:
             data["registry"] = bundle.root
@@ -1220,22 +1282,42 @@ class Executor:
         ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
         found = perpetual_diff_suspects(address=action["address"], type_name=action["type"], entry=entry,
                                         sent=applied, returned=done.properties, ctx=ctx, quiet=True)
-        if found and self._lag(action["type"]):
-            found = self._settle_read_back(action, entry, done, applied, data, ctx)
+        settle = getattr(self._local, "settle", None)  # set by _run_action
+        if found and settle is not None and self._lag(action["type"]) and \
+                any(_maybe_stale(s, applied, before) for s in found):
+            settle.append((action, entry, done, applied, ctx, found))
+            return
+        self._report_suspects(found)
+
+    def _report_suspects(self, found: list[dict[str, Any]]) -> None:
         if found:
             log_suspects(found)
             with self._lock:
                 self._suspects.extend(found)
 
+    def _settle_pending(self, *, read: bool) -> None:
+        """The read-backs ``_post_apply`` deferred, after the action's rows were
+        written: read again (``read``) or report what the write returned."""
+        pending, self._local.settle = list(getattr(self._local, "settle", [])), []
+        for action, entry, done, applied, ctx, found in pending:
+            if read:
+                try:
+                    again = self._settle_read_back(action, entry, done, applied, ctx)
+                except ProviderError:
+                    again = None  # the read failed: what the write returned stands
+                if again is not None:
+                    found = again
+            self._report_suspects(found)
+
     def _settle_read_back(self, action: Mapping[str, Any], entry: Mapping[str, Any], done: Done,
-                          applied: Mapping[str, Any], data: dict[str, Any],
-                          ctx: Mapping[str, Any]) -> list[dict[str, Any]]:
-        """The read-back of a write differs from what was sent, on a type whose
-        reads lag (registry ``observe.lag``): the provider may have read a stale
-        replica (EN-45, M4 night of 12-16). Read again until it agrees or the
-        lag has passed; what is read last becomes the row's observation (and
-        the value dependents see), and only a difference still there then is
-        a perpetual-diff suspect. Returns those suspects."""
+                          applied: Mapping[str, Any], ctx: Mapping[str, Any]) -> list[dict[str, Any]] | None:
+        """The read-back of a write differs from what was sent the way a stale
+        replica would, on a type whose reads lag (registry ``observe.lag``;
+        EN-45, M4 night of 12-16). Called once the row is written: read again
+        until the object agrees or the lag has passed. A read that agrees
+        becomes the row's observation (an observation-only write) and the
+        value dependents see; a read that still differs leaves the row as the
+        write left it. Returns the suspects still there (None: never read)."""
         address = action["address"]
         give_up = time.monotonic() + self._lag(action["type"])
         attempt, found = 0, None
@@ -1247,24 +1329,28 @@ class Executor:
             obs = self._observe_one(action, done.identifier)
             if obs is None:
                 continue
+            found = perpetual_diff_suspects(address=address, type_name=action["type"], entry=entry, sent=applied,
+                                            returned=obs.get("properties") or {}, ctx=ctx, quiet=True)
+            if found:
+                continue
             fresh = Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
                          obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
             props, stored = self._observed(fresh, None, address=address, applied=applied)
-            # secrets keep their stored form (sinks, HMACs of what was sent): only plain values move
-            data["observed"] = {**{k: v for k, v in stored.items() if not _secret_form(v)},
-                                **{k: v for k, v in (data.get("observed") or {}).items() if _secret_form(v)}}
-            data["observed_at"] = _iso()
+            row = self._row(address)
+            if row is not None and row.data.get("pid") == obs["pid"]:
+                data = dict(row.data)
+                # secrets keep their stored form (sinks, HMACs of what was sent): only plain values move
+                data["observed"] = {**{k: v for k, v in stored.items() if not _secret_form(v)},
+                                    **{k: v for k, v in (data.get("observed") or {}).items() if _secret_form(v)}}
+                data["observed_at"] = _iso()
+                if obs.get("etag"):
+                    data["observed_etag"] = obs["etag"]
+                self._put(address, data, observation_only=True)
             with self._lock:
                 result = self._results.get(address)
                 if result is not None:
                     result["props"].update({k: v for k, v in props.items() if k not in result["sensitive"]})
-            found = perpetual_diff_suspects(address=address, type_name=action["type"], entry=entry, sent=applied,
-                                            returned=fresh.properties, ctx=ctx, quiet=True)
-            if not found:
-                return []
-        if found is None:  # never read again (no time, or gone): what the write returned stands
-            found = perpetual_diff_suspects(address=address, type_name=action["type"], entry=entry, sent=applied,
-                                            returned=done.properties, ctx=ctx, quiet=True)
+            return []
         return found
 
     def _composite_steps(self, entry: Mapping[str, Any], send: Mapping[str, Any]) -> list[str]:
@@ -1347,23 +1433,35 @@ class Executor:
         try:
             done = self._call(action, outcome, seq, op="create", desired=send)
         except ProviderError as exc:
-            # 05 § apply: a create-then-tag type may fail *after* the object was
-            # created (the tag call failed). Then the row keeps the object.
-            kept = self._created_before_failure(action, outcome, seq, exc, send=send, applied=applied,
-                                                base=base, generation=generation, finalize=finalize)
-            if not kept and exc.error_class in _RETRIED and self._idempotency(action["type"]) == "none":
-                # Every attempt failed retryably (gave up, or the deadline): one of
-                # them may have created the object, and this type has nothing to
-                # prove it did not (no client token, no natural key; identify
-                # found nothing). The entry stays open with the transitional row:
-                # recover looks again and reports orphan suspects (03 § Recover).
-                if (address, seq) in self._local.open:
-                    self._local.open.remove((address, seq))
-                raise ProviderError(exc.error_class, f"{exc.message}; the object may exist: its journal entry "
-                                    "stays open for `bdz recover`", code=exc.code) from None
-            if not kept:
-                undo()
-            raise
+            # The last call's answer was lost (its RPC deadline, the provider
+            # gone, an LRO past the action's deadline), or the provider gave up
+            # waiting for the new object to settle (OperationInProgress, 05 §
+            # apply): the object may exist, or still be in the making. Look for
+            # it once; a definite error left nothing (05 § apply).
+            maybe = exc.outcome_unknown or exc.error_class in _MAYBE_DONE
+            found = self._existing_create(action, send, token, lost=True) if maybe else None
+            if found is None:
+                # 05 § apply: a create-then-tag type may fail *after* the object was
+                # created (the tag call failed). Then the row keeps the object.
+                kept = self._created_before_failure(action, outcome, seq, exc, send=send, applied=applied,
+                                                    base=base, generation=generation, finalize=finalize)
+                if not kept and (exc.outcome_unknown or (
+                        exc.error_class in _RETRIED and self._idempotency(action["type"]) == "none")):
+                    # Every attempt failed retryably (gave up, or the deadline) on a
+                    # type with nothing to prove no attempt created the object (no
+                    # client token, no natural key; identify found nothing), or the
+                    # last answer was lost: the object may exist. The entry stays
+                    # open with the transitional row: recover looks again and
+                    # reports orphan suspects (03 § Recover).
+                    if (address, seq) in self._local.open:
+                        self._local.open.remove((address, seq))
+                    raise ProviderError(exc.error_class, f"{exc.message}; the object may exist: its journal "
+                                        "entry stays open for `bdz recover`", code=exc.code,
+                                        outcome_unknown=exc.outcome_unknown) from None
+                if not kept:
+                    undo()
+                raise
+            done = found
         props, stored = self._observed(done, None, address=address, applied=applied)
         for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
             stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)
@@ -1482,7 +1580,8 @@ class Executor:
                 data["observed_etag"] = done.etag
             if finished:  # the last step: the inputs are now applied (lifecycle, deps… with them)
                 data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=data,
-                                      generation=int(data.get("generation", 0)), substeps=data["substeps"])
+                                      generation=int(data.get("generation", 0)), substeps=data["substeps"],
+                                      before=observed_now)
             self._put(address, data)
             self.faults.hit("C5")
             self._journal_update(address, seq, {"status": "done"})
@@ -2026,6 +2125,25 @@ def _literal(value: Any) -> Any:
         items = {k: _literal(v) for k, v in value.items()}
         return _NOT_LITERAL if any(i is _NOT_LITERAL for i in items.values()) else items
     return value
+
+
+def _maybe_stale(suspect: Mapping[str, Any], applied: Mapping[str, Any], before: Mapping[str, Any]) -> bool:
+    """A post-apply difference a stale replica would show (EN-45): the write
+    changed the property (sent ≠ what the row had applied) and it read back
+    with its value before the write (absent, on a create). A property the
+    write did not change, or one read back changed but spelled another
+    way, is a normalizer gap: no reason to wait."""
+    path = suspect["path"]
+    prop = path[0]
+    old_applied = before["applied"].get(prop)
+    old_observed = before["observed"].get(prop)
+    if len(path) > 1:  # a tag of the tag property
+        old_applied = (_tag_map(old_applied) or {}).get(path[1])
+        old_observed = (_tag_map(old_observed) or {}).get(path[1])
+        sent = (_tag_map(applied.get(prop)) or {}).get(path[1])
+    else:
+        sent = applied.get(prop)
+    return sent != old_applied and suspect["returned"] == old_observed
 
 
 def observe_lag(entry: Mapping[str, Any]) -> float:

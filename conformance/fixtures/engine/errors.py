@@ -1,5 +1,5 @@
 """EN-30…34 (step 8b): the `case` config key selects the variant."""
-from buldoz import Config
+from buldoz import Config, CustomTimeouts, ResourceOptions
 from buldoz.providers import fake
 
 config = Config()
@@ -25,3 +25,7 @@ if case == "many":
 
 if case == "late":  # step 10 carry-over: a create whose every attempt failed retryably
     fake.TaggedLate("late", description="late-1")
+
+if case == "slow-create":  # EN-46: a create outliving its deadline (`create_timeout`, a Go duration)
+    fake.Named("nk", name="nk-1", target="t1",
+               opts=ResourceOptions(custom_timeouts=CustomTimeouts(create=config.get("create_timeout") or "1s")))
