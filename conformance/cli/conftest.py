@@ -45,6 +45,16 @@ fake = {{ command = ["python", "-m", "buldoz_fake.provider"], env = {{ BULDOZ_FA
 """
 
 
+def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """The test process's environment without its ``BULDOZ_*`` settings, but
+    those of the extension-off run (step 17), which every ``bdz`` must see."""
+    base = {k: v for k, v in os.environ.items() if not k.startswith("BULDOZ_")}
+    for name in ("BULDOZ_FAKE_EXTENSION", "BULDOZ_PLAIN_OVERLAYS"):
+        if name in os.environ:
+            base[name] = os.environ[name]
+    return {**base, **(extra or {})}
+
+
 @dataclass
 class Result:
     code: int
@@ -72,8 +82,7 @@ class Project:
 
     def bdz(self, *args: str, env: dict[str, str] | None = None, stdin: str | None = None,
             timeout: float = 180) -> Result:
-        base = {k: v for k, v in os.environ.items() if not k.startswith("BULDOZ_")}
-        proc = subprocess.run([str(BDZ), *args], cwd=self.root, env={**base, **(env or {})}, input=stdin,
+        proc = subprocess.run([str(BDZ), *args], cwd=self.root, env=clean_env(env), input=stdin,
                               capture_output=True, text=True, timeout=timeout)
         events = []
         if "--json" in args:

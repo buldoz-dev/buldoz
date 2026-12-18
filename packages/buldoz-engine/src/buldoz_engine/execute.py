@@ -1051,12 +1051,18 @@ class Executor:
         # what the last attempt left: whether it may have made the object
         maybe_made = [False]
 
+        # A plain provider writes the whole resource (no steps, 05 § Operation
+        # mapping): the retag sends every desired value (the steps the failed
+        # create did not run with it) over the object as it is now.
+        whole = ((client.description or {}).get("capabilities") or {}).get("steps", True) is False
+
         def send() -> Done | Pending:
             # the deadline goes with the call: the provider stops waiting at it,
             # and the RPC lasts until then (backend.mutation_timeout)
             if tagging[0] is not None:
                 return client.apply(backend_id, config, op="update", type_name=type_name,
-                                    desired={k: v for k, v in (desired or {}).items() if k == tag_prop},
+                                    desired=dict(desired or {}) if whole else
+                                    {k: v for k, v in (desired or {}).items() if k == tag_prop},
                                     identifier=tagging[0], step=retag_step, prior={}, ownership_tags=markers,
                                     client_token=self._client_token(address, "update", retag_step),
                                     deadline=self._wall(deadline))

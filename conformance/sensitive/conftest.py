@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from backend.conftest import REGISTRY, control, fake_cloud, fake_daemon  # noqa: F401 - fixtures
+from backend.conftest import REGISTRY, control, fake_cloud, fake_daemon, fake_overlay  # noqa: F401 - fixtures
 from engine.conftest import CONFIG, INSTANCE, SECRETS, STACK
 
 import adapter
@@ -49,7 +49,7 @@ class Secrets:
     """The secrets program, one SQLite store, one fake cloud."""
 
     def __init__(self, tmp: Path, cloud_socket: str, control, settings: dict[str, Any],  # noqa: F811
-                 program: str = "secrets", registry: Path = REGISTRY):
+                 program: str = "secrets", registry: Path = REGISTRY, plain_overlay: Path | None = None):
         self.tmp = tmp
         self.control = control
         self.registry = registry
@@ -62,6 +62,8 @@ class Secrets:
             "env": {"BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(registry),
                     "PATH": os.environ.get("PATH", "")},
         }}
+        if plain_overlay is not None:  # the extension-off run (step 17): the overlay of this bundle
+            self.providers["fake"]["plain_overlay"] = str(plain_overlay)
         self.settings = settings
         self.jobs = 0
 
@@ -180,5 +182,7 @@ def nested(tmp_path) -> Secrets:
     """The nested-secrets program (fixtures/secrets_nested), its own fake
     cloud serving the bundle with ``fake:Function``."""
     registry = nested_registry(tmp_path)
+    overlay = fake_overlay(registry, tmp_path / "overlay-nested.json")  # the fake's lacks fake:Function
     with fake_daemon(registry) as sock, FakeCloudClient(sock) as client:
-        yield Secrets(tmp_path, sock, client, passphrase_settings(), program="secrets_nested", registry=registry)
+        yield Secrets(tmp_path, sock, client, passphrase_settings(), program="secrets_nested", registry=registry,
+                      plain_overlay=overlay)

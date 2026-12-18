@@ -35,7 +35,11 @@ fallback uses are identical.
 
 **Schema.** `GetProviderSchema` (+ `GetMetadata` for the listable types,
 `GetResourceIdentitySchemas`) is read once on the process that answered
-`Describe`. The overlay's resource types must all exist in it. Since
+`Describe`. An overlay type the schema lacks is not served: refused when
+used (`NoFallback`, naming the missing resource type), not at start — a
+provider older than its overlay, or a Buldoz provider with its extension
+off serving a plan file's subset bundle, still serves its other types
+(2026-12-18). Since
 [tf-aws](tf-aws.md) step 3 (2026-12-18): the raw answers are cached under the
 provider spec's `schema_key` (an installed provider: its zip sha256, set by
 `config.providers()`) in `BULDOZ_SCHEMA_CACHE` (default
@@ -64,7 +68,7 @@ resources: every backend sees the same pid).
 | `whoami` | `ReadDataSource` of the overlay's identity data source; its fields → identity; none → `IdentityUnavailable` (an `IdentityMismatch`: the run is refused before the phase's first call) |
 | `observe` | `by_ids`: parallel `ReadResource` (≤8), null state or `NotFound` → absent, other errors → partial; `by_owner`: `ListResource` with the owner markers as tag filter (types the provider lists and the overlay tags), results re-filtered; `by_natural_key`: read by id when the key holds the identity attributes; `inventory`: `ListResource` without owner filter, objects without a managed-by marker; `children_of`, `unowned_since`: partial (`NoFallback`) |
 | `identify` | plan: identity attributes present in the desired values → pid, else `unknown_until_create`; recover: `ListResource` by the markers (one → found, several → ambiguous), else `ReadResource` by identity |
-| `apply` | `PlanResourceChange` + `ApplyResourceChange`, always `Done`, whole resource. Config = every schema attribute (computed-only nulled), markers merged into the overlay's tag attribute. Update: ProposedNew carries computed values over; an attribute Buldoz never applied and does not set keeps its observed value, tags others added stay (three-way rule — a plain write is whole-resource). `requires_replace` on an update → `Invalid` (the registry must mark the path create-only) |
+| `apply` | `PlanResourceChange` + `ApplyResourceChange`, always `Done`, whole resource. Config = every schema attribute (computed-only nulled), markers merged into the overlay's tag attribute. Update: ProposedNew carries computed values over; an attribute Buldoz never applied and does not set keeps its observed value, tags others added stay (three-way rule — a plain write is whole-resource). `requires_replace` on an update → `Invalid` (the registry must mark the path create-only). A create answering an error *and* a new state made its object (Terraform keeps it, tainted): the error names it (`identifier`, 05 § apply, F5); the executor's retag of such an object sends every desired value over the object read now (whole resource), not the tags alone (2026-12-18) |
 | `import` | `ImportResourceState` (identity when the provider has a schema for it) + `ReadResource` |
 | `events` | `None` (no capability) |
 | `poll`, `put_secret`, `secret_meta`, `get_secret` | `Invalid`/`NoFallback` |
@@ -180,8 +184,14 @@ CloudFormation-style and provider names is out of scope here.
   every test passes or is skipped with its reason (KMS stack keys, secret
   sinks and the extension's own contract tests added to the list). The AWS
   provider now parses its own pids (the fake's pids became JCS-based here).
-- The extension-off run is not in CI (CI minutes); run it locally when
-  touching the engine's plain path.
+- 2026-12-18: the run had rotted (101 failures on main, nothing ran it):
+  fixed in the engine (overlay types the provider lacks, failed creates
+  answering a state, whole-resource retag, the call timeout), in the
+  harness (`bdz` and custom-bundle tests without the overlay, the rebuild
+  harness's backend config), or listed below. Whole suite, extension off:
+  891 passed, 255 skipped. In CI since then: job `plain` of
+  `.github/workflows/ci.yml` (pull requests and main; the suites that start
+  a provider).
 
 ## Extension-only tests (skipped in plain mode)
 
@@ -208,6 +218,19 @@ Source of truth: `conformance/plain_skips.py`.
 | EN-39 | a plain provider polls a long-running delete inside its call: the engine's delete deadline cannot stop it (the provider's own LRO limit does) |
 | EN-29 (both) | secret sinks need a Buldoz provider |
 | EN-54 (refusals, plan file too) | a plain provider reports no registry entry hash (the engine builds its entries): nothing to compare |
+| CF-02 lagging / throttled / cleanup, `check_*` variants | the contract kit's extension checks drive buldoz.v1 RPCs (the `plain_check_*` variants run) |
+| F5 unfindable type made then failed | no `unowned_since` selector: no orphan-suspect listing |
+| sink write failing after the create, F9, F13 | secret sinks need a Buldoz provider |
+| create whose polls fail | no LRO token: Pending and polls happen inside the provider's call |
+| F15 | no etag precondition: the lost update's retry is not refused |
+| finding 6 (partial composite converged outside) | no composite steps |
+| finding 13 (store consistency error stops running actions) | a plain provider waits inside its call: an abort cannot stop the call already running |
+| EN-47 lost create of a tagless type | a tagless type whose identity the provider generates: found by markers or identity only, not by natural key |
+| EN-44 (both), RB-15 `[True]` | the overlay's identity of `fake:Named` / `fake:Composite` is their natural key: read by identity at once, no search to lag (the tests' premise) |
+| EN-45 without the declaration | a plain provider reads the object back after its update: the lagging update result never reaches the engine |
+| RB-10, RB-13 | no `owned_types` index: rebuild lists every type |
+| MV-14 | one ownership codec per plain provider (gcp-profile digest markers) |
+| the simulation (`conformance/sim`) | every seed draws extension-only features (sinks, LRO polls and C3 crashes, composite steps, client tokens); buldoz-python's plain surface also answers a null state when the read-back after a create fails (seeds 23, 40) |
 
 ## Decisions (proposals, for review)
 

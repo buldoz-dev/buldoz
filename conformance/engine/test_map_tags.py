@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 
 import pytest
-from backend.conftest import REGISTRY
+from backend.conftest import REGISTRY, fake_overlay
 
 import adapter
 from buldoz_core.registry import Bundle
@@ -77,7 +77,8 @@ def map_engine(tmp_path):
     (tmp_path / "prog" / "main.py").write_text(PROGRAM)
     providers = {"fake": {"command": [sys.executable, "-m", "buldoz_fake.provider"],
                           "env": {**os.environ, "BULDOZ_FAKE_SOCKET": str(sock),
-                                  "BULDOZ_FAKE_REGISTRY": str(bundle)}}}
+                                  "BULDOZ_FAKE_REGISTRY": str(bundle)},
+                          "plain_overlay": str(fake_overlay(bundle, tmp_path / "overlay.json"))}}
     common = {"stack": STACK, "providers": providers, "registries": {"fake": str(bundle)}, "secrets": SECRETS,
               "answers": {"secrets": list(SECRETS)}}
 

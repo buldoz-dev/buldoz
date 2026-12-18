@@ -23,6 +23,20 @@ KMS = "stack keys wrapped by a backend KMS need a Buldoz provider (kms wrap/unwr
 SINKS = "secret sinks need a Buldoz provider (put_secret / secret_meta have no tfplugin fallback)"
 SECRETS = ("the suite's program reads db_password from the fake's secret store: get_secret has no tfplugin "
            "fallback (secret stores need a Buldoz provider); per-phase instances: WP-07")
+BLOCKING = ("a plain provider waits inside its call (internal polling): a run abort cannot stop the call "
+            "already running")
+EXTENSION_KIT = "the contract kit's extension checks drive buldoz.v1 RPCs (CF-02; plain_check_* run in plain mode)"
+OWNED_TYPES = "no owned_types index on a plain provider (05 § Operation mapping): rebuild lists every type"
+TAGLESS_KEY = ("a lost create of a tagless type whose identity the provider generates: a plain provider finds it "
+               "by markers or identity only, not by natural key (05 § identify: client-token recovery lost)")
+READ_BY_IDENTITY = ("the overlay's identity of the type is its natural key: a plain provider reads the object by "
+                    "identity at once, so no search lags (the test's premise)")
+READ_BACK = ("a plain provider reads the object back after its update (as Terraform providers do): the lagging "
+             "update result (`lag results`) never reaches the engine")
+SIM = ("every seed draws extension-only features (secret sinks of fake:Secretive, LRO polls and C3 crashes of "
+       "fake:Slow, composite steps, client tokens), judged by the extension's invariants; also, buldoz-python's "
+       "plain surface answers a null state when the read-back after a create fails (seeds 23, 40: the object made "
+       "is lost to the engine). Plain mode: WP-* and the engine suites")
 ENTRY_HASH = ("a plain provider reports no registry entry hash (the engine builds its entries): nothing to "
               "compare (05 § describe)")
 
@@ -78,6 +92,32 @@ SKIPS: dict[str, str] = {
     "conformance/engine/test_registry_match.py::test_en54_rows_of_removed_resources_count": ENTRY_HASH,
     "conformance/planfile/test_planfile.py::test_en54_": ENTRY_HASH,
     "conformance/rebuild/test_rebuild.py::test_en54_": ENTRY_HASH,
+    "conformance/backend/test_contract_kit.py::test_cf02_lists_lagging_behind_creates_are_waited_for[check_":
+        EXTENSION_KIT,
+    "conformance/backend/test_contract_kit.py::test_cf02_throttled_answers_are_asked_again[check_": EXTENSION_KIT,
+    "conformance/backend/test_contract_kit.py::test_cf02_every_check_deletes_what_it_created[check_": EXTENSION_KIT,
+    "conformance/engine/test_errors.py::test_create_of_an_unfindable_type_made_then_failed_is_a_reported_orphan":
+        UNOWNED,
+    "conformance/engine/test_create_outcome.py::test_a_sink_write_failing_after_the_create_never_orphans_the_object":
+        SINKS,
+    "conformance/engine/test_create_outcome.py::test_a_create_whose_polls_fail_stays_open_and_is_recovered": LRO,
+    "conformance/engine/test_sim_findings.py::test_f9_": SINKS,
+    "conformance/engine/test_sim_findings.py::test_f15_": ETAG + " (the lost update's retry is not refused)",
+    "conformance/crash/test_crash.py::test_f13_": SINKS,
+    "conformance/engine/test_review_core.py::test_a_partial_composite_with_a_path_converged_outside": STEPS,
+    "conformance/engine/test_review_core.py::test_a_store_consistency_error_stops_the_actions_already_running":
+        BLOCKING,
+    "conformance/engine/test_tagless.py::test_en47_lost_create_answer_on_a_tagless_type_is_ours": TAGLESS_KEY,
+    "conformance/engine/test_lag.py::test_en44_lost_create_response_waits_for_the_lagging_list": READ_BY_IDENTITY,
+    "conformance/engine/test_lag.py::test_en44_without_the_declaration_the_lagging_list_reads_as_foreign":
+        READ_BY_IDENTITY,
+    "conformance/engine/test_lag.py::test_en45_without_the_declaration_the_stale_read_back_is_a_suspect": READ_BACK,
+    "conformance/rebuild/test_rebuild.py::test_rb15_a_lagging_owner_list_and_a_lookup_by_key[True]":
+        READ_BY_IDENTITY + " (a lookup by key is a ReadResource, which `list_lag lookups` does not delay)",
+    "conformance/rebuild/test_rebuild_sweep.py::test_rb10_": OWNED_TYPES,
+    "conformance/rebuild/test_rebuild_sweep.py::test_rb13_": OWNED_TYPES,
+    "conformance/crash/test_move_stacks.py::test_mv14_digest_markers": CODEC + " (digest markers: gcp profile)",
+    "conformance/sim/": SIM,
     "conformance/crash/test_en20.py::test_en20[C2-create-opaque]":
         TOKEN + ": a state_only object has no markers to be found by (WP-09: EN-20)",
     "conformance/crash/test_en20.py::test_en20[C4-create-opaque]":

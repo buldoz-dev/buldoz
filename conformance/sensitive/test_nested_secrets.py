@@ -233,7 +233,8 @@ def test_in_process_plan_never_carries_a_nested_secret(nested):
     assert {tuple(d["path"]) for d in action["diff"]} == {("Command",), ("Environment", "Variables", "MODE")}
     command = next(d for d in action["diff"] if d["path"] == ["Command"])
     assert command["observed"][0] == "edited" and _is_hmac(command["observed"][1]), command
-    assert nested.run()["status"] == "finished"  # revert
+    # revert; refresh full: a plain provider sends no change event to make the row stale (EN-41)
+    assert nested.run(refresh="full")["status"] == "finished"
     assert nested.run(plan_only=True, refresh="full")["actions"] == []
     assert not leaks(nested.store_bytes(), PLAIN), leaks(nested.store_bytes(), PLAIN)
 

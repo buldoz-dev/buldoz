@@ -116,6 +116,48 @@ def test_wp10_read_id_is_checked_against_the_schema(plain_cloud):
         load_overlay(overlay_with(Named={"read_id_format": "{Name}"}))
 
 
+def test_overlay_types_the_provider_lacks_are_refused_when_used(plain_cloud):
+    """An overlay naming a resource type the provider's schema lacks (an older
+    provider than the overlay; a Buldoz provider with its extension off serving
+    a plan file's subset bundle) does not refuse the provider: the types it has
+    work, that one is refused when used, naming the missing resource type."""
+    overlay = load_overlay(OVERLAY)
+    overlay["types"]["fake:Gone"] = {"tf_type": "fake_gone", "identity": ["Id"]}
+    client = start(plain_cloud, overlay)
+    try:
+        assert "fake:Gone" not in client.description["types"]
+        [gone, named] = client.observe(BACKEND, INSTANCE, [{"type": "fake:Gone", "by_ids": [{"Id": "g-1"}]},
+                                                           {"type": "fake:Named", "by_ids": [{"Name": "n-1"}]}])
+        [error] = gone["partial"]
+        assert error["raw"]["code"] == "NoFallback" and "no resource type fake_gone" in error["message"]
+        assert named["absent"] == [{"Name": "n-1"}] and not named["partial"]
+    finally:
+        client.close()
+
+
+def test_a_create_failing_after_making_its_object_names_it(plain_cloud, control):
+    """Terraform's rule: an ``ApplyResourceChange`` create answering an error
+    *and* a new state made the object (kept in state, tainted). Here the tag
+    call after the create fails: the error names the object (``identifier``,
+    05 § apply), so the executor keeps it instead of creating another (F5)."""
+    control.control("fail", op="tag", type="fake:TaggedLate", error="Forbidden", times=1)
+    client = start(plain_cloud)
+    try:
+        with pytest.raises(ProviderError) as caught:
+            client.apply(BACKEND, INSTANCE, op="create", type_name="fake:TaggedLate",
+                         desired={"Description": "late-1"}, ownership_tags=MARKERS)
+        [obj] = control.control("objects", type="fake:TaggedLate")
+        assert caught.value.error_class == "Forbidden" and caught.value.identifier == obj["identifier"]
+        # a create that made nothing names nothing
+        control.control("fail", op="create", type="fake:TaggedLate", error="Invalid", times=1)
+        with pytest.raises(ProviderError) as caught:
+            client.apply(BACKEND, INSTANCE, op="create", type_name="fake:TaggedLate",
+                         desired={"Description": "late-2"}, ownership_tags=MARKERS)
+        assert caught.value.error_class == "Invalid" and caught.value.identifier is None
+    finally:
+        client.close()
+
+
 # --------------------------------------------------------------------------- WP-10 lists
 
 

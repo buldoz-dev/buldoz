@@ -607,7 +607,7 @@ class PlainBackend:
         self.owner = owner
         self.overlay = dict(overlay)
         self.kind = owner.kind
-        self._timeout = owner._timeout
+        self._launch_timeout = owner._timeout  # a process launch (and its handshake): as at start
         self._lock = threading.Lock()
         self._instances: dict[tuple[str, str], _Instance] = {}
         self._starting: dict[tuple[str, str], threading.Lock] = {}  # one launch per key at a time
@@ -629,9 +629,14 @@ class PlainBackend:
         self._schema_optional = schemas.schema_optional
         self._facts_cache: dict[str, _Facts] = {}
         self._cty_cache: dict[tuple[str, str], cty.ObjectType] = {}
-        missing = sorted(t["tf_type"] for t in self._types.values() if t["tf_type"] not in schema.resource_schemas)
-        if missing:
-            raise PlainOverlayError(f"overlay of {self.kind} names resource types the provider lacks: {missing}")
+        # Overlay types this provider's schema lacks (an older provider than
+        # the overlay; a Buldoz provider with its extension off serving the
+        # subset bundle of a plan file) are not served: refused when used
+        # (``_spec``), not at start, so the types it has still work.
+        self._unserved = {name: spec["tf_type"] for name, spec in self._types.items()
+                          if spec["tf_type"] not in schema.resource_schemas}
+        for name in self._unserved:
+            del self._types[name]
         for name, spec in self._types.items():
             read_id = spec.get("read_id")
             if not read_id:
@@ -642,6 +647,12 @@ class PlainBackend:
             if not spec.get("read_id_format") and len(self._identity_attrs(name)) != 1:
                 raise PlainOverlayError(f"overlay of {self.kind}: {name}: a read_id over several identity "
                                         "attributes needs a read_id_format")
+
+    @property
+    def _timeout(self) -> float:
+        """The ordinary call timeout: the owner's, as set now (05 § apply: an
+        apply's RPC lasts its deadline plus one of these)."""
+        return self.owner._timeout
 
     def adopt(self, client: PluginClient, socket_dir: str) -> None:
         """Take the process that answered the schema (never configured) as
@@ -756,7 +767,7 @@ class PlainBackend:
             env = provider_env(self.owner._env)  # 13 § Provider environment
             try:
                 client = launch(self.owner._command, env=env, auto_mtls=self.owner._auto_mtls, versions=(5, 6),
-                                socket_dir=socket_dir, timeout=self._timeout)
+                                socket_dir=socket_dir, timeout=self._launch_timeout)
             except BaseException:
                 shutil.rmtree(socket_dir, ignore_errors=True)
                 raise
@@ -870,6 +881,10 @@ class PlainBackend:
 
         spec = self._types.get(type_name)
         if spec is None:
+            if type_name in self._unserved:
+                raise ProviderError("Invalid", f"type {type_name}: provider {self.kind} has no resource type "
+                                    f"{self._unserved[type_name]} (its plain-provider overlay names it)",
+                                    code="NoFallback")
             raise ProviderError("Invalid", f"type {type_name} is not in the plain-provider overlay of {self.kind}")
         return spec
 
@@ -1226,6 +1241,13 @@ class PlainBackend:
         ident = self._ident(type_name, identifier) if identifier is not None else None
         if op != "create":
             observed = _unscrubbed(dict(prior.get("observed") or {}))
+            if op == "update" and not observed and ident is not None:
+                # no prior state given (the retag of a create whose tag call
+                # failed): a whole-resource write starts from the object as it is
+                obs = self._read(inst, type_name, config, ident)
+                if obs is None:
+                    raise ProviderError("NotFound", f"{type_name} {ident} does not exist")
+                observed = dict(obs["properties"])
             prior_state = self._with_read_id(type_name, self._full(tf_type, {**observed, **(ident or {})}), ident)
         if op == "delete":
             config_v = proposed = None
@@ -1257,7 +1279,15 @@ class PlainBackend:
                                     f"{paths}; the registry should mark them create-only", code="RequiresReplace")
             resp = inst.tf.apply(tf_type, enc(prior_state), planned, enc(config_v),
                                  mutation_timeout(self._timeout, deadline))
-            self._raise(resp.diagnostics, inst)
+            try:
+                self._raise(resp.diagnostics, inst)
+            except ProviderError as exc:
+                if op == "create":
+                    # Terraform: a failed create answering a new state made the object
+                    # (kept in state, tainted), e.g. its tag call failed after the
+                    # create; the error names it, as 05 § apply has it (F5)
+                    exc.identifier = self._made(type_name, tf_type, t, resp)
+                raise
         except ProviderError as exc:
             if op == "delete" and exc.error_class == "NotFound" and ident is not None:
                 self._confirm_absent(inst, type_name, config, ident, exc)
@@ -1273,6 +1303,18 @@ class PlainBackend:
         if obs is None:
             raise ProviderError("Fatal", f"{type_name}: no identity in the applied state")
         return Done(obs["pid"], obs["identifier"], obs["properties"], obs["sensitive_paths"], resp.private, "")
+
+    def _made(self, type_name: str, tf_type: str, t: cty.ObjectType, resp: Any) -> dict[str, Any] | None:
+        """The identity of the object a failed ``ApplyResourceChange`` create
+        answered (its non-null new state), else None (nothing was made)."""
+        state = cty.decode_msgpack(resp.new_state.msgpack, t) if resp.new_state.msgpack else None
+        if not state:
+            return None
+        identity = self._decode_identity(tf_type, resp.new_identity.identity_data) if resp.HasField(
+            "new_identity") else None
+        if self._spec(type_name).get("identity") or not identity:  # as _observation picks it
+            identity = self._identity_of(type_name, _jsonable(dict(state))) or identity
+        return identity or None
 
     def _confirm_absent(self, inst: _Instance, type_name: str, config: Mapping[str, Any],
                         ident: Mapping[str, Any], exc: Exception) -> None:
