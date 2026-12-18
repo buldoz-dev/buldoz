@@ -77,6 +77,41 @@ def test_f4_lost_create_of_a_create_then_tag_composite_is_ours(engine, control):
     assert tags["buldoz:address"] == "comp" and tags["team"] == "core"
 
 
+def test_f8_composite_tags_step_keeps_foreign_tags(engine, control):
+    """F8 (seeds 808, 1364): a composite's `tags` step writes the whole tag
+    set (put-style); it sent the program's tags only, removing a tag another
+    tool had added (03: never removed). The engine sends the keys it owned
+    before (`Prior.owned_tags`); the provider writes the object's tags minus
+    the owned keys the program dropped, plus the wanted ones."""
+    _converges(engine, case="composite", v="1")
+    [obj] = control.control("objects", type="fake:Composite")
+    control.control("mutate", pid=obj["pid"], patch={"Tags": [*obj["properties"]["Tags"],
+                                                             {"Key": "other-tool", "Value": "x"}]})
+    applied = _converges(engine, case="composite", v="2")
+    assert [a["kind"] for a in applied["outcomes"].values() if a["address"] == "comp"] == ["update"]
+    [obj] = control.control("objects", type="fake:Composite")
+    tags = {t["Key"]: t["Value"] for t in obj["properties"]["Tags"]}
+    assert tags["other-tool"] == "x" and tags["env"] == "prod" and "team" not in tags
+    assert tags["buldoz:address"] == "comp"
+
+
+def test_f11_rename_of_an_object_deleted_outside_creates_it_there(engine, control):
+    """F11 (seeds 1162, 1857, 3910): a rename (alias move) of an object
+    deleted outside planned a move whose marker rewrite failed `NotFound` at
+    every apply (recover rolled it back, the next plan moved again). No
+    move: the object is created at the new address, the source row becomes
+    a tombstone (`vanished`)."""
+    _converges(engine, case="move", v="1")
+    [obj] = control.control("objects", type="fake:Tagged")
+    control.control("delete", pid=obj["pid"])
+    _converges(engine, case="move", v="2")
+    [again] = control.control("objects", type="fake:Tagged")
+    rows = engine.state()
+    assert rows["moved"]["data"]["status"] == "live" and rows["moved"]["data"]["pid"] == again["pid"]
+    assert rows["res"]["data"]["status"] == "gone" and rows["res"]["data"]["tombstone"]["reason"] == "vanished"
+    assert {t["Key"]: t["Value"] for t in again["properties"]["Tags"]}["buldoz:address"] == "moved"
+
+
 def test_f9_create_answer_without_its_generated_secret_is_tainted(engine, control):
     """F9 (seed 549): the create's answer lost, the retry deduplicated by its
     client token answers without the generated secret (only a create returns

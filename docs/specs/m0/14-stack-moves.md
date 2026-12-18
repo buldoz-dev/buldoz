@@ -89,6 +89,28 @@ reason) unless all hold:
 | All exclusive-collection children follow | A parent with `exclusive` collections moves only if every child row under it in the source is claimed by an alias in the same plan; else error listing them (the group sugar does this). |
 | A `parent_exclusive` child stays with its parent | A child moves to another stack only together with its parent (same plan). Alone, the parent's stack would see it as an extra child and delete it as drift. |
 
+### Source deleted outside
+
+◆ (simulation finding F11) A move rewrites the markers of an object: when
+the source's object is **observed absent** (deleted outside), there is
+nothing to move — its marker rewrite (X3) would answer `NotFound` at every
+apply, recover roll it back (X2: object absent), and the next plan move
+again. The planner plans no `move`:
+
+- the destination node is a `create` (reason "alias source … was deleted
+  outside"), a drift finding on the source ([09](09-drift.md));
+- the source row becomes a tombstone through a `release` (never a delete,
+  whatever its `protect` / `retain_on_delete`): the object answers
+  `NotFound`, tombstone `vanished` ([08](08-plan.md#actions) ◆ F12); one
+  the observation missed is left in the cloud without our markers
+  (`released`), never deleted.
+
+Checked before the refusals below, for a source row `live`, `partial` or
+`tainted` without `deposed` objects, in the destination's own stack (its
+plan observes that row). A source in another stack is not observed by the
+destination's plan: its move meets `NotFound`, recover rolls it back, and
+the source stack's own plan sees the object deleted outside.
+
 ## Plan
 
 New and changed action kinds ([08](08-plan.md#actions)):

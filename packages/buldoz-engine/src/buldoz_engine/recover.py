@@ -542,17 +542,12 @@ class _Recover:
                         **{name: {"status": "pending", "at": _iso()} for name in steps}}
             if steps and status == "live":
                 status = "partial"
-        tag_prop = ((type_entry.get("ownership") or {}).get("tag_property") or [None])[0]
-        owned = set(data.get("owned_tags") or [])  # the keys the create applied, when it sent tags
-        if tag_prop and isinstance(inputs.get(tag_prop), list):
-            owned = {t["Key"] for t in inputs[tag_prop]}
-        elif tag_prop and isinstance(inputs.get(tag_prop), dict):
-            owned = set(inputs[tag_prop])
+        owned = _owned_tags(type_entry, inputs, data.get("owned_tags"))  # the keys the create applied
         data.update({
             "pid": obs["pid"], "identifier": obs["identifier"], "status": status,
             "applied_inputs": inputs, "applied_hash": digest(inputs), "applied_at": _iso(),
             "applied_run": entry["run_id"], "observed": stored, "observed_at": _iso(), "observed_via": "read",
-            "generation": generation, "owned_tags": sorted(owned),
+            "generation": generation, "owned_tags": owned,
             "row_schema": 1,
         })
         data.setdefault("origin", {"file": "<state>", "line": 1})
@@ -609,10 +604,12 @@ class _Recover:
             if all(v.get("status") == "done" for v in data["substeps"].values()):
                 data["status"] = "live"
                 data.update({"applied_inputs": inputs, "applied_hash": digest(inputs), "applied_at": _iso(),
-                             "applied_run": entry["run_id"]})
+                             "applied_run": entry["run_id"],
+                             "owned_tags": _owned_tags(type_entry, inputs, data.get("owned_tags"))})
         else:
             data.update({"applied_inputs": inputs, "applied_hash": digest(inputs), "applied_at": _iso(),
-                         "applied_run": entry["run_id"]})
+                         "applied_run": entry["run_id"],
+                         "owned_tags": _owned_tags(type_entry, inputs, data.get("owned_tags"))})
         self._put(address, data)
         self._close(entry, "done", "observed matches the intent")
 
@@ -849,6 +846,19 @@ def _status_before_delete(data: Mapping[str, Any]) -> str:
 
 def _top(path: Any) -> str:
     return path[0] if isinstance(path, list) else str(path).strip("/").split("/")[0]
+
+
+def _owned_tags(type_entry: Mapping[str, Any], inputs: Mapping[str, Any], before: Any) -> list[str]:
+    """03 § owned_tags of a row whose ``inputs`` are now applied: the keys of
+    their tag property (as the executor writes them); ``before`` when they
+    send no tags."""
+    tag_prop = ((type_entry.get("ownership") or {}).get("tag_property") or [None])[0]
+    tags = inputs.get(tag_prop) if tag_prop else None
+    if isinstance(tags, list):
+        return sorted({t["Key"] for t in tags if isinstance(t, Mapping) and "Key" in t})
+    if isinstance(tags, Mapping):
+        return sorted(tags)
+    return sorted(before or [])
 
 
 def _covered(type_entry: Mapping[str, Any], step: str, inputs: Mapping[str, Any]) -> set[str]:

@@ -117,8 +117,8 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `update` | In-place change, limited to the paths in `diff` (composites: to `steps`). |
 | `replace` | Expanded at plan time into two actions `replace.create` and `replace.delete`, ordered by `create_before_destroy`; dependents' updates sit between them. Both carry `replace: {mode, generation, old_pid}`; `replace.delete` also carries the `pid` it deletes. |
 | `delete` | Remove object (ordering from state `deps`). A delete of a deposed object carries its `pid` (the address alone does not identify it). |
-| `release` | `retain_on_delete`: remove markers, tombstone. **◆** (simulation finding F12) The object deleted outside (`NotFound`): nothing to release, tombstone `vanished`. |
-| `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. |
+| `release` | `retain_on_delete`: remove markers, tombstone. **◆** (simulation finding F12) The object deleted outside (`NotFound`): nothing to release, tombstone `vanished`. **◆** (F11) Also the source row of an alias whose object is observed absent, whatever its lifecycle ([14](14-stack-moves.md#source-deleted-outside)). |
+| `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. **◆** (simulation finding F11) Not planned when the source's object is observed absent: a `create` here and a `release` of the source ([14](14-stack-moves.md#source-deleted-outside)). |
 | `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
 | `adopt` | Import + write markers. |
 | `resume` | Composite in `partial`: run the listed unfinished steps. **◆** Also when the other paths only need a `record` (proposal, review of 12-18): a record would mark the steps applied; the last step writes every input. |
@@ -160,6 +160,17 @@ implementation settled:
   wait for its own delete: a cycle in which every action is blocked, plan
   after plan. An explicit `create_before_destroy` there is
   `plan.replace_order`.
+- ◆ **A retained child keeps its parent** (simulation finding F6): a
+  parent removed from the program is deleted (a replaced one: its old
+  object); a child of one of its collections ([02](02-registry.md),
+  `exclusive` or `additive`) removed with it and `retain_on_delete` is
+  released, and stays under the parent, whose delete then meets
+  `DependencyViolation` at every apply (or, a delete that takes the
+  children along, does not retain it after all). The plan is refused,
+  `plan.retained_child`, naming both: keep the parent, or drop
+  `retain_on_delete` from the child (one apply with it off, then remove
+  it). A released child observed absent holds nothing; a retained parent is
+  released too (no delete).
 - **Lifecycle-only changes** **(proposal)**: when no property differs but the
   row's `lifecycle.protect`, `lifecycle.retain_on_delete`,
   `lifecycle.timeouts.delete` or `deps` (03: kept to plan and run the
@@ -184,7 +195,7 @@ implementation settled:
   not at all, so a plan served from the cache would otherwise never match
   the apply's read. Plan and apply leave them out alike.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
-  `plan.unresolvable`, `plan.protected`, `plan.cbd_natural_key`, `plan.replace_order`,
+  `plan.unresolvable`, `plan.protected`, `plan.retained_child` (◆ F6, § Planner rules), `plan.cbd_natural_key`, `plan.replace_order`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
   `plan.adopt_missing`, `plan.strict_findings` (the artifact is attached for
   display, never written).

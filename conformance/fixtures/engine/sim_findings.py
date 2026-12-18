@@ -14,15 +14,15 @@ fake.Single("keeper", name="sf-keeper", value="k")
 if case == "tagged":  # F3: an update whose answer is lost
     fake.Tagged("tagged", name="sf-tagged", size=v)
 
-if case == "move":  # F3: a move (tags-only update) whose tag call fails once
+if case == "move":  # F3: a move (tags-only update) whose tag call fails once; F11: of an object deleted outside
     if v == 1:
         fake.Tagged("res", name="sf-mover", size=1)
     else:
         fake.Tagged("moved", name="sf-mover", size=1, opts=ResourceOptions(aliases=["res"]))
 
-if case == "composite":  # F4: a create-then-tag composite whose create answer is lost
+if case == "composite":  # F4: a create-then-tag composite whose create answer is lost; F8: its tags (`v`)
     fake.Composite("comp", name="sf-comp", versioning="Enabled", encryption={"Algorithm": "AES256"},
-                   tags={"team": "core"})
+                   tags={"team": "core"} if v == 1 else {"env": "prod"})
 
 if case == "sink":  # F9: a generated secret with a sink, the create answer lost once
     fake.Secretive("secret", owner="sf-owner", password=config.require_secret("db_password"),

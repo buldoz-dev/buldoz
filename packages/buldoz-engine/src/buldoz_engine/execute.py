@@ -1041,17 +1041,36 @@ class Executor:
         # tag call) may have left the object, unmarked, for the retry to meet.
         # (A definite error is not retried: `_created_before_failure` keeps it.)
         tag_after = op == "create" and bool(own.get("tag_property")) and not own.get("tag_on_create")
+        # ◆ (simulation finding F5) the object a create made before its tag call
+        # failed, named by the error (05 § apply): never created again; the
+        # next attempt tags it (an update sending the tags only).
+        tagging: list[Any] = [None]
+        retag_step = "tags" if tag_after and self._stepwise(action, self._entry(type_name)) and any(
+            s.get("name") == "tags" for s in (self._entry(type_name).get("composite") or {}).get("steps", [])) else ""
+        tag_prop = (own.get("tag_property") or [None])[0]
+        # what the last attempt left: whether it may have made the object
+        maybe_made = [False]
 
         def send() -> Done | Pending:
             # the deadline goes with the call: the provider stops waiting at it,
             # and the RPC lasts until then (backend.mutation_timeout)
+            if tagging[0] is not None:
+                return client.apply(backend_id, config, op="update", type_name=type_name,
+                                    desired={k: v for k, v in (desired or {}).items() if k == tag_prop},
+                                    identifier=tagging[0], step=retag_step, prior={}, ownership_tags=markers,
+                                    client_token=self._client_token(address, "update", retag_step),
+                                    deadline=self._wall(deadline))
             try:
                 return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
                                     identifier=identifier, step=step, prior=prior, ownership_tags=markers,
                                     client_token=tokens[-1], deadline=self._wall(deadline))
             except ProviderError as exc:
-                if exc.outcome_unknown or (exc.error_class in _MAYBE_DONE and not exc.refresh_credentials) \
-                        or (tag_after and exc.error_class in _RETRIED):
+                if op == "create" and exc.identifier is not None:
+                    tagging[0] = exc.identifier  # made, its tag call failed: tagged by the next attempt
+                    raise
+                maybe_made[0] = exc.outcome_unknown or (exc.error_class in _MAYBE_DONE
+                                                        and not exc.refresh_credentials)
+                if maybe_made[0] or (tag_after and exc.error_class in _RETRIED):
                     lost[0] = True  # (expired credentials: refused, nothing done)
                 raise
 
@@ -1067,6 +1086,17 @@ class Executor:
             # answers it (SQS CreateQueue) then tags it, in this run; one that
             # answers AlreadyExists has it taken below (F14).
             def existing() -> Done | None:
+                if tagging[0] is not None:
+                    return None  # the object is known: it is tagged, not looked for
+                if maybe_made[0] and self._unfindable(type_name):
+                    # ◆ (simulation finding F5) the attempt may have made the
+                    # object and nothing could find it (no client token, natural
+                    # key or derived identity; its tags never written): a retry
+                    # would make a second one. Not sent again: the entry stays
+                    # open, recover reports the possible orphans.
+                    raise ProviderError("Transient", f"{address}: the create may have made an object that nothing "
+                                        "can find (no client token, natural key or derived identity, its tags not "
+                                        "written): not sent again", code="PossibleOrphan", outcome_unknown=True)
                 return self._existing_create(action, desired, tokens[-1], lost=lost[0] and not tag_after)
 
         try:
@@ -1118,6 +1148,7 @@ class Executor:
                                 code=exc.code) from None
                         raise
                 dead: ProviderError | None = None
+                retag = False
                 while isinstance(result, Pending):
                     # the provider accepted the call: from now on, a failure (a poll that
                     # fails, the deadline) does not say whether the operation completes
@@ -1138,6 +1169,14 @@ class Executor:
                             lambda token_=token_: client.poll(backend_id, config, type_name=type_name,
                                                               lro_token=token_, deadline=self._wall(deadline)))
                     except ProviderError as exc:
+                        if op == "create" and exc.identifier is not None:
+                            # ◆ (F5) the create finished, its tag call failed: the
+                            # object is tagged by the next attempt (a definite error: kept)
+                            tagging[0] = exc.identifier
+                            if exc.error_class not in _RETRIED or time.monotonic() >= deadline:
+                                raise
+                            retag = True
+                            break
                         # 05 § poll ◆: a token still answering a retryable error once
                         # its retries are spent names an operation the provider lost
                         # (restarted) or one that failed retryably (Cloud Control's
@@ -1148,6 +1187,8 @@ class Executor:
                             raise
                         dead = exc
                         break
+                if retag:
+                    continue
                 if dead is None:
                     break
                 if len(tokens) > self.max_attempts:
@@ -1175,6 +1216,10 @@ class Executor:
                     self._stats["resends"] += 1
                 self.faults.hit("C1")
         except ProviderError as exc:
+            if op == "create" and tagging[0] is not None:
+                if exc.identifier is None:
+                    exc.identifier = tagging[0]  # its re-tag failed too: the object stays known
+                raise
             if op == "create" and lost[0] and not exc.outcome_unknown:
                 # 05 § apply: an attempt of this entry may have created the object
                 # (its answer lost, or the operation accepted and then not followed
@@ -1266,6 +1311,18 @@ class Executor:
 
     def _idempotency(self, type_name: str) -> str:
         return str((self._entry(type_name).get("ownership") or {}).get("idempotency") or "none")
+
+    def _unfindable(self, type_name: str) -> bool:
+        """◆ (simulation finding F5) A create-then-tag type (no ``tag_on_create``)
+        with nothing else to find the object a create made before its tags
+        were written: no client token, no natural key, no derived identity
+        (05 § apply). Its lost create is never sent again."""
+        entry = self._entry(type_name)
+        ownership = entry.get("ownership") or {}
+        identity = entry.get("identity") or {}
+        return (bool(ownership.get("tag_property")) and not ownership.get("tag_on_create")
+                and self._idempotency(type_name) == "none" and identity.get("assigned") != "derived"
+                and not identity.get("natural_key"))
 
     def _consistency_retry(self, action: Mapping[str, Any], error_class: str) -> bool:
         """EN-32: a property of the action declares a consistency pair with the
@@ -1731,7 +1788,7 @@ class Executor:
             # it once; a definite error left nothing (05 § apply).
             maybe = exc.outcome_unknown or exc.error_class in _MAYBE_DONE
             found = None
-            if maybe and exc.code != _AMBIGUOUS:
+            if maybe and exc.code != _AMBIGUOUS and exc.identifier is None:
                 try:
                     found = self._existing_create(action, send, token, lost=True)
                 except ProviderError as ambiguous:
@@ -1753,9 +1810,14 @@ class Executor:
                     # object may exist. The entry stays open with the transitional
                     # row: recover looks again and reports orphan suspects (03 §
                     # Recover).
-                    self._leave_open(address, seq)
+                    # ◆ (simulation finding F5) a type nothing can find the object of
+                    # (`_unfindable`): recover and the plan report a possible orphan.
+                    unfindable = self._unfindable(action["type"])
+                    self._leave_open(address, seq, {"possible_orphan": True} if unfindable else None)
                     raise ProviderError(exc.error_class, f"{exc.message}; the object may exist: its journal "
-                                        "entry stays open for `bdz recover`", code=exc.code,
+                                        "entry stays open for `bdz recover`" + (
+                                            ", which lists the possible orphans for a person to check"
+                                            if unfindable else ""), code=exc.code,
                                         outcome_unknown=exc.outcome_unknown) from None
                 if not kept:
                     undo()
@@ -1807,38 +1869,53 @@ class Executor:
                                 base: Mapping[str, Any] | None, generation: int,
                                 finalize: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:
         """The create call failed: for a type exposed to the create-then-tag gap
-        (no ``tag_on_create``), look for the object the call may have created
-        (client token, natural key, derived identity: markers cannot help, the
-        tag call is what failed). Found and carrying no other owner's markers →
-        it is ours: the row records it with the tags not applied (composite:
-        ``partial``, step ``tags`` failed; otherwise ``live`` and the next plan
-        reverts the missing markers as drift). ``AlreadyExists`` means the
-        object predates the call: never claimed."""
+        (no ``tag_on_create``), find the object the call may have created. ◆
+        (simulation finding F5) The provider names it in the error
+        (``identifier``: its tag call failed after the create): it is this
+        create's. Otherwise look it up (client token, natural key, derived
+        identity: markers cannot help, the tag call is what failed); found and
+        carrying no other owner's markers → it is ours. The row records it with
+        the tags not applied (composite: ``partial``, step ``tags`` failed, the
+        next apply resumes it; otherwise ``live`` and the next plan reverts the
+        missing markers as drift). ``AlreadyExists`` means the object predates
+        the call: never claimed. Returns whether the object is kept (an object
+        named but not seen: the entry stays open with its identifier)."""
         entry = self._entry(action["type"])
         ownership = entry.get("ownership") or {}
         if ownership.get("tag_on_create") or not ownership.get("tag_property") or \
                 exc.error_class == "AlreadyExists":
             return False
         backend_id = action["backend"]
-        client, config = self._backend(backend_id)
-        token = self._client_token(action["address"], "create")
-        try:
-            self._check_lease()
-            exclude = self._tracked_pids(action)
-            found = client.identify(backend_id, config, type_name=action["type"], mode="recover", desired=send,
-                                    client_token=token, pid_expected=self._pid_expected(action, send),
-                                    exclude_pids=exclude)
-        except ProviderError:
-            return False
-        if "found" not in found:
-            return False
-        obs = self._observe_one(action, found["found"]["identifier"])
-        if obs is None or obs.get("pid") in exclude:
-            return False
-        tags = _tag_map((obs.get("properties") or {}).get(ownership["tag_property"][0])) or {}
-        markers = self._markers(backend_id, action["address"])
-        if any(k in tags and tags[k] != v for k, v in markers.items()):
-            return False  # someone else's object
+        if exc.identifier is not None:
+            try:
+                obs = self._observe_one(action, exc.identifier)
+            except ProviderError:
+                obs = None
+            if obs is None:
+                # named, not seen (a lagging read, deleted since): recover reads
+                # it again by the journaled identifier
+                self._leave_open(action["address"], seq, {"identifier": exc.identifier})
+                return True
+        else:
+            client, config = self._backend(backend_id)
+            token = self._client_token(action["address"], "create")
+            try:
+                self._check_lease()
+                exclude = self._tracked_pids(action)
+                found = client.identify(backend_id, config, type_name=action["type"], mode="recover",
+                                        desired=send, client_token=token,
+                                        pid_expected=self._pid_expected(action, send), exclude_pids=exclude)
+            except ProviderError:
+                return False
+            if "found" not in found:
+                return False
+            obs = self._observe_one(action, found["found"]["identifier"])
+            if obs is None or obs.get("pid") in exclude:
+                return False
+            tags = _tag_map((obs.get("properties") or {}).get(ownership["tag_property"][0])) or {}
+            markers = self._markers(backend_id, action["address"])
+            if any(k in tags and tags[k] != v for k, v in markers.items()):
+                return False  # someone else's object
         done = Done(obs["pid"], obs["identifier"], obs.get("properties") or {}, obs.get("sensitive_paths") or [],
                     b"", obs.get("etag", ""))
         _, stored = self._observed(done, None, address=action["address"], applied=applied,
@@ -1848,8 +1925,10 @@ class Executor:
             steps = self._composite_steps(entry, send)
             substeps = {"create": {"status": "done", "at": _iso()}, "tags": {"status": "failed", "at": _iso()},
                         **{name: {"status": "pending", "at": _iso()} for name in steps}}
-        data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
-                              generation=generation, substeps=substeps)
+        # the tags are missing on purpose (the call that writes them failed): no
+        # sent-vs-returned comparison, which would report them as a normalizer gap
+        data = self._row_data(action, done=dataclasses.replace(done, properties=None), applied=applied,
+                              stored_observed=stored, base=base, generation=generation, substeps=substeps)
         if substeps is not None:
             data["status"] = "partial"
         if finalize is not None:
@@ -1869,7 +1948,10 @@ class Executor:
         observed_now, etag = self._now(row)
         props = dict(observed_now)
         stored = dict(observed_now)
-        prior = {"applied": row.data.get("applied_inputs") or {}, "observed": observed_now, "etag": etag}
+        # 03 § owned_tags: the tag keys written before (a put-style tags step
+        # removes those the program dropped and keeps the others, 05 § apply ◆ F8)
+        prior = {"applied": row.data.get("applied_inputs") or {}, "observed": observed_now, "etag": etag,
+                 "owned_tags": self._owned_before(row)}
         for i, step in enumerate(steps):
             row = self._row(address)
             seq = self._journal(address, "step", step, {"inputs_hash": digest(applied), "inputs": applied,
@@ -1969,7 +2051,8 @@ class Executor:
             self._put(address, data)
             return
         observed_now, etag_now = self._now(row)
-        prior = {"applied": row.data.get("applied_inputs") or {}, "observed": observed_now, "etag": etag_now}
+        prior = {"applied": row.data.get("applied_inputs") or {}, "observed": observed_now, "etag": etag_now,
+                 "owned_tags": self._owned_before(row)}
         seq = self._journal(address, "update", "", {"inputs_hash": digest(applied), "inputs": applied,
                                                     "prior_row_version": row.row_version})
         self.faults.hit("C1")
@@ -2156,8 +2239,17 @@ class Executor:
         step = "tags" if self._stepwise({"backend": row.data["backend"]}, entry) else ""
         return self._call({**action, "type": row.data["type"], "backend": row.data["backend"]}, outcome, seq,
                           op="update", desired=observed, identifier=row.data.get("identifier"), step=step,
-                          prior={"applied": prior_applied, "observed": observed_now, "etag": etag_now},
+                          prior={"applied": prior_applied, "observed": observed_now, "etag": etag_now,
+                                 "owned_tags": self._owned_before(row)},
                           ownership=False)
+
+    def _owned_before(self, row: Row) -> list[str]:
+        """``Prior.owned_tags`` (05 § apply ◆ Tags, simulation finding F8): the
+        tag keys written before — the row's ``owned_tags`` and the keys of the
+        tags it applied (written by us too, whatever path last wrote the row)."""
+        tag_prop = ((self._entry(row.data["type"]).get("ownership") or {}).get("tag_property") or [None])[0]
+        applied = _tag_map((row.data.get("applied_inputs") or {}).get(tag_prop)) if tag_prop else None
+        return sorted(set(row.data.get("owned_tags") or []) | set(applied or {}))
 
     def _now(self, row: Row, *, foreign: bool = False) -> tuple[dict[str, Any], str]:
         """(observed properties, etag) the plan saw for this row's object (a

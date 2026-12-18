@@ -128,7 +128,7 @@ step: "versioning"?            # composites: exactly one step per call
 type, backend_config
 identifier?                    # absent on create
 desired: {…}                   # fully resolved, secrets resolved (in memory only)
-prior: { applied, observed, private, etag }
+prior: { applied, observed, private, etag, owned_tags }   # owned_tags ◆: 03 `owned_tags` (§ Tags below)
 ownership_tags: { "buldoz:managed-by": …, … }   # already encoded by the engine with this backend's codec
 client_token: "…"
 deadline: …                    # from lifecycle.timeouts
@@ -138,7 +138,27 @@ deadline: …                    # from lifecycle.timeouts
   backend MUST send `ownership_tags` (plus user tags) in the create call
   itself (`TagSpecifications`, `Tags` parameter). If it cannot, it creates,
   then tags in the same `apply` call, and the engine knows from the registry
-  that the type is exposed to the create-then-tag gap.
+  that the type is exposed to the create-then-tag gap. **◆** (simulation
+  finding F5) A tag call that fails after the create made the object
+  (in `apply`, or in the `poll` that sees a pending create finish) MUST
+  answer the error with that object's **`identifier`** (`Error.identifier`):
+  the engine keeps the object, never creates it again. A retryable class →
+  the next attempt tags it (an `update` sending the tag property only, a
+  composite's `tags` step); a definite one → the row records it with the
+  markers missing (03 § Write protocol), which the next apply writes. A
+  create-then-tag type with no client token, no natural key and no
+  derived identity (`fake:TaggedLate`) has nothing else to find that
+  object by.
+- **Tags ◆** (simulation finding F8). `prior.owned_tags` are the tag keys
+  the engine wrote before (03 `owned_tags`, the markers included). Tags not
+  in it are another tool's and survive every write (03 § Ownership markers):
+  a separate tag API untags only owned keys the program dropped; a
+  **put-style** tag write (one call replacing the whole set: a composite's
+  `tags` step, S3 `PutBucketTagging`) reads the object's tags and sends them
+  without the owned keys the program dropped, plus the desired ones; a
+  cloud whose write merges instead keeps the dropped keys, which the
+  provider removes after it. An engine that does not send `owned_tags`:
+  the keys of `prior.applied`'s tag property stand for them.
 - **Preconditions.** If `prior.etag` is set and the API supports it, the
   backend sends it; a mismatch is `PreconditionFailed`.
 - **Deadline ◆** (proposal, review of 12-17). `deadline` is the action's:
@@ -166,7 +186,8 @@ deadline: …                    # from lifecycle.timeouts
   second one.
 - **Definite errors ◆** (proposal, review of 12-17). A create answering an
   error of any class but `Transient` and `OperationInProgress` has left no
-  object: a provider that made the object and then saw it fail while
+  object — unless the error names it (`identifier`: its tag call failed,
+  above): a provider that made the object and then saw it fail while
   waiting for it (AWS: a Lambda function reaching `State: Failed`) deletes it
   before answering. `OperationInProgress` on a create means the object may
   exist, not yet settled (the provider stopped waiting at the deadline):
@@ -285,7 +306,8 @@ at step granularity without the backend knowing about the journal.
 
 ## Error taxonomy
 
-Every error: `{class, message, path?, raw: {code, message, http_status, body?}, correlation_id, retry_after?, refresh_credentials?}`.
+Every error: `{class, message, path?, raw: {code, message, http_status, body?}, correlation_id, retry_after?, refresh_credentials?, identifier?}`
+(`identifier` ◆: a create that made its object before failing, § apply).
 `path` points at the offending property when the provider says which.
 
 | Class | Meaning | Engine reaction |
@@ -340,7 +362,18 @@ Executor details (settled in step 8b):
   before a re-send (a retry, a lost operation) does not take it, so the
   create is sent again — a provider whose create of an existing identical
   natural-key object answers it (SQS `CreateQueue`) then tags it in this run
-  instead of leaving its markers to the next run's drift.
+  instead of leaving its markers to the next run's drift. **◆** (simulation
+  finding F5) A create-then-tag type with no client token, no natural key
+  and no derived identity: an attempt whose outcome is unknown or that
+  answered `Transient` / `OperationInProgress` without an `identifier` may
+  have made an object nothing can find (its markers never written); a
+  second one could not be told from it. The create is **not sent again**:
+  the entry and its `creating` row stay open (outcome `possible_orphan`),
+  the plan names the address a possible orphan, and recover (the next
+  apply's or `bdz recover`) abandons the entry and reports the type's
+  unowned objects created in its window for a person to check (03 §
+  Recover), never deleting them; then the next plan creates it. `Throttled`
+  without an `identifier` made nothing (the create call was refused): retried.
 - **Consistency pairs**: an error class listed in a property's
   `consistency.retry` is retried (same budget) only while the referenced
   resource of type `consistency.after` was created **in this run** less than

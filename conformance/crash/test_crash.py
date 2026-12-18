@@ -26,6 +26,22 @@ def test_en21_untagged_object_is_an_orphan_suspect_never_deleted(crash):
     assert orphan["pid"] in pids and len(pids) == 2  # reported, never deleted
 
 
+def test_recovered_update_owns_the_tags_it_wrote(crash):
+    """Simulation seed 804 (F8's fix): an update adding a tag, killed after
+    its call (C4), closed `done` by recover — which kept the row's previous
+    `owned_tags`. The next update dropping that tag sent owned tags without
+    it, and the provider kept it as another tool's. Recover writes the
+    owned tags of what it records as applied; the engine also counts the
+    applied tags as owned."""
+    crash.converge(kind="tagged", tag="a")
+    crash.crash("C4", kind="tagged", tag="b")
+    crash.recover(kind="tagged", tag="b")
+    assert "b" in crash.row()["owned_tags"]
+    crash.converge(kind="tagged", tag="c")
+    [obj] = crash.objects("fake:Tagged")
+    assert {t["Key"] for t in obj["properties"]["Tags"] if not t["Key"].startswith("buldoz:")} == {"c"}
+
+
 # --------------------------------------------------------------------------- EN-22 / EN-23
 
 

@@ -28,6 +28,7 @@ __all__ = [
     "LIVE",
     "acquire_ordered",
     "chain_end",
+    "child_of",
     "move_refusal",
     "moved_dest_row",
     "purge_tombstones",
@@ -145,7 +146,7 @@ def move_refusal(*, source: Mapping[str, Any], src_stack: str, src_address: str,
             prop = (collection.get("parent_property") or [None])[0]
             for address, data in sorted(source_rows.items()):
                 if (data.get("status") in LIVE and data.get("type") == collection.get("child")
-                        and _links(data, prop, source) and (src_stack, address) not in claimed):
+                        and child_of(data, prop, source) and (src_stack, address) not in claimed):
                     missing.append(address)
         if missing:
             return ("it has exclusive collections and these child rows of "
@@ -155,14 +156,14 @@ def move_refusal(*, source: Mapping[str, Any], src_stack: str, src_address: str,
         link = own.get("parent") or {}
         prop = (link.get("ref_property") or [None])[0]
         parent = next((a for a, d in sorted(source_rows.items()) if d.get("status") in LIVE
-                       and d.get("type") == link.get("type") and _links(source, prop, d)), None)
+                       and d.get("type") == link.get("type") and child_of(source, prop, d)), None)
         if parent is not None and (src_stack, parent) not in claimed:
             return (f"it is a child of {src_stack}/{parent}, which stays in stack {src_stack}: that stack would "
                     "delete it as an extra child; move the parent with it")
     return None
 
 
-def _links(child: Mapping[str, Any], prop: str | None, parent: Mapping[str, Any]) -> bool:
+def child_of(child: Mapping[str, Any], prop: str | None, parent: Mapping[str, Any]) -> bool:
     """Whether ``child``'s parent reference (``prop``) names ``parent``'s object."""
     if not prop:
         return False

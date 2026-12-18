@@ -54,12 +54,19 @@ behaviour as the fake shows it.
 - **Apply create**: ownership tags + desired tags are sent in the create for
   `tag_on_create` types; otherwise the provider creates, then tags (`tag`,
   or the composite `tags` step) **in the same Apply** (05 § apply). Composite
-  create only sends the `create` step's properties.
+  create only sends the `create` step's properties. A tag call that fails
+  after the create (in the Apply, or in the Poll of a pending create)
+  answers its error with the object's `identifier` (simulation finding F5).
 - **Apply update**: composites update exactly one step (`step` required);
   others send the writable desired properties, `null` for those applied
   before and now absent (back to default). Tags: `inline` types merge into the
   update; `separate` types `tag` changed keys and `untag` only keys applied
-  before and no longer wanted (foreign tags survive, 03).
+  before and no longer wanted (foreign tags survive, 03). "Applied before" is
+  `prior.owned_tags` (03 `owned_tags`; else `prior.applied`'s tag keys). A
+  composite's `tags` step replaces the whole tag set in the daemon
+  (put-style, like S3 `PutBucketTagging`): the provider reads the object's
+  tags and sends them without the owned keys the program dropped, plus the
+  wanted ones (simulation finding F8).
 - **Apply delete**: `step: "empty"` is passed through for composites; a
   daemon `NotFound` is reported as `NOT_FOUND` (the engine treats it as
   success on delete, 05 § error taxonomy).
