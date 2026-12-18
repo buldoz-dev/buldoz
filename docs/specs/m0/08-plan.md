@@ -168,7 +168,11 @@ implementation settled:
   resolved, secrets and literal values of sensitive/write-only properties
   as HMACs. Ownership markers are part of the desired tags.
 - **`observed` precondition hash** = `digest({properties, absent})` of the
-  observation the action was diffed against.
+  observation the action was diffed against. ◆ (review of 12-18) Without the
+  properties the row's cached observation holds encrypted (generated
+  secrets, kept from the create's response): a read returns them hashed or
+  not at all, so a plan served from the cache would otherwise never match
+  the apply's read. Plan and apply leave them out alike.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
   `plan.unresolvable`, `plan.protected`, `plan.cbd_natural_key`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,

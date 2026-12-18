@@ -47,6 +47,7 @@ from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unkno
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .moves import move_refusal
+from .observe import observation_hash
 from .registry_pins import registry_banner
 from .remote import output_sensitive
 from .resolve import resolve
@@ -1178,7 +1179,8 @@ def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_export
         obs = observations.get(address)
         if obs is None:
             continue
-        item = {"hash": digest({k: v for k, v in obs.items() if k in ("properties", "absent")}),
+        stored = ((state.get(address) or {}).get("data") or {}).get("observed")
+        item = {"hash": observation_hash(obs, stored),
                 "at": obs.get("at", "1970-01-01T00:00:00Z"), "via": obs.get("via", "bulk")}
         if "etag" in obs:
             item["etag"] = obs["etag"]
