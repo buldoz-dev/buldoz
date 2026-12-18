@@ -181,14 +181,16 @@ class Project:
                 continue
             if lock is None:
                 lock = _load_lock(self.lock_path)
-            path = self._install(kind, spec, lock)
-            out[kind] = {"command": [str(path)], "env": env, "binary": str(path)}
+            path, zip_hash = self._install(kind, spec, lock)
+            # the zip hash names the binary for the plain-provider schema cache (tf-aws.md § Design 2)
+            out[kind] = {"command": [str(path)], "env": env, "binary": str(path), "schema_key": zip_hash}
         if lock is not None and lock.changed:
             lock.save()
         return out
 
-    def _install(self, kind: str, spec: Mapping[str, Any], lock: Any) -> Path:
-        """Install a plain Terraform provider against its ``buldoz.lock`` pin."""
+    def _install(self, kind: str, spec: Mapping[str, Any], lock: Any) -> tuple[Path, str]:
+        """Install a plain Terraform provider against its ``buldoz.lock`` pin:
+        its executable and this platform's zip hash (``sha256:<hex>``)."""
         from buldoz_provider.install import InstallError, current_platform, install
 
         source, version = str(spec["source"]), str(spec["version"])
@@ -214,7 +216,7 @@ class Project:
                 merged["hashes"] = {**pin.get("hashes", {}), **installed.get("hashes", {})}
                 merged["executables"] = {**(pin.get("executables") or {}), **(installed.get("executables") or {})}
             lock.pin_provider(kind, merged)
-        return Path(path)
+        return Path(path), str((installed.get("hashes") or {}).get(platform_key) or "")
 
 
 def _load_lock(path: Path) -> Any:

@@ -46,6 +46,7 @@ def _lock(root):
 def test_resolve_mode_pins_the_installed_provider(tmp_path, calls):
     providers = _project(tmp_path).providers()
     assert providers["tfrandom"]["binary"].endswith("terraform-provider-random")
+    assert providers["tfrandom"]["schema_key"] == ZIP  # this platform's zip names the cached schemas
     assert calls[0]["expected"] is None
     assert _lock(tmp_path)["providers"] == {"tfrandom": {
         "source": SOURCE, "version": "3.6.3", "hashes": {"linux_amd64": ZIP}, "executables": {"linux_amd64": EXE}}}

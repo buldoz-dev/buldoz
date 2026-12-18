@@ -91,7 +91,8 @@ profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off
   steps 8–10 are green (see the notes below).
 - M3 (Cloud Control path + fault-injection proxy), M4 (nightly on real
   AWS), M5 (Lambda, plain-provider adapter for a real Terraform provider
-  — hashicorp/aws, plan: [tf-aws.md](tf-aws.md) —, Azure, GCP) as in the
+  — hashicorp/aws, plan: [tf-aws.md](tf-aws.md), its steps 1 and 3 done
+  2026-12-18 —, Azure, GCP) as in the
   handoff plan.
 
 ### M6 — Reconciler (proposal)

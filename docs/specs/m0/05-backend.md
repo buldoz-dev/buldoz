@@ -422,7 +422,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 
 | Semantic op | Extension (Buldoz providers) | tfplugin6 fallback (plain Terraform providers) | Lost in fallback |
 |---|---|---|---|
-| `describe` | `Describe` | `GetMetadata` + `GetProviderSchema` + `GetResourceIdentitySchemas` (cached by binary hash) → generated registry layer ([11](11-registry-format.md#layers)) | ownership codec → declared in a curated overlay ([§ Plain-provider overlay](#plain-provider-overlay)); **pids are built by the engine**: `<kind>/<identity_config values joined by />/<type>/<JCS of the identity attributes>`, `identity_config` declared in the overlay; a key the type lists in `global_config` reads `-` **(proposal, step 17)**. Buldoz providers SHOULD use the same format (the fake does), so a backend keeps its pids if its extension is switched off |
+| `describe` | `Describe` | `GetMetadata` + `GetProviderSchema` + `GetResourceIdentitySchemas` → generated registry layer ([11](11-registry-format.md#layers)); the raw answers are cached per binary (an installed provider: its zip sha256) with a plain marker, so a later start sends no `Describe` probe and launches no process before the first (backend, phase) call; per-type types are built on first use; a provider without `get_provider_schema_optional` gets `GetProviderSchema` on every process it starts **(step 3 of [tf-aws](../../plan/tf-aws.md#build-order))** | ownership codec → declared in a curated overlay ([§ Plain-provider overlay](#plain-provider-overlay)); **pids are built by the engine**: `<kind>/<identity_config values joined by />/<type>/<JCS of the identity attributes>`, `identity_config` declared in the overlay; a key the type lists in `global_config` reads `-` **(proposal, step 17)**. Buldoz providers SHOULD use the same format (the fake does), so a backend keeps its pids if its extension is switched off |
 | `whoami` | `WhoAmI` | `ReadDataSource` of a curated identity data source (`aws_caller_identity`, `google_client_config`…) | none if the overlay names one; else refused |
 | `update_credentials` | `UpdateCredentials` | one provider instance per (backend, phase), `ConfigureProvider` with that phase's credentials ([10](10-credentials.md#backend-contract-impact)) | in-place refresh: the instance is restarted on refresh |
 | `validate` | `ValidateResourceConfig` (tfplugin6) | same | — |
@@ -478,12 +478,18 @@ one JSON file per provider kind, found through the provider's
 `provider` (registry address), `launch.auto_mtls` (false for Go Terraform
 providers), `identity_config`, `provider_config` (attribute → `config.<key>`,
 `credentials`, `credentials.<key>` or a literal: how each (backend, phase)
-instance is configured), `identity` (data source, principal and identity
-fields for `whoami`), `list_config` (`$owner_tags` = the marker filter),
+instance is configured; `default_tags` / `ignore_tags` that set or hide a
+marker key are refused), `identity` (data source, principal and identity
+fields for `whoami`), `list_config` (`$owner_tags` = the marker filter,
+`config.<key>`, literals; keys a type's list schema lacks are dropped),
 `ownership_codec`, `max_inflight`, `types` (registry type → `tf_type`,
-`identity` attributes, `global_config`, `tag_attribute`, `tag_format`),
-`diagnostics` (pattern table). Full example and rationale:
-[step17-plain.md § Overlay](../../plan/step17-plain.md#overlay-proposal).
+`identity` attributes, `global_config`, `tag_attribute`, `tag_format`, and
+**(proposal, [tf-aws](../../plan/tf-aws.md) step 1)** `read_id` — the
+attribute the provider reads and imports by, filled from the identity
+(`read_id_format`, else the single identity value) —, `list_config` for this
+type (`{}` = no filter), `list_complete: false` — listed objects lack
+attributes, each one is read), `diagnostics` (pattern table). Full example
+and rationale: [step17-plain.md § Overlay](../../plan/step17-plain.md#overlay-proposal).
 The fake's overlay is generated from its registry
 (`buldoz_fake/overlays/fake.json`).
 

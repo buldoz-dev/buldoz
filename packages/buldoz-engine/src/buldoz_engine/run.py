@@ -159,9 +159,10 @@ def _entry_file(program: str | Path) -> Path:
 
 def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], list[BackendClient]]:
     """``providers``: kind -> BackendClient (started, owned by the caller) |
-    command list | {"command": [...], "env": {...}, "binary": path, "plain_overlay": path}
+    command list | {"command": [...], "env": {...}, "binary": path, "plain_overlay": path, "schema_key": str}
     (launched and closed here; ``plain_overlay``: the plain-provider overlay,
-    step 17, else ``BULDOZ_PLAIN_OVERLAYS``)."""
+    step 17, else ``BULDOZ_PLAIN_OVERLAYS``; ``schema_key``: names the binary
+    for the plain-provider schema cache, an installed provider's zip hash)."""
     clients: dict[str, BackendClient] = {}
     started: list[BackendClient] = []
     try:
@@ -173,7 +174,9 @@ def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], li
             env = spec.get("env") if isinstance(spec, Mapping) else None
             binary = spec.get("binary") if isinstance(spec, Mapping) else None
             overlay = spec.get("plain_overlay") if isinstance(spec, Mapping) else None
-            client = BackendClient(kind, command, env=env, binary=binary, plain_overlay=overlay).start()
+            schema_key = spec.get("schema_key") if isinstance(spec, Mapping) else None
+            client = BackendClient(kind, command, env=env, binary=binary, plain_overlay=overlay,
+                                   schema_key=schema_key).start()
             started.append(client)
             clients[kind] = client
     except BaseException:
