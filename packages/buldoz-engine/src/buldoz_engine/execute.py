@@ -157,6 +157,7 @@ class ActionOutcome:
     error: dict[str, Any] | None = None
     calls: int = 0
     note: str = ""  # narrowed: what the action came down to
+    seconds: float | None = None  # wall time of the action, when it ran (◆ DX audit E5)
 
     def to_dict(self) -> dict[str, Any]:
         out = {"id": self.id, "address": self.address, "kind": self.kind, "status": self.status,
@@ -165,6 +166,8 @@ class ActionOutcome:
             out["error"] = self.error
         if self.note:
             out["note"] = self.note
+        if self.seconds is not None:
+            out["seconds"] = self.seconds
         return out
 
 
@@ -284,6 +287,8 @@ class Executor:
         self.consistency_cap = float(settings.get("consistency_cap", 5.0))
         self.max_inflight: Mapping[str, int] = settings.get("max_inflight") or {}
         self.refresh_credentials: Callable[..., None] | None = settings.get("refresh_credentials")
+        # ◆ DX audit E5: called (on the scheduling thread) with each outcome as its action ends
+        self.on_outcome: Callable[[ActionOutcome], None] | None = settings.get("_on_outcome")
         # 10 § Identity check: principals per phase, recorded in runs.actor.
         self.principals: Callable[[], Mapping[str, Any]] | None = settings.get("principals")
         self.limits = RateLimits()
@@ -542,7 +547,7 @@ class Executor:
                                                         f"({bad[0]} {result.outcomes[bad[0]].address})"}
                         elif waiting[action_id] == 0:
                             submitted.add(action_id)
-                            future = pool.submit(self._run_action, actions[action_id], outcome)
+                            future = pool.submit(self._timed_action, actions[action_id], outcome)
                             running[future] = action_id
                             future.add_done_callback(completed.put)
                             continue
@@ -553,6 +558,11 @@ class Executor:
             def finish(action_id: str) -> list[str]:
                 """``action_id`` is finished or blocked: its dependents, in plan order."""
                 done.add(action_id)
+                if self.on_outcome is not None:
+                    try:
+                        self.on_outcome(result.outcomes[action_id])
+                    except Exception:  # noqa: BLE001 - a display hook never stops the run
+                        pass
                 nexts = dependents.get(action_id, [])
                 for dependent in nexts:
                     waiting[dependent] -= 1
@@ -590,6 +600,13 @@ class Executor:
             limits = [int(((c.description or {}).get("concurrency") or {}).get("max_inflight") or 8)
                       for c in self.clients.values()]
         return max(1, min(_MAX_WORKERS, sum(limits)))
+
+    def _timed_action(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
+        started = time.monotonic()
+        try:
+            self._run_action(action, outcome)
+        finally:
+            outcome.seconds = round(time.monotonic() - started, 3)
 
     def _run_action(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         handler: Callable[[Mapping[str, Any], ActionOutcome], None] = getattr(

@@ -183,6 +183,35 @@ resource changes, 1 export change.`), the `plan` event carries `changes:
 (`Exports written: vpc_id (added).`; event `apply.exports: [{name,
 change}]`).
 
+◆ **(DX audit E4, E5)** What a plan sends and what an apply did, as a
+reader needs it (human output; `--json` only gains fields):
+
+- **Program spelling.** Property paths read as the program wrote them: the
+  registry's `names` (the front-end mapping of [02](02-registry.md), embedded
+  in the plan's `registry`) turn `VisibilityTimeout` into
+  `visibility_timeout` and `Tags.owner` into `tags.owner`; map keys stay as
+  written. The `python` runtime (the only one) spells properties that way
+  ([12 § B2](12-frontend.md#b2-modules-and-classes)); the JSON keeps the
+  registry names.
+- **A create lists its inputs**, one leaf a line (`redrive_policy.max_receive_count: 5`),
+  without the engine's ownership markers (`buldoz:…` tags, `buldoz-…`
+  labels), sensitive values as `(sensitive)`; folded past 12 lines, all
+  with `-v`.
+- **Values known only after apply are named**, with where they go:
+  `dlq.arn → queue.redrive_policy` (the plan's `unknowns`).
+- **Export changes show their value** when the plan knows it, sensitive
+  ones excepted (`export bucket_name: added = uploads-h6le5um`; `= (known
+  after apply: bucket.arn)`, `= (sensitive)`); `plan` event:
+  `exports[].value`. The value is computed by the planner for the CLI and
+  is **not** in the plan artifact (no schema change): `bdz show <plan>`
+  shows literal values only.
+- **Apply streams one line per action as it ends**, in completion order,
+  with its duration (`done      create worker (5.1 s)`); the final report
+  lists only the rest (stale, blocked before starting), `Exports written:`,
+  then the stack's export values as `bdz output` prints them (`Outputs:`,
+  sensitive ones `(sensitive)`) when the apply did something. `apply`
+  event: `outcomes[].seconds`, `outputs: {name: value}`.
+
 ◆ **(DX audit E9, E10)** What the program says is shown, as Pulumi's
 "Diagnostics": every command that runs synth prints the program's `log`
 records (`buldoz.log.info/warn/error`; `debug` under `-v`), then what it

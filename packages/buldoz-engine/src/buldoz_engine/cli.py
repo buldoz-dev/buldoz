@@ -56,6 +56,7 @@ class Output:
         self.json = as_json
         self.verbose = verbose
         self.synth_shown = False  # the program's output, once per command (◆ DX audit E10)
+        self.streamed: set[str] = set()  # action ids whose outcome was printed as it ended (◆ DX audit E5)
         from .crypto import Redactor
 
         self.redactor: Callable[[str], str] = Redactor()
@@ -158,6 +159,7 @@ def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dic
     settings["_redactor"] = Redactor()
     out.use(settings["_redactor"])
     settings["_on_synth"] = _synth_output_once(out)
+    settings["_on_outcome"] = _stream_outcome(out)
     if getattr(args, "lock_timeout", None):
         from .observe import parse_duration
 
@@ -211,9 +213,51 @@ def _run(project: Project, args: argparse.Namespace, out: Output, store: Store, 
     if not kwargs.get("no_secrets"):
         _passphrase(store, args, out, engine["settings"])
     engine["settings"].update(kwargs.pop("settings_extra", None) or {})
+    # the export values known at plan, filled by the planner (◆ DX audit E4)
+    values = engine["settings"].setdefault("_export_values", {})
     result = run(project.entry, store=store, **engine, **kwargs)
+    result.export_values = values
     out.use(result.redactor)
     return result
+
+
+def _stream_outcome(out: Output) -> Callable[[Any], None]:
+    """``settings["_on_outcome"]`` (◆ DX audit E5): one line per action as it
+    ends, in completion order, with its duration; the final report lists
+    only the rest (blocked before starting, stale)."""
+    def show(outcome: Any) -> None:
+        if out.json or outcome.status in ("pending", "stale"):
+            return
+        from .render import render_outcome
+
+        out.streamed.add(outcome.id)
+        out.text(render_outcome(outcome.to_dict()))
+
+    return show
+
+
+def _stack_outputs(project: Project, store: Store, args: argparse.Namespace, out: Output) -> dict[str, Any] | None:
+    """The stack's export values after an apply, as ``bdz output`` prints
+    them (sensitive ones masked, ◆ DX audit E5); None when they cannot be
+    evaluated (the apply's own report stands)."""
+    from buldoz_core.registry import Bundle
+
+    from .remote import output_values
+
+    try:
+        meta, _ = store.meta()
+        full = (meta.get("encryption") or {}).get("mode") == "full"
+        bundles = {ns: Bundle.open(path) for ns, path in project.registries.items()}
+        with _keys_session(project, store, args, secrets=full, out=out) as (keys, view):
+            return output_values(view, project.stack, bundles=bundles, store_id=meta["store_id"], keys=keys,
+                                 reveal=False, secrets=env_secrets())
+    except Exception:  # noqa: BLE001 - e.g. an export over a value the cache does not hold
+        return None
+
+
+def _with_values(exports: list[Mapping[str, Any]], values: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The plan event's export changes, each with its ``value`` when known at plan (◆ DX audit E4)."""
+    return [{**e, "value": values[e["name"]]} if e.get("name") in values else dict(e) for e in exports]
 
 
 def _action_brief(action: Mapping[str, Any]) -> dict[str, Any]:
@@ -230,17 +274,19 @@ def _changes(plan: Mapping[str, Any]) -> dict[str, int]:
 
 
 def _plan_event(out: Output, result: Any) -> None:
+    values = getattr(result, "export_values", None) or {}
     out.event("plan", status=result.status, plan_hash=result.plan_hash, plan_path=result.plan_path,
               stack=result.plan.get("stack"), subtrees=result.plan.get("subtrees"),
               actions=[_action_brief(a) for a in result.actions], summary=result.plan.get("summary", {}),
-              exports=result.plan.get("exports", []), changes=_changes(result.plan))
+              exports=_with_values(result.plan.get("exports", []), values), changes=_changes(result.plan))
 
 
 def _show_plan(out: Output, result: Any) -> None:
     from .render import render_plan
 
     _plan_event(out, result)
-    out.text(render_plan(result.plan, plan_hash=result.plan_hash, plan_path=result.plan_path))
+    out.text(render_plan(result.plan, plan_hash=result.plan_hash, plan_path=result.plan_path, verbose=out.verbose,
+                         export_values=getattr(result, "export_values", None)))
 
 
 def _apply_exit(result: Any) -> int:
@@ -256,7 +302,9 @@ def _apply_exit(result: Any) -> int:
     return EXIT_ERROR
 
 
-def _report_apply(out: Output, result: Any) -> int:
+def _report_apply(out: Output, result: Any, values: Mapping[str, Any] | None = None) -> int:
+    """``values``: the stack's export values after the apply (◆ DX audit
+    E5), printed as ``bdz output`` does; --json: ``apply.outputs``."""
     from .render import render_outcomes
 
     code = _apply_exit(result)
@@ -264,9 +312,11 @@ def _report_apply(out: Output, result: Any) -> int:
     exports = list(result.execution.exports) if result.execution is not None else []
     out.event("apply", status=result.status, run_id=result.run_id, plan_hash=result.plan_hash,
               outcomes=result.outcomes, stale=result.execution.stale if result.execution is not None else [],
-              warnings=warnings, exports=exports, message=result.message)
+              warnings=warnings, exports=exports, message=result.message,
+              **({"outputs": dict(values)} if values is not None else {}))
     if result.outcomes or exports:
-        out.text(render_outcomes(result.outcomes, result.status, exports))
+        out.text(render_outcomes(result.outcomes, result.status, exports, shown=out.streamed.__contains__,
+                                 values=values))
     elif result.status == "finished":
         out.text("No changes. Nothing to apply.")
     for warning in warnings:
@@ -441,18 +491,28 @@ def cmd_plan(args: argparse.Namespace, out: Output) -> int:
     return EXIT_CHANGES if args.detailed_exitcode and any(_changes(result.plan).values()) else EXIT_OK
 
 
+def _confirming(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> dict[str, Any]:
+    """The run settings of ``bdz apply`` / ``bdz destroy`` without a plan file."""
+    confirm = _confirm(out, args, state)
+    return {"_confirm": confirm, "_export_values": state["values"]}
+
+
 def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> Callable[[Mapping[str, Any]], bool]:
+    """The confirmation of ``bdz apply`` without a plan file. Pass
+    ``_export_values: state["values"]`` with it: the planner fills it."""
     from .plan import plan_hash
     from .render import render_plan
+
+    values = state.setdefault("values", {})
 
     def confirm(artifact: Mapping[str, Any]) -> bool:
         digest_ = plan_hash(artifact)
         state["plan_hash"] = digest_
         out.event("plan", status="planned", plan_hash=digest_, stack=artifact.get("stack"),
                   subtrees=artifact.get("subtrees"), actions=[_action_brief(a) for a in artifact.get("actions", [])],
-                  summary=artifact.get("summary", {}), exports=artifact.get("exports", []),
+                  summary=artifact.get("summary", {}), exports=_with_values(artifact.get("exports", []), values),
                   changes=_changes(artifact))
-        out.text(render_plan(artifact, plan_hash=digest_))
+        out.text(render_plan(artifact, plan_hash=digest_, verbose=out.verbose, export_values=values))
         if args.expect_hash and args.expect_hash != digest_:
             state["stale"] = f"the plan is {digest_}, not the expected {args.expect_hash}: nothing applied"
             return False
@@ -484,12 +544,27 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
             result = apply_plan(args.plan, store=store, providers=engine["providers"], secrets=engine["secrets"],
                                 settings=engine["settings"], expect_hash=args.expect_hash)
             out.use(result.redactor)
-            return _report_apply(out, result)
+            return _report_apply(out, result, _applied_outputs(project, store, args, out, result))
         state: dict[str, Any] = {}
         result = _run(project, args, out, store, strict=args.strict, refresh=args.refresh, targets=_targets(args),
-                      destroy=args.destroy, settings_extra={"_confirm": _confirm(out, args, state)})
+                      destroy=args.destroy, settings_extra=_confirming(out, args, state))
+        values = _applied_outputs(project, store, args, out, result)
     finally:
         store.close()
+    return _apply_result(out, result, state, values)
+
+
+def _applied_outputs(project: Project, store: Store, args: argparse.Namespace, out: Output,
+                     result: Any) -> dict[str, Any] | None:
+    """The export values to end an apply's report with (◆ DX audit E5):
+    when it ran (actions or export changes)."""
+    if result.execution is None or not (result.outcomes or result.execution.exports):
+        return None
+    return _stack_outputs(project, store, args, out)
+
+
+def _apply_result(out: Output, result: Any, state: Mapping[str, Any], values: Mapping[str, Any] | None) -> int:
+    """``bdz apply`` / ``bdz destroy`` without a plan file: the run's result."""
     if result.status == "declined":
         if "stale" in state:
             out.error(state["stale"])
@@ -504,7 +579,7 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
         raise CliError(result.message)
     if result.status == "finished" and not result.actions and "plan_hash" not in state:
         _show_plan(out, result)
-    return _report_apply(out, result)
+    return _report_apply(out, result, values)
 
 
 def cmd_show(args: argparse.Namespace, out: Output) -> int:
@@ -518,7 +593,7 @@ def cmd_show(args: argparse.Namespace, out: Output) -> int:
         out.event("plan", plan_hash=digest_, plan_path=str(path), stack=artifact.get("stack"),
                   actions=[_action_brief(a) for a in artifact.get("actions", [])], summary=artifact.get("summary"),
                   exports=artifact.get("exports", []), changes=_changes(artifact))
-        out.text(render_plan(artifact, plan_hash=digest_, plan_path=str(path)))
+        out.text(render_plan(artifact, plan_hash=digest_, plan_path=str(path), verbose=out.verbose))
         return EXIT_OK
     return _state_show(args, out, args.what, reveal=False, render=render_row)
 

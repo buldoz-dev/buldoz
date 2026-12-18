@@ -609,3 +609,60 @@ def test_state_init_kek_adds_keys_to_a_store_without_them(project):
     assert project.bdz("apply", "--yes", env=env).code == 0
     again = project.bdz("plan", "--detailed-exitcode", env=env)
     assert again.code == 0, again.stdout + again.stderr
+
+
+# --------------------------------------------------------------------------- ◆ DX audit E4, E5: plan and apply output
+
+
+def test_plan_and_apply_say_what_they_send_and_what_came_out(project):
+    (project.root / "exports.py").write_text(EXPORTS_PROGRAM.replace(
+        'base = fake.Tagged("base", size=1)',
+        'base = fake.Tagged("base", size=1, tags={"owner": "me"})\nexport("base_name", base.name)'), "utf-8")
+    project.write_toml(entry="exports.py")
+
+    plan = project.bdz("plan", "-c", "label=a")
+    assert plan.code == 0, plan.stderr
+    lines = plan.stdout.splitlines()
+    block = lines[lines.index("  + create          base  (fake:Tagged)") + 1:][:4]
+    assert block[1:] == [f'      name: "{block[1].split(chr(34))[1]}"', "      size: 1", '      tags.owner: "me"']
+    assert not any("buldoz:" in line for line in lines)  # the ownership markers are the engine's
+    name = block[1].split('"')[1]
+    assert f"  export base_name: added = {name}" in lines
+    assert "  export base_id: added = (known after apply: base.id)" in lines
+    assert "  export label: added = a" in lines
+    event = project.bdz("plan", "--json", "-c", "label=a").event("plan")
+    assert {e["name"]: e.get("value") for e in event["exports"]} == {"base_id": None, "base_name": name, "label": "a"}
+
+    applied = project.bdz("apply", "--yes", "-c", "label=a")
+    assert applied.code == 0, applied.stderr
+    out = applied.stdout.splitlines()
+    done = [line for line in out if line.startswith("  done ")]
+    assert len(done) == 1 and done[0].startswith("  done      create base (") and done[0].endswith("s)")
+    base_id = project.state()["base"]["data"]["observed"]["Id"]
+    tail = out[out.index("Outputs:"):]
+    assert tail == ["Outputs:", f"  base_id = {base_id}", f"  base_name = {name}", "  label = a", "Apply finished."]
+
+    as_json = project.bdz("apply", "--yes", "--json", "-c", "label=b")
+    result = as_json.event("apply")
+    assert result["outputs"] == {"base_id": base_id, "base_name": name, "label": "b"}
+    nothing = project.bdz("apply", "--yes", "-c", "label=b")
+    assert nothing.code == 0 and "Outputs:" not in nothing.stdout  # nothing applied: nothing to report
+
+    updated = project.bdz("apply", "--yes", "--json", "-c", "label=b", "-c", "v=2")
+    assert updated.code == 0
+    assert all(isinstance(o["seconds"], float) for o in updated.event("apply")["outcomes"].values())
+
+
+def test_apply_streams_results_as_actions_end(project, control):
+    """A slow action does not hold back the lines of the others: results are
+    printed in completion order, each with its duration."""
+    control.control("lro", type="fake:Named", polls=2, ops=["create"])  # net/named's create: two polls of 0.6 s
+    control.control("latency", op="poll", seconds=0.6)
+    applied = project.bdz("apply", "--yes")
+    assert applied.code == 0, applied.stderr
+    done = [line.split()[2] for line in applied.stdout.splitlines() if line.startswith("  done ")]
+    assert done[-1] == "net/named", applied.stdout
+    assert set(done) == {"base", "net/other", "net/named"}  # as they ended
+    slow = next(line for line in applied.stdout.splitlines() if line.startswith("  done      create net/named"))
+    assert slow.endswith(" s)") and float(slow.rsplit("(", 1)[1].split()[0]) >= 1.2, slow
+    assert "Outputs:" in applied.stdout

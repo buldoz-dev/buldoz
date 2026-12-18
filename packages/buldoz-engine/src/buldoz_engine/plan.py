@@ -650,6 +650,17 @@ def plan(
 
     exports = _export_changes(resolved.get("outputs", {}), exports_current or {}, readers or {},
                               export_sensitive)
+    shown = settings.get("_export_values")
+    if isinstance(shown, dict):  # ◆ DX audit E4: the values the CLI shows (never in the artifact)
+        for change in exports:
+            if "after" in change and not change["sensitive"]:
+                try:
+                    value = knowledge.resolve_value(change["after"], f"outputs.{change['name']}",
+                                                    ("outputs", change["name"]))
+                except Exception:  # noqa: BLE001 - known only after apply
+                    continue
+                if not _has_marker(value):
+                    shown[change["name"]] = value
     for change in exports:
         if change["readers"] and change["change"] in ("removed", "changed"):
             strict_findings.append({"kind": "reader_break", "export": change["name"], "readers": change["readers"],
@@ -1292,3 +1303,12 @@ def _embed_registry(actions, state, registries) -> dict[str, Any]:
             continue
         out[type_ref] = {"entry_hash": bundle.index[type_ref], "entry": copy.deepcopy(bundle.entry(type_ref))}
     return out
+
+
+def _has_marker(value: Any) -> bool:
+    """A ``$t`` value (unknown, hmac, interp, cel…) at any depth: not a plain value yet."""
+    if isinstance(value, Mapping):
+        return "$t" in value or any(_has_marker(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_marker(v) for v in value)
+    return False
