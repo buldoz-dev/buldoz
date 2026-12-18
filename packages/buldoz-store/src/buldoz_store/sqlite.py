@@ -169,6 +169,7 @@ class SQLiteStore:
         if db is None:
             db = sqlite3.connect(self.path, isolation_level=None, timeout=60.0, check_same_thread=False)
             db.execute("PRAGMA synchronous=FULL")
+            db.execute("PRAGMA secure_delete=ON")  # see _write_db
             self._local.db = db
             with self._connections_lock:
                 self._connections.append(db)
@@ -251,6 +252,10 @@ class SQLiteStore:
         if self._wdb is None:
             db = sqlite3.connect(self.path, isolation_level=None, timeout=60.0, check_same_thread=False)
             db.execute("PRAGMA synchronous=FULL")
+            # 15 (◆ review of 12-18): what a write replaces or deletes is zeroed,
+            # not left in free pages — a row re-scrubbed by a migration, or
+            # resealed by `state rekey`, keeps no copy of the plaintext it held
+            db.execute("PRAGMA secure_delete=ON")
             with self._connections_lock:
                 self._connections.append(db)
             self._wdb = db

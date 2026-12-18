@@ -1,0 +1,48 @@
+{
+  "api_calls": {
+    "create": ["fake:CreateFunction"],
+    "delete": ["fake:DeleteFunction"],
+    "read": ["fake:GetFunction"],
+    "update:attributes": ["fake:UpdateFunctionConfiguration"]
+  },
+  "create_only": [["Name"]],
+  "description": "Lambda Function-like (DX audit E1, test-only type): Environment.Variables is a free-form map and Command a list, both echoed by reads, so a secret set at a nested path comes back in clear; Auth.Token is a registry-sensitive path below the top level (the provider does not mark it).",
+  "entry_version": "0.1",
+  "identity": {"assigned": "derived", "location": "regional", "natural_key": [["Name"]], "primary": [["Name"]]},
+  "names": {
+    "/Auth": "auth",
+    "/Auth/Token": "token",
+    "/Command": "command",
+    "/Environment": "environment",
+    "/Environment/Variables": "variables",
+    "/Name": "name",
+    "/Tags": "tags",
+    "/Tags/*/Key": "key",
+    "/Tags/*/Value": "value"
+  },
+  "observe": {"bulk": false, "read_operation": "fake:GetFunction", "selectors": ["by_ids", "by_natural_key"], "tag_filter": "none"},
+  "ownership": {"idempotency": "natural_key", "strategy": "tags", "tag_api": "inline", "tag_format": "list_kv",
+                "tag_on_create": true, "tag_property": ["Tags"]},
+  "properties": {"/Auth/Token": {"sensitive": true}, "/Tags": {"normalize": ["set@1"], "set_key": ["Key"]}},
+  "schema": {
+    "additionalProperties": false,
+    "definitions": {
+      "Tag": {"additionalProperties": false,
+              "properties": {"Key": {"maxLength": 128, "minLength": 1, "type": "string"},
+                             "Value": {"maxLength": 256, "type": "string"}},
+              "required": ["Key", "Value"], "type": "object"}
+    },
+    "properties": {
+      "Auth": {"additionalProperties": false, "properties": {"Token": {"type": "string"}}, "type": "object"},
+      "Command": {"items": {"type": "string"}, "type": "array"},
+      "Environment": {"additionalProperties": false,
+                      "properties": {"Variables": {"additionalProperties": {"type": "string"}, "type": "object"}},
+                      "type": "object"},
+      "Name": {"pattern": "^[a-z0-9-]{1,63}$", "type": "string"},
+      "Tags": {"items": {"$ref": "#/definitions/Tag"}, "type": "array", "uniqueItems": true}
+    },
+    "type": "object"
+  },
+  "timeouts": {"create": "PT1M", "delete": "PT1M", "update": "PT1M"},
+  "type": "fake:Function"
+}

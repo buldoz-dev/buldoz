@@ -53,6 +53,7 @@ from .observe import observation_hash
 from .registry_pins import registry_banner
 from .remote import output_sensitive
 from .resolve import resolve
+from .sensitive import MISSING, expand, get_at, is_marker, registry_sensitive, set_at
 
 __all__ = ["PlanError", "plan", "plan_hash", "ENGINE_VERSION"]
 
@@ -900,6 +901,18 @@ def _sendable(after: Mapping[str, Any], entry: Mapping[str, Any], knowledge: Kno
             else:
                 value = knowledge._hash_plain(value)
         out[key] = value
+    # ◆ DX audit E1: a registry-sensitive path below the top level, at its path
+    nested = [p for p in registry_sensitive(entry) if len(p) > 1 and p[0] not in sensitive]
+    for path in sorted({p for pattern in nested for p in expand(pattern, out)}, key=len):
+        value = get_at(out, path)
+        if value is MISSING or value is None or contains_unknown(value) or is_marker(value):
+            continue
+        if path[0] in after and out[path[0]] is after[path[0]]:
+            out[path[0]] = copy.deepcopy(out[path[0]])
+        if knowledge.hmac_key is None:  # 15 § Plan without secrets
+            set_at(out, path, {"$t": "unknown", "from": {"address": address, "path": list(path)}, "literal": True})
+        else:
+            set_at(out, path, knowledge._hash_plain(value))
     return out
 
 

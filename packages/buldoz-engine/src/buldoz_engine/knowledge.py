@@ -35,6 +35,10 @@ from buldoz_core import canonicalize, digest
 
 from .autoname import resolve_autoname
 from .cel import CelError, evaluate
+from .sensitive import (
+    marker_paths,
+    mask_echoes,  # noqa: F401 - re-exported (observe, recover, rebuild)
+)
 
 __all__ = [
     "Knowledge",
@@ -44,6 +48,7 @@ __all__ = [
     "first_unknown",
     "hmac_value",
     "interp_text",
+    "mask_echoes",
     "unknown",
 ]
 
@@ -105,32 +110,6 @@ def hmac_value(key_id: str, key: bytes, value: Any, ref: str | None = None) -> d
     out = {"$t": "hmac", "k": key_id, "v": _hmac.new(key, canonicalize(value), hashlib.sha256).hexdigest()}
     if ref:
         out["ref"] = ref
-    return out
-
-
-def mask_echoes(observed: Mapping[str, Any], applied: Mapping[str, Any] | None,
-                hmac_key: tuple[str, bytes] | None, previous: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """15 § Storage classes, *echoed*: a property the engine sent as a
-    sensitive value (its applied input is an HMAC: a secret, or a value
-    derived from one) is persisted — and compared — as the HMAC of what came
-    back, never in plaintext, whatever the registry says of the property."""
-    out = dict(observed)
-    for key, sent in (applied or {}).items():
-        value = out.get(key)
-        if not (isinstance(sent, Mapping) and sent.get("$t") == "hmac") or value is None:
-            continue
-        if isinstance(value, Mapping) and value.get("$t") in ("hmac", "enc"):
-            continue
-        if hmac_key is None or hmac_key[0] == "none":
-            # no HMAC key (--no-secrets): the echo cannot be judged; keep the
-            # stored HMAC, never the plaintext
-            held = (previous or {}).get(key)
-            if isinstance(held, Mapping) and held.get("$t") == "hmac":
-                out[key] = held
-            else:
-                out.pop(key)
-            continue
-        out[key] = hmac_value(*hmac_key, value, sent.get("ref"))
     return out
 
 
@@ -480,7 +459,7 @@ class Knowledge:
             return {"unknown": str(exc)}
         if contains_unknown(value):
             return {"unknown": f"{address} {list(path)} is only known after apply"}
-        if isinstance(value, Mapping) and value.get("$t") in ("hmac", "enc"):
+        if marker_paths(value):  # at any depth (◆ DX audit E1): a map holding a secret
             return {"unknown": "sensitive values are never answered"}
         return {"value": value, "value_hash": digest(value)}
 

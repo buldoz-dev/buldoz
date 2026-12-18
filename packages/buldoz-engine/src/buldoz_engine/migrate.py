@@ -10,24 +10,66 @@
   ``meta.state_version`` is newer than the store code supports is refused at
   ``open`` already (ST-12).
 - ``bdz state migrate`` (eager rewrite of every row) is ``migrate_all``.
+
+Upgrades:
+
+- **1 → 2** (◆ review of 12-18, DX audit E1): ``observed`` hides the
+  echoes of sensitive values below the top level. Engines of row schema 1
+  compared and scrubbed sensitive values per top-level property only, so a
+  secret sent inside a map or a list (``Environment.Variables.DB_PASSWORD``
+  from a secret ref, ``Command[1]``) was cached in clear in ``observed``.
+  The upgrade replaces each such value by the HMAC the row's
+  ``applied_inputs`` holds at the same path (15 § Storage classes, *echoed*:
+  "the same HMAC as the input") — it has no key, so it cannot hash the
+  value itself. A list the provider returned in another order than it was
+  sent is replaced by the list as sent, so no plaintext survives at another
+  index; the next read refreshes it.
 """
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Callable
 from typing import Any
 
 from buldoz_store.api import SUPPORTED_STATE_VERSION, Conflict, Row, VersionTooNew
 
+from .sensitive import MISSING, get_at, is_marker, marker_paths, set_at
+
 __all__ = ["ROW_SCHEMA", "UPGRADES", "MigratingStore", "migrate_all", "upgrade"]
 
-# The row schema this engine writes. Version 1 is the first: no upgrade yet.
-# One number with the store's: the first write in a new schema raises
-# meta.state_version to it, which the store's `open` must then accept.
+def hide_nested_echoes(data: dict[str, Any]) -> dict[str, Any]:
+    """Row schema 1 → 2 (module docstring): every plaintext ``observed``
+    holds where ``applied_inputs`` holds an HMAC becomes that HMAC. ``data``
+    is the caller's copy; changed in place and returned."""
+    observed, applied = data.get("observed"), data.get("applied_inputs")
+    if not isinstance(observed, dict) or not isinstance(applied, dict):
+        return data
+    paths = marker_paths(applied, ("hmac",))
+    for path in sorted(paths, key=len):
+        value, sent = get_at(observed, path), get_at(applied, path)
+        if value is MISSING or value is None or is_marker(value) or not sent.get("v"):
+            continue
+        stored = {"$t": "hmac", "k": sent.get("k"), "v": sent["v"]}
+        if sent.get("ref"):
+            stored["ref"] = sent["ref"]
+        set_at(observed, path, stored)
+    for parent in {p[:-1] for p in paths if len(p) > 1 and isinstance(p[-1], int)}:
+        items, sent_items = get_at(observed, parent), get_at(applied, parent)
+        if isinstance(items, list) and isinstance(sent_items, list) and any(
+                not is_marker(item) and (i >= len(sent_items) or item != sent_items[i])
+                for i, item in enumerate(items)):
+            set_at(observed, parent, copy.deepcopy(sent_items))
+    return data
+
+
+# The row schema this engine writes. One number with the store's: the first
+# write in a new schema raises meta.state_version to it, which the store's
+# `open` must then accept.
 ROW_SCHEMA = SUPPORTED_STATE_VERSION
 # from-version -> function upgrading a row's data from that version to the next
-UPGRADES: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
+UPGRADES: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: hide_nested_echoes}
 
 
 def upgrade(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:

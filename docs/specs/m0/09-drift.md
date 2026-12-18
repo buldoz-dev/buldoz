@@ -28,6 +28,7 @@ other tools, controllers or humans on paths Buldoz never set are
 | Path not in `A` (owned by others) | no | — | — |
 | Path in `ignore_changes` | no | — | — |
 | Write-only path | no (cannot be observed) | — | — |
+| Sensitive path (a secret or a sensitive value, at any depth: `Environment.Variables.DB_PASSWORD`) | no — `O` is never read there ([03](03-state.md#three-way-diff)); ◆ review of 12-18, DX audit E1: before, a secret inside a map was a `revert` on every plan | — | — |
 | `unverified` (after rebuild, `A` unknown) | no | `update` | — (shown, not a failure) |
 | Object changed between plan and apply | no — staleness | action `stale` ([08](08-plan.md#apply)) | same |
 

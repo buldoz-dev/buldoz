@@ -15,7 +15,9 @@ Process
 - Environment: ``LANG``, ``LC_*``, ``PATH`` from the engine (no other
   ``PYTHON*`` or ``BULDOZ_*`` variable: never ``BULDOZ_PASSPHRASE``), plus
   ``PYTHONHASHSEED=0``, ``BULDOZ_SYNTH_FD`` and ``BULDOZ_SYNTH_TMP`` (a
-  fresh temp dir, the only writable place). The data-source worker gets the
+  fresh temp dir, the only writable place; removed when the synth ends,
+  kept with ``BULDOZ_SYNTH_KEEP_TMP=1`` in the engine's environment, for
+  debugging — ◆ DX audit E7). The data-source worker gets the
   same plus the proxy and CA variables (``environment.NETWORK_VARS``) and
   the resolver's resolve-phase credentials.
 - Wall-clock ``timeout`` (default 120 s): the child is killed.
@@ -45,7 +47,9 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -354,6 +358,18 @@ def run_synth(
     root = Path(cwd).resolve() if cwd else entry.parent
     deadline = time.monotonic() + timeout
     tmp = tempfile.mkdtemp(prefix="buldoz-synth-")
+    try:
+        return _run_synth(entry, root, tmp, deadline, hello=hello, resolver=resolver, lock=lock, mode=mode,
+                          timeout=timeout, command=command, env=env)
+    finally:
+        # ◆ (review of 12-18, DX audit E7): every run left its temp dir behind
+        if os.environ.get("BULDOZ_SYNTH_KEEP_TMP") != "1":
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _run_synth(entry: Path, root: Path, tmp: str, deadline: float, *, hello: dict[str, Any], resolver: Resolver,
+               lock: LockFile, mode: str, timeout: float, command: list[str] | None,
+               env: Mapping[str, str] | None) -> SynthResult:
     child_env = _scrubbed_env(tmp, env)
     session = _Session(hello={"synth_version": SYNTH_VERSION, **hello}, resolver=resolver, lock=lock, mode=mode,
                        root=root, deadline=deadline, env=child_env)

@@ -68,6 +68,17 @@ from .knowledge import contains_unknown, hmac_value, interp_text
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_tag_list, source_wants
 from .ratelimit import FamilyLimiter, RateLimits
+from .sensitive import (
+    MISSING,
+    carry_enc,
+    expand,
+    get_at,
+    is_marker,
+    marker_paths,
+    mask_echoes,
+    registry_sensitive,
+    set_at,
+)
 from .suspects import log_suspects, perpetual_diff_suspects
 
 __all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "RunAborted", "StalePlan",
@@ -304,11 +315,18 @@ class Executor:
         for node in (ir or {}).get("resources", []):
             self._ir_nodes[node["address"]] = node
             sensitive = self._sensitive_props(node.get("type", ""))
-            sensitive |= {p[0] for p in node.get("sensitive_paths") or [] if p}
-            for prop, value in (node.get("properties") or {}).items():
+            props = node.get("properties") or {}
+            for prop, value in props.items():
                 plain = _literal(value)
                 if plain is not _NOT_LITERAL:
                     self._remember_plain(plain, redact=prop in sensitive)
+            # ◆ DX audit E1: a literal marked sensitive below the top level
+            # (program marks, registry marks) is indexed and redacted at its path
+            nested = [*(node.get("sensitive_paths") or []), *self._sensitive_nested(node.get("type", ""))]
+            for path in {p for pattern in nested if pattern for p in expand(tuple(pattern), props)}:
+                plain = _literal(get_at(props, path))
+                if plain is not _NOT_LITERAL and plain is not MISSING:
+                    self._remember_plain(plain)
 
     # ------------------------------------------------------------------ entry point
 
@@ -666,10 +684,9 @@ class Executor:
         expected = current.row_version if current is not None else None
         if current is not None and isinstance(data.get("observed"), dict):
             # 03 § resources: generated secrets are never read back — the row is
-            # their only copy (enc), carried over every rewrite of `observed`.
-            for name, value in (current.data.get("observed") or {}).items():
-                if is_enc(value) and name not in data["observed"]:
-                    data = {**data, "observed": {**data["observed"], name: value}}
+            # their only copy (enc), carried over every rewrite of `observed`
+            # (at any depth)
+            data = {**data, "observed": carry_enc(data["observed"], current.data.get("observed"))}
         if self.keys is not None and enc_fields(data):
             # 15 § Keys: fields under a retired key are re-encrypted when the row is written.
             data = reencrypt(self.keys, data, store_id=self.store_id, src=(self.stack, address),
@@ -897,6 +914,14 @@ class Executor:
             return set()
         out = {k[1:] for k, m in (entry.get("properties") or {}).items() if m.get("sensitive")}
         return out | {p[0] for p in entry.get("write_only") or []}
+
+    def _sensitive_nested(self, type_name: str) -> list[tuple[Any, ...]]:
+        """The registry's ``sensitive`` paths below the top level (``*`` allowed)."""
+        try:
+            entry = self._entry(type_name)
+        except Exception:  # noqa: BLE001 - unknown namespace: nothing is known sensitive
+            return []
+        return [p for p in registry_sensitive(entry) if len(p) > 1]
 
     def _unseal(self, plan: Mapping[str, Any]) -> None:
         """Plan files (08, 15): the sensitive literals the actions send travel
@@ -1388,8 +1413,8 @@ class Executor:
         return self._observe_one(action, identifier)
 
     def _observed(self, done: Done, previous: Mapping[str, Any] | None, *, address: str | None = None,
-                  applied: Mapping[str, Any] | None = None, stack: str | None = None
-                  ) -> tuple[dict[str, Any], dict[str, Any]]:
+                  applied: Mapping[str, Any] | None = None, stack: str | None = None,
+                  type_name: str | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
         """(plaintext properties for late binding, properties to persist).
 
         15 § Storage classes: a sensitive value the engine sent (in
@@ -1399,26 +1424,31 @@ class Executor:
         its HMAC when no store keys exist (legacy mode: the value is then kept
         only by a sink)."""
         props = dict(done.properties) if done.properties is not None else dict(previous or {})
-        sensitive = {p[0] for p in done.sensitive_paths if p}
-        for key, sent in (applied or {}).items():  # echoed sensitive inputs (15): HMAC, never plaintext
-            if isinstance(sent, Mapping) and sent.get("$t") == "hmac" and props.get(key) is not None:
-                sensitive.add(key)
-        stored: dict[str, Any] = {}
-        for key, value in props.items():
-            if key not in sensitive or value is None or is_enc(value) or \
-                    (isinstance(value, Mapping) and value.get("$t") == "hmac"):
-                stored[key] = value
+        # ◆ DX audit E1: every path at its full depth — the provider's marks,
+        # the registry's, and every HMAC the engine sent (map keys, list
+        # indexes), not only top-level properties
+        patterns = [tuple(p) for p in done.sensitive_paths if p]
+        if type_name:
+            patterns += self._sensitive_nested(type_name)
+        paths = {p for pattern in patterns for p in expand(pattern, props)}
+        paths |= {p for p in marker_paths(applied or {}, ("hmac",)) if get_at(props, p) is not None}
+        stored: dict[str, Any] = copy.deepcopy(props) if paths else dict(props)
+        for path in sorted(paths, key=len):
+            value = get_at(stored, path)  # MISSING below a path already hidden
+            if value is MISSING or value is None or is_marker(value):
                 continue
             self._remember_plain(value)
-            sent = (applied or {}).get(key)
-            if sent is not None or self.keys is None or address is None:
-                ref = sent.get("ref") if isinstance(sent, Mapping) and sent.get("$t") == "hmac" else None
-                stored[key] = hmac_value(*self.hmac_key, value, ref)
-            else:
+            sent = get_at(applied or {}, path)
+            if (sent is not MISSING and sent is not None) or self.keys is None or address is None:
+                # echoed (15): the HMAC of what came back, with the ref it was sent with
+                ref = sent.get("ref") if is_marker(sent, ("hmac",)) else None
+                set_at(stored, path, hmac_value(*self.hmac_key, value, ref))
+            else:  # generated: an encrypted field of the row, bound to its path
                 row_stack = stack or self.stack
-                stored[key] = self.keys.encrypt(row_stack, [self.store_id, row_stack, address, ["observed", key]],
-                                                value)
-        return props, stored
+                set_at(stored, path, self.keys.encrypt(row_stack, [self.store_id, row_stack, address,
+                                                                   ["observed", *path]], value))
+        # a sent secret the provider moved inside a list (a set) is masked too
+        return props, mask_echoes(stored, applied, self.hmac_key)
 
     def _set_result(self, address: str, props: Mapping[str, Any], sensitive: set[str]) -> None:
         with self._lock:
@@ -1555,7 +1585,7 @@ class Executor:
                 continue
             fresh = Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
                          obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
-            props, stored = self._observed(fresh, None, address=address, applied=applied)
+            props, stored = self._observed(fresh, None, address=address, applied=applied, type_name=action["type"])
             row = self._row(address)
             if row is not None and row.data.get("pid") == obs["pid"]:
                 data = dict(row.data)
@@ -1691,7 +1721,7 @@ class Executor:
                 raise
             done = found
         try:
-            props, stored = self._observed(done, None, address=address, applied=applied)
+            props, stored = self._observed(done, None, address=address, applied=applied, type_name=action["type"])
             for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
                 stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)
             sensitive = {p[0] for p in done.sensitive_paths if p}
@@ -1770,7 +1800,8 @@ class Executor:
             return False  # someone else's object
         done = Done(obs["pid"], obs["identifier"], obs.get("properties") or {}, obs.get("sensitive_paths") or [],
                     b"", obs.get("etag", ""))
-        _, stored = self._observed(done, None, address=action["address"], applied=applied)
+        _, stored = self._observed(done, None, address=action["address"], applied=applied,
+                                   type_name=action["type"])
         substeps = None
         if self._stepwise(action, entry):
             steps = self._composite_steps(entry, send)
@@ -1812,7 +1843,8 @@ class Executor:
                 failed["status"] = "partial"
                 self._put(address, failed)
                 raise
-            props, stored = self._observed(done, props, address=address, applied=applied)
+            props, stored = self._observed(done, props, address=address, applied=applied,
+                                           type_name=action["type"])
             prior = {**prior, "observed": stored, "etag": done.etag or prior["etag"]}
             self.faults.hit("C4")
             data = dict(self._row(address).data)
@@ -1906,7 +1938,8 @@ class Executor:
         except ProviderError:
             self._observation_stale(address)
             raise
-        props, stored = self._observed(done, observed_now, address=address, applied=applied)
+        props, stored = self._observed(done, observed_now, address=address, applied=applied,
+                                       type_name=action["type"])
         self.faults.hit("C4")
         self._set_result(address, props, {p[0] for p in done.sensitive_paths if p})
         data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=row.data,
@@ -2071,8 +2104,9 @@ class Executor:
         entry = self._entry(row.data["type"])
         tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
         observed_now, etag_now = self._now(row, foreign=foreign)
-        observed = {k: v for k, v in observed_now.items()
-                    if not (isinstance(v, Mapping) and v.get("$t") in ("hmac", "enc"))}
+        # a property holding a stored secret form at any depth is not sent
+        # back (◆ DX audit E1): the provider would receive the marker
+        observed = {k: v for k, v in observed_now.items() if not marker_paths(v)}
         fmt = (entry.get("ownership") or {}).get("tag_format")
         observed[tag_prop] = ([{"Key": k, "Value": v} for k, v in sorted(tags.items())]
                               if fmt == "list_kv" else dict(tags))
@@ -2268,7 +2302,7 @@ class Executor:
                 self._leave_open(dest, seq)
                 raise
             props, stored = self._observed(done, source.data.get("observed"), address=src_addr, applied=applied,
-                                           stack=src_stack)
+                                           stack=src_stack, type_name=source.data["type"])
             applied = rewrite_tag_list(applied, tag_prop, before, after_markers)
             self.faults.hit("X3")
         else:
@@ -2320,7 +2354,8 @@ class Executor:
         send, applied = self._prepare(action)
         done = self._call(action, outcome, seq, op="update", desired=send, identifier=imported["identifier"],
                           prior={"applied": {}, "observed": imported["properties"], "etag": imported.get("etag", "")})
-        props, stored = self._observed(done, imported["properties"], address=address, applied=applied)
+        props, stored = self._observed(done, imported["properties"], address=address, applied=applied,
+                                       type_name=action["type"])
         self._set_result(address, props, {p[0] for p in done.sensitive_paths if p})
         if not done.pid:
             done.pid = imported["pid"]
@@ -2424,6 +2459,12 @@ def _intent_holds(desired: Mapping[str, Any] | None, planned: Mapping[str, Any] 
         before, now = planned.get(key), fresh.get(key)
         if now == want:
             continue
+        if not is_marker(before) and marker_paths(before):
+            # sensitive values below the top level (◆ DX audit E1): each
+            # compared as the HMAC of the re-read one, the rest as it is
+            if not _same_through_hmac(before, now, hmac_key):
+                return False
+            continue
         if isinstance(before, Mapping) and before.get("$t") in ("hmac", "enc"):
             held = before.get("v") if before["$t"] == "hmac" else before.get("h")
             if now is None or hmac_key is None or hmac_key[0] == "none" or \
@@ -2438,6 +2479,22 @@ def _intent_holds(desired: Mapping[str, Any] | None, planned: Mapping[str, Any] 
         elif before != now:
             return False
     return True
+
+
+def _same_through_hmac(before: Any, now: Any, hmac_key: tuple[str, bytes] | None) -> bool:
+    """``now`` (plaintext, re-read) equals ``before`` (the plan's observation,
+    with ``hmac``/``enc`` markers at its sensitive paths)."""
+    if is_marker(before):
+        held = before.get("v") if before["$t"] == "hmac" else before.get("h")
+        return now is not None and hmac_key is not None and hmac_key[0] != "none" and \
+            hmac_value(*hmac_key, now)["v"] == held
+    if isinstance(before, Mapping):
+        return isinstance(now, Mapping) and set(before) == set(now) and \
+            all(_same_through_hmac(v, now[k], hmac_key) for k, v in before.items())
+    if isinstance(before, list):
+        return isinstance(now, list) and len(before) == len(now) and \
+            all(_same_through_hmac(b, n, hmac_key) for b, n in zip(before, now, strict=True))
+    return before == now
 
 
 _NOT_LITERAL = object()

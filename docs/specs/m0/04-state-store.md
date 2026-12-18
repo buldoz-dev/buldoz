@@ -131,7 +131,8 @@ All leases of a stack live in **one lease record** per stack:
 
 ## SQLite layout
 
-- One database file, WAL mode, `synchronous=FULL`.
+- One database file, WAL mode, `synchronous=FULL`, ◆ `secure_delete=ON`
+  (review of 12-18: replaced row contents are zeroed, [15](15-secrets.md#everything-else-that-persists)).
 - One table per logical table; JSON columns stored as JSON text (JCS);
   `row_version` column; CAS = `UPDATE … WHERE row_version = ?` and checking
   the changed-row count. Fence floors and the lease record are tables

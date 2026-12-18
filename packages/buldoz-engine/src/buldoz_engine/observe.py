@@ -58,8 +58,9 @@ from buldoz_core.registry import Bundle
 
 from .backend import BackendClient
 from .diff import tags_to_map
-from .knowledge import hmac_value, mask_echoes
+from .knowledge import mask_echoes
 from .markers import encode
+from .sensitive import marker_paths, registry_sensitive, scrub, strip_paths
 
 __all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observation_hash", "observe", "observe_children",
            "parse_duration"]
@@ -113,11 +114,11 @@ def observation_hash(obs: Mapping[str, Any], stored: Mapping[str, Any] | None = 
     encrypted: generated secrets, returned once by the create and kept from
     its response — a read returns them hashed or not at all, so they would
     make a cached observation differ from a read of the same object (◆
-    review of 12-18). Plan and apply both pass the row's observation."""
-    hidden = {k for k, v in (stored or {}).items() if isinstance(v, Mapping) and v.get("$t") == "enc"}
+    review of 12-18), at any depth. Plan and apply both pass the row's observation."""
+    hidden = marker_paths(stored or {}, ("enc",))
     item = {k: v for k, v in obs.items() if k in ("properties", "absent")}
     if hidden and isinstance(item.get("properties"), Mapping):
-        item["properties"] = {k: v for k, v in item["properties"].items() if k not in hidden}
+        item["properties"] = strip_paths(item["properties"], hidden)
     return digest(item)
 
 
@@ -128,19 +129,12 @@ def _iso(value: Any) -> str:
 
 
 def _scrub(props: Mapping[str, Any], sensitive: list[list[Any]], hmac_key: tuple[str, bytes],
-           previous: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    out = dict(props)
-    for path in sensitive:
-        if path and path[0] in out and out[path[0]] is not None:
-            if hmac_key[0] == "none":  # --no-secrets: no key — the stored HMAC, never plaintext
-                held = (previous or {}).get(path[0])
-                if isinstance(held, Mapping) and held.get("$t") == "hmac":
-                    out[path[0]] = held
-                else:
-                    out.pop(path[0])
-                continue
-            out[path[0]] = hmac_value(*hmac_key, out[path[0]])
-    return out
+           previous: Mapping[str, Any] | None = None, entry: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The provider's ``sensitive_paths`` and the registry's ``sensitive``
+    paths replaced by their HMAC at their full path (◆ DX audit E1: a mark
+    below the top level hashed its whole top-level property's first segment
+    only when that was all — the nested value stayed in clear)."""
+    return scrub(props, [*sensitive, *registry_sensitive(entry or {})], hmac_key, previous)
 
 
 def observe(
@@ -231,7 +225,7 @@ def observe(
         def record(address: str, obs: Mapping[str, Any]) -> None:
             item = {
                 "properties": mask_echoes(_scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key,
-                                                 (rows.get(address) or {}).get("observed")),
+                                                 (rows.get(address) or {}).get("observed"), entry),
                                           (rows.get(address) or {}).get("applied_inputs"), hmac_key,
                                           previous=(rows.get(address) or {}).get("observed")),
                 "pid": obs["pid"], "identifier": obs["identifier"], "tags": dict(obs.get("tags", {})),
@@ -395,7 +389,8 @@ def observe_children(
             items = []
             for obs in result["observations"]:
                 items.append({
-                    "properties": _scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key),
+                    "properties": _scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key,
+                                         entry=child_entry),
                     "pid": obs["pid"], "identifier": obs["identifier"], "tags": dict(obs.get("tags", {})),
                     "at": _iso(obs.get("observed_at")), "via": obs.get("via", "bulk"),
                 })

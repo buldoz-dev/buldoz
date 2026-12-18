@@ -45,12 +45,13 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import JOURNAL_TERMINAL, Lease, NotFound, Row, Store, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
-from .crypto import enc_fields, is_enc, reencrypt
+from .crypto import enc_fields, reencrypt
 from .execute import _iso, create_inputs, new_run_id, observe_lag
 from .execute import generated_secrets as _generated_secrets
-from .knowledge import hmac_value, mask_echoes
+from .knowledge import mask_echoes
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, rewrite_tag_list
+from .sensitive import carry_enc, registry_sensitive, scrub
 from .suspects import perpetual_diff_suspects
 
 __all__ = ["RecoverBlocked", "RecoverReport", "recover"]
@@ -290,15 +291,15 @@ class _Recover:
     def _stored(self, obs: Mapping[str, Any], previous: Mapping[str, Any] | None = None,
                 applied: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """Observed properties to persist; generated secrets (``enc``) of
-        ``previous`` are carried over: they are never read back (03, 15)."""
-        props = dict(obs.get("properties") or {})
-        for path in obs.get("sensitive_paths") or []:
-            if path and props.get(path[0]) is not None:
-                props[path[0]] = hmac_value(*self.hmac_key, props[path[0]])
-        for name, value in (previous or {}).items():
-            if is_enc(value) and name not in props:
-                props[name] = value
-        return mask_echoes(props, applied, self.hmac_key)
+        ``previous`` are carried over: they are never read back (03, 15).
+        Sensitive values are hidden at their full path (◆ DX audit E1)."""
+        marks = list(obs.get("sensitive_paths") or [])
+        try:
+            marks += registry_sensitive(self._type_entry(obs["type"])) if obs.get("type") else []
+        except Exception:  # noqa: BLE001 - unknown namespace: the provider's marks only
+            pass
+        props = scrub(obs.get("properties") or {}, marks, self.hmac_key)
+        return mask_echoes(carry_enc(props, previous), applied, self.hmac_key)
 
     def _poll(self, entry: Mapping[str, Any], type_name: str, backend_id: str) -> Done | None:
         """``pending`` entry: poll the journaled LRO token until it finishes.

@@ -41,8 +41,20 @@ def fmt_value(value: Any) -> str:
             return fmt_value(value.get("v"))
     if isinstance(value, str) and value == "(sensitive)":
         return value
-    text = json.dumps(value, ensure_ascii=False, sort_keys=True, default=str)
+    text = json.dumps(_masked(value), ensure_ascii=False, sort_keys=True, default=str)
     return text if len(text) <= 120 else text[:117] + "..."
+
+
+def _masked(value: Any) -> Any:
+    """A map or list with its sensitive values (at any depth) as
+    ``(sensitive)``: neither plaintext nor HMAC is shown (◆ DX audit E1)."""
+    if isinstance(value, Mapping):
+        if value.get("$t") in ("hmac", "enc", "secret", "sealed"):
+            return "(sensitive)"
+        return {k: _masked(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_masked(v) for v in value]
+    return value
 
 
 def _path(path: Any) -> str:

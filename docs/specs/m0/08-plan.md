@@ -56,7 +56,9 @@ Full shape: [plan.schema.json](plan.schema.json); example:
 
 Secrets are never in the artifact: secret and write-only values appear as
 HMACs (same form as `applied_inputs`), so the plan shows "changes" without
-showing the value. Plain Terraform providers' sensitive prior/planned
+showing the value — ◆ at any depth, in `after` and in each diff entry's
+`before`/`after`/`observed` (review of 12-18, DX audit E1: a secret echoed
+inside a map was written in clear as the drift's `observed`). Plain Terraform providers' sensitive prior/planned
 attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persists)).
 
 ### Preconditions

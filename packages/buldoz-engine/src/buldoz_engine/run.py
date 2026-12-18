@@ -76,7 +76,6 @@ from .crypto import (
     dev_hmac_key,
     enc_fields,
     harden_process,
-    is_enc,
     reencrypt,
 )
 from .environment import passphrase
@@ -93,6 +92,7 @@ from .registry_pins import RegistryNotPinned, pin_registries
 from .remote import RemoteSecretError, RemoteSecrets, StackReader, needs_bookkeeping
 from .resolve import resolve
 from .resolver import StaticResolver
+from .sensitive import carry_enc
 from .state_copy import PartialCopy, refuse_partial
 from .synth import run_synth
 
@@ -715,10 +715,8 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
                 # the rows were read before the lease: a replace (or delete)
                 # committed meanwhile — this observation is of another object
                 continue
-            observed = dict(obs["properties"])
-            for name, value in (row.data.get("observed") or {}).items():
-                if is_enc(value) and name not in observed:  # generated secrets: the row is their only copy
-                    observed[name] = value
+            # generated secrets: the row is their only copy (at any depth)
+            observed = carry_enc(obs["properties"], row.data.get("observed"))
             data = {**row.data, "observed": observed, "observed_at": obs["at"],
                     "observed_via": obs.get("via", "read")}
             if obs.get("etag"):

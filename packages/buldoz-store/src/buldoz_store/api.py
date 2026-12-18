@@ -58,7 +58,10 @@ __all__ = [
 ]
 
 # Highest meta.state_version this code can read and write (03 § Migrations).
-SUPPORTED_STATE_VERSION = 1
+# 2: cached observations hide sensitive values below the top level (◆ DX
+# audit E1, buldoz_engine.migrate); an engine of version 1 would write them
+# in clear again, so it must not write a store version 2 has touched.
+SUPPORTED_STATE_VERSION = 2
 
 
 # --------------------------------------------------------------------------- errors
