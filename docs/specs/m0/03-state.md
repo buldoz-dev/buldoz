@@ -331,6 +331,13 @@ repeats 2–3b under the same entry: `resends` journaled (the lost
   natural key or derived identity whose attempt may have made the object
   without naming it is not sent again: the entry stays open (outcome
   `possible_orphan`) for recover's orphan-suspect report (§ Recover).
+  **◆** (simulation, plain mode, seed 40) An error naming the object counts
+  for **every** type, `tag_on_create` ones included (a create that made its
+  object, then failed: a plain provider's read-back after it): the row keeps
+  the object the same way (a composite's `tags` step is not marked failed:
+  the create carried the tags); an object named but not seen (a lagging
+  read) leaves the entry open with its identifier for recover. Only the
+  lookup without an identifier is for create-then-tag types.
 - **Store consistency errors** (a conditional write fails despite the lease)
   and an expired lease ([04 § Time](04-state-store.md#time)) abort the run
   without closing its open entries: recover reconciles them from the cloud.

@@ -230,7 +230,7 @@ Source of truth: `conformance/plain_skips.py`.
 | EN-45 without the declaration | a plain provider reads the object back after its update: the lagging update result never reaches the engine |
 | RB-10, RB-13 | no `owned_types` index: rebuild lists every type |
 | MV-14 | one ownership codec per plain provider (gcp-profile digest markers) |
-| the simulation (`conformance/sim`) | every seed draws extension-only features (sinks, LRO polls and C3 crashes, composite steps, client tokens); buldoz-python's plain surface also answers a null state when the read-back after a create fails (seeds 23, 40) |
+| the simulation (`conformance/sim`) | every seed draws extension-only features (sinks, LRO polls and C3 crashes, composite steps, client tokens). Seeds 23 and 40 (a create whose read-back failed: buldoz-python answered a null state, then the engine dropped the object an error named on a `tag_on_create` type) run clean in plain mode since buldoz-python ed23a21 and the engine fix of 12-18 |
 
 ## Decisions (proposals, for review)
 
