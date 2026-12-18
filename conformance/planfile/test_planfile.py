@@ -149,6 +149,36 @@ def test_pl06_same_plan_twice_is_refused(pf):
     assert pf.mutations(since) == []
 
 
+def test_pl06_a_run_that_never_got_its_lease_did_not_apply_the_plan(pf, monkeypatch):
+    """08 § Apply step 2: the run record is made before the leases; a run
+    that gave up waiting for them (Locked, exit 5: another run took the stack
+    between recover and the executor) did nothing, so the same plan file
+    applies once the lease is free."""
+    import buldoz_engine.execute
+    from buldoz_engine.apply import apply_plan
+    from buldoz_store.api import Locked
+
+    pf.apply()
+    path, _ = pf.plan_file(size=2)
+
+    def held(*args, **kwargs):
+        raise Locked("demo/* is held by run someone-else", holder={"run_id": "someone-else"})
+
+    since = pf.last_call()
+    with monkeypatch.context() as patch:
+        patch.setattr(buldoz_engine.execute, "acquire_ordered", held)
+        store = SQLiteStore.open(pf.store_path)
+        try:
+            with pytest.raises(Locked):
+                apply_plan(path, store=store, providers=pf.providers, secrets=SECRETS)
+        finally:
+            store.close()
+    assert pf.mutations(since) == []
+    code, out, err = pf.apply_file(path)
+    assert code == 0, (out, err[-3000:])
+    assert pf.state()["a"]["data"]["applied_inputs"]["Size"] == 2
+
+
 def test_pl15_refresh_does_not_stale_the_plan_but_a_changed_object_stops_its_action(pf):
     pf.apply()
     path, _ = pf.plan_file(size=2, csize=2)

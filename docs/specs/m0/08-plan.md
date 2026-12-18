@@ -278,7 +278,11 @@ bdz apply <plan> [--expect-hash sha256:…]
    plan (CI artifacts).
 2. Refuse if a `runs` row already applied this `plan_hash` ("already applied",
    exit 4). A run that stopped at step 4 (`summary.aborted: stale plan`)
-   does not count; re-applying it is stale again anyway.
+   does not count; re-applying it is stale again anyway. ◆ **(proposal,
+   correctness review 2026-12-18)** Nor does a run that stopped before its
+   first action for another reason (`summary.aborted: not started`: its
+   leases not acquired within the lock timeout, exit 5, or a store error
+   before step 6): the run record exists from before step 3.
 3. Acquire exclusive leases on `subtrees`, plus each move source address in
    its own stack, in `(stack, subtree)` order, releasing all on conflict
    ([14](14-stack-moves.md#locking)); run `recover` on them.

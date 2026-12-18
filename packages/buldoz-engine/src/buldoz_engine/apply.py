@@ -104,7 +104,8 @@ def _apply_plan(
                             f"the plan is for store {artifact['store_id']}, this store is {store_id}")
     stack = artifact["stack"]
     previous = store.find_run(plan_hash)
-    if previous is not None and (previous.get("summary") or {}).get("aborted") != "stale plan":
+    # a run stopped before its first action (stale, or never got its leases) did not apply it
+    if previous is not None and (previous.get("summary") or {}).get("aborted") not in ("stale plan", "not started"):
         return RunResult("already_applied", artifact, plan_hash, {}, run_id=previous.get("run_id"),
                          plan_path=str(path),
                          message=f"plan {plan_hash} already applied by run {previous.get('run_id')}")
