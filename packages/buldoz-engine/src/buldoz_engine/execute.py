@@ -989,7 +989,8 @@ class Executor:
                         if fresh is None:
                             raise ProviderError("NotFound", f"{address}: deleted outside during apply",
                                                 code=exc.code) from None
-                        if not _intent_holds(desired, prior.get("observed"), fresh.get("properties") or {}):
+                        if not _intent_holds(desired, prior.get("observed"), fresh.get("properties") or {},
+                                             self.hmac_key):
                             raise ProviderError(
                                 "PreconditionFailed",
                                 f"{address}: changed during apply (the object changed after the plan observed it; "
@@ -2231,14 +2232,23 @@ def _tag_map(value: Any) -> dict[str, Any] | None:
 
 
 def _intent_holds(desired: Mapping[str, Any] | None, planned: Mapping[str, Any] | None,
-                  fresh: Mapping[str, Any]) -> bool:
+                  fresh: Mapping[str, Any], hmac_key: tuple[str, bytes] | None = None) -> bool:
     """05 § PreconditionFailed: the plan's intent still holds if nothing the
     action sends changed since the plan's observation. Maps (tags) are compared
     on the keys the action sends only, so a foreign tag added meanwhile does
-    not stop the action."""
+    not stop the action. A value the plan observed as an HMAC (sensitive, 15)
+    is compared as the HMAC of the re-read one (``fresh`` is plaintext); an
+    encrypted one as its HMAC field. Without an HMAC key it cannot be judged:
+    the intent does not hold."""
     planned = planned or {}
     for key, want in (desired or {}).items():
         before, now = planned.get(key), fresh.get(key)
+        if isinstance(before, Mapping) and before.get("$t") in ("hmac", "enc"):
+            held = before.get("v") if before["$t"] == "hmac" else before.get("h")
+            if now is None or hmac_key is None or hmac_key[0] == "none" or \
+                    hmac_value(*hmac_key, now)["v"] != held:
+                return False
+            continue
         want_map = _tag_map(want)
         if want_map is not None and (_tag_map(before) is not None or _tag_map(now) is not None):
             before_map, now_map = _tag_map(before) or {}, _tag_map(now) or {}

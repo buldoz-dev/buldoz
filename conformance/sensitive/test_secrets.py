@@ -123,6 +123,26 @@ def test_a_plan_from_the_cache_is_not_stale_for_a_generated_secret_no_read_retur
     assert stopped["s"] == "stale", (out, err[-2000:])
 
 
+def test_the_precondition_retry_compares_a_sensitive_value_as_its_hmac(sec):
+    """05 § PreconditionFailed (review of 12-18): the plan observed the
+    sensitive value as an HMAC, the re-read returns it in clear; the intent
+    check hashes the read before comparing, so an untouched sensitive value
+    does not refuse the single retry."""
+    assert sec.run()["status"] == "finished"
+    sec.control.control("fail", op="update", type="fake:Single", error="PreconditionFailed", times=1)
+    result = sec.run(token="literal-token-rotated-0001")
+    assert result["status"] == "finished", result
+    assert {o["address"]: o["status"] for o in result["outcomes"].values()} == {"lit": "done"}
+    assert result["stats"]["precondition_retries"] == 1
+    # a sensitive value changed outside since the plan still refuses it
+    pid = sec.state()["lit"]["data"]["pid"]
+    sec.control.control("fail", op="update", type="fake:Single", error="PreconditionFailed", times=1)
+    hook = lambda plan: sec.control.control("mutate", pid=pid, patch={"Value": "edited-outside-0001"})  # noqa: E731
+    result = sec.run(token="literal-token-rotated-0002", settings={**sec.settings, "_before_execute": hook})
+    [lit] = result["outcomes"].values()
+    assert lit["status"] == "failed" and "changed during apply" in lit["error"]["message"], lit
+
+
 # ---------------------------------------------------------------------- SC-03
 
 
