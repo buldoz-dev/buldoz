@@ -62,6 +62,17 @@ jobs:
             posix /tmp
           for i in $(seq 1 30); do curl -s -o /dev/null localhost:19200 && break; sleep 1; done
 
+      # Real providers and OpenTofu (BULDOZ_TEST_REAL_PROVIDERS): downloaded
+      # once, checked against their pinned SHA-256 on every use, so a cached
+      # copy is safe; a flaky download no longer fails the run.
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            ~/.cache/buldoz/tools
+            ~/.cache/buldoz/providers
+          key: buldoz-downloads-${{ hashFiles('buldoz-python/packages/buldoz-provider/src/buldoz_provider/tools.py', 'buldoz/conformance/backend/test_real_provider.py') }}
+          restore-keys: buldoz-downloads-
+
       - run: uv sync --locked
       - run: uvx ruff@0.17.8 check packages conformance bench
       # pytest-xdist: the runner's 4 vCPUs (tests share nothing but VersityGW, README)
