@@ -27,6 +27,23 @@ A value is **sensitive** if any of these holds:
   or a `cel` `env` binding (the planner propagates the mark, like cty marks);
 - it is read from another stack and sensitive there ([16](16-remote-values.md)).
 
+◆ **(review of 12-18, DX audit E1) At any depth.** Every rule of this
+document holds at the full path of a value — map keys and list indexes —
+not only per top-level property: a secret set as one variable of a
+Lambda function's `Environment.Variables`, or as one element of a command
+line, is compared, persisted and printed as a sensitive value at that path,
+and the rest of the property stays a plain value. The same holds for the
+registry's `sensitive` pointers below the top level (`/Auth/Token`,
+`/Rules/*/Secret`, applied by the engine whether the provider marks them or
+not), the provider's `sensitive_paths` and the program's `sensitive_paths`.
+A ref to a map holding a sensitive value is sensitive (exports, `known`).
+**Found by** the DX audit of December 2026: with the mark checked on the
+top level only, such a secret showed as drift on every plan (`O` plaintext
+compared with `A`'s HMAC), was cached in clear in `observed` (rows, so
+`bdz state show` without `--reveal`) and written into plan files (the
+drift's `observed`). **Migration**: row schema 2
+([03 § Migrations](03-state.md#migrations)).
+
 The mark can only be removed explicitly in the program, with
 `nonsensitive(value)` ([12](12-frontend.md)); the plan lists every
 `nonsensitive` use with its origin, and the journal records it.
@@ -37,7 +54,7 @@ The mark can only be removed explicitly in the program, with
 |---|---|---|
 | **Given** — a secret Buldoz is given and can fetch again | `secret_ref("ssm:/…")`, `Config().require_secret()`, a write-only password | `{"$t":"hmac","k":key_id,"v":hex,"ref":"ssm:/…"}`. Never the value. `ref` is kept (a ref is not a secret) so the value can be fetched again at apply and by other stacks ([16](16-remote-values.md)). |
 | **Generated** — a secret the provider returns and cannot be fetched again | IAM `AccessKey.SecretAccessKey`, Terraform `random_password.result`, `tls_private_key` | **encrypted field** (below), or a **sink** if one is declared. |
-| **Echoed** — a given secret that also comes back in a read or a response | Lambda environment variables, a connection string | the same HMAC as the input; the observed copy is replaced by the HMAC before persisting. |
+| **Echoed** — a given secret that also comes back in a read or a response | Lambda environment variables, a connection string | the same HMAC as the input; the observed copy is replaced by the HMAC before persisting, at its full path (◆ review of 12-18: a list holding a sent HMAC is also searched for the echo at another index — a provider may reorder it). |
 | **Needed back by a provider** — sensitive attributes of plain Terraform providers' prior state | any `sensitive` attribute of a plain provider | encrypted field (the provider must receive its prior state verbatim). |
 
 ### Encrypted field
@@ -140,7 +157,7 @@ hmac_keys: […]            # unchanged, store-wide (03)
 
 | Artifact | Rule |
 |---|---|
-| Plan artifact ([08](08-plan.md)) | sensitive values as HMAC; plain-provider planned/prior states with `enc` fields (same keys, associated data adds the plan's random `nonce`, [08](08-plan.md#artifact)). `bdz show` prints `(sensitive)`. |
+| Plan artifact ([08](08-plan.md)) | sensitive values as HMAC, at any depth, also in a diff's `before`/`observed` (◆ review of 12-18, DX audit E1); plain-provider planned/prior states with `enc` fields (same keys, associated data adds the plan's random `nonce`, [08](08-plan.md#artifact)). `bdz show` prints `(sensitive)`, inside maps and lists too. |
 | Journal | `call_digest` already HMACs; `outcome.raw` and every diagnostic are **redacted** (below) before writing. |
 | Lock file ([06](06-synth-rpc.md#lock-file)) | never a sensitive value: a lookup or data source returning one is refused unless it returns a `secret` ref. |
 | Logs, `--json` events | redacted; sensitive values render as `(sensitive)`. |
@@ -157,6 +174,14 @@ and events. Values shorter than 6 characters are not substring-redacted
 known. The CLI makes the run's redactor before the run starts, so what it
 prints while the run is under way (the plan shown for confirmation) or
 when it fails (an exception's message) is redacted too.
+
+◆ **(review of 12-18) SQLite secure delete.** The SQLite store runs with
+`PRAGMA secure_delete=ON`: what a write replaces or deletes is zeroed
+instead of staying in the page's free space, so a row rewritten without a
+plaintext (a migration, `bdz state rekey`) keeps no copy of it in
+`state.db`. S3 stores keep noncurrent object versions until the bucket's
+lifecycle expires them: a plaintext an older engine wrote stays there until
+then.
 
 ### Process hygiene
 

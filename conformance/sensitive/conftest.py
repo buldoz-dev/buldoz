@@ -15,16 +15,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from backend.conftest import REGISTRY, control, fake_cloud  # noqa: F401 - fixtures
+from backend.conftest import REGISTRY, control, fake_cloud, fake_daemon  # noqa: F401 - fixtures
 from engine.conftest import CONFIG, INSTANCE, SECRETS, STACK
 
 import adapter
+from buldoz_fake.client import FakeCloudClient
 from conftest import FIXTURES
 
 BACKEND = "fake.default"
 PASSWORD = SECRETS["env:DB_PASSWORD"]
 TOKEN = "literal-token-0123456789"
-CONFIG_KEYS = ("token", "owner", "with_open", "s_name", "with_sink", "with_lit", "with_cel", "region")
+CONFIG_KEYS = ("token", "owner", "with_open", "s_name", "with_sink", "with_lit", "with_cel", "region", "mode",
+               "fn_name")
 DERIVED = (f"postgres://app:{PASSWORD}@db", f"x-{PASSWORD}")
 
 
@@ -46,16 +48,18 @@ def kms_settings(mode: str = "fields", credentials: dict[str, Any] | None = None
 class Secrets:
     """The secrets program, one SQLite store, one fake cloud."""
 
-    def __init__(self, tmp: Path, cloud_socket: str, control, settings: dict[str, Any]):  # noqa: F811
+    def __init__(self, tmp: Path, cloud_socket: str, control, settings: dict[str, Any],  # noqa: F811
+                 program: str = "secrets", registry: Path = REGISTRY):
         self.tmp = tmp
         self.control = control
+        self.registry = registry
         self.store_path = str(tmp / "state.db")
         self.program_dir = tmp / "prog"
-        shutil.copytree(FIXTURES / "secrets", self.program_dir, ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copytree(FIXTURES / program, self.program_dir, ignore=shutil.ignore_patterns("__pycache__"))
         self.plans = tmp / "plans"
         self.providers = {"fake": {
             "command": [sys.executable, "-m", "buldoz_fake.provider"],
-            "env": {"BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY),
+            "env": {"BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(registry),
                     "PATH": os.environ.get("PATH", "")},
         }}
         self.settings = settings
@@ -72,7 +76,7 @@ class Secrets:
             **kwargs: Any) -> dict[str, Any]:
         cfg = {k: kwargs.pop(k) for k in list(kwargs) if k in CONFIG_KEYS}
         return adapter.run(str(self.program_dir / "main.py"), stack=stack, store_path=self.store_path,
-                           providers=self.providers, registries={"fake": str(REGISTRY)}, config=self.config(**cfg),
+                           providers=self.providers, registries={"fake": str(self.registry)}, config=self.config(**cfg),
                            secrets=secrets, answers={"secrets": list(SECRETS)},
                            settings=dict(self.settings if settings is None else settings), **kwargs)
 
@@ -85,7 +89,7 @@ class Secrets:
     def job(self, *, stack: str = STACK, settings: dict[str, Any] | None = None, no_secrets: bool = False,
             **cfg: Any) -> dict[str, Any]:
         return {"no_secrets": no_secrets, "program": str(self.program_dir / "main.py"), "stack": stack, "store": f"sqlite:{self.store_path}",
-                "providers": self.providers, "registries": {"fake": str(REGISTRY)}, "config": self.config(**cfg),
+                "providers": self.providers, "registries": {"fake": str(self.registry)}, "config": self.config(**cfg),
                 "secrets": SECRETS, "answers": {"secrets": list(SECRETS)},
                 "settings": self.settings if settings is None else settings, "plan_dir": str(self.plans)}
 
@@ -154,3 +158,27 @@ def sec(tmp_path, fake_cloud, control) -> Secrets:  # noqa: F811 - fixtures
 @pytest.fixture
 def sec_kms(tmp_path, fake_cloud, control) -> Secrets:  # noqa: F811 - fixtures
     return Secrets(tmp_path, fake_cloud, control, kms_settings())
+
+
+def nested_registry(tmp: Path) -> Path:
+    """The fake bundle plus the test-only ``fake:Function`` (DX audit E1: a
+    free-form map and a list echoed in clear by reads), built with the
+    registry build tool. The fake cloud is driven by the same bundle."""
+    root = tmp / "registry-nested"
+    curated = root / "curated"
+    shutil.copytree(REGISTRY / "types", curated)
+    (curated / "normalizers").mkdir()
+    shutil.copy(REGISTRY / "normalizers" / "vectors.json", curated / "normalizers" / "vectors.json")
+    shutil.copy(FIXTURES / "secrets_nested" / "fake-function.json", curated / "fake-function.json")
+    adapter.registry_build([("curated", str(curated))], ns="fake", version="2026.12.0-nested",
+                           out_dir=str(root / "bundle"))
+    return root / "bundle"
+
+
+@pytest.fixture
+def nested(tmp_path) -> Secrets:
+    """The nested-secrets program (fixtures/secrets_nested), its own fake
+    cloud serving the bundle with ``fake:Function``."""
+    registry = nested_registry(tmp_path)
+    with fake_daemon(registry) as sock, FakeCloudClient(sock) as client:
+        yield Secrets(tmp_path, sock, client, passphrase_settings(), program="secrets_nested", registry=registry)

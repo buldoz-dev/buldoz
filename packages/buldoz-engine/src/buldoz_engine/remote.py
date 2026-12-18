@@ -31,6 +31,7 @@ from buldoz_store.api import Conflict, NotFound
 from .cel import CelError, evaluate
 from .knowledge import interp_text
 from .resolver import ResolveFailed
+from .sensitive import registry_covers
 
 __all__ = [
     "RemoteSecretError", "RemoteSecrets", "StackReader", "export_handle", "is_remote_ref", "output_sensitive",
@@ -177,8 +178,7 @@ class _Producer:
             data = self.store.get_resource(stack, address).data
         except NotFound:
             return False
-        meta = (self._entry(data).get("properties") or {}).get(f"/{path[0]}") or {}
-        return bool(meta.get("sensitive"))
+        return registry_covers(self._entry(data), path)  # at any depth (◆ DX audit E1)
 
 
 class StackReader:
@@ -395,11 +395,11 @@ def output_sensitive(value: Any, nodes: Mapping[str, Mapping[str, Any]], entries
             path = list(v.get("path") or [])
             if not path:
                 return False
-            meta = ((entries.get(v["address"]) or {}).get("properties") or {}).get(f"/{path[0]}") or {}
-            if meta.get("sensitive"):
+            if registry_covers(entries.get(v["address"]) or {}, path):  # at any depth (◆ DX audit E1)
                 return True
             marks = (nodes.get(v["address"]) or {}).get("sensitive_paths") or []
-            return any(list(m) == path[:len(m)] for m in marks)
+            # a mark on the path or below it (a ref to a map holding a marked value)
+            return any(list(m[:len(path)]) == path[:len(m)] for m in marks if m)
         if tag == "lit":
             return False
         return any(walk(x) for x in v.values())

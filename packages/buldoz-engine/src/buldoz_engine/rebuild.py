@@ -25,6 +25,7 @@ report is the one a sequential sweep gives.
 from __future__ import annotations
 
 import base64
+import copy
 import datetime as _dt
 import hashlib
 import json
@@ -67,6 +68,16 @@ from .ratelimit import RateLimits
 from .resolve import resolve
 from .resolver import StaticResolver
 from .run import _clients, _entry_file, _run_hmac_key, _SynthKnowledge, run_keys
+from .sensitive import (
+    MISSING,
+    expand,
+    get_at,
+    is_marker,
+    marker_paths,
+    registry_covers,
+    registry_sensitive,
+    set_at,
+)
 from .state_copy import PartialCopy, refuse_partial
 from .synth import run_synth
 
@@ -188,21 +199,23 @@ class _Rebuild:
         it carries its HMAC, which is what the diff compares, so a given secret
         echoed back still compares equal to its desired HMAC — and as the HMAC
         alone in the legacy mode (no keys)."""
-        out = dict(obs["properties"])
         given = self._sensitive_inputs(address)
-        # echoed: a property the program sends as a sensitive value (a secret,
-        # a literal it marks, a value derived from one) — HMAC of what came back
-        out = mask_echoes(out, given, self.hmac_key)
-        for path in obs.get("sensitive_paths", []):
-            if path and path[0] in out and out[path[0]] is not None:
-                name = path[0]
-                if isinstance(out[name], Mapping) and out[name].get("$t") in ("hmac", "enc"):
-                    continue
-                if self.keys is not None:
-                    out[name] = self.keys.encrypt(self.stack, [self.store_id, self.stack, address, ["observed", name]],
-                                                  out[name])
-                else:
-                    out[name] = hmac_value(*self.hmac_key, out[name])
+        # echoed: a value the program sends as a sensitive value (a secret, a
+        # literal it marks, a value derived from one) — HMAC of what came
+        # back, at any depth (◆ DX audit E1)
+        out = copy.deepcopy(mask_echoes(obs["properties"], given, self.hmac_key))
+        marks = [tuple(p) for p in obs.get("sensitive_paths", []) if p]
+        if obs.get("type"):
+            marks += registry_sensitive(self._entry(obs["type"]))
+        for path in sorted({p for pattern in marks for p in expand(pattern, out)}, key=len):
+            value = get_at(out, path)
+            if value is MISSING or value is None or is_marker(value):
+                continue
+            if self.keys is not None:
+                set_at(out, path, self.keys.encrypt(self.stack, [self.store_id, self.stack, address,
+                                                                 ["observed", *path]], value))
+            else:
+                set_at(out, path, hmac_value(*self.hmac_key, value))
         return out
 
     def _sensitive_inputs(self, address: str) -> dict[str, Any]:
@@ -217,7 +230,7 @@ class _Rebuild:
             return {}
         out: dict[str, Any] = {}
         for k, v in (desired or {}).items():
-            if isinstance(v, Mapping) and v.get("$t") == "hmac":
+            if marker_paths(v, ("hmac",)):  # an HMAC at any depth (◆ DX audit E1)
                 out[k] = v
                 continue
             # a ref to a sensitive attribute this rebuild cannot read (a
@@ -235,8 +248,7 @@ class _Rebuild:
             return False
         if any(list(p[:len(path)]) == list(path)[:len(p)] for p in node.get("sensitive_paths") or [] if p):
             return True
-        meta = (self.entries.get(address, {}).get("properties") or {}).get("/" + str(path[0])) or {}
-        return bool(meta.get("sensitive"))
+        return registry_covers(self.entries.get(address, {}), path)  # at any depth (◆ DX audit E1)
 
     def _add(self, address: str, backend_id: str, type_name: str, obs: Mapping[str, Any], how: str) -> None:
         if obs["pid"] in self.found_pids:

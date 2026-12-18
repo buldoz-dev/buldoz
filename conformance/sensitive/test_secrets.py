@@ -402,27 +402,28 @@ def test_mg01_lazy_upgrade_and_refusal(sec, monkeypatch):
     import buldoz_store.api as store_api
     import buldoz_store.sqlite as store_sqlite
 
+    n = migrate.ROW_SCHEMA
     assert sec.run()["status"] == "finished"            # version N writes the store
-    assert {r["data"].get("row_schema") for r in sec.state().values()} == {1}
+    assert {r["data"].get("row_schema") for r in sec.state().values()} == {n}
 
-    # version N+1: row schema 2 adds a field on read
-    monkeypatch.setattr(migrate, "ROW_SCHEMA", 2)
-    monkeypatch.setattr(migrate, "UPGRADES", {1: lambda d: {**d, "upgraded": True}})
-    monkeypatch.setattr(store_api, "SUPPORTED_STATE_VERSION", 2)
-    monkeypatch.setattr(store_sqlite, "SUPPORTED_STATE_VERSION", 2)
+    # version N+1: row schema N+1 adds a field on read
+    monkeypatch.setattr(migrate, "ROW_SCHEMA", n + 1)
+    monkeypatch.setattr(migrate, "UPGRADES", {**migrate.UPGRADES, n: lambda d: {**d, "upgraded": True}})
+    monkeypatch.setattr(store_api, "SUPPORTED_STATE_VERSION", n + 1)
+    monkeypatch.setattr(store_sqlite, "SUPPORTED_STATE_VERSION", n + 1)
     assert sec.run(plan_only=True)["actions"] == []    # reads upgraded rows, writes nothing
-    assert {r["data"].get("row_schema") for r in sec.state().values()} == {1}
+    assert {r["data"].get("row_schema") for r in sec.state().values()} == {n}
     assert sec.run(token="literal-token-rotated-0001")["status"] == "finished"
     rows = sec.state()
-    assert rows["lit"]["data"]["row_schema"] == 2 and rows["lit"]["data"]["upgraded"] is True
-    assert rows["c"]["data"].get("row_schema") == 1     # untouched rows stay as they were (lazy)
-    assert adapter.store_meta(sec.store_path)["state_version"] == 2
+    assert rows["lit"]["data"]["row_schema"] == n + 1 and rows["lit"]["data"]["upgraded"] is True
+    assert rows["c"]["data"].get("row_schema") == n     # untouched rows stay as they were (lazy)
+    assert adapter.store_meta(sec.store_path)["state_version"] == n + 1
 
     # back to version N: the store touched by N+1 is refused
-    monkeypatch.setattr(migrate, "ROW_SCHEMA", 1)
-    monkeypatch.setattr(migrate, "UPGRADES", {})
-    monkeypatch.setattr(store_api, "SUPPORTED_STATE_VERSION", 1)
-    monkeypatch.setattr(store_sqlite, "SUPPORTED_STATE_VERSION", 1)
+    monkeypatch.setattr(migrate, "ROW_SCHEMA", n)
+    monkeypatch.setattr(migrate, "UPGRADES", {k: v for k, v in migrate.UPGRADES.items() if k < n})
+    monkeypatch.setattr(store_api, "SUPPORTED_STATE_VERSION", n)
+    monkeypatch.setattr(store_sqlite, "SUPPORTED_STATE_VERSION", n)
     with pytest.raises(Exception, match="(?i)upgrade buldoz"):
         sec.run(token="literal-token-rotated-0002")
 

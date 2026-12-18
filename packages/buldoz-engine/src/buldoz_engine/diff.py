@@ -21,6 +21,14 @@ A unknown (after rebuild)  unverified             update, not drift
 sensitive / write-only     config                 compared as HMAC(D) vs A; O never read
 =========================  =====================  ===============================
 
+Sensitivity holds at any depth (◆ review of 12-18, DX audit E1): a path
+below a top-level property is sensitive when D or A holds an ``hmac``/``enc``
+marker there (``Environment.Variables.DB_PASSWORD`` set from a secret,
+``Command[1]``) or the registry marks it ``sensitive``. D is compared as its
+HMAC there, and O is never read there: A's value stands in for it, as at the
+top level, so an echoed secret is neither a perpetual drift nor a plaintext
+in the plan.
+
 A change on a create-only path (or a ``replace_on_paths`` path, or drift on
 a create-only path) makes the action a replace. An unknown ``D`` value
 counts as a change; on a create-only path it is a certain replace when the
@@ -30,6 +38,7 @@ to ``replace`` (08 § Unknowns).
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -38,6 +47,16 @@ from buldoz_core import canonicalize
 
 from .knowledge import Knowledge, contains_unknown, first_unknown, hmac_value
 from .normalize import nested_defaults, normalize_property
+from .sensitive import (
+    MISSING,
+    expand,
+    get_at,
+    is_marker,
+    marker_paths,
+    registry_sensitive,
+    set_at,
+    unseal_view,
+)
 
 __all__ = ["NodeDiff", "diff_node", "tags_to_map", "tags_from_map"]
 
@@ -133,6 +152,49 @@ def diff_node(
     if ignore == "all":
         return out
     ignored = [list(p) for p in ignore]
+    # ◆ DX audit E1: sensitive paths below the top level — markers on D or A
+    # (a secret in a map or a list), registry marks — by top-level property
+    nested: dict[str, set[Path]] = {}
+    for side in (desired, applied):
+        for path in marker_paths(side or {}):
+            if len(path) > 1 and path[0] not in sensitive:
+                nested.setdefault(path[0], set()).add(path[1:])
+    for pattern in registry_sensitive(entry):
+        if len(pattern) > 1 and pattern[0] not in sensitive:
+            for side in (desired, applied, observed):
+                for path in expand(pattern, side or {}):
+                    nested.setdefault(path[0], set()).add(path[1:])
+
+    def hashed(value: Any, prop: str, sub: Path) -> Any:
+        """D's plaintext at a sensitive path: its HMAC (15), never decrypted."""
+        if isinstance(value, Mapping) and value.get("$t") == "enc":
+            return {"$t": "hmac", "k": value["hk"], "v": value["h"]}
+        if contains_unknown(value) or is_marker(value, ("hmac",)):
+            return value
+        if knowledge.hmac_key is None:
+            # 15 § Plan without secrets: the apply hashes the literal and narrows
+            return {"$t": "unknown", "from": {"address": address, "path": [prop, *sub]}, "literal": True}
+        hasher = getattr(knowledge, "_hash_plain", None)
+        return hasher(value) if hasher else hmac_value(*knowledge.hmac_key, value)
+
+    def nested_view(prop: str, value: Any, which: str) -> Any:
+        """``value`` with its nested sensitive paths as the diff compares
+        them: D hashed, O replaced by A (O is never read there)."""
+        paths = nested.get(prop)
+        if not paths or not isinstance(value, (Mapping, list)):
+            return value
+        value = copy.deepcopy(value)
+        for sub in sorted(paths, key=len):
+            here = get_at(value, sub)
+            if here is MISSING:
+                continue
+            if which == "O":
+                sent = get_at((applied or {}).get(prop, MISSING), sub) if applied else MISSING
+                if sent is not MISSING:
+                    set_at(value, sub, copy.deepcopy(sent))
+            elif which == "D" and here is not None:
+                set_at(value, sub, hashed(here, prop, sub))
+        return value
 
     def view(side: Mapping[str, Any] | None, which: str) -> dict[Path, Any]:
         leaves: dict[Path, Any] = {}
@@ -163,12 +225,17 @@ def diff_node(
                     continue
                 leaves[(prop,)] = {"k": "hmac", "v": value.get("v")} if isinstance(value, Mapping) and value.get("$t") == "hmac" else value
                 continue
+            value = nested_view(prop, value, which)
+            start = len(leaves)
             if prop == tag_prop:
                 _leaves(tags_to_map(value, tag_fmt) or {}, (prop,), leaves)
-                continue
-            if not contains_unknown(value):
-                value = normalize_property(nested_defaults(prop, value, meta_of), meta, ctx)
-            _leaves(value, (prop,), leaves)
+            else:
+                if not contains_unknown(value):
+                    value = normalize_property(nested_defaults(prop, value, meta_of), meta, ctx)
+                _leaves(value, (prop,), leaves)
+            if prop in nested:  # markers compared by their HMAC only (key ids, refs: not compared)
+                for path in list(leaves)[start:]:
+                    leaves[path] = unseal_view(leaves[path])
         return leaves
 
     D = view(desired, "D")
@@ -252,6 +319,8 @@ def _plain(value: Any) -> Any:
         return _MISSING
     if isinstance(value, Mapping) and value.get("k") == "hmac" and set(value) == {"k", "v"}:
         return {"$t": "hmac", "k": "plan", "v": value["v"]}
+    if isinstance(value, list):  # a list holding sensitive elements (◆ DX audit E1)
+        return [_plain(v) for v in value]
     return value
 
 

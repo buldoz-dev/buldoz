@@ -136,7 +136,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `applied_unknown` | bool | True after a rebuild: `applied_inputs` and `applied_hash` are null, the next plan diffs desired vs observed only ([§ Rebuild](#rebuild)). |
 | `applied_at`, `applied_run` | | |
 | `registry` | hash | Root of the namespace's registry bundle the row was last written under by an apply. `bdz plan` prints a banner when the pinned registry differs ([11 § Pinning](11-registry-format.md#pinning-and-distribution)). **(proposal)** |
-| `observed` | object? | Last observed properties **as received**, tags included — except sensitive attributes, persisted as `hmac`/`enc` per [15](15-secrets.md#storage-classes). |
+| `observed` | object? | Last observed properties **as received**, tags included — except sensitive attributes, persisted as `hmac`/`enc` per [15](15-secrets.md#storage-classes), at their full path (◆ review of 12-18, DX audit E1: a secret in a map or a list, [15 § Sensitivity](15-secrets.md#sensitivity)). |
 | `observed_at` | timestamp? | Freshness. |
 | `observed_via` | enum | `bulk` · `event` · `read` · `apply` (response of the write call) |
 | `observed_etag` | string? | Provider version/etag if the API gives one; used as precondition on update. |
@@ -522,6 +522,7 @@ applied, `O` observed; `·` = absent.
 | path in `ignore_changes` | | | ignored | none (create still sends it) |
 | `create_only` path in "update" | | | | replace |
 | write-only path | compared as `HMAC(D)` vs `A` | | | update if different; never drift |
+| sensitive path, at any depth | compared as `HMAC(D)` vs `A`; `O` never read (`A` stands in for it) | | | update if different; never drift. ◆ (review of 12-18, DX audit E1): a path below a top-level property is sensitive when `D` or `A` holds an `hmac`/`enc` marker there or the registry marks it; before, only top-level properties were, and an echoed secret in a map was a drift on every plan |
 
 After a rebuild, `A` is unknown: rows are `D` vs `O` only, differences shown as
 "unverified" changes.
@@ -557,3 +558,15 @@ After a rebuild, `A` is unknown: rows are `D` vs `O` only, differences shown as
   sealed, like any engine write ([15](15-secrets.md#whole-state-encryption-mode-full)).
 - The row schema an engine writes and the highest `state_version` its
   stores open are one number.
+- ◆ **Row schema 2** (review of 12-18, DX audit E1): `observed` holds no
+  plaintext where `applied_inputs` holds an HMAC, at any depth. The upgrade
+  from 1 replaces each such value by the HMAC `applied_inputs` holds at that
+  path (15 *echoed*; the upgrade has no key to hash it), and a list the
+  provider returned in another order than it was sent by the list as sent
+  (the next read refreshes it). Lazy: a row is read upgraded at once
+  (`state show`, plans) and written upgraded with its next write; `bdz state
+  migrate` rewrites every row now. An engine of row schema 1 refuses a store
+  a version-2 engine wrote (it would cache those values in clear again).
+  Rows rebuilt without their program, and registry marks below the top
+  level, are not covered by the upgrade: the row's next write from a read
+  (`bdz refresh`, an apply of it) rewrites them.
