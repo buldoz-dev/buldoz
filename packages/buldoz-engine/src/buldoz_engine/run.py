@@ -711,6 +711,10 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
             if obs is None or obs.get("absent") or obs.get("cached"):
                 continue
             row = store.get_resource(stack, address)
+            if row.data.get("status") != "live" or row.data.get("pid") != obs.get("pid"):
+                # the rows were read before the lease: a replace (or delete)
+                # committed meanwhile — this observation is of another object
+                continue
             observed = dict(obs["properties"])
             for name, value in (row.data.get("observed") or {}).items():
                 if is_enc(value) and name not in observed:  # generated secrets: the row is their only copy

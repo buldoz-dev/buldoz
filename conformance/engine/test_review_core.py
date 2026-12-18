@@ -7,6 +7,7 @@ from __future__ import annotations
 import pytest
 
 import adapter
+from engine.conftest import CONFIG
 
 PROGRAM = "review.py"
 
@@ -170,3 +171,31 @@ def test_providers_are_stopped_when_the_store_keys_fail_to_load(engine, monkeypa
     with pytest.raises(RuntimeError, match="KEK"):
         engine.run(PROGRAM)
     assert started and all(c in closed for c in started)
+
+
+def test_refresh_never_writes_an_old_objects_observation_into_a_replaced_row(engine, control, monkeypatch):
+    """Finding 17: `bdz refresh` reads the rows before its lease; a replace
+    committed in between gives the row a new pid while the old object (its
+    delete failed: deposed) still carries the address's markers. Its
+    observation must not be written into the row of the new object."""
+    import buldoz_engine.run as run_mod
+
+    assert_done(engine.run("outcome.py", case="cbd"))
+    [old] = control.control("objects", type="fake:TaggedLate")
+    real = run_mod._refresh
+
+    def replaced_meanwhile(**kwargs):
+        control.control("fail", op="delete", type="fake:TaggedLate", error="Invalid", times=1)
+        engine.run("outcome.py", case="cbd", trig="b")  # between the row read and the lease
+        return real(**kwargs)
+
+    monkeypatch.setattr(run_mod, "_refresh", replaced_meanwhile)
+    result = adapter.run(str(engine.program_dir / "outcome.py"), stack=engine.stack, store_path=engine.store_path,
+                         providers=engine.providers, registries={"fake": str(engine.registry)},
+                         config={**CONFIG, "case": "cbd"},
+                         refresh_only=True)
+    assert result["status"] in ("finished", "refreshed"), result["message"]
+    row = engine.state()["late"]["data"]
+    assert row["pid"] != old["pid"] and old["pid"] in [d["pid"] for d in row.get("deposed") or []]
+    [new] = [o for o in control.control("objects", type="fake:TaggedLate") if o["pid"] == row["pid"]]
+    assert row["observed"]["Id"] == new["properties"]["Id"] != old["properties"]["Id"]
