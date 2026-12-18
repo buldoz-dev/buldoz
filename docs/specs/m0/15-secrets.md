@@ -152,7 +152,9 @@ each of them (and their base64 / URL-encoded / JSON-escaped forms) by
 `(sensitive)` in raw provider errors, diagnostics, journal outcomes, logs
 and events. Values shorter than 6 characters are not substring-redacted
 (too many false hits); they are still never rendered where the mark is
-known.
+known. The CLI makes the run's redactor before the run starts, so what it
+prints while the run is under way (the plan shown for confirmation) or
+when it fails (an exception's message) is redacted too.
 
 ### Process hygiene
 

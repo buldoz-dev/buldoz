@@ -139,9 +139,16 @@ def env_secrets(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return {f"env:{name}": value for name, value in environ.items()}
 
 
-def _engine_args(project: Project, args: argparse.Namespace) -> dict[str, Any]:
+def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    """The engine call's arguments. The run's redactor is made here and used by
+    ``out`` from now on: what is printed before the run returns (the plan
+    shown for confirmation, an exception's message) is redacted too (15)."""
+    from .crypto import Redactor
+
     secrets = env_secrets()
     settings = project.settings()
+    settings["_redactor"] = Redactor()
+    out.use(settings["_redactor"])
     if getattr(args, "lock_timeout", None):
         from .observe import parse_duration
 
@@ -158,7 +165,7 @@ def _engine_args(project: Project, args: argparse.Namespace) -> dict[str, Any]:
 def _run(project: Project, args: argparse.Namespace, out: Output, store: Store, **kwargs: Any) -> Any:
     from .run import run
 
-    engine = _engine_args(project, args)
+    engine = _engine_args(project, args, out)
     engine["settings"].update(kwargs.pop("settings_extra", None) or {})
     result = run(project.entry, store=store, **engine, **kwargs)
     out.use(result.redactor)
@@ -368,7 +375,7 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
 
             if args.target or args.destroy or args.strict:
                 raise CliError("--target, --destroy and --strict are fixed when the plan is made, not at apply")
-            engine = _engine_args(project, args)
+            engine = _engine_args(project, args, out)
             result = apply_plan(args.plan, store=store, providers=engine["providers"], secrets=engine["secrets"],
                                 settings=engine["settings"], expect_hash=args.expect_hash)
             out.use(result.redactor)
@@ -682,7 +689,7 @@ def cmd_state_rebuild(args: argparse.Namespace, out: Output) -> int:
 
     project = _project(args)
     store = _with_store(project)
-    engine = _engine_args(project, args)
+    engine = _engine_args(project, args, out)
     program = None if args.no_program or not project.entry.is_file() else project.entry
     try:
         report = rebuild(program, stack=project.stack, store=store, providers=engine["providers"],
