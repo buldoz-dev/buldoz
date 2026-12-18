@@ -53,6 +53,7 @@ from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from buldoz_core import digest
 from buldoz_core.registry import Bundle
 
 from .backend import BackendClient
@@ -60,7 +61,8 @@ from .diff import tags_to_map
 from .knowledge import hmac_value, mask_echoes
 from .markers import encode
 
-__all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observe", "observe_children", "parse_duration"]
+__all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observation_hash", "observe", "observe_children",
+           "parse_duration"]
 
 _LIVE = ("live", "partial", "tainted")
 DEFAULT_MAX_AGE = 600.0  # 09 § Freshness: 10 minutes
@@ -103,6 +105,20 @@ def cached_observation(row: Mapping[str, Any], entry: Mapping[str, Any]) -> dict
     if row.get("observed_etag"):
         item["etag"] = row["observed_etag"]
     return item
+
+
+def observation_hash(obs: Mapping[str, Any], stored: Mapping[str, Any] | None = None) -> str:
+    """08 § ``observed`` precondition: ``digest({properties, absent})``
+    without the properties ``stored`` (the row's cached observation) holds
+    encrypted: generated secrets, returned once by the create and kept from
+    its response — a read returns them hashed or not at all, so they would
+    make a cached observation differ from a read of the same object (◆
+    review of 12-18). Plan and apply both pass the row's observation."""
+    hidden = {k for k, v in (stored or {}).items() if isinstance(v, Mapping) and v.get("$t") == "enc"}
+    item = {k: v for k, v in obs.items() if k in ("properties", "absent")}
+    if hidden and isinstance(item.get("properties"), Mapping):
+        item["properties"] = {k: v for k, v in item["properties"].items() if k not in hidden}
+    return digest(item)
 
 
 def _iso(value: Any) -> str:

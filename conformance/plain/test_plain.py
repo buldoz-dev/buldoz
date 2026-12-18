@@ -285,3 +285,23 @@ def test_wp09_no_change_events(client):
 
 def test_sc12_plain_mode_sensitive_prior_state():
     pytest.skip("SC-12 needs step 14 (encrypted fields, `enc`), not on main yet: lands with step 14")
+
+
+def test_wp06_a_not_found_phrase_on_delete_is_success_only_once_the_object_is_gone(client, control):
+    """Review of 12-18, finding 11: the default table classifies any
+    diagnostic saying "not found" / "does not exist" as `NotFound`, which a
+    delete takes as success — but the missing thing may be another object
+    (a referenced security group). The plain backend reads the object: still
+    there → `Fatal`, never a tombstone over a live object."""
+    done = client.apply(BACKEND, INSTANCE, op="create", type_name="fake:Tagged", desired={"Name": "wp06-nf", "Size": 1},
+                        ownership_tags=MARKERS)
+    [slot] = client.observe(BACKEND, INSTANCE, [{"type": "fake:Tagged", "by_ids": [done.identifier]}])
+    prior = {"observed": slot["observations"][0]["properties"]}
+    control.control("fail", op="delete", type="fake:Tagged", times=1, error={
+        "class": "Fatal", "code": "InvalidGroup.NotFound", "message": "security group sg-1 does not exist"})
+    with pytest.raises(ProviderError) as info:
+        client.apply(BACKEND, INSTANCE, op="delete", type_name="fake:Tagged", identifier=done.identifier, prior=prior)
+    assert info.value.error_class == "Fatal" and "still exists" in info.value.message
+    assert [o["pid"] for o in control.control("objects", type="fake:Tagged")] == [done.pid]
+    client.apply(BACKEND, INSTANCE, op="delete", type_name="fake:Tagged", identifier=done.identifier, prior=prior)
+    assert control.control("objects", type="fake:Tagged") == []

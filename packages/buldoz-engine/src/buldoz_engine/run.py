@@ -341,13 +341,16 @@ def _run(
     secret_values = None if no_secrets else SecretValues(secrets, auth=auth, on_value=redactor.add)
 
     # ---- keys (15, step 14): store keys when a KEK is configured or keys exist
-    with perf.phase("keys"):
-        keys = run_keys(store, store_id, settings, auth, create=not plan_only, secrets=not no_secrets)
-    try:
+    try:  # the providers are starting: whatever fails here stops them
+        with perf.phase("keys"):
+            keys = run_keys(store, store_id, settings, auth, create=not plan_only, secrets=not no_secrets)
         hmac_key = _run_hmac_key(settings, keys, no_secrets, plan_only=plan_only, store=store)
     except EncryptionError as exc:
         starting.close()
         return RunResult("refused", {"actions": [], "summary": {}}, "", {}, message=str(exc))
+    except BaseException:
+        starting.close()
+        raise
     if keys is not None and keys.mode == "full":
         store = SealedStore(store, keys, store_id)  # 15 § mode: full
     store = MigratingStore(store)  # 03 § Migrations: rows upgraded on read, stamped on write
@@ -708,6 +711,10 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
             if obs is None or obs.get("absent") or obs.get("cached"):
                 continue
             row = store.get_resource(stack, address)
+            if row.data.get("status") != "live" or row.data.get("pid") != obs.get("pid"):
+                # the rows were read before the lease: a replace (or delete)
+                # committed meanwhile — this observation is of another object
+                continue
             observed = dict(obs["properties"])
             for name, value in (row.data.get("observed") or {}).items():
                 if is_enc(value) and name not in observed:  # generated secrets: the row is their only copy

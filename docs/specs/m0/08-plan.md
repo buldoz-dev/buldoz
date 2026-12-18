@@ -119,7 +119,7 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. |
 | `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
 | `adopt` | Import + write markers. |
-| `resume` | Composite in `partial`: run the listed unfinished steps. |
+| `resume` | Composite in `partial`: run the listed unfinished steps. **◆** Also when the other paths only need a `record` (proposal, review of 12-18): a record would mark the steps applied; the last step writes every input. |
 | `record` | State-only: "converged outside", write `A := D` without any call. Also a **lifecycle-only change** (reason `lifecycle change`): the fields the row keeps for deletion differ from the node's, and the row takes the node's `lifecycle` and `deps` (planner rules). |
 | `revert` | Drift reverted (the default; `--strict` fails instead, [09](09-drift.md)). |
 
@@ -168,7 +168,11 @@ implementation settled:
   resolved, secrets and literal values of sensitive/write-only properties
   as HMACs. Ownership markers are part of the desired tags.
 - **`observed` precondition hash** = `digest({properties, absent})` of the
-  observation the action was diffed against.
+  observation the action was diffed against. ◆ (review of 12-18) Without the
+  properties the row's cached observation holds encrypted (generated
+  secrets, kept from the create's response): a read returns them hashed or
+  not at all, so a plan served from the cache would otherwise never match
+  the apply's read. Plan and apply leave them out alike.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
   `plan.unresolvable`, `plan.protected`, `plan.cbd_natural_key`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
@@ -317,7 +321,11 @@ rules are in [03 § Replace](03-state.md#replace); in the plan:
   write.
 - `replace.delete` deletes the deposed object and removes it from the list.
 - A crash in between leaves a `deposed` entry; the next plan contains a
-  `delete` action for it (kind `delete`, `reason: deposed`).
+  `delete` action for it (kind `delete`, `reason: deposed`). **◆**
+  (proposal, review of 12-18) Like `replace.delete`, it runs after the
+  ready action of every dependent of the address (and after the delete of
+  a removed row naming it in its `deps`): until they are updated, they may
+  still reference the old object.
 - Both objects carry the same address marker. With state, that is
   unambiguous; after a state loss, `rebuild` reports it as a conflict
   (RB-03) and never picks one.

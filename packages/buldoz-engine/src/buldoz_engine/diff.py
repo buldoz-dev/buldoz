@@ -228,6 +228,14 @@ def diff_node(
             if dflt is not _MISSING:
                 _change(out, path, "reset", before=a, after=dflt, knowledge=knowledge,
                         create_only=create_only, replace_paths=replace_paths, address=address)
+            elif len(path) > 1 and top in desired:
+                # a key removed from a map the program still sends (an owned tag,
+                # an environment variable): the update sends the map without it,
+                # which removes it (03: owned tags removed from the program are
+                # removed; only keys Buldoz never wrote are left alone)
+                out.desired_change = True
+                _change(out, path, "reset", before=a, after=_MISSING, knowledge=knowledge,
+                        create_only=create_only, replace_paths=replace_paths, address=address)
             else:
                 out.stop_managing.append(path)
             continue

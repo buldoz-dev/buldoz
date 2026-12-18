@@ -47,6 +47,7 @@ from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unkno
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .moves import move_refusal
+from .observe import observation_hash
 from .registry_pins import registry_banner
 from .remote import output_sensitive
 from .resolve import resolve
@@ -363,6 +364,12 @@ def plan(
                     knowledge.replaced.add(address)
                 else:
                     raise PlanError.one("plan.adopt_missing", f"{address}: nothing to adopt", node.get("origin"))
+            elif _unrecorded_own_object(address, obs, entries[address], codec_for(node["backend"]), store_id, stack,
+                                        (state.get(address) or {}).get("data")):
+                # 03 § Write protocol: a create whose outcome was lost made this
+                # object (our store, stack and address markers) and no row
+                # tracks it: adopt it, a create would duplicate it
+                decisions[address] = {"kind": "adopt", "identifier": obs["identifier"], "unrecorded": True}
             else:
                 decisions[address] = {"kind": "create", "reason": "new resource"}
                 knowledge.replaced.add(address)
@@ -466,6 +473,8 @@ def plan(
             add({**base, "kind": "create", "after": after, "reason": decision["reason"]}, "main")
         elif decision["kind"] == "adopt":
             reason = "adopt existing object"
+            if decision.get("unrecorded"):
+                reason = "adopt the object a create whose outcome was lost made (it carries this address's markers)"
             if decision.get("takeover"):
                 reason += f" (takeover from store {decision['takeover'].get('managed_by')})"
             add({**base, "kind": "adopt", "after": after, "reason": reason}, "main")
@@ -496,10 +505,16 @@ def plan(
                 kind, reason = "revert", "drift"
             elif result.entries:
                 kind, reason = "update", "change"
-            elif row.get("status") == "partial" and not (result.record or result.stop_managing):
+            elif row.get("status") == "partial":
+                # the unfinished steps run, even when other paths only need a
+                # record (a record would mark them applied, never run them); the
+                # last step writes every input, the recorded ones included
                 pending = [n for n, s in (row.get("substeps") or {}).items() if s.get("status") != "done"]
-                add({**base, "kind": "resume", "steps": pending or steps or ["create"], "after": after,
-                     "reason": "unfinished composite steps"}, "main")
+                resume = {**base, "kind": "resume", "steps": pending or steps or ["create"], "after": after,
+                          "reason": "unfinished composite steps"}
+                if result.record or result.stop_managing:
+                    resume["diff"] = [{"path": list(p), "class": "config"} for p in result.record + result.stop_managing]
+                add(resume, "main")
                 continue
             else:
                 kind = "record"
@@ -662,7 +677,7 @@ def plan(
         "preconditions": preconditions,
         "registry": registry,
         "backends": {b: copy.deepcopy(dict(all_backends[b])) for b in sorted(used_backends) if b in all_backends},
-        "nodes": _apply_nodes(actions, nodes, knowledge),
+        "nodes": _apply_nodes(actions, nodes, knowledge, decisions),
         "actions": actions,
         "unknowns": unknowns,
         "exports": exports,
@@ -708,6 +723,23 @@ def _markers_of(obs: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping
     keys = codec["keys"]
     found = {role: tags[key] for role, key in keys.items() if key in tags}
     return found or None
+
+
+def _unrecorded_own_object(address: str, obs: Mapping[str, Any] | None, entry: Mapping[str, Any],
+                           codec: Mapping[str, Any], store_id: str, stack: str,
+                           row: Mapping[str, Any] | None) -> bool:
+    """An object observed at ``address``, which has no live row, carrying this
+    store's, stack's and address's markers: made by a create whose outcome was
+    lost (03 § Write protocol). Not an object a tombstoned or deposed entry of
+    the row names (a list lagging behind a delete still shows it)."""
+    if not obs or obs.get("absent") or not obs.get("pid") or not isinstance(obs.get("identifier"), Mapping):
+        return False
+    known = {(row or {}).get("pid")} | {d.get("pid") for d in (row or {}).get("deposed") or []}
+    if obs["pid"] in known:
+        return False
+    ours = {"managed_by": _encode_marker(store_id, codec), "stack": _encode_marker(stack, codec),
+            "address": _encode_marker(address, codec)}
+    return _markers_of(obs, entry, codec) == ours
 
 
 def _adopt_decision(node: Mapping[str, Any], obs: Mapping[str, Any], entry: Mapping[str, Any],
@@ -1018,10 +1050,18 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
             continue
         for other in row_dependents.get(address, ()):
             after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
-    for roles in by_node.values():
+    for address, roles in by_node.items():
         for role, action_id in roles.items():
             if role.startswith("deposed"):
                 after(action_id, roles.get("create") or roles.get("main"))
+                # an old object may still be referenced until its dependents are
+                # updated to the new one (a CBD replace whose dependent failed in an
+                # earlier run): deleted after them, as R5 is (03 § Replace)
+                for dependent in dependents.get(address, ()):
+                    after(action_id, ready_id(dependent))
+                for other in row_dependents.get(address, ()):
+                    if other not in nodes:
+                        after(action_id, by_node.get(other, {}).get("main"))
 
 
 def _unknowns(actions, diffs, knowledge, by_node, nodes, entries) -> list[dict[str, Any]]:
@@ -1139,7 +1179,8 @@ def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_export
         obs = observations.get(address)
         if obs is None:
             continue
-        item = {"hash": digest({k: v for k, v in obs.items() if k in ("properties", "absent")}),
+        stored = ((state.get(address) or {}).get("data") or {}).get("observed")
+        item = {"hash": observation_hash(obs, stored),
                 "at": obs.get("at", "1970-01-01T00:00:00Z"), "via": obs.get("via", "bulk")}
         if "etag" in obs:
             item["etag"] = obs["etag"]
@@ -1155,7 +1196,7 @@ def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_export
     return out
 
 
-def _apply_nodes(actions, nodes, knowledge) -> dict[str, Any]:
+def _apply_nodes(actions, nodes, knowledge, decisions) -> dict[str, Any]:
     """08 § Artifact ``nodes``: what the executor needs of each acted node,
     without property values (a plan file carries no program): lifecycle
     (``replace_on`` resolved to plan values), dependency addresses, addresses
@@ -1179,6 +1220,8 @@ def _apply_nodes(actions, nodes, knowledge) -> dict[str, Any]:
             item["sinks"] = dict(node["sinks"])
         if node.get("adopt"):
             item["adopt"] = copy.deepcopy(node["adopt"])
+        elif (decisions.get(address) or {}).get("unrecorded"):  # the observed object of a lost create
+            item["adopt"] = {"identifier": copy.deepcopy(decisions[address]["identifier"])}
         out[address] = item
     return out
 

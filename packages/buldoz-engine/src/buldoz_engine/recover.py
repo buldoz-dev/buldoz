@@ -50,6 +50,7 @@ from .execute import _iso, new_run_id, observe_lag
 from .knowledge import hmac_value, mask_echoes
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, rewrite_tag_list
+from .suspects import perpetual_diff_suspects
 
 __all__ = ["RecoverBlocked", "RecoverReport", "recover"]
 
@@ -357,7 +358,12 @@ class _Recover:
         else:
             client, config, _ = self._client(backend_id)
             hint = (entry.get("outcome") or {}).get("identifier")
-            exclude = [replace["old_pid"]] if replace.get("old_pid") else []
+            # the objects that still exist next to the new one (a CBD's old one,
+            # deposed ones) carry the same markers: never what this create made.
+            # Not a DBR's old pid nor a recreate's: deleted, a derived identity
+            # gives the new object that same pid.
+            old = replace.get("old_pid") if replace.get("mode", "cbd") == "cbd" else None
+            exclude = sorted({p for p in [old, *(d.get("pid") for d in row.data.get("deposed") or [])] if p})
             # A type whose lists lag (registry observe.lag) may not show what the
             # create made yet: nothing found is asked again until that long after
             # the entry started (EN-44), never "abandoned" too early.
@@ -381,25 +387,72 @@ class _Recover:
             if "found" in found:
                 identifier = found["found"]["identifier"]
         obs = self._observe(type_name, backend_id, identifier) if identifier is not None else None
+        if obs is not None and done is None and not self._proven_ours(entry, type_name, backend_id, type_entry, obs, markers):
+            obs = None  # a namesake (natural key): another owner's, never adopted as ours
         if obs is None:
             self._create_not_found(entry, row, type_entry, type_name, backend_id)
             return
         self._create_found(entry, row, type_entry, obs)
 
+    def _proven_ours(self, entry: Mapping[str, Any], type_name: str, backend_id: str,
+                     type_entry: Mapping[str, Any], obs: Mapping[str, Any], markers: Mapping[str, str]) -> bool:
+        """03 § Recover: identify may find an object by its natural key alone
+        (a namesake made by someone else, a create that met AlreadyExists).
+        Ours: the identifier the entry journaled (the provider's answer), our
+        markers, or — no markers to prove it (a tagless type, a create-then-tag
+        type whose tag call never ran), none of another owner — exactly what
+        the entry sent."""
+        hint = (entry.get("outcome") or {}).get("identifier")
+        if hint is not None and digest(hint) == digest(obs.get("identifier")):
+            return True
+        ownership = type_entry.get("ownership") or {}
+        if ownership.get("tag_property"):
+            tags = _tags_of(type_entry, obs)
+            if markers and all(tags.get(k) == v for k, v in markers.items()):
+                return True
+            if ownership.get("tag_on_create") or any(k in tags for k in markers):
+                return False  # the create would have carried them, or another owner's
+        config = (self.backends.get(backend_id) or {}).get("config") or {}
+        ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
+        tag_prop = (ownership.get("tag_property") or [None])[0]
+        sent = {k: v for k, v in ((entry.get("intent") or {}).get("inputs") or {}).items() if k != tag_prop}
+        return not perpetual_diff_suspects(address=entry["address"], type_name=type_name,
+                                           entry=type_entry, sent=sent, returned=obs.get("properties") or {},
+                                           ctx=ctx, quiet=True)
+
     def _create_not_found(self, entry: Mapping[str, Any], row: Row, type_entry: Mapping[str, Any],
                           type_name: str, backend_id: str) -> None:
         address = entry["address"]
         if row.data.get("status") == "creating":
-            self._drop(address)
+            self._undo_creating(row)
         else:  # CBD: the row still tracks the old object
             self._put(address, {k: v for k, v in row.data.items() if k != "replacing"})
-        idempotency = (type_entry.get("ownership") or {}).get("idempotency") or "none"
-        if idempotency == "none":
+        ownership = type_entry.get("ownership") or {}
+        idempotency = ownership.get("idempotency") or "none"
+        # a client token is no recover clue: a tagless client-token type is as blind as a non-idempotent one
+        if idempotency == "none" or (idempotency == "client_token" and not ownership.get("tag_property")):
             self._orphans(entry, type_name, backend_id)
         self._close(entry, "abandoned", "object not found")
         for sink in self._sinks_of(entry):
             if sink["status"] not in JOURNAL_TERMINAL:
                 self._close(sink, "abandoned", "create abandoned")
+
+    def _undo_creating(self, row: Row) -> str:
+        """A ``creating`` row whose object was not made. A recreate (the row
+        keeps the pid of the object deleted outside) goes back to ``live``: the
+        next plan sees it deleted outside again. A row with deposed objects
+        still to delete becomes a tombstone that keeps them (the next plan
+        deletes them). Otherwise the row is removed. Returns the new status."""
+        data = {k: v for k, v in row.data.items() if k != "replacing"}
+        if data.get("pid"):
+            self._put(row.address, {**data, "status": "live"})
+            return "live"
+        if data.get("deposed"):
+            self._put(row.address, {**data, "status": "gone",
+                                    "tombstone": {"at": _iso(), "run": self.run_id, "reason": "deleted"}})
+            return "gone"
+        self._drop(row.address)
+        return "absent"
 
     def _orphans(self, entry: Mapping[str, Any], type_name: str, backend_id: str) -> None:
         """03 § Recover: unowned objects of the type created in the entry's
@@ -486,7 +539,7 @@ class _Recover:
             if steps and status == "live":
                 status = "partial"
         tag_prop = ((type_entry.get("ownership") or {}).get("tag_property") or [None])[0]
-        owned = set()
+        owned = set(data.get("owned_tags") or [])  # the keys the create applied, when it sent tags
         if tag_prop and isinstance(inputs.get(tag_prop), list):
             owned = {t["Key"] for t in inputs[tag_prop]}
         elif tag_prop and isinstance(inputs.get(tag_prop), dict):
@@ -495,7 +548,7 @@ class _Recover:
             "pid": obs["pid"], "identifier": obs["identifier"], "status": status,
             "applied_inputs": inputs, "applied_hash": digest(inputs), "applied_at": _iso(),
             "applied_run": entry["run_id"], "observed": stored, "observed_at": _iso(), "observed_via": "read",
-            "generation": generation, "owned_tags": sorted(owned | set(data.get("owned_tags") or [])),
+            "generation": generation, "owned_tags": sorted(owned),
             "row_schema": 1,
         })
         data.setdefault("origin", {"file": "<state>", "line": 1})
@@ -589,8 +642,8 @@ class _Recover:
             elif data.get("pid") == old_pid or data.get("status") == "creating":
                 # D2/D3: old object gone, the new one not created yet: no object, no row.
                 self._drop(address)
-        elif present:
-            data["status"] = "live"
+        elif present:  # back to its status before the delete (tainted, partial kept)
+            data["status"] = intent.get("prior_status") or _status_before_delete(data)
             self._put(address, data)
         elif data.get("status") != "gone":
             data["status"] = "gone"
@@ -741,8 +794,8 @@ class _Recover:
         if status == "moving":
             self._moving_row(row)
         elif status == "creating":
-            self._drop(row.address)
-            self.report.rows.append({"address": row.address, "was": "creating", "now": "absent"})
+            now = self._undo_creating(row)
+            self.report.rows.append({"address": row.address, "was": "creating", "now": now})
         elif data.get("replacing"):
             self._put(row.address, {k: v for k, v in data.items() if k != "replacing"})
             self.report.rows.append({"address": row.address, "was": "replacing", "now": status})
@@ -752,9 +805,9 @@ class _Recover:
                 self._put(row.address, {**data, "status": "gone",
                                         "tombstone": {"at": _iso(), "run": self.run_id, "reason": "deleted"}})
             else:
-                self._put(row.address, {**data, "status": "live"})
+                self._put(row.address, {**data, "status": _status_before_delete(data)})
             self.report.rows.append({"address": row.address, "was": "deleting",
-                                     "now": "gone" if obs is None else "live"})
+                                     "now": "gone" if obs is None else self._rows[row.address].data["status"]})
         elif any(d.get("status") == "deleting" for d in data.get("deposed") or []):
             deposed = []
             for d in data.get("deposed") or []:
@@ -774,6 +827,14 @@ def _epoch(iso: str | None) -> float:
     if not iso:
         return 0.0
     return _dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def _status_before_delete(data: Mapping[str, Any]) -> str:
+    """A ``deleting`` row whose object is still there, its journaled
+    ``prior_status`` unknown: ``partial`` while a composite step is unfinished."""
+    if any(s.get("status") != "done" for s in (data.get("substeps") or {}).values()):
+        return "partial"
+    return "live"
 
 
 def _generated_secrets(type_entry: Mapping[str, Any]) -> set[str]:

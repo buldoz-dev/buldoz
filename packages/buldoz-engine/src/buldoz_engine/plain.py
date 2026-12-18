@@ -806,16 +806,21 @@ class PlainBackend:
         def enc(value: Any) -> bytes:
             return cty.encode_msgpack(value, t)
 
-        planned = inst.tf.plan(tf_type, enc(prior_state), enc(proposed), enc(config_v), prior.get("private") or b"",
-                               self._timeout, self._identity_bytes(tf_type, ident))
-        self._raise(planned.diagnostics, inst)
-        if op == "update" and len(planned.requires_replace):
-            paths = [[s.attribute_name for s in p.steps] for p in planned.requires_replace]
-            raise ProviderError("Invalid", f"{type_name}: the provider requires replacing the resource for "
-                                f"{paths}; the registry should mark them create-only", code="RequiresReplace")
-        resp = inst.tf.apply(tf_type, enc(prior_state), planned, enc(config_v),
-                             mutation_timeout(self._timeout, deadline))
-        self._raise(resp.diagnostics, inst)
+        try:
+            planned = inst.tf.plan(tf_type, enc(prior_state), enc(proposed), enc(config_v),
+                                   prior.get("private") or b"", self._timeout, self._identity_bytes(tf_type, ident))
+            self._raise(planned.diagnostics, inst)
+            if op == "update" and len(planned.requires_replace):
+                paths = [[s.attribute_name for s in p.steps] for p in planned.requires_replace]
+                raise ProviderError("Invalid", f"{type_name}: the provider requires replacing the resource for "
+                                    f"{paths}; the registry should mark them create-only", code="RequiresReplace")
+            resp = inst.tf.apply(tf_type, enc(prior_state), planned, enc(config_v),
+                                 mutation_timeout(self._timeout, deadline))
+            self._raise(resp.diagnostics, inst)
+        except ProviderError as exc:
+            if op == "delete" and exc.error_class == "NotFound" and ident is not None:
+                self._confirm_absent(inst, type_name, config, ident, exc)
+            raise
         if op == "delete":
             return Done(self.pid(type_name, config, ident or {}), identifier, None)
         state = cty.decode_msgpack(resp.new_state.msgpack, t) if resp.new_state.msgpack else None
@@ -827,6 +832,25 @@ class PlainBackend:
         if obs is None:
             raise ProviderError("Fatal", f"{type_name}: no identity in the applied state")
         return Done(obs["pid"], obs["identifier"], obs["properties"], obs["sensitive_paths"], resp.private, "")
+
+    def _confirm_absent(self, inst: _Instance, type_name: str, config: Mapping[str, Any],
+                        ident: Mapping[str, Any], exc: Exception) -> None:
+        """A delete's diagnostic classified ``NotFound`` (which the engine takes
+        as success, 05) is only a phrase match ("not found", "does not exist":
+        a referenced object may be what is missing): read the object; still
+        there → ``Fatal``, so it is never tombstoned while it exists."""
+        from .backend import ProviderError
+
+        try:
+            still = self._read(inst, type_name, config, ident)
+        except ProviderError as err:
+            if err.error_class == "NotFound":
+                return
+            raise ProviderError("Fatal", f"{type_name} {ident}: the delete answered {exc} and the read that "
+                                f"should confirm the object is gone failed: {err.message}", code=err.code) from None
+        if still is not None:
+            raise ProviderError("Fatal", f"{type_name} {ident}: the delete answered {exc}, but the object still "
+                                "exists", code=getattr(exc, "code", "")) from None
 
     def import_(self, backend_id: str, config: Mapping[str, Any], *, type_name: str,
                 identifier: Any) -> dict[str, Any]:

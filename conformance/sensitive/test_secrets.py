@@ -98,6 +98,51 @@ def test_sc02_generated_secret_survives_rewrites(sec):
     assert sec.run(plan_only=True, token="literal-token-rotated-0001")["actions"] == []
 
 
+def test_a_plan_from_the_cache_is_not_stale_for_a_generated_secret_no_read_returns(sec):
+    """08 apply step 5 (◆ review of 12-18): a plan served from the cache
+    (`--refresh=none`, or `auto` within `max_age`) hashes the row's observation,
+    which keeps the generated secret from the create's response; the apply's
+    read never returns it. That field is left out of the hash on both sides,
+    so the action is not stopped as "changed since plan"."""
+    assert sec.run()["status"] == "finished"
+    code, planned, err = sec.command("plan", {**sec.job(owner="owner-2"), "refresh": "none"})
+    assert code == 0, (planned, err[-2000:])
+    assert {a["address"] for a in planned["actions"]} >= {"s"}
+    job = {"store": f"sqlite:{sec.store_path}", "providers": sec.providers, "secrets": SECRETS,
+           "settings": sec.settings}
+    code, out, err = sec.command("apply", job, "--plan", planned["plan_path"])
+    assert code == 0, (out, err[-2000:])
+    assert {o["address"]: o["status"] for o in out["outcomes"].values()} == {"s": "done", "gen": "done"}
+    # an object changed outside since the plan still stops its action
+    assert sec.run()["status"] == "finished"
+    code, planned, err = sec.command("plan", {**sec.job(owner="owner-3"), "refresh": "none"})
+    assert code == 0, (planned, err[-2000:])
+    sec.control.control("mutate", pid=sec.state()["s"]["data"]["pid"], patch={"Owner": "edited-outside"})
+    code, out, err = sec.command("apply", job, "--plan", planned["plan_path"])
+    stopped = {o["address"]: o["status"] for o in out["outcomes"].values()}
+    assert stopped["s"] == "stale", (out, err[-2000:])
+
+
+def test_the_precondition_retry_compares_a_sensitive_value_as_its_hmac(sec):
+    """05 § PreconditionFailed (review of 12-18): the plan observed the
+    sensitive value as an HMAC, the re-read returns it in clear; the intent
+    check hashes the read before comparing, so an untouched sensitive value
+    does not refuse the single retry."""
+    assert sec.run()["status"] == "finished"
+    sec.control.control("fail", op="update", type="fake:Single", error="PreconditionFailed", times=1)
+    result = sec.run(token="literal-token-rotated-0001")
+    assert result["status"] == "finished", result
+    assert {o["address"]: o["status"] for o in result["outcomes"].values()} == {"lit": "done"}
+    assert result["stats"]["precondition_retries"] == 1
+    # a sensitive value changed outside since the plan still refuses it
+    pid = sec.state()["lit"]["data"]["pid"]
+    sec.control.control("fail", op="update", type="fake:Single", error="PreconditionFailed", times=1)
+    hook = lambda plan: sec.control.control("mutate", pid=pid, patch={"Value": "edited-outside-0001"})  # noqa: E731
+    result = sec.run(token="literal-token-rotated-0002", settings={**sec.settings, "_before_execute": hook})
+    [lit] = result["outcomes"].values()
+    assert lit["status"] == "failed" and "changed during apply" in lit["error"]["message"], lit
+
+
 # ---------------------------------------------------------------------- SC-03
 
 

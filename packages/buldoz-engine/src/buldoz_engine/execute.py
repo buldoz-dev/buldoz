@@ -69,7 +69,7 @@ from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_ta
 from .ratelimit import FamilyLimiter, RateLimits
 from .suspects import log_suspects, perpetual_diff_suspects
 
-__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "StalePlan",
+__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "RunAborted", "StalePlan",
            "boottime", "new_run_id"]
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -83,6 +83,8 @@ _MAX_WORKERS = 256
 # Classes of a create attempt that may have created the object (its answer lost, or
 # the provider gave up waiting for it to settle): a later match may be that object.
 _MAYBE_DONE = frozenset({"Transient", "OperationInProgress"})
+# Error code of a create whose lookup found several candidates (outcome unknown).
+_AMBIGUOUS = "Ambiguous"
 
 
 def new_run_id(now: float | None = None) -> str:
@@ -104,6 +106,11 @@ class ExecutionError(RuntimeError):
 class LeaseExpired(ExecutionError):
     """04 § Time: the lease deadline (minus the margin) has passed; no further
     cloud call is issued by this run."""
+
+
+class RunAborted(LeaseExpired):
+    """Another action hit a store consistency error or lost the lease: the
+    run stops, no further cloud call from any action (03 § Write protocol)."""
 
 
 class StalePlan(Exception):
@@ -410,7 +417,12 @@ class Executor:
                     self._lease_deadline = sent + self.lease_ttl
 
     def _check_lease(self) -> None:
-        """Called before every cloud call (04 § Time, EN-26)."""
+        """Called before every cloud call (04 § Time, EN-26). A run aborted by
+        another action (store consistency error, lease lost) makes none either:
+        the actions already running stop at their next call (polls, steps)."""
+        if self._abort.is_set():
+            raise RunAborted(f"run {self.run_id}: aborted by another action (lease or store consistency error), "
+                             "no further cloud call (run `bdz recover`)")
         if self._leases and boottime() >= self._lease_deadline - self.lease_margin:
             raise LeaseExpired(f"run {self.run_id}: lease not renewed in time, no further cloud call "
                                "(run `bdz recover`)")
@@ -582,7 +594,9 @@ class Executor:
             # Entries stay open for recover, which reconciles from the cloud.
             self._abort.set()
             outcome.status = "failed"
-            if isinstance(exc, LeaseExpired):
+            if isinstance(exc, RunAborted):
+                code = "RunAborted"
+            elif isinstance(exc, LeaseExpired):
                 code = "LeaseExpired"
             elif isinstance(exc, CredentialError):
                 code = "CredentialsExpired"
@@ -700,6 +714,17 @@ class Executor:
         with self._lock:
             self._journal_versions[seq] = version
         if patch.get("status") in ("done", "failed", "abandoned") and (address, seq) in self._local.open:
+            self._local.open.remove((address, seq))
+
+    def _leave_open(self, address: str, seq: int, outcome: Mapping[str, Any] | None = None) -> None:
+        """The entry stays open for recover whatever the action's outcome (the
+        object may exist): ``outcome`` (the identifier known) is journaled first."""
+        if outcome:
+            try:
+                self._journal_update(address, seq, {"outcome": dict(outcome)})
+            except Exception:  # noqa: BLE001 - recover still finds it by markers / identify
+                pass
+        if (address, seq) in self._local.open:
             self._local.open.remove((address, seq))
 
     def _client_token(self, address: str, op: str, step: str = "") -> str:
@@ -949,63 +974,75 @@ class Executor:
             def existing() -> Done | None:
                 return self._existing_create(action, desired, token, lost=lost[0])
 
-        while True:
-            try:
-                result = self._attempts(action, outcome, seq, op, deadline, send, step=step,
-                                        before_retry=existing)
-                break
-            except ProviderError as exc:
-                cls = exc.error_class
-                if cls == "PreconditionFailed" and op == "update" and identifier is not None:
-                    if precondition_retried:
-                        raise
-                    fresh = self._reobserve(action, identifier)
-                    if fresh is None:
-                        raise ProviderError("NotFound", f"{address}: deleted outside during apply",
-                                            code=exc.code) from None
-                    if not _intent_holds(desired, prior.get("observed"), fresh.get("properties") or {}):
+        try:
+            while True:
+                try:
+                    result = self._attempts(action, outcome, seq, op, deadline, send, step=step,
+                                            before_retry=existing)
+                    break
+                except ProviderError as exc:
+                    cls = exc.error_class
+                    if cls == "PreconditionFailed" and op == "update" and identifier is not None:
+                        if precondition_retried:
+                            raise
+                        fresh = self._reobserve(action, identifier)
+                        if fresh is None:
+                            raise ProviderError("NotFound", f"{address}: deleted outside during apply",
+                                                code=exc.code) from None
+                        if not _intent_holds(desired, prior.get("observed"), fresh.get("properties") or {},
+                                             self.hmac_key):
+                            raise ProviderError(
+                                "PreconditionFailed",
+                                f"{address}: changed during apply (the object changed after the plan observed it; "
+                                "plan again)", code=exc.code) from None
+                        with self._lock:
+                            self._stats["precondition_retries"] += 1
+                        precondition_retried = True
+                        prior = {**prior, "observed": fresh.get("properties") or {}, "etag": fresh.get("etag", "")}
+                        continue
+                    if cls == "AlreadyExists" and op == "create":
+                        found = self._existing_create(action, desired, token, lost=lost[0])
+                        if found is not None:
+                            result = found
+                            break
                         raise ProviderError(
-                            "PreconditionFailed",
-                            f"{address}: changed during apply (the object changed after the plan observed it; "
-                            "plan again)", code=exc.code) from None
-                    with self._lock:
-                        self._stats["precondition_retries"] += 1
-                    precondition_retried = True
-                    prior = {**prior, "observed": fresh.get("properties") or {}, "etag": fresh.get("etag", "")}
-                    continue
-                if cls == "AlreadyExists" and op == "create":
-                    found = self._existing_create(action, desired, token, lost=lost[0])
-                    if found is not None:
-                        result = found
-                        break
-                    raise ProviderError(
-                        "AlreadyExists",
-                        f"{address}: an object with this identity already exists and is not owned by this "
-                        "stack; adopt it with ResourceOptions(import_=...) or rename the resource",
-                        code=exc.code) from None
-                if cls == "NotFound" and op == "update":
-                    raise ProviderError(
-                        "NotFound", f"{address}: deleted outside (it is not recreated in this run; plan again)",
-                        code=exc.code) from None
-                if cls == "Forbidden":
-                    raise ProviderError(
-                        "Forbidden",
-                        f"{exc.message} (credentials of phase apply for backend {backend_id})",
-                        code=exc.code) from None
-                raise
-        while isinstance(result, Pending):
-            self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
-                                                "outcome": {"identifier": result.identifier}})
-            if time.monotonic() > deadline:
-                # still running in the cloud: whether it ends well is not known
-                raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
-                                    code="DeadlineExceeded", outcome_unknown=True)
-            time.sleep(min(max(result.retry_after, 0.02), 2.0))
-            token_ = result.lro_token
-            result = self._attempts(
-                action, outcome, seq, "poll", deadline,
-                lambda token_=token_: client.poll(backend_id, config, type_name=type_name, lro_token=token_,
-                                                  deadline=self._wall(deadline)))
+                            "AlreadyExists",
+                            f"{address}: an object with this identity already exists and is not owned by this "
+                            "stack; adopt it with ResourceOptions(import_=...) or rename the resource",
+                            code=exc.code) from None
+                    if cls == "NotFound" and op == "update":
+                        raise ProviderError(
+                            "NotFound", f"{address}: deleted outside (it is not recreated in this run; plan again)",
+                            code=exc.code) from None
+                    if cls == "Forbidden":
+                        raise ProviderError(
+                            "Forbidden",
+                            f"{exc.message} (credentials of phase apply for backend {backend_id})",
+                            code=exc.code) from None
+                    raise
+            while isinstance(result, Pending):
+                # the provider accepted the call: from now on, a failure (a poll that
+                # fails, the deadline) does not say whether the operation completes
+                lost[0] = True
+                self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
+                                                    "outcome": {"identifier": result.identifier}})
+                if time.monotonic() > deadline:
+                    # still running in the cloud: whether it ends well is not known
+                    raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
+                                        code="DeadlineExceeded", outcome_unknown=True)
+                time.sleep(min(max(result.retry_after, 0.02), 2.0))
+                token_ = result.lro_token
+                result = self._attempts(
+                    action, outcome, seq, "poll", deadline,
+                    lambda token_=token_: client.poll(backend_id, config, type_name=type_name, lro_token=token_,
+                                                      deadline=self._wall(deadline)))
+        except ProviderError as exc:
+            if op == "create" and lost[0] and not exc.outcome_unknown:
+                # 05 § apply: an attempt of this entry may have created the object
+                # (its answer lost, or the operation accepted and then not followed
+                # to its end): the create's outcome is unknown, whatever came after
+                exc.outcome_unknown = True
+            raise
         return result
 
     def _attempts(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, op: str, deadline: float,
@@ -1132,20 +1169,38 @@ class Executor:
         object the first attempt created yet: nothing found is asked again
         until that long has passed, before the create is sent again (a
         duplicate otherwise: M4 night of 12-16, EN-44). An object found but not
-        ours ends the search at once."""
+        ours ends the search at once.
+
+        The objects the address already tracks are excluded (a create-before-
+        destroy's old object carries the same markers). Several candidates
+        raise an ``Ambiguous`` error with an unknown outcome: the create is not
+        sent again and its entry stays open for recover."""
         backend_id = action["backend"]
         client, config = self._backend(backend_id)
         markers = self._markers(backend_id, action["address"])
+        # the objects this address already tracks (a replace's old object, deposed
+        # ones) carry the same markers: never the result of this create (03 § Replace)
+        exclude = self._tracked_pids(action)
         give_up = time.monotonic() + self._lag(action["type"])
         attempt = 0
         while True:
             self._check_lease()
             try:
                 found = client.identify(backend_id, config, type_name=action["type"], mode="recover",
-                                        desired=desired, client_token=token, ownership_tags=markers)
+                                        desired=desired, client_token=token, ownership_tags=markers,
+                                        exclude_pids=exclude)
             except ProviderError:
                 return None
+            if "ambiguous" in found:
+                # several candidates: never guessed, and never sent again (one of
+                # them may be what an attempt of this entry made)
+                raise ProviderError(
+                    "Fatal", f"{action['address']}: {len(found['ambiguous'])} objects match this create "
+                    f"({', '.join(c['pid'] for c in found['ambiguous'])}); resolve with `bdz state`",
+                    code=_AMBIGUOUS, outcome_unknown=True)
             obs = self._observe_one(action, found["found"]["identifier"]) if "found" in found else None
+            if obs is not None and obs.get("pid") in exclude:
+                obs = None  # a provider that ignores exclude_pids (plain): still not this create's
             if obs is not None:
                 if not (self._owned(action["type"], obs, markers)
                         or (lost and self._lost_tagless(action, obs, desired))):
@@ -1154,12 +1209,27 @@ class Executor:
                     self._stats["identified_existing"] += 1
                 return Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
                             obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
-            if "ambiguous" in found or time.monotonic() >= give_up:
+            if time.monotonic() >= give_up:
                 return None
             attempt += 1
             with self._lock:
                 self._stats["lag_waits"] += 1
             time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
+
+    def _tracked_pids(self, action: Mapping[str, Any]) -> list[str]:
+        """The objects the row at ``action``'s address tracks that still exist
+        next to the one being created (a create-before-destroy's old object,
+        deposed ones): a create of that address never made them. Not the pid
+        of an object already deleted (DBR, a recreate after a delete outside):
+        a derived identity gives the new object that same pid."""
+        replace = action.get("replace") or {}
+        pids = {replace.get("old_pid")} if replace.get("mode") == "cbd" else set()
+        row = self._row(action["address"])
+        if row is not None:
+            if row.data.get("status") in _LIVE:  # a CBD's transitional row: the old object
+                pids.add(row.data.get("pid"))
+            pids |= {d.get("pid") for d in row.data.get("deposed") or []}
+        return sorted(p for p in pids if p)
 
     def _lost_tagless(self, action: Mapping[str, Any], obs: Mapping[str, Any],
                       desired: Mapping[str, Any] | None) -> bool:
@@ -1243,7 +1313,9 @@ class Executor:
         node = self.nodes.get(address, {})
         entry = self._entry(action["type"])
         tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
-        owned = set()
+        # 03 § owned_tags: the keys this write applied (a key removed from the
+        # program was removed from the object by it); unchanged without tags sent
+        owned = set((base or {}).get("owned_tags") or [])
         if tag_prop and isinstance(applied.get(tag_prop), (list, dict)):
             tags = applied[tag_prop]
             owned = {t["Key"] for t in tags} if isinstance(tags, list) else set(tags)
@@ -1265,7 +1337,7 @@ class Executor:
             "lifecycle": copy.deepcopy(node.get("lifecycle") or {}) if node else data.get("lifecycle", {}),
             "deps": list(node["deps"]) if node else data.get("deps", []),
             "origin": dict(action.get("origin") or data.get("origin") or {"file": "<state>", "line": 1}),
-            "owned_tags": sorted(owned | set(data.get("owned_tags") or [])),
+            "owned_tags": sorted(owned),
             "generation": generation,
             "row_schema": 1,
         })
@@ -1328,8 +1400,8 @@ class Executor:
             if read:
                 try:
                     again = self._settle_read_back(action, entry, done, applied, ctx)
-                except ProviderError:
-                    again = None  # the read failed: what the write returned stands
+                except (ProviderError, LeaseExpired):
+                    again = None  # the read failed, or no call is allowed now: what the write returned stands
                 if again is not None:
                     found = again
             self._report_suspects(found)
@@ -1464,22 +1536,30 @@ class Executor:
             # apply): the object may exist, or still be in the making. Look for
             # it once; a definite error left nothing (05 § apply).
             maybe = exc.outcome_unknown or exc.error_class in _MAYBE_DONE
-            found = self._existing_create(action, send, token, lost=True) if maybe else None
+            found = None
+            if maybe and exc.code != _AMBIGUOUS:
+                try:
+                    found = self._existing_create(action, send, token, lost=True)
+                except ProviderError as ambiguous:
+                    exc = ambiguous
             if found is None:
                 # 05 § apply: a create-then-tag type may fail *after* the object was
                 # created (the tag call failed). Then the row keeps the object.
-                kept = self._created_before_failure(action, outcome, seq, exc, send=send, applied=applied,
-                                                    base=base, generation=generation, finalize=finalize)
+                kept = exc.code != _AMBIGUOUS and self._created_before_failure(
+                    action, outcome, seq, exc, send=send, applied=applied, base=base, generation=generation,
+                    finalize=finalize)
                 if not kept and (exc.outcome_unknown or (
                         exc.error_class in _RETRIED and self._idempotency(action["type"]) == "none")):
-                    # Every attempt failed retryably (gave up, or the deadline) on a
-                    # type with nothing to prove no attempt created the object (no
-                    # client token, no natural key; identify found nothing), or the
-                    # last answer was lost: the object may exist. The entry stays
-                    # open with the transitional row: recover looks again and
-                    # reports orphan suspects (03 § Recover).
-                    if (address, seq) in self._local.open:
-                        self._local.open.remove((address, seq))
+                    # An attempt's answer was lost, the provider gave up waiting
+                    # (OperationInProgress), or an accepted operation was not
+                    # followed to its end (a poll failed, the deadline) — whatever
+                    # the idempotency: a client token is no recover clue — or every
+                    # attempt failed retryably on a type with nothing to prove no
+                    # attempt created the object; identify found nothing: the
+                    # object may exist. The entry stays open with the transitional
+                    # row: recover looks again and reports orphan suspects (03 §
+                    # Recover).
+                    self._leave_open(address, seq)
                     raise ProviderError(exc.error_class, f"{exc.message}; the object may exist: its journal "
                                         "entry stays open for `bdz recover`", code=exc.code,
                                         outcome_unknown=exc.outcome_unknown) from None
@@ -1487,24 +1567,34 @@ class Executor:
                     undo()
                 raise
             done = found
-        props, stored = self._observed(done, None, address=address, applied=applied)
-        for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
-            stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)
-        sensitive = {p[0] for p in done.sensitive_paths if p}
-        self._set_result(address, props, sensitive)
-        with self._lock:
-            self._created_at[address] = time.monotonic()
-        self.faults.hit(points[1])
-        substeps = None
-        if stepwise:
-            substeps = {"create": {"status": "done", "at": _iso()},
-                        **{name: {"status": "pending", "at": _iso()} for name in steps}}
-        data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
-                              generation=generation, substeps=substeps)
-        if steps:
-            data["status"] = "partial"
-        if finalize is not None:
-            data = finalize(data)
+        try:
+            props, stored = self._observed(done, None, address=address, applied=applied)
+            for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
+                stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)
+            sensitive = {p[0] for p in done.sensitive_paths if p}
+            self._set_result(address, props, sensitive)
+            with self._lock:
+                self._created_at[address] = time.monotonic()
+            self.faults.hit(points[1])
+            substeps = None
+            if stepwise:
+                substeps = {"create": {"status": "done", "at": _iso()},
+                            **{name: {"status": "pending", "at": _iso()} for name in steps}}
+            data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
+                                  generation=generation, substeps=substeps)
+            if steps:
+                data["status"] = "partial"
+            if finalize is not None:
+                data = finalize(data)
+        except (LeaseExpired, StoreError, CredentialError):
+            raise  # the run aborts: its open entries stay for recover
+        except Exception as exc:
+            # 03 § Write protocol: the object exists (Done), so the entry is never
+            # closed `failed` over the transitional row — the next apply's recover
+            # finds the object (journaled identifier), writes its row and checks
+            # its sinks (a generated secret no sink holds: `tainted`).
+            self._leave_open(address, seq, {"identifier": done.identifier})
+            raise _after_create(exc, address) from exc
         self._put(address, data)
         self.faults.hit(points[2])
         self._journal_update(address, seq, {"status": "done", "outcome": {"identifier": done.identifier}})
@@ -1534,14 +1624,16 @@ class Executor:
         token = self._client_token(action["address"], "create")
         try:
             self._check_lease()
+            exclude = self._tracked_pids(action)
             found = client.identify(backend_id, config, type_name=action["type"], mode="recover", desired=send,
-                                    client_token=token, pid_expected=self._pid_expected(action, send))
+                                    client_token=token, pid_expected=self._pid_expected(action, send),
+                                    exclude_pids=exclude)
         except ProviderError:
             return False
         if "found" not in found:
             return False
         obs = self._observe_one(action, found["found"]["identifier"])
-        if obs is None:
+        if obs is None or obs.get("pid") in exclude:
             return False
         tags = _tag_map((obs.get("properties") or {}).get(ownership["tag_property"][0])) or {}
         markers = self._markers(backend_id, action["address"])
@@ -1627,19 +1719,31 @@ class Executor:
         # apply from a file re-observes before calling, 08 step 5).
         generation = int(existing.data.get("generation", 0)) if existing is not None and recreate else 0
 
+        # What the row knows of the address, not of the object: kept by the
+        # transitional row and the new one (deposed objects still to delete,
+        # aliases); a recreate keeps the deleted object's pid until the new
+        # one is confirmed (recover then puts the row back as it was).
+        kept = {k: existing.data[k] for k in ("aliases", "deposed") if existing is not None and existing.data.get(k)}
+        if recreate:
+            kept.update({k: existing.data[k] for k in ("pid", "identifier") if existing.data.get(k)})
+
         def transitional(seq: int, extra: dict[str, Any]) -> None:
             self._put(address, {"type": action["type"], "backend": action["backend"], "status": "creating",
-                                "origin": dict(action.get("origin") or {}), "generation": generation,
-                                **({"aliases": existing.data.get("aliases", [])} if existing else {})})
+                                "origin": dict(action.get("origin") or {}), "generation": generation, **kept})
 
         def undo() -> None:
             row = self._row(address)
-            if row is not None and row.data.get("status") == "creating":
-                self.store.delete_resource(self.stack, address, row.row_version, self._fence(address))
-                with self._lock:
-                    self._rows.pop(address, None)
+            if row is None or row.data.get("status") != "creating":
+                return
+            if existing is not None and existing.data.get("status") != "creating":
+                self._put(address, dict(existing.data))  # nothing was made: the row as before
+                return
+            self.store.delete_resource(self.stack, address, row.row_version, self._fence(address))
+            with self._lock:
+                self._rows.pop(address, None)
 
-        self._create(action, outcome, base=None, generation=generation, transitional=transitional, undo=undo)
+        self._create(action, outcome, base={k: v for k, v in kept.items() if k in ("aliases", "deposed")} or None,
+                     generation=generation, transitional=transitional, undo=undo)
 
     def _update(self, action: Mapping[str, Any], outcome: ActionOutcome, op_name: str) -> None:
         address = action["address"]
@@ -1798,15 +1902,18 @@ class Executor:
             self.faults.hit("C5")
             self._journal_update(address, seq, {"status": "done"})
             return
+        prior_status = row.data.get("status") or "live"
         seq = self._journal(address, "delete", "", {"pid_expected": row.data.get("pid"),
                                                      "identifier": row.data.get("identifier"),
-                                                     "prior_row_version": row.row_version})
+                                                     "prior_row_version": row.row_version,
+                                                     "prior_status": prior_status})
         self._put(address, {**row.data, "status": "deleting"})
         self.faults.hit("C1")
         try:
             self._delete_object(action, outcome, seq, row.data.get("identifier"))
         except ProviderError:
-            self._put(address, {**self._row(address).data, "status": "live"})
+            # the object stays: so does what the row knew of it (tainted, partial)
+            self._put(address, {**self._row(address).data, "status": prior_status})
             raise
         self.faults.hit("C4")
         self._tombstone(address, "deleted")
@@ -2089,6 +2196,15 @@ class Executor:
         return found
 
 
+def _after_create(exc: Exception, address: str) -> ProviderError:
+    """The error of a create that failed after the object was made (a sink
+    write, the row's data): reported on the action, the entry left open."""
+    what = exc.message if isinstance(exc, ProviderError) else f"{type(exc).__name__}: {exc}"
+    return ProviderError(exc.error_class if isinstance(exc, ProviderError) else "Fatal",
+                         f"{address}: created, then {what}; its journal entry stays open for `bdz recover`",
+                         code=exc.code if isinstance(exc, ProviderError) else "")
+
+
 def _sink_target(uri: str, default_backend: str) -> tuple[str, str]:
     """``ssm:[backend@]/path`` (01 § store-ref) -> (backend id, URI without the backend)."""
     scheme, _, rest = uri.partition(":")
@@ -2116,14 +2232,23 @@ def _tag_map(value: Any) -> dict[str, Any] | None:
 
 
 def _intent_holds(desired: Mapping[str, Any] | None, planned: Mapping[str, Any] | None,
-                  fresh: Mapping[str, Any]) -> bool:
+                  fresh: Mapping[str, Any], hmac_key: tuple[str, bytes] | None = None) -> bool:
     """05 § PreconditionFailed: the plan's intent still holds if nothing the
     action sends changed since the plan's observation. Maps (tags) are compared
     on the keys the action sends only, so a foreign tag added meanwhile does
-    not stop the action."""
+    not stop the action. A value the plan observed as an HMAC (sensitive, 15)
+    is compared as the HMAC of the re-read one (``fresh`` is plaintext); an
+    encrypted one as its HMAC field. Without an HMAC key it cannot be judged:
+    the intent does not hold."""
     planned = planned or {}
     for key, want in (desired or {}).items():
         before, now = planned.get(key), fresh.get(key)
+        if isinstance(before, Mapping) and before.get("$t") in ("hmac", "enc"):
+            held = before.get("v") if before["$t"] == "hmac" else before.get("h")
+            if now is None or hmac_key is None or hmac_key[0] == "none" or \
+                    hmac_value(*hmac_key, now)["v"] != held:
+                return False
+            continue
         want_map = _tag_map(want)
         if want_map is not None and (_tag_map(before) is not None or _tag_map(now) is not None):
             before_map, now_map = _tag_map(before) or {}, _tag_map(now) or {}

@@ -153,6 +153,17 @@ deadline: …                    # from lifecycle.timeouts
   happened. A create with an unknown outcome is never journaled `failed`:
   the executor asks `identify(recover)` once and, finding its own object,
   records it; else the entry and the `creating` row stay open for `recover`.
+  **◆** (proposal, review of 12-18) A create's outcome is also unknown
+  when **any** attempt of its entry may have made the object (a `Transient`
+  or `OperationInProgress` answer, then retries that gave up, whatever the
+  last error) and once the provider accepted it (`Pending`): a poll that
+  fails leaves it unknown. This holds for every idempotency — a client
+  token is no recover clue — and recover reports orphan suspects for
+  tagless client-token types as for non-idempotent ones. The planner adopts
+  an object observed at an address without a row when it carries this
+  store's, stack's and address's markers (the object of a create whose
+  entry recover abandoned before it became visible), never creating a
+  second one.
 - **Definite errors ◆** (proposal, review of 12-17). A create answering an
   error of any class but `Transient` and `OperationInProgress` has left no
   object: a provider that made the object and then saw it fail while
@@ -271,7 +282,12 @@ Executor details (settled in step 8b):
 - **Lost create responses on types without `client_token`**: before retrying
   a create of a `natural_key` / `none` type the executor calls
   `identify(recover)`; an object it owns (markers present) is the result, so
-  a retry never makes a duplicate. "Ours" requires the ownership markers,
+  a retry never makes a duplicate. **◆** (proposal, review of 12-18) The
+  lookup sends `exclude_pids`: the objects the address already tracks (a
+  create-before-destroy's old object, deposed ones) carry the same markers
+  and are never this create's result. Several candidates (`ambiguous`) →
+  the create is not sent again: its outcome is unknown, the entry stays
+  open for recover (which reports it ambiguous). "Ours" requires the ownership markers,
   with one exception **◆** (proposal, review of 12-17): a tagless
   `natural_key` type (`AWS::Lambda::Permission`) found on a retry of the
   **same journal entry**, after an attempt whose answer was lost (`Transient`,
@@ -392,6 +408,11 @@ table** (curated overlay: regexes over summary/detail → class); unmatched →
 `Fatal`. Plain providers retry internally (SDK retries), so `Throttled` and
 `Transient` are rarely seen; the executor only limits concurrency for them,
 it cannot drive rates (no AIMD).
+
+**◆** (proposal, review of 12-18) A pattern match is no proof: a delete
+whose diagnostic is classified `NotFound` (which the executor takes as
+success) is confirmed by a read of the object; still there → `Fatal` (the
+missing thing was another object, such as a referenced security group).
 
 **(proposal, step 17)** The overlay's rules are tried first, then the
 engine's default table (expired token → `Transient` with a credential

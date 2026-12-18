@@ -297,7 +297,12 @@ C1 is between 1 and 2 (intent recorded, nothing sent).
   closed. A crash between intent and row leaves an entry without a row:
   nothing was sent. A closed entry never leaves a `creating` row tracking an
   object; the only `creating` row without an open entry is DBR's D3/D4 (no
-  object), which recover removes.
+  object), which recover removes. **◆** (proposal, review of 12-18) Once a
+  create's `Done` is received, a failure before its row is written (a sink
+  write refused, the row's data not computable) never closes the entry
+  `failed`: the identifier is journaled in `outcome` and the entry stays
+  open, so the next apply's recover records the object (`tainted` when no
+  sink holds its generated secret).
 - **Composites** run each step with the whole protocol (own entry `op: step`,
   C1/C4/C5) and write the row after each: `substeps[step] = done`, status
   `partial` until the last step; a failed step leaves `partial` with that
@@ -311,6 +316,8 @@ C1 is between 1 and 2 (intent recorded, nothing sent).
 - **Store consistency errors** (a conditional write fails despite the lease)
   and an expired lease ([04 § Time](04-state-store.md#time)) abort the run
   without closing its open entries: recover reconciles them from the cloud.
+  **◆** (proposal, review of 12-18) The actions already running stop at
+  their next cloud call (a poll, a composite step), their entries open too.
 
 - An `If-Match` failure at step 4 means another writer touched the row
   despite the lease: abort the run (fencing should have prevented it; report
@@ -373,14 +380,14 @@ processes journal entries not in a terminal status, oldest first:
 
 | Entry state | Resolution |
 |---|---|
-| `intent`, op `create` | Find the resource: by `pid_expected` (derived identity), by journaled `identifier`, by ownership tags (`tags` strategy), by `client_token` (backend `identify`), by natural key. Found → treat as done, observe, write row — except when the type has a **generated secret** that cannot be read back and no sink holds it: then the row is `tainted` (replace needed). Not found → `abandoned`, row deleted (`delete_resource`). Replace entries: [§ Replace](#replace). |
+| `intent`, op `create` | Find the resource: by `pid_expected` (derived identity), by journaled `identifier`, by ownership tags (`tags` strategy), by `client_token` (backend `identify`), by natural key. **◆** (proposal, review of 12-18) What is found must be proven ours: the journaled identifier, our markers, or — no markers to prove it (tagless, or a create-then-tag type), none of another owner — exactly what the entry sent; a namesake is not found. Found → treat as done, observe, write row — except when the type has a **generated secret** that cannot be read back and no sink holds it: then the row is `tainted` (replace needed). Not found → `abandoned`, row deleted (`delete_resource`) — **◆** (proposal, review of 12-18) except a recreate after a delete outside, whose `creating` row keeps the deleted object's pid and goes back to `live`, and a row with `deposed` objects, which becomes a tombstone keeping them for the next plan's deletes. Replace entries: [§ Replace](#replace). |
 | `intent`, op `update`/`step` | Observe; if observed matches the intent's inputs on the covered paths → done; else `abandoned` (the next plan redoes it — steps are idempotent). |
-| `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live`. |
+| `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live` — **◆** to its status before the delete, journaled as `prior_status` in the intent (`tainted`, `partial` are kept; proposal, review of 12-18); a failed delete call does the same. |
 | `pending` | `poll(lro_token)` and continue the normal protocol; if the token is rejected, fall back to the `intent` rules using the journaled `identifier`. |
 | op `sink` | Read the sink's tags (`Extension.SecretMeta`, never the value): same pid and generation → done; older or absent → the value is lost: row `tainted`. |
 | Transitional row, no open entry | `creating` (DBR after D3/D4: the old object deleted, the new one not created) → row removed, the next plan creates; `replacing` set → cleared; `deleting` or a `deposed` object `deleting` → observed: absent → gone, present → `live`. |
 | op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-stack-moves.md#recover). Takes the leases of both stacks (ordered). |
-| Non-idempotent create not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
+| Non-idempotent create (**◆** or a tagless `client_token` one: the token is no recover clue) not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
 
 Recover never calls `apply`: it only observes, polls, identifies, reads
 sink tags and fixes state. It is a run of its own (`kind: recover`): it
@@ -499,7 +506,7 @@ applied, `O` observed; `·` = absent.
 | ≠ | ≠ | = | converged outside | record `A := D`, no call |
 | ≠ | ≠ | ≠ | change + drift | update, report the drift |
 | D=· A=· | | O≠· | owned by others | ignore |
-| D=· A≠· | | | removed from config | reset to registry default if declared, else stop managing (drop from `A`) |
+| D=· A≠· | | | removed from config | reset to registry default if declared; **◆** a key of a map the program still sends (an owned tag, a nested key) → update without it, which removes it (proposal, review of 12-18); else stop managing (drop from `A`) |
 | path in `ignore_changes` | | | ignored | none (create still sends it) |
 | `create_only` path in "update" | | | | replace |
 | write-only path | compared as `HMAC(D)` vs `A` | | | update if different; never drift |

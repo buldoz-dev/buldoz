@@ -353,3 +353,29 @@ def test_keyless_store_hmacs_with_its_own_random_key(pf):
     assert public not in {h["v"] for h in found}
     path, _ = pf.plan_file(rev=2)
     assert public.encode() not in path.read_bytes() and key["key_id"].encode() in path.read_bytes()
+
+
+def test_providers_are_stopped_when_the_store_keys_fail_to_load(pf, monkeypatch):
+    """Review of 12-18, finding 14: an error loading the store keys while
+    applying a plan file left the started provider processes running."""
+    import buldoz_engine.apply
+    from buldoz_engine.backend import BackendClient
+
+    assert pf.apply()["status"] == "finished"
+    path, _ = pf.plan_file(size=2)
+    started, closed = [], []
+    start, close = BackendClient.start, BackendClient.close
+    monkeypatch.setattr(BackendClient, "start", lambda self: (started.append(self), start(self))[1])
+    monkeypatch.setattr(BackendClient, "close", lambda self: (closed.append(self), close(self))[1])
+
+    def failing(*args, **kwargs):
+        raise RuntimeError("injected: the KEK cannot be unwrapped")
+
+    monkeypatch.setattr(buldoz_engine.apply, "run_keys", failing)
+    store = SQLiteStore.open(pf.store_path)
+    try:
+        with pytest.raises(RuntimeError, match="KEK"):
+            buldoz_engine.apply._apply_plan(path, store=store, providers=pf.providers, secrets=SECRETS)
+    finally:
+        store.close()
+    assert started and all(c in closed for c in started)

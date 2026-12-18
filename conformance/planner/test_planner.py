@@ -378,3 +378,27 @@ def test_moved_out_awaits_instead_of_deleting():
     rows = baseline(SINGLE)
     p = plan(ir(moved_out=[{"address": "s", "to_stack": "other"}]), rows)
     assert kinds(p) == [("await_move", "s")]
+
+
+def test_deposed_objects_are_deleted_after_their_dependents_actions():
+    """A CBD replace whose dependent's update failed leaves the old object
+    deposed and still referenced: the next run deletes it only after the
+    dependent's action (review of 12-18, finding 4), as R5 waits for them;
+    a removed dependent row's delete too."""
+    def program(allow):
+        return ir(node("src", "Tagged", {"Name": "src-1"}),
+                  node("consumer", "Named", {"Name": "role-c", "Target": ref("src", "Endpoint"),
+                                             "Policy": {"Version": "1", "Allow": [allow]}}))
+
+    rows = baseline(program("a"))
+    for r in rows:
+        if r["address"] == "src":
+            r["data"]["deposed"] = [{"pid": "fake/src/old", "identifier": {"Id": "old"}, "status": "live"}]
+    p = plan(program("b"), rows)
+    [update] = by_address(p, "consumer", "update")
+    [deposed] = [a for a in p["actions"] if a.get("reason") == "deposed"]
+    assert update["id"] in deposed["after_actions"]
+    p = plan(ir(node("src", "Tagged", {"Name": "src-1"})), rows)
+    [removed] = by_address(p, "consumer", "delete")
+    [deposed] = [a for a in p["actions"] if a.get("reason") == "deposed"]
+    assert removed["id"] in deposed["after_actions"]
