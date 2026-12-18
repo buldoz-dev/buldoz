@@ -31,6 +31,7 @@ from typing import Any
 
 from buldoz_core.ir import ir_schema
 
+from .environment import default_pass_env, select
 from .observe import parse_duration
 
 __all__ = ["ConfigError", "Project", "load_project", "deep_merge", "CONFIG_FILE"]
@@ -122,6 +123,9 @@ class Project:
             out["refresh"] = copy.deepcopy(self.refresh)
         if self.credentials:
             out["credentials"] = copy.deepcopy(self.credentials)
+        keks = (self.raw.get("store") or {}).get("keks")
+        if keks:
+            out["encryption"] = {"allowed_keks": list(keks)}
         if self.previous_stacks:
             out["previous_stacks"] = list(self.previous_stacks)
         return out
@@ -134,17 +138,29 @@ class Project:
     def providers(self) -> dict[str, Any]:
         """``[providers]`` → ``run(providers=…)``: kind → ``{command, env, binary?}``.
 
+        ``env`` is what the provider gets besides the engine's allowlist
+        (13 § Provider environment, ``environment.provider_env``): the
+        variables ``pass_env`` names (default ``AWS_*`` for an ``aws``
+        provider), then the entry's ``env`` values.
+
         - ``command = [...]`` (+ ``env``): a local command **(proposal)**: for
           development providers and tests.
         - ``source = "buldoz/<name>"``: a Buldoz provider distributed as the
           Python package ``buldoz_<name>`` (``python -m buldoz_<name>.provider``)
           **(proposal)** until binaries are published.
         - ``source = "<registry host>/<ns>/<name>"`` + exact ``version``: a plain
-          Terraform provider, installed and checksum-verified on first use
-          (``buldoz_provider.install``)."""
+          Terraform provider, installed on first use and verified
+          (``buldoz_provider.install``: archive hash, signed SHA256SUMS
+          against a pinned key or the entry's ``signing_keys``) against the
+          ``providers`` pin of ``buldoz.lock``: strict mode (``--locked``)
+          refuses a kind the lock does not pin, or a pin for another
+          source/version or without this platform; resolve mode records
+          the pin (13 § Providers)."""
         out: dict[str, Any] = {}
+        lock = None
         for kind, spec in self.provider_specs.items():
-            env = {**os.environ, **{k: str(v) for k, v in (spec.get("env") or {}).items()}}
+            pass_env = [*default_pass_env(spec.get("source")), *spec.get("pass_env", [])]
+            env = {**select(pass_env), **{k: str(v) for k, v in (spec.get("env") or {}).items()}}
             if "command" in spec:
                 command = [str(c) for c in spec["command"]]
                 if command and command[0] in ("python", "python3"):
@@ -162,14 +178,51 @@ class Project:
                                       f"{module.split('.')[0]})")
                 out[kind] = {"command": [sys.executable, "-m", module], "env": env}
                 continue
-            from buldoz_provider.install import InstallError, install
-
-            try:
-                path, _ = install(source, str(spec["version"]))
-            except InstallError as exc:
-                raise ConfigError(f"[providers] {kind}: {exc}") from None
+            if lock is None:
+                lock = _load_lock(self.lock_path)
+            path = self._install(kind, spec, lock)
             out[kind] = {"command": [str(path)], "env": env, "binary": str(path)}
+        if lock is not None and lock.changed:
+            lock.save()
         return out
+
+    def _install(self, kind: str, spec: Mapping[str, Any], lock: Any) -> Path:
+        """Install a plain Terraform provider against its ``buldoz.lock`` pin."""
+        from buldoz_provider.install import InstallError, current_platform, install
+
+        source, version = str(spec["source"]), str(spec["version"])
+        pin = lock.provider_pin(kind)
+        if pin is not None and (pin.get("source"), pin.get("version")) != (source, version):
+            if self.locked:
+                raise ConfigError(f"[providers] {kind}: buldoz.lock pins {pin.get('source')} {pin.get('version')}, "
+                                  f"buldoz.toml asks for {source} {version} (run without --locked to re-pin)")
+            pin = None
+        platform_key = "_".join(current_platform())
+        if self.locked and (pin is None or platform_key not in (pin.get("hashes") or {})):
+            what = "is not pinned" if pin is None else f"has no {platform_key} hash"
+            raise ConfigError(f"[providers] {kind}: {source} {version} {what} in buldoz.lock "
+                              "(run without --locked to pin it)")
+        try:
+            path, installed = install(source, version, expected=pin,
+                                      signing_keys=[str(k) for k in spec.get("signing_keys") or []])
+        except InstallError as exc:
+            raise ConfigError(f"[providers] {kind}: {exc}") from None
+        if not self.locked:
+            merged = dict(installed)
+            if pin is not None:  # same source and version: keep what other platforms recorded
+                merged["hashes"] = {**pin.get("hashes", {}), **installed.get("hashes", {})}
+                merged["executables"] = {**(pin.get("executables") or {}), **(installed.get("executables") or {})}
+            lock.pin_provider(kind, merged)
+        return Path(path)
+
+
+def _load_lock(path: Path) -> Any:
+    from .lock import LockError, LockFile
+
+    try:
+        return LockFile.load(path)
+    except LockError as exc:
+        raise ConfigError(f"{path}: {exc}") from None
 
 
 def _find_root(start: Path) -> Path:
@@ -260,6 +313,9 @@ def load_project(
                 for p in proj.get("previous_stacks") or []]
 
     # ---- store
+    keks = (merged.get("store") or {}).get("keks", [])
+    if not isinstance(keks, list) or not all(isinstance(k, str) and ":" in k for k in keks):
+        raise ConfigError("[store] keks is a list of KEK URIs (kms:[<backend>@]<key>, passphrase:…)")
     store_url = store or environ.get("BULDOZ_STORE") or (merged.get("store") or {}).get("url") or DEFAULT_STORE
     store_url = _absolute_store(str(store_url), base)
 
@@ -364,6 +420,11 @@ def _providers(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             raise ConfigError(f"[providers] {kind}: expected a table ({{ source = …, version = … }})")
         if ("command" in spec) == ("source" in spec):
             raise ConfigError(f"[providers] {kind}: exactly one of `source` or `command`")
+        pass_env = spec.get("pass_env", [])
+        if not isinstance(pass_env, list) or not all(isinstance(p, str) and p for p in pass_env):
+            raise ConfigError(f"[providers] {kind}: `pass_env` is a list of variable names or prefixes (`AWS_*`)")
+        if not isinstance(spec.get("env", {}), Mapping):
+            raise ConfigError(f"[providers] {kind}: `env` is a table of variable values")
         if "command" in spec:
             if not isinstance(spec["command"], list) or not spec["command"]:
                 raise ConfigError(f"[providers] {kind}: `command` is a non-empty list")
@@ -375,6 +436,9 @@ def _providers(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
                                       "`<registry host>/<namespace>/<name>`")
                 if "version" not in spec:
                     raise ConfigError(f"[providers] {kind}: a Terraform provider needs an exact `version`")
+                keys = spec.get("signing_keys", [])
+                if not isinstance(keys, list) or not all(isinstance(k, str) and k for k in keys):
+                    raise ConfigError(f"[providers] {kind}: `signing_keys` is a list of OpenPGP key fingerprints")
                 key = (source, str(spec["version"]))
                 if key in seen_sources:
                     # one binary, two kinds: its resources would be split between two namespaces

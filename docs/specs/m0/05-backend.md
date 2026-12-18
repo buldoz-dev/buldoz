@@ -313,6 +313,11 @@ engine ──go-plugin handshake, gRPC──► provider process
   line on stdout, gRPC over a Unix socket, AutoMTLS). Any Terraform provider
   binary starts unchanged. Implementation: buldoz-python's `packages/buldoz-provider`
   (`goplugin.py`), each detail traced to go-plugin / terraform-plugin-go source.
+- **◆ Proposal — environment** (security review, 2026-12-17): a provider
+  process gets an allowlisted environment, never the engine's: the
+  variables of [13 § Provider environment](13-cli-config.md#provider-environment)
+  plus go-plugin's own. Third-party binaries (plain Terraform providers)
+  never see `BULDOZ_PASSPHRASE`, CI tokens or other providers' credentials.
 - **AutoMTLS caveat** (found in step 4): go-plugin generates ECDSA **P-521**
   certificates, which gRPC's TLS stacks (BoringSSL; rustls/ring likewise)
   cannot negotiate. Buldoz providers use P-256 and AutoMTLS works with

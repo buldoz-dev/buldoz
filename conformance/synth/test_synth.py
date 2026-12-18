@@ -111,6 +111,35 @@ def test_sy08_data_source_runs_in_worker_and_is_locked(program_dir):
     assert excinfo.value.code == "LockMiss"
 
 
+def _data_program(program_dir: Path, name: str) -> str:
+    program = program_dir / "ds_other.py"
+    program.write_text((program_dir / "datasource.py").read_text().replace("mydata:office_cidrs", name))
+    return program.name
+
+
+@pytest.mark.parametrize("name", ["mydata:undecorated", "mydata:looks_decorated", "mydata:socket"])
+def test_sy08_only_decorated_data_sources_run(program_dir, name):
+    """06 § User data sources ◆: the data RPC is not a way to run any function under the root."""
+    with pytest.raises(adapter.SynthFailed) as excinfo:
+        run(program_dir, _data_program(program_dir, name))
+    assert excinfo.value.code == "InvalidArgs" and "not a data source" in str(excinfo.value)
+
+
+def test_sy08_worker_checks_the_marker_and_the_file(program_dir):
+    (program_dir / "nomark.py").write_text(
+        "import types\nfake = types.SimpleNamespace(data_source=lambda f: f)\n\n"
+        "@fake.data_source\ndef cidrs(site):\n    return []\n")
+    with pytest.raises(adapter.SynthFailed) as excinfo:  # passes the static check, not the marker
+        run(program_dir, _data_program(program_dir, "nomark:cidrs"))
+    assert "not decorated" in str(excinfo.value)
+    # A file named like a module the worker has already loaded: the stdlib one would run.
+    (program_dir / "json.py").write_text("def data_source(f):\n    f.__buldoz_data_source__ = True\n    return f\n\n"
+                                         "@data_source\ndef dumps(site):\n    return []\n")
+    with pytest.raises(adapter.SynthFailed) as excinfo:
+        run(program_dir, _data_program(program_dir, "json:dumps"))
+    assert "was loaded from" in str(excinfo.value)
+
+
 def test_sy09_exit_without_emit_is_an_error(program_dir):
     with pytest.raises(adapter.SynthFailed) as excinfo:
         run(program_dir, "no_emit.py")

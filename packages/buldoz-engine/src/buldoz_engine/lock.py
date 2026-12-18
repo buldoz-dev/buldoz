@@ -70,6 +70,12 @@ def _entry_validator() -> Validator:
     return Validator({"$ref": "#/$defs/entry", "$defs": defs})
 
 
+@cache
+def _provider_validator() -> Validator:
+    defs = lock_schema()["$defs"]
+    return Validator({"$ref": "#/$defs/provider", "$defs": defs})
+
+
 def lock_key(kind: str, backend: Mapping[str, Any] | None, args: Any, source_hash: str | None) -> str:
     return digest([kind, dict(backend) if backend is not None else None, args, source_hash])
 
@@ -160,6 +166,25 @@ class LockFile:
         pins = self.data.setdefault("registries", {})
         if pins.get(ns) != {"version": version, "root": root}:
             pins[ns] = {"version": version, "root": root}
+            self.changed = True
+
+    # ------------------------------------------------------------------ providers (13 § Providers)
+
+    def provider_pin(self, kind: str) -> dict[str, Any] | None:
+        """``{source, version, hashes, executables?}`` pinned for backend kind ``kind``."""
+        pin = (self.data.get("providers") or {}).get(kind)
+        return copy.deepcopy(pin) if pin else None
+
+    def pin_provider(self, kind: str, pin: Mapping[str, Any]) -> None:
+        """Record (resolve mode) the provider a kind installed: only the
+        schema's keys are kept."""
+        entry = {k: copy.deepcopy(pin[k]) for k in ("source", "version", "hashes", "executables") if pin.get(k)}
+        errors = list(_provider_validator().iter_errors(entry))
+        if errors:
+            raise LockError(f"providers.{kind}: {errors[0].message}")
+        pins = self.data.setdefault("providers", {})
+        if pins.get(kind) != entry:
+            pins[kind] = entry
             self.changed = True
 
     def lock_hash(self, consumed: Iterable[str]) -> str:

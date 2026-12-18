@@ -120,7 +120,7 @@ def open_store(url: str, *, create: bool = True) -> Store:
 
             path = Path(url.removeprefix("sqlite:"))
             if create:
-                path.parent.mkdir(parents=True, exist_ok=True)
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             store = SQLiteStore.open(path, auto_init=create)
     except NotFound as exc:
         raise CliError(str(exc)) from None
@@ -528,7 +528,7 @@ def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
             if args.shards:
                 raise CliError("--shards applies to S3 stores only")
             path = Path(url.removeprefix("sqlite:"))
-            path.parent.mkdir(parents=True, exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             store = SQLiteStore.init(path, options)
     except Conflict as exc:
         raise CliError(str(exc)) from None

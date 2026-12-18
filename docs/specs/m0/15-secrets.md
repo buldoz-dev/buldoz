@@ -175,15 +175,38 @@ What the Python prototype settled where this spec left room. Each is a
   `{store, stack, purpose, key_id}` (`stack: "*"` for HMAC keys) so a KMS key
   policy can grant decrypt per stack. Providers list the schemes they serve in
   `capabilities.kek_schemes`. The engine never talks to a KMS itself.
+- **◆ Proposal — trusted KEKs** (security review, 2026-12-17): the engine
+  wraps and unwraps only with a KEK the project trusts — the configured
+  one, one listed in `buldoz.toml` `[store] keks`
+  ([13](13-cli-config.md#buldoztoml)), or any passphrase KEK (the passphrase
+  authenticates the wrapping, `meta` never holds it). A key record or
+  `encryption.kek` naming another `kms:` KEK is refused (`kek_not_allowed`).
+  **Migration**: a store whose key records use a `kms:` KEK that no job
+  passes explicitly must list it in `[store] keks`.
 - **Passphrase KEK** (proposal): `passphrase:argon2id:<salt>` for local
   SQLite stores; the passphrase comes from `settings.encryption.passphrase`
   or `BULDOZ_PASSPHRASE`, never from the store. `age` recipients are not
   implemented yet.
 - **Legacy mode** (proposal): with no KEK configured and no keys in `meta`,
-  15 is not in force — a fixed development HMAC key, and generated secrets
+  15 is not in force — a development HMAC key, and generated secrets
   are HMACed (kept only through a sink). Keys are created by
   `bdz state keys init` or by the first apply once a KEK is configured; a
   plan never creates them.
+- **◆ Proposal — the development HMAC key is per store** (security review,
+  2026-12-17). It was a public constant, so anyone holding a row, a
+  journal entry or a plan file could test guesses of a secret offline.
+  Each store now gets 32 random bytes at `state init`
+  (`meta.dev_hmac_key`, [03](03-state.md#meta--authoritative-one-row-per-store));
+  a store made before gets one at its first writing run (apply, refresh,
+  recover, rebuild — never a plan or an applied plan file, which keep the
+  key their rows or plan were made with). Chosen over refusing sensitive
+  values without a KEK, which would end the zero-setup local mode.
+  **Residual risk**: the key is in `meta` in clear, so whoever can read the
+  store can still test guesses (as with the constant); only a KEK closes
+  that (the HMAC key is then wrapped, and `--no-secrets` readers never get
+  it). **Migration**: on an older keyless store, the first apply after the
+  upgrade sees every HMAC-compared value (given secrets, write-only and
+  sensitive literals) as changed and sends it once more, same value.
 - **Generated secrets carry their HMAC** (`hk`, `h` in the `enc` field), and
   every rewrite of `observed` (update, refresh, recover, move, rebuild)
   carries the row's `enc` fields over: a provider returns a generated secret
@@ -205,6 +228,20 @@ What the Python prototype settled where this spec left room. Each is a
   `stack`, `status`, `plan_hash`. Exports and readers are sealed whole.
   Without the stack's data key `state list` shows addresses only and writes
   are refused.
+- **◆ Proposal — `full` mode refuses plaintext** (security review,
+  2026-12-17): once a store is in `full` mode, a row, journal entry, export
+  set or reader list of a stack without its sealed payload (`$p`) is refused
+  (`encryption.corrupt`) instead of read as plaintext — otherwise anyone
+  with write access to the store could plant rows the engine acts on.
+  Stacks that already held plaintext when the mode came into force are
+  listed in `encryption.plaintext_stacks` ([03](03-state.md#meta--authoritative-one-row-per-store)) and read
+  as they are until `bdz state rekey -s <stack>` reseals them (rows, open
+  journal entries refused first, exports, readers) and drops the stack from
+  the list. Run records stay readable in clear (history only; the engine
+  does not act on them). **Migration:** a `full`-mode store made before
+  this change has no list and keeps accepting plaintext in every stack
+  until its first `bdz state rekey`, which records the list (every other
+  stack); rekey each stack to close it.
 - **Plan files** ([08](08-plan.md#artifact)) (proposal): sensitive literals
   of the program and values derived from secrets travel encrypted in a
   top-level `sealed` map (HMAC value → `enc` under the stack data key,

@@ -133,7 +133,7 @@ extension-only tests are skipped with their reason from
 | ID | Test |
 |---|---|
 | FE-01 | The program in 12 § B1 synthesizes to the expected IR (golden file), including the autoname and the traced `apply`. |
-| FE-02 | f-string, `str()`, `.format`, `%`, `Output.concat`, `Output.format`, `Output.json_dumps` with an `Output` → `interp`; a string that is exactly one token → bare `ref`. |
+| FE-02 | f-string, `str()`, `.format`, `%`, `Output.concat`, `Output.format`, `Output.json_dumps` with an `Output` → `interp`; a string that is exactly one token → bare `ref`. ◆ `Output.json_dumps` over an unknown value: the part is a `cel` JSON-encoding it at apply (env `v` the ref), between text parts (EN-49). |
 | FE-03 | `.upper()`, slicing, `encode('ascii','ignore')` on a tokenized string → mangled-token error with property path and origin. |
 | FE-04 | Token in a map key, a name, a key, a component name → error at the call. |
 | FE-05 | `bool`/`==`/`int`/`len`/iteration on an unknown `Output` → `UnknownAtSynth` with origin; on a known one → works. |
@@ -242,6 +242,8 @@ extension-only tests are skipped with their reason from
 | EN-46 | **(proposal)** An `Apply` slower than the ordinary call timeout (`latency`): with the default deadline it is waited for (no error, no identify); with `timeouts.create` shorter than the call, the RPC deadline passes first → outcome unknown → `identify(recover)` finds the object the provider created, the row tracks it, no open entry, plan empty ([05 § apply](05-backend.md#applyrequest--done--pending--error), Deadline). |
 | EN-47 | **(proposal)** Lost create answer (`lose_response`) on a tagless `natural_key` type (`fake:Rule`): the retry identifies the object equal to what was sent → ours (`identified_existing` 1, plan empty). Counter-case: the same object made out of band before the first attempt → `AlreadyExists` with the adopt hint ([05 § Executor details](05-backend.md#error-taxonomy)). |
 | EN-48 | **(proposal)** A create that fails after making the object (`fail(created=true)`, `Invalid`) on a consistency pair (`fake:Rule` right after its parent): the provider rolled the object back, the retry creates it again → one object, the row tracks it, plan empty. Never the failed object adopted. `fail(created=true)` with `OperationInProgress` (the provider stopped waiting, the object kept) and `max_attempts` 1 → the executor looks for the object and records it, one create call ([05 § apply](05-backend.md#applyrequest--done--pending--error), Definite errors). |
+| EN-49 | **(proposal)** `Output.json_dumps({"arn": src.arn, "n": 1})` with `src` created in the same run: the plan keeps the `cel` part over the unknown ARN ([08 § Unknowns](08-plan.md#unknowns)), the executor evaluates it at apply → the fake cloud holds valid JSON with the ARN, the row the same text, next plan empty; through a plan file too (`plan_cel`, valid against plan.schema.json). |
+| EN-50 | **(proposal)** `f"enabled={enabled}"` with a boolean known only at apply (a `cel` over an ARN made in the run): the cloud and the row hold `enabled=true`, the text the plan writes once the value is known ([01](01-ir.md) `interp`), next plan empty. |
 
 ### Observation
 

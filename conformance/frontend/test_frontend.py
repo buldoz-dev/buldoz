@@ -50,7 +50,11 @@ def test_fe02_strings_carrying_refs_become_interp(run):
     assert desc["percent"] == {"$t": "interp", "parts": [arn, "/x"]}
     assert desc["concat"] == {"$t": "interp", "parts": ["a", arn, "b"]}
     assert desc["oformat"] == {"$t": "interp", "parts": [arn, ":7"]}
-    assert desc["json"] == {"$t": "interp", "parts": ['{"arn": "', arn, '", "n": 1}']}
+    # Output.json_dumps: the unknown value is JSON-encoded at apply (a cel part
+    # over the ref), so the text stays valid JSON whatever it holds (EN-49)
+    head, encoded, tail = desc["json"]["parts"]
+    assert desc["json"]["$t"] == "interp" and (head, tail) == ('{"arn": ', ', "n": 1}')
+    assert encoded["$t"] == "cel" and isinstance(encoded["src"], str) and encoded["env"] == {"v": arn}
     assert desc["plus"] == {"$t": "interp", "parts": ["pre-", arn, "-post"]}
     assert nodes["named"]["properties"]["Policy"] == {"arn": arn, "k": {"x": 1}}
 

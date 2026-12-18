@@ -24,21 +24,23 @@ jobs:
       run:
         working-directory: buldoz
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: buldoz
 
       - name: Pinned buldoz-python commit
         id: pin
         run: echo "rev=$(tr -d '[:space:]' < BULDOZ_PYTHON_REV)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           repository: buldoz-dev/buldoz-python
           ref: ${{ steps.pin.outputs.rev }}
           ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
           path: buldoz-python
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.13"
           enable-cache: true
@@ -55,7 +57,7 @@ jobs:
           for i in $(seq 1 30); do curl -s -o /dev/null localhost:19200 && break; sleep 1; done
 
       - run: uv sync --locked
-      - run: uvx ruff check packages conformance bench
+      - run: uvx ruff@0.17.8 check packages conformance bench
       # pytest-xdist: the runner's 4 vCPUs (tests share nothing but VersityGW, README)
       - run: uv run pytest -n 4 --dist loadgroup --ignore=conformance/crash
 
@@ -68,21 +70,23 @@ jobs:
       run:
         working-directory: buldoz
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: buldoz
 
       - name: Pinned buldoz-python commit
         id: pin
         run: echo "rev=$(tr -d '[:space:]' < BULDOZ_PYTHON_REV)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           repository: buldoz-dev/buldoz-python
           ref: ${{ steps.pin.outputs.rev }}
           ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
           path: buldoz-python
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.13"
           enable-cache: true
@@ -101,21 +105,23 @@ jobs:
       run:
         working-directory: buldoz
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           path: buldoz
 
       - name: Pinned buldoz-python commit
         id: pin
         run: echo "rev=$(tr -d '[:space:]' < BULDOZ_PYTHON_REV)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          persist-credentials: false
           repository: buldoz-dev/buldoz-python
           ref: ${{ steps.pin.outputs.rev }}
           ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
           path: buldoz-python
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           python-version: "3.13"
           enable-cache: true

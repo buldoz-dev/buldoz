@@ -12,6 +12,7 @@ from engine.conftest import SECRETS
 
 from buldoz_core import canonicalize, digest
 from buldoz_engine.planfile import write_plan
+from buldoz_store.sqlite import SQLiteStore
 
 
 def outcomes(out: dict) -> dict[str, dict]:
@@ -90,6 +91,35 @@ def test_pl02_tampered_byte_and_expect_hash(pf):
     path.write_bytes(raw)
     code, out, _ = pf.apply_file(path, "--expect-hash", planned["plan_hash"])
     assert code == 0
+
+
+def test_pl02b_rewritten_plan_needs_its_auth_or_a_reviewed_hash(pf):
+    """08 § Apply step 1 ◆: renaming a rewritten plan after its new hash is
+    not enough; the `.auth` sidecar is an HMAC under the store's key."""
+    pf.apply()
+    path, planned = pf.plan_file(size=2)
+    auth = path.with_name(path.name + ".auth")
+    record = json.loads(auth.read_bytes())
+    assert record["plan_hash"] == planned["plan_hash"] and auth.stat().st_mode & 0o777 == 0o600
+
+    def bigger(artifact):
+        next(a for a in artifact["actions"] if a["address"] == "a")["after"]["Size"] = 9
+
+    tampered = rewrite(path, bigger)
+    tampered_hash = digest(json.loads(tampered.read_bytes()))
+    since = pf.last_call()
+    code, out, _ = pf.apply_file(tampered)
+    assert (code, out["status"], out["code"]) == (1, "refused", "planfile.unauthenticated")
+    # the old sidecar copied next to it: made with the store's key, it does not match
+    shutil.copy(auth, tampered.with_name(tampered.name + ".auth"))
+    for extra in ((), ("--expect-hash", tampered_hash)):
+        code, out, _ = pf.apply_file(tampered, *extra)
+        assert (code, out["code"]) == (1, "planfile.auth_invalid")
+    assert pf.mutations(since) == []
+    # without a sidecar, a reviewed hash vouches for the plan
+    tampered.with_name(tampered.name + ".auth").unlink()
+    code, out, _ = pf.apply_file(tampered, "--expect-hash", tampered_hash)
+    assert code == 0 and pf.state()["a"]["data"]["applied_inputs"]["Size"] == 9
 
 
 # --------------------------------------------------------------------------- PL-03, PL-06, PL-15
@@ -251,7 +281,8 @@ def test_pl09_value_requiring_replace_exceeds_the_plan(pf, narrowed_by_hand):
             next(a for a in artifact["actions"] if a["address"] == "named")["envelope"] = "update"
         path = rewrite(path, narrow)
     since = pf.last_call()
-    code, out, _ = pf.apply_file(path)
+    # a hand-edited plan is not authenticated (PL-02b): the reviewer vouches for its hash
+    code, out, _ = pf.apply_file(path, "--expect-hash", digest(json.loads(path.read_bytes())))
     assert code == 6
     got = outcomes(out)
     assert got["src"]["status"] == "done"
@@ -287,3 +318,38 @@ def test_lifecycle_only_record_applies_from_a_plan_file(pf):
     assert outcomes(out)["c"]["status"] == "done"
     assert pf.mutations(since) == []
     assert pf.state()["c"]["data"]["lifecycle"] == {"protect": True}
+
+
+# --------------------------------------------------------------------------- keyless stores (security review)
+
+
+def _hmacs(value):
+    if isinstance(value, dict):
+        if value.get("$t") == "hmac":
+            yield value
+        for v in value.values():
+            yield from _hmacs(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _hmacs(v)
+
+
+def test_keyless_store_hmacs_with_its_own_random_key(pf):
+    """A store without store keys HMACs secrets with its own random key
+    (meta.dev_hmac_key, made at init), not a public constant: rows and plan
+    files no longer let anyone test guesses offline."""
+    from buldoz_engine.crypto import LEGACY_HMAC
+    from buldoz_engine.knowledge import hmac_value
+
+    pf.apply()
+    store = SQLiteStore.open(pf.store_path)
+    try:
+        key = store.meta()[0]["dev_hmac_key"]
+    finally:
+        store.close()
+    found = [h for row in pf.state().values() for h in _hmacs(row["data"].get("applied_inputs"))]
+    assert found and {h["k"] for h in found} == {key["key_id"]}
+    public = hmac_value(*LEGACY_HMAC, SECRETS["env:DB_PASSWORD"])["v"]
+    assert public not in {h["v"] for h in found}
+    path, _ = pf.plan_file(rev=2)
+    assert public.encode() not in path.read_bytes() and key["key_id"].encode() in path.read_bytes()

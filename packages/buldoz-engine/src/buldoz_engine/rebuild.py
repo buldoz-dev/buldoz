@@ -746,7 +746,7 @@ def rebuild(
         # HMAC key, encrypted fields, `full` sealing, row migrations).
         keys = run_keys(store, store_id, settings, auth, create=not dry_run, secrets=True)
         try:
-            hmac_key = _run_hmac_key(settings, keys, False, plan_only=dry_run)
+            hmac_key = _run_hmac_key(settings, keys, False, plan_only=dry_run, store=store)
         except EncryptionError as exc:
             report.status = "refused"
             report.message = str(exc)

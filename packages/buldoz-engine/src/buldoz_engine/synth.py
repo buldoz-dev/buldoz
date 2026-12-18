@@ -12,10 +12,12 @@ Process
   implies ``-E``, which ignores ``PYTHONHASHSEED`` and would break the
   determinism rule of 06. ``-s`` (no user site) and ``-P`` (no unsafe path
   entry) keep the rest of ``-I``; the environment is scrubbed here instead.
-- Environment: ``BULDOZ_*``, ``LANG``, ``LC_*``, ``PATH`` from the engine
-  (no other ``PYTHON*`` variable), plus ``PYTHONHASHSEED=0``,
-  ``BULDOZ_SYNTH_FD`` and
-  ``BULDOZ_SYNTH_TMP`` (a fresh temp dir, the only writable place).
+- Environment: ``LANG``, ``LC_*``, ``PATH`` from the engine (no other
+  ``PYTHON*`` or ``BULDOZ_*`` variable: never ``BULDOZ_PASSPHRASE``), plus
+  ``PYTHONHASHSEED=0``, ``BULDOZ_SYNTH_FD`` and ``BULDOZ_SYNTH_TMP`` (a
+  fresh temp dir, the only writable place). The data-source worker gets the
+  same plus the proxy and CA variables (``environment.NETWORK_VARS``) and
+  the resolver's resolve-phase credentials.
 - Wall-clock ``timeout`` (default 120 s): the child is killed.
 
 Protocol details settled here
@@ -41,8 +43,8 @@ Protocol details settled here
 
 from __future__ import annotations
 
+import ast
 import json
-import os
 import re
 import socket
 import struct
@@ -60,6 +62,7 @@ from buldoz_core.hashing import digest, digest_bytes
 from buldoz_core.ir import ir_schema, semantic_hash, validate_ir
 
 from . import perf
+from .environment import NETWORK_VARS, select
 from .lock import LockFile, LockMiss, SensitiveValue
 from .resolver import ResolveFailed, Resolver
 
@@ -135,8 +138,7 @@ def _send_frame(sock: socket.socket, message: dict[str, Any]) -> None:
 
 
 def _scrubbed_env(tmp: str, extra: Mapping[str, str] | None = None) -> dict[str, str]:
-    env = {k: v for k, v in os.environ.items()
-           if k.startswith("BULDOZ_") or k in ("LANG", "PATH") or k.startswith("LC_")}
+    env = select(("LANG", "LC_*", "PATH"))
     env.update({"PYTHONHASHSEED": "0", "BULDOZ_SYNTH_TMP": tmp})
     env.update(extra or {})
     return env
@@ -229,9 +231,11 @@ class _Session:
             raise _RpcError("InvalidArgs", f"data source name must be module:function, got {name!r}")
         args = params.get("args", {})
         source_file = self._module_file(name.split(":", 1)[0])
-        source = {"module": name, "hash": digest_bytes(source_file.read_bytes())}
+        text = source_file.read_bytes()
+        _check_data_source(source_file, text, name)
+        source = {"module": name, "hash": digest_bytes(text)}
         return self._locked(f"data:{name}", None, args, params.get("origin"),
-                            lambda: self._run_datasource(name, args), source=source)
+                            lambda: self._run_datasource(name, args, source_file), source=source)
 
     def _module_file(self, module: str) -> Path:
         base = self.root.joinpath(*module.split("."))
@@ -240,15 +244,15 @@ class _Session:
                 return candidate
         raise _RpcError("InvalidArgs", f"data source module {module!r} not found under {self.root}")
 
-    def _run_datasource(self, name: str, args: Any):
+    def _run_datasource(self, name: str, args: Any, source_file: Path):
         from .resolver import Resolved
 
-        env = {**self.env, **self.resolver.datasource_env()}
+        env = {**self.env, **select(NETWORK_VARS), **self.resolver.datasource_env()}
         remaining = max(1.0, self.deadline - time.monotonic())
         try:
             proc = subprocess.run(
                 [sys.executable, "-P", "-s", "-m", "buldoz_engine.datasource_worker"],
-                input=json.dumps({"root": str(self.root), "name": name, "args": args}),
+                input=json.dumps({"root": str(self.root), "name": name, "file": str(source_file), "args": args}),
                 capture_output=True, text=True, env=env, cwd=self.root, timeout=remaining,
             )
         except subprocess.TimeoutExpired:
@@ -421,3 +425,26 @@ def run_synth(
         raise fail("NoEmit", "the program exited 0 without emitting an IR")
     raise fail("ProgramFailed", f"the program exited with code {proc.returncode}",
                {"returncode": proc.returncode})
+
+
+def _check_data_source(path: Path, text: bytes, name: str) -> None:
+    """Only a registered data source may run in the worker (06 § User data
+    sources ◆): ``name``'s function must be defined at the top level of the
+    module's file with a ``data_source`` decorator (``@data_source``,
+    ``@buldoz.data_source``, called or not). Read statically, before
+    anything of the module runs; the worker checks the decorator's marker
+    again on the imported function."""
+    function = name.split(":", 1)[1]
+    try:
+        tree = ast.parse(text, filename=str(path))
+    except SyntaxError as exc:
+        raise _RpcError("InvalidArgs", f"data source module {path.name} does not parse: {exc}") from None
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name == function:
+            for decorator in node.decorator_list:
+                target = decorator.func if isinstance(decorator, ast.Call) else decorator
+                if (isinstance(target, ast.Name) and target.id == "data_source") or (
+                        isinstance(target, ast.Attribute) and target.attr == "data_source"):
+                    return
+    raise _RpcError("InvalidArgs", f"{name} is not a data source: decorate a top-level function of "
+                                   f"{path.name} with @buldoz.data_source")

@@ -49,6 +49,7 @@ __all__ = [
     "Unavailable",
     "VersionTooNew",
     "covers",
+    "new_dev_hmac_key",
     "overlaps",
     "RPC_METHODS",
     "ERRORS",
@@ -178,6 +179,18 @@ class Lease:
     @classmethod
     def from_wire(cls, data: dict[str, Any]) -> Lease:
         return cls(**data)
+
+
+def new_dev_hmac_key() -> dict[str, str]:
+    """A random HMAC key for a store without store keys (no KEK, 15 §
+    Prototype decisions): ``meta.dev_hmac_key = {key_id, key}``, the key in
+    base64. Stored **in clear** in ``meta``: it keeps the HMACs of a store's
+    rows, journal and plan files from being checked offline by someone who
+    has only those, not by someone who can read ``meta`` (only a KEK does)."""
+    import base64
+    import os
+
+    return {"key_id": "dev-" + os.urandom(4).hex(), "key": base64.b64encode(os.urandom(32)).decode()}
 
 
 def covers(subtree: str, address: str) -> bool:

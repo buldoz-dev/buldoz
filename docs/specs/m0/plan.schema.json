@@ -605,6 +605,30 @@
         }
       }
     },
+    "plan_cel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$t",
+        "src",
+        "env"
+      ],
+      "description": "(proposal) An IR `cel` value over values known only at apply (08 § Unknowns): `env` holds plan values, an `unknown` among them; the executor evaluates `src` once they are filled (late binding).",
+      "properties": {
+        "$t": {
+          "const": "cel"
+        },
+        "src": {
+          "type": "string"
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/plan_value"
+          }
+        }
+      }
+    },
     "plan_value": {
       "oneOf": [
         {
@@ -653,6 +677,9 @@
           "$ref": "#/$defs/enc"
         },
         {
+          "$ref": "#/$defs/plan_cel"
+        },
+        {
           "properties": {
             "$t": {
               "const": "interp"
@@ -670,6 +697,9 @@
                   },
                   {
                     "$ref": "#/$defs/hmac"
+                  },
+                  {
+                    "$ref": "#/$defs/plan_cel"
                   }
                 ]
               }

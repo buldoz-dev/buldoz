@@ -457,7 +457,11 @@ depends on tfaws**.
    key; proposed default) and/or `registry.terraform.io` (HashiCorp builds,
    HashiCorp key, other hashes).
 3. ◆ **Signature check library**: `gpg` subprocess with a throw-away home,
-   or `pgpy` (pure Python).
+   or `pgpy` (pure Python). **Decided** (security review, 2026-12-17): `gpg`
+   (the reference implementation, on CI images, no new dependency; `pgpy`
+   is unmaintained); fingerprints pinned per (host, namespace) in
+   buldoz-python's installer, `signing_keys` per provider for others
+   ([13 § Providers](../specs/m0/13-cli-config.md#providers)).
 4. ◆ **Lock hashes**: zip sha256 for every platform from `packages`
    (proposed) + `h1:` for OpenTofu lock interop?
 5. ◆ **Provider plan at plan time** (§ 3) as the source of create-only,

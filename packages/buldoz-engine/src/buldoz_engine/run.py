@@ -66,17 +66,20 @@ from . import perf
 from .backend import BackendClient, IdentityMismatch
 from .credentials import PROVIDER_PHASES, CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import (
+    LEGACY_HMAC,
     EncryptionError,
     Keys,
     PassphraseKek,
     ProviderKek,
     Redactor,
     SealedStore,
+    dev_hmac_key,
     enc_fields,
     harden_process,
     is_enc,
     reencrypt,
 )
+from .environment import passphrase
 from .execute import ExecutionResult, Executor, new_run_id
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
@@ -95,7 +98,7 @@ from .synth import run_synth
 
 __all__ = ["RunResult", "run"]
 
-_DEFAULT_HMAC = ("plan", b"buldoz-plan-hmac")
+_DEFAULT_HMAC = LEGACY_HMAC  # the HMAC key of keyless stores made before meta.dev_hmac_key
 
 
 @dataclass
@@ -341,7 +344,7 @@ def _run(
     with perf.phase("keys"):
         keys = run_keys(store, store_id, settings, auth, create=not plan_only, secrets=not no_secrets)
     try:
-        hmac_key = _run_hmac_key(settings, keys, no_secrets, plan_only=plan_only)
+        hmac_key = _run_hmac_key(settings, keys, no_secrets, plan_only=plan_only, store=store)
     except EncryptionError as exc:
         starting.close()
         return RunResult("refused", {"actions": [], "summary": {}}, "", {}, message=str(exc))
@@ -507,7 +510,8 @@ def _run(
             digest_ = plan_hash(artifact)
         if plan_only:
             with perf.phase("plan.write"):
-                path = str(write_plan(artifact, plan_dir)) if plan_dir is not None else None
+                path = (str(write_plan(artifact, plan_dir, mac_key=None if settings["hmac_key"] is None else hmac_key))
+                        if plan_dir is not None else None)
             return RunResult("planned", artifact, digest_, ir, observations, plan_path=path)
         perf.count("actions", len(artifact["actions"]))
         if not artifact["actions"] and not needs_bookkeeping(artifact, store):
@@ -750,22 +754,31 @@ def run_keys(store: Any, store_id: str, settings: Mapping[str, Any], auth: Any, 
     secrets kept only through sinks — 15 is not in force)."""
     enc = dict(settings.get("encryption") or {})
     keys = Keys(store, store_id, keks={
-        "passphrase": PassphraseKek(enc.get("passphrase") or os.environ.get("BULDOZ_PASSPHRASE")),
+        "passphrase": PassphraseKek(enc.get("passphrase") or passphrase()),
         "kms": ProviderKek(auth),
-    }, kek=enc.get("kek"), mode=enc.get("mode"), create=create, secrets=secrets)
+    }, kek=enc.get("kek"), mode=enc.get("mode"), create=create, secrets=secrets,
+        allowed_keks=enc.get("allowed_keks") or ())
     return keys if keys.configured else None
 
 
 def _run_hmac_key(settings: Mapping[str, Any], keys: Keys | None, no_secrets: bool, *,
-                  plan_only: bool = False) -> tuple[str, bytes] | None:
+                  plan_only: bool = False, store: Any = None,
+                  create_dev: bool | None = None) -> tuple[str, bytes] | None:
     """An explicit ``settings["hmac_key"]`` (tests) wins; then the store's
     active HMAC key (created by the first apply); None for ``--no-secrets``
-    with store keys (15 § Plan without secrets); else the legacy key."""
+    with store keys (15 § Plan without secrets). A store without store keys
+    uses its own random ``meta.dev_hmac_key`` (created here for an older
+    store when ``create_dev``, default: not ``plan_only``); only an older
+    store that has none yet (a plan, an applied plan file) falls back to
+    the public legacy key."""
     if "hmac_key" in settings and settings["hmac_key"] is not None:
         key = settings["hmac_key"]
         return settings.get("hmac_key_id", _DEFAULT_HMAC[0]), key.encode() if isinstance(key, str) else key
     if keys is None:
-        return _DEFAULT_HMAC
+        if store is None:
+            return _DEFAULT_HMAC
+        create = (not plan_only) if create_dev is None else create_dev
+        return dev_hmac_key(store, create=create) or _DEFAULT_HMAC
     if no_secrets:
         return None
     found = keys.hmac_key()

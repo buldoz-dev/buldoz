@@ -5,7 +5,8 @@ program, nor the lock file, nor a registry bundle: everything comes from the
 artifact. In 08's order:
 
 1. verify the file (``load_plan``: canonical bytes, schema, hash), the store
-   and the stack;
+   and the stack; once the store's HMAC key is known, its ``.auth`` sidecar
+   (``check_plan_auth``) unless ``--expect-hash`` vouches for it;
 2. refuse a plan a run already applied (exit 4);
 3. check each provider binary against the plan's pin **before starting it**;
    ``whoami``; recover the stack;
@@ -35,7 +36,7 @@ from .execute import Executor, StalePlan, new_run_id
 from .knowledge import hmac_value
 from .migrate import MigratingStore
 from .observe import observe, observe_children
-from .planfile import EmbeddedRegistry, PlanFileError, load_plan
+from .planfile import EmbeddedRegistry, PlanFileError, check_plan_auth, load_plan
 from .recover import recover
 from .remote import RemoteSecrets
 from .run import _DEFAULT_HMAC, RunResult, _clients, _run_hmac_key, run_keys
@@ -131,12 +132,20 @@ def _apply_plan(
     # and encrypted fields — with this job's secrets credentials.
     keys = run_keys(store, store_id, settings, auth, create=True, secrets=True)
     try:
-        hmac_key = _run_hmac_key(settings, keys, False)
+        # the key the plan was made with: never created here (a plan made on an
+        # older keyless store used the legacy key)
+        hmac_key = _run_hmac_key(settings, keys, False, store=store, create_dev=False)
     except EncryptionError as exc:
         for client in started:
             client.close()
         return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=str(exc))
     assert hmac_key is not None
+    try:  # 08 § Apply step 1 ◆: a plan the store's key vouches for, or a reviewed hash
+        check_plan_auth(path, plan_hash, store_id, hmac_key, expect_hash=expect_hash)
+    except PlanFileError:
+        for client in started:
+            client.close()
+        raise
     if keys is not None and keys.mode == "full":
         store = SealedStore(store, keys, store_id)
     store = MigratingStore(store)

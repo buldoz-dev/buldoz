@@ -38,6 +38,7 @@ db_password = { secret = "ssm:/demo/db-password" }   # Config().require_secret("
 
 [store]
 url = "sqlite:.buldoz/state.db" # or "s3://bucket/prefix?region=eu-west-3"
+keks = []                         # ◆ KEKs this project trusts: ["kms:aws.paris@alias/buldoz"] (15 § Keys)
 
 [registries]
 aws = "2026.12"                   # resolved to a root hash in buldoz.lock
@@ -75,6 +76,14 @@ base = "web_identity"
   changes what the program declares (that's the program). The two exceptions
   are `stack` and `previous_stacks`: they name the stack rather than its
   content, and are templated with config values like it.
+- **◆ Proposal** (security review, 2026-12-17): `[store] keks` is not the
+  KEK's location but a **trust anchor**: the KEK URIs this project accepts
+  in the store's key records. `meta` is writable by whoever can write the
+  store, so a `kms:` KEK named only there (a planted data key wrapped under
+  an attacker's KMS key, or a planted `encryption.kek` new keys would be
+  wrapped with) is refused (`kek_not_allowed`) unless it is listed here or
+  given explicitly (`settings.encryption.kek`). Passphrase KEKs need no
+  entry: their wrapping is authenticated by the passphrase.
 
 ### Providers
 
@@ -90,6 +99,56 @@ base = "web_identity"
   (`providers` section, [06](06-synth-rpc.md#lock-file)), and the plan pins
   the hash it used ([08](08-plan.md#artifact)); a different binary at apply
   is refused. Binaries are cached in `~/.cache/buldoz/providers/<hash>/`.
+- **◆ Proposal — pins enforced** (security review, 2026-12-17), for plain
+  Terraform providers:
+  - `hashes` are the release archive's (zip) SHA-256 for **every** platform
+    the registry lists (`packages`, `zh:`), `executables` the unpacked
+    executable's SHA-256 on the platforms where it was installed
+    ([lock.schema.json](lock.schema.json)).
+  - Install checks the archive against the registry `shasum`, the
+    `SHA256SUMS` file and the lock's pin, and the **OpenPGP signature of
+    `SHA256SUMS`** against a signing-key fingerprint pinned in Buldoz
+    (OpenTofu's key for `registry.opentofu.org/hashicorp|opentofu`,
+    HashiCorp's for `registry.terraform.io/hashicorp`) or listed in the
+    entry's `signing_keys = ["<fingerprint>"]` — never against the key the
+    same registry answer carries alone. `gpg` runs in a throw-away home;
+    without GnuPG the install fails.
+  - A cached copy is used only if its executable hashes to the value
+    recorded at install and, when the lock pins it, to `executables`;
+    a mismatch is refused, never silently replaced. With both hashes
+    pinned, a cached copy needs no registry call.
+  - Strict mode (`--locked`, CI) refuses a provider the lock does not pin,
+    pinned for another source or version, or without this platform's
+    hash; resolve mode records the pin. A registry answer differing from
+    the pin fails in both modes.
+
+### Provider environment
+
+**◆ Proposal** (security review, 2026-12-17). A provider process does not
+inherit the engine's environment. It gets:
+
+1. the allowlist: `PATH`, `HOME`, `USER`, `LOGNAME`, `TMPDIR`, `TMP`,
+   `TEMP`, `TZ`, `LANG`, `LC_*`, the proxy variables (`HTTP_PROXY`,
+   `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY`, lower-case forms too) and
+   `SSL_CERT_FILE` / `SSL_CERT_DIR`;
+2. the variables its entry's `pass_env` names — exact names or prefixes
+   ending in `*` (`pass_env = ["AWS_*", "TF_LOG"]`). A provider whose
+   source's name is `aws` (`buldoz/aws`, `<host>/hashicorp/aws`) passes
+   `AWS_*` by default: its credential chain for `source = "ambient"`
+   ([10](10-credentials.md));
+3. the values of its entry's `env` table.
+
+`BULDOZ_PASSPHRASE` is never passed: the engine reads it once at start and
+removes it from its own environment. Other `BULDOZ_*` variables are not
+passed unless listed. The synth program gets `LANG`, `LC_*`, `PATH` only;
+the data-source worker those plus the proxy and CA variables
+([06](06-synth-rpc.md#user-data-sources)).
+
+```toml
+[providers]
+tfaws = { source = "registry.opentofu.org/hashicorp/aws", version = "6.75.0" }   # AWS_* by default
+gh = { source = "registry.opentofu.org/integrations/github", version = "6.6.0", pass_env = ["GITHUB_TOKEN"] }
+```
 
 ### Precedence
 
@@ -129,7 +188,7 @@ change}]`).
 | `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |
 | `bdz synth [--out f]` | Run synth, print/write the IR. | 06, 12 |
 | `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode]` | Synth + observe + plan. Writes nothing to the store. | 08, 09, 10 |
-| `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…] [--destroy]` | Apply a plan file, or plan+confirm+apply. `--destroy` plans as if the program declared nothing (all owned resources deleted, `protect` still applies). | 08 |
+| `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…] [--destroy]` | Apply a plan file, or plan+confirm+apply. `--destroy` plans as if the program declared nothing (all owned resources deleted, `protect` still applies). **◆** A plan file needs its `.auth` sidecar, or `--expect-hash` ([08 § Apply](08-plan.md#apply)). | 08 |
 | `bdz show <plan>` / `bdz show <address>` | Render a plan / a resource (state + last observation + origin). | 08 |
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
 | `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either stack. | 03, 14 |

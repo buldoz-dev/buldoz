@@ -2,7 +2,8 @@
 
 ``Knowledge`` turns IR values into **plan values** (08): literals, refs
 resolved to known values, or ``{"$t": "unknown", "from": {address, path}}``
-when the value only exists after apply; secret refs become HMACs; autonames
+when the value only exists after apply (a ``cel`` over such values stays a
+``cel`` whose env holds them, evaluated at apply); secret refs become HMACs; autonames
 become names. The planner uses it to compute every action's ``after``; the
 synth host uses it (through ``KnowledgeResolver``) to answer the ``known``
 RPC, so a program's ``apply`` runs on exactly the values the plan treats as
@@ -27,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import hmac as _hmac
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from buldoz_core import canonicalize, digest
@@ -42,6 +43,7 @@ __all__ = [
     "contains_unknown",
     "first_unknown",
     "hmac_value",
+    "interp_text",
     "unknown",
 ]
 
@@ -59,6 +61,21 @@ class UnresolvableRef(ValueError):
 
 def unknown(address: str, path: Path | list) -> dict[str, Any]:
     return {"$t": "unknown", "from": {"address": address, "path": list(path)}}
+
+
+def interp_text(parts: Iterable[Any]) -> str:
+    """The text of an ``interp`` whose parts are known (01 § Values): a string
+    part as it is, any other value as ``json.dumps(part)`` (default separators,
+    ASCII escapes; ``true``, ``null``, ``[1, 2]``), as the frontend does for
+    known values. One function for the plan, the apply and remote reads: a
+    part stringified two ways (``True`` at apply, ``true`` in the plan) is a
+    perpetual diff."""
+    return "".join(p if isinstance(p, str) else json.dumps(p) for p in parts)
+
+
+def _known_part(part: Any) -> bool:
+    """An interp part ``interp_text`` can write now: not a plan tag, no unknown inside."""
+    return not isinstance(part, Mapping) or ("$t" not in part and not contains_unknown(part))
 
 
 def contains_unknown(value: Any) -> bool:
@@ -255,8 +272,8 @@ class Knowledge:
             return self.attribute(value["address"], tuple(value["path"]), reader=address)
         if tag == "interp":
             parts = [self.resolve_value(p, address, path) for p in value["parts"]]
-            if all(not isinstance(p, Mapping) for p in parts):
-                return "".join(p if isinstance(p, str) else json.dumps(p) for p in parts)
+            if all(_known_part(p) for p in parts):
+                return interp_text(parts)
             derived = self._derived_hmac([p for p in parts])
             if derived is not None:
                 return derived
@@ -264,13 +281,13 @@ class Knowledge:
             for p in parts:
                 if isinstance(p, Mapping) and p.get("$t") == "interp":
                     flat.extend(p["parts"])
-                elif isinstance(p, Mapping) and p.get("$t") in ("unknown", "hmac"):
-                    flat.append(p)
-                elif isinstance(p, Mapping):
+                elif isinstance(p, Mapping) and p.get("$t") in ("unknown", "hmac", "cel"):
+                    flat.append(p)  # a cel over unknowns: evaluated at apply, its text spliced there
+                elif not _known_part(p):
                     first = first_unknown(p)
                     flat.append(first or unknown(address, path))
                 else:
-                    flat.append(p if isinstance(p, str) else json.dumps(p))
+                    flat.append(interp_text([p]))
             return {"$t": "interp", "parts": flat}
         if tag == "cel":
             env = {k: self.resolve_value(v, address, path) for k, v in value.get("env", {}).items()}
@@ -280,7 +297,13 @@ class Knowledge:
                     # a cel over a secret this plan cannot read (--no-secrets): the apply
                     # cannot compute it from the plan alone — it needs the program
                     return {"$t": "unknown", "from": {"address": address, "path": list(path)}, "literal": True}
-                return missing
+                # 08 § Unknowns (proposal): a cel over values known only at apply
+                # stays an expression, its env resolved as far as the plan can;
+                # the executor evaluates it once the unknowns are filled. (The
+                # bare unknown of its input would send that input unchanged:
+                # `Output.json_dumps` over an ARN made in this plan sent the ARN
+                # unquoted.)
+                return {"$t": "cel", "src": value["src"], "env": env}
             marked = {k for k, v in env.items() if isinstance(v, Mapping) and v.get("$t") == "hmac"}
             if marked:
                 # 15 § Sensitivity: a cel over a sensitive binding is sensitive
@@ -356,8 +379,8 @@ class Knowledge:
                 if p.get("$t") != "hmac" or p["v"] not in self.plain:
                     return None
                 p = self.plain[p["v"]]
-            out.append(p if isinstance(p, str) else json.dumps(p))
-        return self._hash_plain("".join(out), _refs_of(parts))
+            out.append(p)
+        return self._hash_plain(interp_text(out), _refs_of(parts))
 
     def autoname(self, address: str, path: Path, value: Mapping[str, Any]) -> str:
         row = self.row_live(address)

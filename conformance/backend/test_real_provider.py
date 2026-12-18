@@ -24,10 +24,12 @@ LINUX_AMD64_SHA256 = "sha256:21a15ac74adb8ba499aab989a4248321b51946e5431219b56fc
 def provider_path():
     from buldoz_provider.install import current_platform, install
 
-    path, pin = install(SOURCE, VERSION)
-    if current_platform() == ("linux", "amd64"):
-        assert pin["hashes"] == {"linux_amd64": LINUX_AMD64_SHA256}
-    assert pin["protocols"] == ["5.0"]
+    path, pin = install(SOURCE, VERSION)  # SHA256SUMS signed by OpenTofu's pinned key (needs gpg)
+    assert pin["hashes"]["linux_amd64"] == LINUX_AMD64_SHA256  # every platform the registry lists
+    key = "_".join(current_platform())
+    assert pin["executables"][key].startswith("sha256:")
+    again, _ = install(SOURCE, VERSION, expected=pin)  # the cached copy, checked against the pin
+    assert again == path
     return path
 
 

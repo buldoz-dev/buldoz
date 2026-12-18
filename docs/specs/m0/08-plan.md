@@ -186,6 +186,18 @@ those carry the ref, `{"$t":"unknown","from":…,"secret":R}`, resolved at
 apply with the `secrets` phase ([10](10-credentials.md#plan-without-secrets);
 **(proposal, step 12)**).
 
+◆ **(proposal, review of 12-18)** A `cel` value ([01](01-ir.md)) over such
+a value stays an expression: `{"$t":"cel","src":S,"env":{name: plan value}}`,
+its env resolved as far as the plan can (an `unknown` among them), alone or
+as an `interp` part. The executor evaluates `src` at apply once the
+unknowns are filled (late binding), with the planner's CEL environment; a
+sensitive binding makes the result its HMAC, as at plan
+([15](15-secrets.md)). Replacing the expression by the unknown of its input
+would send that input unchanged: `Output.json_dumps({"arn": a.arn})` over
+an ARN made in this plan sent the ARN unquoted (invalid JSON, then a
+perpetual diff). A `cel` whose env is known is evaluated by the planner, as
+before. Its unknowns are listed in `unknowns` like any other.
+
 Each entry of `unknowns`:
 
 ```json
@@ -244,6 +256,22 @@ bdz apply <plan> [--expect-hash sha256:…]
    the hash a reviewer approved). Verify `store_id`, `stack`, the embedded
    registry entries, and each provider binary against `inputs.providers`
    (before starting it).
+   **◆ Proposal — authenticated plan files** (security review, 2026-12-17):
+   the hash in the name proves nothing against someone who rewrites a plan
+   and renames it after its new hash. `bdz plan` writes next to the file a
+   `<file>.auth` sidecar (mode `0600`), `{plan_hash, key_id, mac}`, `mac` =
+   HMAC-SHA256 under the run's HMAC key ([15](15-secrets.md#keys)) of
+   `buldoz/plan-auth/v1 \0 store_id \0 plan_hash`. Plans live outside the
+   store, and a plan job may not write to it ([10](10-credentials.md)), so
+   the store key is the anchor, not a store record. At apply, once the
+   store's HMAC key is known: a sidecar made with that key must match, else
+   `planfile.auth_invalid` (even with `--expect-hash`); a missing sidecar,
+   one made with another key, or no usable key → `planfile.unauthenticated`
+   unless `--expect-hash` vouches for the content. No sidecar is written by
+   a `--no-secrets` plan (no HMAC key) or by an older keyless store still
+   on the public legacy key ([15](15-secrets.md#prototype-decisions-step-14-proposals)):
+   apply those with `--expect-hash`. Copy the `.auth` file along with the
+   plan (CI artifacts).
 2. Refuse if a `runs` row already applied this `plan_hash` ("already applied",
    exit 4). A run that stopped at step 4 (`summary.aborted: stale plan`)
    does not count; re-applying it is stale again anyway.

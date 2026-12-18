@@ -146,6 +146,9 @@ def test_sc03_no_secrets_plan_file_narrowed_at_apply(sec):
     job = {"store": f"sqlite:{sec.store_path}", "providers": sec.providers, "secrets": SECRETS,
            "settings": sec.settings}
     code, applied, err = sec.command("apply", job, "--plan", out["plan_path"])
+    # without the HMAC key the plan job cannot authenticate the file (08 § Apply step 1 ◆)
+    assert (code, applied.get("code")) == (1, "planfile.unauthenticated"), (applied, err[-1500:])
+    code, applied, err = sec.command("apply", job, "--plan", out["plan_path"], "--expect-hash", out["plan_hash"])
     assert code == 0 and applied["status"] == "finished", (applied, err[-1500:])
     assert {o["status"] for o in applied["outcomes"].values()} <= {"narrowed", "done", "skipped"}, applied
     assert len(_mutations(sec)) == before, _mutations(sec)[before:]
