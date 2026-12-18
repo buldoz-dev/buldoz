@@ -4,6 +4,8 @@ deletes that fail, objects recreated over their row."""
 
 from __future__ import annotations
 
+import pytest
+
 import adapter
 
 PROGRAM = "review.py"
@@ -133,3 +135,38 @@ def test_a_store_consistency_error_stops_the_actions_already_running(engine, con
     open_entries = {(e["address"], e["op"]) for e in engine.info()["open_journal"]}
     assert {("slow", "create"), ("tagged", "create")} <= open_entries <= {
         ("slow", "create"), ("tagged", "create"), ("keeper", "create")}
+
+
+def _spy_clients(monkeypatch) -> tuple[list, list]:
+    from buldoz_engine.backend import BackendClient
+
+    started, closed = [], []
+    start, close = BackendClient.start, BackendClient.close
+
+    def spy_start(self):
+        started.append(self)
+        return start(self)
+
+    def spy_close(self):
+        closed.append(self)
+        return close(self)
+
+    monkeypatch.setattr(BackendClient, "start", spy_start)
+    monkeypatch.setattr(BackendClient, "close", spy_close)
+    return started, closed
+
+
+def test_providers_are_stopped_when_the_store_keys_fail_to_load(engine, monkeypatch):
+    """Finding 14: the providers start while synth runs; an error loading the
+    store keys (a KMS unreachable) left their processes running."""
+    import buldoz_engine.run
+
+    started, closed = _spy_clients(monkeypatch)
+
+    def failing(*args, **kwargs):
+        raise RuntimeError("injected: the KEK cannot be unwrapped")
+
+    monkeypatch.setattr(buldoz_engine.run, "run_keys", failing)
+    with pytest.raises(RuntimeError, match="KEK"):
+        engine.run(PROGRAM)
+    assert started and all(c in closed for c in started)

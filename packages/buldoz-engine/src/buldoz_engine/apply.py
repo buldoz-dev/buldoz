@@ -130,8 +130,8 @@ def _apply_plan(
     secret_values = SecretValues(secrets, auth=auth, on_value=redactor.add)
     # 15 (step 14): the store keys — HMAC key, data keys for sealed literals
     # and encrypted fields — with this job's secrets credentials.
-    keys = run_keys(store, store_id, settings, auth, create=True, secrets=True)
     try:
+        keys = run_keys(store, store_id, settings, auth, create=True, secrets=True)
         # the key the plan was made with: never created here (a plan made on an
         # older keyless store used the legacy key)
         hmac_key = _run_hmac_key(settings, keys, False, store=store, create_dev=False)
@@ -139,6 +139,10 @@ def _apply_plan(
         for client in started:
             client.close()
         return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=str(exc))
+    except BaseException:  # the providers started above stop with it
+        for client in started:
+            client.close()
+        raise
     assert hmac_key is not None
     try:  # 08 § Apply step 1 ◆: a plan the store's key vouches for, or a reviewed hash
         check_plan_auth(path, plan_hash, store_id, hmac_key, expect_hash=expect_hash)

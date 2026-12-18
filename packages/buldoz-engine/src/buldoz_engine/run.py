@@ -341,13 +341,16 @@ def _run(
     secret_values = None if no_secrets else SecretValues(secrets, auth=auth, on_value=redactor.add)
 
     # ---- keys (15, step 14): store keys when a KEK is configured or keys exist
-    with perf.phase("keys"):
-        keys = run_keys(store, store_id, settings, auth, create=not plan_only, secrets=not no_secrets)
-    try:
+    try:  # the providers are starting: whatever fails here stops them
+        with perf.phase("keys"):
+            keys = run_keys(store, store_id, settings, auth, create=not plan_only, secrets=not no_secrets)
         hmac_key = _run_hmac_key(settings, keys, no_secrets, plan_only=plan_only, store=store)
     except EncryptionError as exc:
         starting.close()
         return RunResult("refused", {"actions": [], "summary": {}}, "", {}, message=str(exc))
+    except BaseException:
+        starting.close()
+        raise
     if keys is not None and keys.mode == "full":
         store = SealedStore(store, keys, store_id)  # 15 § mode: full
     store = MigratingStore(store)  # 03 § Migrations: rows upgraded on read, stamped on write
