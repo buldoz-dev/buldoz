@@ -766,11 +766,14 @@ def cmd_state_migrate(args: argparse.Namespace, out: Output) -> int:
     store = _with_store(project)
     try:
         holder = {"run_id": new_run_id(), "host": socket.gethostname(), "pid": os.getpid()}
-        lease = store.acquire(project.stack, "", "exclusive", holder, 60.0)
-        try:
-            written = migrate_all(store, project.stack, lease.fence)
-        finally:
-            store.release(lease)
+        # the engine's view: in `full` mode rows are upgraded decrypted, written sealed
+        full = (store.meta()[0].get("encryption") or {}).get("mode") == "full"
+        with _keys_session(project, store, args, secrets=full) as (_keys, view):
+            lease = store.acquire(project.stack, "", "exclusive", holder, 60.0)
+            try:
+                written = migrate_all(view, project.stack, lease.fence)
+            finally:
+                store.release(lease)
     finally:
         store.close()
     out.event("migrated", stack=project.stack, rows=written)

@@ -547,4 +547,7 @@ After a rebuild, `A` is unknown: rows are `D` vs `O` only, differences shown as
 - A reader that meets a `row_schema` or `state_version` newer than it knows
   refuses to write and tells the user to upgrade. No downgrades.
 - `bdz state migrate` exists for eager migration (rewrite every row), never
-  required.
+  required. In `mode: full` it upgrades rows decrypted and writes them
+  sealed, like any engine write ([15](15-secrets.md#whole-state-encryption-mode-full)).
+- The row schema an engine writes and the highest `state_version` its
+  stores open are one number.

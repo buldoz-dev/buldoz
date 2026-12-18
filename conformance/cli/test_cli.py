@@ -349,6 +349,9 @@ def test_state_show_in_full_mode_without_reveal(project):
         assert secret not in shown.stdout + shown.stderr
     denied = project.bdz("state", "show", "secret", env={"DB_PASSWORD": secret})  # no passphrase
     assert denied.code == 1
+    migrated = project.bdz("state", "migrate", env=env)  # through the sealed view (03 § Migrations)
+    assert migrated.code == 0, migrated.stderr
+    assert project.bdz("state", "show", "secret", env=env).code == 0
 
 
 # --------------------------------------------------------------------------- CL-06
