@@ -224,6 +224,79 @@ def test_rb08_address_field_restores_the_address(rb_field, control):
     assert rb_field.plan("address_field.py")["actions"] == []
 
 
+# --------------------------------------------------------------------------- RB-14
+
+
+def _drop_address_marker(control, pid: str) -> None:
+    """Remove the object's `buldoz:address` tag out of band (store and stack markers stay)."""
+    [obj] = [o for o in control.control("objects") if o["pid"] == pid]
+    control.control("mutate", pid=pid, patch={"Tags": [t for t in obj["properties"]["Tags"]
+                                                         if t["Key"] != "buldoz:address"]})
+
+
+def test_rb14_objects_without_their_address_marker(rb, control):
+    """An object whose address marker was removed out of band (M4 night of 12-17:
+    a VPC kept its store and stack tags, no sweep could delete it) is still
+    ours: never silently dropped. A natural-key lookup (IR) puts it back at
+    its address; else it is rebuilt `owned, address unknown`, which the plan
+    deletes."""
+    assert_done(rb.run("all_types.py"))
+    for address in ("tagged", "comp"):  # provider-assigned identity; natural key (Name)
+        _drop_address_marker(control, rb.state()[address]["data"]["pid"])
+    lost = rb.lose_state()
+
+    with_ir = rb.rebuild("all_types.py")
+    rows = _rows(with_ir)
+    assert rows["comp"]["how"] == "natural_key" and rows["comp"]["pid"] == lost["comp"]["data"]["pid"]
+    [unknown] = [a for a in rows if a.startswith("?")]
+    assert rows[unknown]["pid"] == lost["tagged"]["data"]["pid"] and rows[unknown]["how"] == "unknown"
+    assert len(unknown) == 55 and "tagged" not in rows
+    assert with_ir["coverage"]["fake:Tagged"]["unknown_address"] == 1
+    plan = rb.plan("all_types.py")
+    assert kinds(plan)[unknown] == "delete" and kinds(plan)["tagged"] == "create"
+
+    rb.lose_state()
+    without = rb.rebuild(None, backends=rb.backends(lost))
+    unknown_pids = {r["pid"] for a, r in _rows(without).items() if a.startswith("?") and r["how"] == "unknown"}
+    assert unknown_pids == {lost["tagged"]["data"]["pid"], lost["comp"]["data"]["pid"]}
+
+
+def test_rb14_destroyed_after_a_rebuild_without_the_ir(rb, control):
+    """The nightly sweep's case: rebuild without the IR, then a program declaring
+    nothing of it deletes the unaddressed object with the others."""
+    assert_done(rb.run("digest.py"))
+    pid = rb.state()["Upper"]["data"]["pid"]
+    _drop_address_marker(control, pid)
+    lost = rb.lose_state()
+    report = rb.rebuild(None, backends=rb.backends(lost))
+    [unknown] = [a for a, r in _rows(report).items() if r["pid"] == pid]
+    assert unknown.startswith("?") and _rows(report)[unknown]["how"] == "unknown"
+    assert kinds(rb.plan("digest.py", drop="1"))[unknown] == "delete"
+    assert_done(rb.run("digest.py", drop="1"))
+    assert pid not in {o["pid"] for o in control.control("objects")}
+    assert set(rb.state()) == {"plain"}
+
+
+# --------------------------------------------------------------------------- RB-15
+
+
+@pytest.mark.parametrize("lookups_lag", [False, True])
+def test_rb15_a_lagging_owner_list_and_a_lookup_by_key(rb, control, lookups_lag):
+    """buldoz-aws night of 12-17: SQS ListQueues missed new queues for about a
+    minute, so a rebuild right after the tests listed none of them, while
+    GetQueueUrl (the lookup by name) found them at once. With the IR, rebuild
+    looks a natural-key object up by its key when the owner listing missed it:
+    found when the lookup does not lag; a lookup that lags too misses it."""
+    control.control("list_lag", type="fake:Composite", lists=50, lookups=lookups_lag)
+    assert_done(rb.run("all_types.py"))
+    lost = rb.lose_state()
+    rows = _rows(rb.rebuild("all_types.py"))
+    if lookups_lag:
+        assert "comp" not in rows
+    else:
+        assert rows["comp"]["how"] == "natural_key" and rows["comp"]["pid"] == lost["comp"]["data"]["pid"]
+
+
 # --------------------------------------------------------------------------- MV-21 (part: rebuild side)
 
 

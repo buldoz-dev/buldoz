@@ -166,6 +166,8 @@ class _Rebuild:
         # discoveries: address -> [found item]; item = {backend, type, obs, how}
         self.found: dict[str, list[dict[str, Any]]] = {}
         self.found_pids: set[str] = set()
+        # ours (store and stack markers) but without an address marker: (backend, type, obs)
+        self.unaddressed: list[tuple[str, str, Mapping[str, Any]]] = []
         # type -> addresses rebuild cannot recover (state_only: IR nodes and state rows)
         self.unrecoverable: dict[str, set[str]] = {}
 
@@ -288,6 +290,7 @@ class _Rebuild:
         self._children()
         if self.has_ir:
             self._natural_keys()
+        self._unaddressed()
         for address, node in self.nodes.items():
             if address in self.found:
                 continue
@@ -439,6 +442,7 @@ class _Rebuild:
                 continue  # RB-05: another store or stack (defensive: providers filter already)
             marker = tags.get(keys.get("address", ""))
             if not marker:
+                self.unaddressed.append((backend_id, type_name, obs))
                 continue
             address, how = self._address_from_marker(backend_id, entry, marker, obs["properties"])
             cov = cov or self._coverage(type_name)
@@ -446,6 +450,20 @@ class _Rebuild:
             if how == "unknown":
                 cov["unknown_address"] += 1
             self._add(address, backend_id, type_name, obs, how)
+
+    def _unaddressed(self) -> None:
+        """Objects carrying our store and stack markers but no address marker
+        (removed out of band: M4 night of 12-17, a VPC no sweep could delete):
+        ours, so never silently dropped. Unless a natural-key lookup placed
+        them, they become ``owned, address unknown`` rows (``?`` + the digest
+        of their pid), which the plan lists and can delete (03 § Rebuild)."""
+        for backend_id, type_name, obs in self.unaddressed:
+            if obs["pid"] in self.found_pids:
+                continue
+            cov = self._coverage(type_name)
+            cov["found"] += 1
+            cov["unknown_address"] += 1
+            self._add("?" + _digest(obs["pid"]), backend_id, type_name, obs, "unknown")
 
     def _parents(self) -> list[tuple[str, str, str, str]]:
         """(address, backend id, type, pid) of every owned parent: found now or already in state."""
@@ -603,8 +621,9 @@ class _Rebuild:
             ours = self._ours(backend_id, tags)
             if ours is False:
                 continue  # another store's or stack's object with the same key
-            if ours is True and tags.get(keys_of.get("address", "")) != encode(address, codec):
-                continue  # ours, but for another address
+            marker = tags.get(keys_of.get("address", ""))
+            if ours is True and marker and marker != encode(address, codec):
+                continue  # ours, but for another address (none: removed out of band, the next plan restores it)
             if ours is None and strategy != "natural_key":
                 # a tags type without markers is not proven ours
                 cov["unproven"] += 1

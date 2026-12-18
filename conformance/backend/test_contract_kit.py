@@ -3,6 +3,8 @@ and in plain mode (extension off, tfplugin6 surface only)."""
 
 from __future__ import annotations
 
+import warnings
+
 import grpc
 import pytest
 
@@ -11,6 +13,7 @@ from buldoz_provider.contract_kit import (
     PLAIN_CHECKS,
     ContractViolation,
     Kit,
+    KitCleanupWarning,
     PlainKit,
     check_create_and_observe,
     check_identify_recover,
@@ -44,6 +47,63 @@ def test_cf02_lists_lagging_behind_creates_are_waited_for(check, provider, drive
     driver.lag_s = 0.0
     with pytest.raises(ContractViolation):
         check(make(provider.channel, driver))
+
+
+THROTTLED = [check_create_and_observe, check_identify_recover, plain_check_lifecycle]
+
+
+def _throttle(control, times: int, ops: tuple[str, ...]) -> None:
+    """The next ``times`` calls ``ops`` on fake:Tagged answer Throttled, as SQS did."""
+    for op in ops:
+        control.control("fail", op=op, type="fake:Tagged", times=times,
+                        error={"class": "Throttled", "code": "RequestThrottled", "message": "Request is throttled.",
+                               "retry_after": 0.05})
+
+
+@pytest.mark.parametrize("check", THROTTLED, ids=[c.__name__ for c in THROTTLED])
+def test_cf02_throttled_answers_are_asked_again(check, provider, driver, control):
+    """Real AWS throttled the kit's SQS calls (M4 night of 12-17: a recover by
+    ``pid_expected`` answered THROTTLED, ``ListResource`` a ``Throttled:
+    RequestThrottled`` diagnostic). The kit calls the provider as the engine
+    does: a throttled answer is asked again after its ``retry_after`` (the
+    error-class checks still see an injected Throttled: test_cf02_*_mode).
+    Answers taken as they come, the same provider fails the check. Plain mode:
+    searches only (the night's case); a create whose read-back is throttled
+    fails its ApplyResourceChange, which the kit never asks again."""
+    ops = ("read", "list")
+    if check is plain_check_lifecycle:
+        control.control("extension", on=False)
+        ops = ("list",)
+    make = PlainKit if check is plain_check_lifecycle else Kit
+    _throttle(control, 2, ops)
+    check(make(provider.channel, driver))
+    _throttle(control, 2, ops)
+    kit = make(provider.channel, driver)
+    kit.retrying = False
+    with pytest.raises(ContractViolation):
+        check(kit)
+
+
+@pytest.mark.parametrize("check", CHECKS + PLAIN_CHECKS, ids=[c.__name__ for c in CHECKS + PLAIN_CHECKS])
+def test_cf02_every_check_deletes_what_it_created(check, provider, driver, control):
+    """Each check deletes what it created, pass or fail (the buldoz-aws nightly
+    swept the kit's objects night after night, and the fixed stacks kit-import
+    and kit-plan grew into conflicts no rebuild resolves): the fake holds no
+    object afterwards. A check failing after its create (plain lifecycle, a
+    list that lags without lag_s) still deletes it."""
+    plain = check in PLAIN_CHECKS
+    if plain:
+        control.control("extension", on=False)
+    make = PlainKit if plain else Kit
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", KitCleanupWarning)
+        check(make(provider.channel, driver))
+    assert control.control("objects") == []
+    if check is plain_check_lifecycle or check is check_create_and_observe:
+        control.control("list_lag", type="fake:Tagged", lists=3)
+        with pytest.raises(ContractViolation):
+            check(make(provider.channel, driver))
+        assert control.control("objects") == []
 
 
 def test_extension_off_makes_every_extension_rpc_unimplemented(provider, control):
