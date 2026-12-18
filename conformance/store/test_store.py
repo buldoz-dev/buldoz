@@ -290,6 +290,21 @@ def test_st07_open_journal_order_and_filter(store):
     assert p.call("open_journal", stack=STACK, subtree="network") == []
 
 
+@pytest.mark.parametrize("status", ["failed", "interrupted", "running"])
+def test_st07_open_journal_sees_entries_of_runs_not_finished(store, status):
+    """An apply that aborts (LeaseExpired, store error) leaves its entries open
+    for recover and ends its run `failed`: open_journal must still list them,
+    like those of an interrupted or crashed run (04 § S3 layout: only the
+    journals of finished runs are skipped)."""
+    p = store()
+    rid = "01J0000000000000000000FAIL"
+    p.call("begin_run", run=run(rid))
+    p.call("append_journal", entry=entry(rid, 1, "a"), fence=0)
+    if status != "running":
+        p.call("end_run", run_id=rid, status=status, summary={})
+    assert [(e["run_id"], e["seq"]) for e in p.call("open_journal", stack=STACK)] == [(rid, 1)]
+
+
 # --------------------------------------------------------------------------- ST-08
 
 

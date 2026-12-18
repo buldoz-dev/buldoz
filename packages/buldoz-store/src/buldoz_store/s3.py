@@ -716,8 +716,8 @@ class S3Store:
     def open_journal(self, stack: str, subtree: str = "") -> list[dict[str, Any]]:
         out = []
         for run in self._runs_of(stack):
-            if run.get("status") in ("finished", "failed"):
-                continue
+            if run.get("status") == "finished":
+                continue  # a `failed` run may leave entries open for recover (04 § S3 layout)
             for entry in self._entries_of(run["run_id"]):
                 if (
                     entry.get("stack") == stack

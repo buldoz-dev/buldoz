@@ -236,7 +236,8 @@ numeric order.
   `update_journal` creates the next version. Journal writes are fenced
   through the run (an `interrupted` run refuses appends, 04 § Fences in the
   data). `open_journal` lists the stack's `run-index/` and only reads the
-  journals of runs that are not finished.
+  journals of runs that are not `finished` (a `failed` run's are read: an
+  apply that aborts leaves its entries open for recover).
 - **Group commit** (batching several row writes to one shard into one
   generation) is an optimisation for later; M0 retries each write
   independently, with jittered backoff.
