@@ -409,6 +409,11 @@ table** (curated overlay: regexes over summary/detail → class); unmatched →
 `Transient` are rarely seen; the executor only limits concurrency for them,
 it cannot drive rates (no AIMD).
 
+**◆** (proposal, review of 12-18) A pattern match is no proof: a delete
+whose diagnostic is classified `NotFound` (which the executor takes as
+success) is confirmed by a read of the object; still there → `Fatal` (the
+missing thing was another object, such as a referenced security group).
+
 **(proposal, step 17)** The overlay's rules are tried first, then the
 engine's default table (expired token → `Transient` with a credential
 refresh, throttling, already exists, dependency, access denied, quota, not
