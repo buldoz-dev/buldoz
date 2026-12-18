@@ -6,8 +6,9 @@ three-way diff, inventory-driven refresh, state rebuildable from cloud tags.
 CLI: `buldoz` (alias `bdz`). License: Apache-2.0 (provider metadata derived
 from MPL sources ships in a separate MPL package).
 
-Status: M0 — contracts frozen in [docs/specs/m0](docs/specs/m0/README.md);
-build order in [docs/plan/build-order.md](docs/plan/build-order.md) (step 1 done).
+Status: Python prototype. Contracts in [docs/specs/m0](docs/specs/m0/README.md);
+build order in [docs/plan/build-order.md](docs/plan/build-order.md): M0 and
+every M1 step done, reconciler step M6.1 done.
 
 ## Development
 
