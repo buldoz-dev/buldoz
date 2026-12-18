@@ -1,6 +1,7 @@
 """S3 store, create-only generations under faults no store-rpc test can
 inject (04 § S3 layout): a writer that stalls while its slot is
-garbage-collected, and a PUT whose response is lost and that botocore retries.
+garbage-collected, a PUT whose response is lost and that botocore retries,
+a crash between two objects of one operation.
 
 Runs when ``BULDOZ_TEST_S3_ENDPOINT`` points at VersityGW (see
 conformance/store/conftest.py)."""
@@ -275,3 +276,38 @@ def _assert_no_dead_generation(url, chain, marker):
         for key, _ in store._list_gens(prefix):
             body = store._s3.get_object(Bucket=store.bucket, Key=key)["Body"].read().decode()
             assert marker not in body, key
+
+
+# --------------------------------------------------------------------------- crash between two objects
+
+
+class Crash(Exception):
+    pass
+
+
+class CrashAfter:
+    """The process dies right after the PUT of a key containing ``match``."""
+
+    def __init__(self, real, match: str):
+        self.real, self.match = real, match
+
+    def __getattr__(self, name):
+        return getattr(self.real, name)
+
+    def put_object(self, **kwargs):
+        response = self.real.put_object(**kwargs)
+        if self.match in kwargs["Key"]:
+            raise Crash(kwargs["Key"])
+        return response
+
+
+def test_a_journal_entry_is_never_written_before_its_run_index(url):
+    """A move's entry lives in the destination stack, whose run index the run
+    has no marker in yet: a crash right after the entry's PUT must not leave
+    an entry open_journal cannot find (04 § S3 layout, Journal)."""
+    st = S3Store.init(url, test_mode=True)
+    st.begin_run({"run_id": "r1", "stack": "src"})
+    st._s3 = CrashAfter(st._s3, "/journal/")
+    with pytest.raises(Crash):
+        st.append_journal({"run_id": "r1", "seq": 1, "stack": "dst", "address": "a", "op": "move"}, 0)
+    assert [(e["run_id"], e["seq"]) for e in S3Store.open(url).open_journal("dst")] == [("r1", 1)]

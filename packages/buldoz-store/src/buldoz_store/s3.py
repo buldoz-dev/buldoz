@@ -669,10 +669,12 @@ class S3Store:
                 raise ValueError(f"journal entry needs {key!r}")
         entry.setdefault("status", "intent")
         self._check_run_alive(entry["run_id"])
+        # the index first: a crash between the two must not leave an entry
+        # open_journal cannot find (a move's entry in the other stack)
+        self._index_run(entry["stack"], entry["run_id"])
         # only this run creates its entries: none can have been collected
         if not self._put_gen(self._entry_prefix(entry["run_id"], entry["seq"]), 1, entry, "", _clock()):
             raise Conflict(f"journal entry {entry['run_id']}#{entry['seq']} exists")
-        self._index_run(entry["stack"], entry["run_id"])
         return 1
 
     def get_journal(self, run_id: str, seq: int) -> tuple[dict[str, Any], int]:

@@ -235,7 +235,8 @@ numeric order.
   row under the subtree in a shard with no floor) before returning.
 - **Store time** is the `Date` header of the store's own responses (second
   resolution), never the caller's clock.
-- **Journal**: `append_journal` creates `<seq>/000000000001.json`;
+- **Journal**: `append_journal` creates the run's `run-index/` marker in
+  the entry's stack (if this process has not yet), then `<seq>/000000000001.json`;
   `update_journal` creates the next version. Journal writes are fenced
   through the run (an `interrupted` run refuses appends, 04 § Fences in the
   data). `open_journal` lists the stack's `run-index/` and only reads the
