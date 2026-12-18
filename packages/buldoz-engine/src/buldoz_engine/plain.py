@@ -607,7 +607,7 @@ class PlainBackend:
         self.owner = owner
         self.overlay = dict(overlay)
         self.kind = owner.kind
-        self._timeout = owner._timeout
+        self._launch_timeout = owner._timeout  # a process launch (and its handshake): as at start
         self._lock = threading.Lock()
         self._instances: dict[tuple[str, str], _Instance] = {}
         self._starting: dict[tuple[str, str], threading.Lock] = {}  # one launch per key at a time
@@ -647,6 +647,12 @@ class PlainBackend:
             if not spec.get("read_id_format") and len(self._identity_attrs(name)) != 1:
                 raise PlainOverlayError(f"overlay of {self.kind}: {name}: a read_id over several identity "
                                         "attributes needs a read_id_format")
+
+    @property
+    def _timeout(self) -> float:
+        """The ordinary call timeout: the owner's, as set now (05 § apply: an
+        apply's RPC lasts its deadline plus one of these)."""
+        return self.owner._timeout
 
     def adopt(self, client: PluginClient, socket_dir: str) -> None:
         """Take the process that answered the schema (never configured) as
@@ -761,7 +767,7 @@ class PlainBackend:
             env = provider_env(self.owner._env)  # 13 § Provider environment
             try:
                 client = launch(self.owner._command, env=env, auto_mtls=self.owner._auto_mtls, versions=(5, 6),
-                                socket_dir=socket_dir, timeout=self._timeout)
+                                socket_dir=socket_dir, timeout=self._launch_timeout)
             except BaseException:
                 shutil.rmtree(socket_dir, ignore_errors=True)
                 raise
