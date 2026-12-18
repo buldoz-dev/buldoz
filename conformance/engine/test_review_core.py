@@ -106,3 +106,30 @@ def test_a_resource_deleted_outside_is_recreated_over_its_row_keeping_deposed_ob
     assert now["pid"] not in (old["pid"], row["pid"])
     row = engine.state()["late"]["data"]
     assert (row["pid"], row.get("deposed") or []) == (now["pid"], [])
+
+
+def test_a_store_consistency_error_stops_the_actions_already_running(engine, control, monkeypatch):
+    """Finding 13: a store consistency error aborts the run, but only the
+    scheduler looked: an action already running kept polling (and would
+    have run its composite steps). Every cloud call now checks the abort."""
+    from buldoz_engine.execute import Executor
+    from buldoz_store.api import Conflict
+
+    put = Executor._put
+
+    def conflicting(self, address, data, **kw):
+        if address == "tagged" and data.get("status") == "live":
+            raise Conflict("injected: the row changed despite the lease")
+        return put(self, address, data, **kw)
+
+    monkeypatch.setattr(Executor, "_put", conflicting)
+    control.control("lro", type="fake:Slow", polls=200)
+    result = engine.run(PROGRAM, case="abort")
+    assert result["status"] == "failed"
+    slow = by_address(result)["slow"]
+    assert slow["status"] == "failed" and slow["error"]["code"] == "RunAborted", slow
+    assert slow["calls"] < 50
+    # the open creates stay for recover (`keeper` too when it was already running)
+    open_entries = {(e["address"], e["op"]) for e in engine.info()["open_journal"]}
+    assert {("slow", "create"), ("tagged", "create")} <= open_entries <= {
+        ("slow", "create"), ("tagged", "create"), ("keeper", "create")}

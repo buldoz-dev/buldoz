@@ -15,3 +15,7 @@ if case == "tags":  # user tags from the `tags` config key: "k=v,k2=v2"
 
 if case == "composite":  # a composite whose `team` tag comes from the config
     fake.Composite("comp", name="review-comp", versioning="Enabled", tags={"team": config.get("team") or "core"})
+
+if case == "abort":  # a long-running create next to a quick one
+    fake.Slow("slow", name="review-slow")
+    fake.Tagged("tagged", name="review-tagged")

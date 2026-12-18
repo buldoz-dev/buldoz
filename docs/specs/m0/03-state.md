@@ -316,6 +316,8 @@ C1 is between 1 and 2 (intent recorded, nothing sent).
 - **Store consistency errors** (a conditional write fails despite the lease)
   and an expired lease ([04 § Time](04-state-store.md#time)) abort the run
   without closing its open entries: recover reconciles them from the cloud.
+  **◆** (proposal, review of 12-18) The actions already running stop at
+  their next cloud call (a poll, a composite step), their entries open too.
 
 - An `If-Match` failure at step 4 means another writer touched the row
   despite the lease: abort the run (fencing should have prevented it; report

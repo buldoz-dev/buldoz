@@ -69,7 +69,7 @@ from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_ta
 from .ratelimit import FamilyLimiter, RateLimits
 from .suspects import log_suspects, perpetual_diff_suspects
 
-__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "StalePlan",
+__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "RunAborted", "StalePlan",
            "boottime", "new_run_id"]
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
@@ -106,6 +106,11 @@ class ExecutionError(RuntimeError):
 class LeaseExpired(ExecutionError):
     """04 § Time: the lease deadline (minus the margin) has passed; no further
     cloud call is issued by this run."""
+
+
+class RunAborted(LeaseExpired):
+    """Another action hit a store consistency error or lost the lease: the
+    run stops, no further cloud call from any action (03 § Write protocol)."""
 
 
 class StalePlan(Exception):
@@ -412,7 +417,12 @@ class Executor:
                     self._lease_deadline = sent + self.lease_ttl
 
     def _check_lease(self) -> None:
-        """Called before every cloud call (04 § Time, EN-26)."""
+        """Called before every cloud call (04 § Time, EN-26). A run aborted by
+        another action (store consistency error, lease lost) makes none either:
+        the actions already running stop at their next call (polls, steps)."""
+        if self._abort.is_set():
+            raise RunAborted(f"run {self.run_id}: aborted by another action (lease or store consistency error), "
+                             "no further cloud call (run `bdz recover`)")
         if self._leases and boottime() >= self._lease_deadline - self.lease_margin:
             raise LeaseExpired(f"run {self.run_id}: lease not renewed in time, no further cloud call "
                                "(run `bdz recover`)")
@@ -584,7 +594,9 @@ class Executor:
             # Entries stay open for recover, which reconciles from the cloud.
             self._abort.set()
             outcome.status = "failed"
-            if isinstance(exc, LeaseExpired):
+            if isinstance(exc, RunAborted):
+                code = "RunAborted"
+            elif isinstance(exc, LeaseExpired):
                 code = "LeaseExpired"
             elif isinstance(exc, CredentialError):
                 code = "CredentialsExpired"
@@ -1387,8 +1399,8 @@ class Executor:
             if read:
                 try:
                     again = self._settle_read_back(action, entry, done, applied, ctx)
-                except ProviderError:
-                    again = None  # the read failed: what the write returned stands
+                except (ProviderError, LeaseExpired):
+                    again = None  # the read failed, or no call is allowed now: what the write returned stands
                 if again is not None:
                     found = again
             self._report_suspects(found)
