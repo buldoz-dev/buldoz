@@ -489,7 +489,10 @@ def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: 
     project = _project(args)
     store = _with_store(project)
     try:
-        with _keys_session(project, store, args, secrets=reveal) as (keys, view):
+        # `full` mode: the row itself is sealed, opening it needs the keys even
+        # when its encrypted fields are only shown as (sensitive)
+        full = (store.meta()[0].get("encryption") or {}).get("mode") == "full"
+        with _keys_session(project, store, args, secrets=reveal or full) as (keys, view):
             try:
                 row = state_show(keys, view, project.stack, address, reveal=reveal)
             except NotFound:

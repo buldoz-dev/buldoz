@@ -331,6 +331,26 @@ def test_state_hmac_audit_lists_rows_on_a_retired_key(project, encryption):
     assert retired["status"] == "retired" and any(r.endswith("/secret") for r in retired["references"])
 
 
+def test_state_show_in_full_mode_without_reveal(project):
+    """15 § mode full: the row is sealed; `state show` / `show` without
+    --reveal open it (decrypt rights) and render its encrypted fields as
+    (sensitive), not "no decrypt rights"."""
+    project.write_toml('', entry="secret.py")
+    text = (project.root / "buldoz.toml").read_text().replace(
+        '[config]\n', '[config]\ndb_password = { secret = "env:DB_PASSWORD" }\n')
+    (project.root / "buldoz.toml").write_text(text)
+    secret = "full-mode-secret-password-7"
+    env = {"DB_PASSWORD": secret, "BULDOZ_PASSPHRASE": "show-passphrase"}
+    assert project.bdz("state", "init", "--kek", "passphrase", "--encryption", "full", env=env).code == 0
+    assert project.bdz("apply", "--yes", env=env).code == 0
+    for args in (("state", "show", "secret"), ("show", "secret")):
+        shown = project.bdz(*args, env=env)
+        assert shown.code == 0, (args, shown.stderr)
+        assert secret not in shown.stdout + shown.stderr
+    denied = project.bdz("state", "show", "secret", env={"DB_PASSWORD": secret})  # no passphrase
+    assert denied.code == 1
+
+
 # --------------------------------------------------------------------------- CL-06
 
 

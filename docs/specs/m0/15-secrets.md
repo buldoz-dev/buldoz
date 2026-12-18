@@ -126,7 +126,9 @@ hmac_keys: […]            # unchanged, store-wide (03)
   store, stack, address).
 - Journal entries, run records, `exports` and `readers` objects are
   encrypted the same way (payload `enc`, keys in plaintext).
-- Without `kms:Decrypt`, `state list` shows addresses only; `plan` needs the
+- Without `kms:Decrypt`, `state list` shows addresses only; `state show`
+  (and `show ADDRESS`) needs it even without `--reveal` (the row is
+  sealed; its encrypted fields still render `(sensitive)`); `plan` needs the
   `secrets` phase, and so do `remote()` reads of a `full`-mode producer
   ([16](16-remote-values.md)). That is the price; hence `fields` is the
   default.
