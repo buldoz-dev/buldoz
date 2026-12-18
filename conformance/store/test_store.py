@@ -69,6 +69,15 @@ def test_st01_auto_init(spawn):
     assert spawn().call("meta")["meta"]["store_id"] == store_id
 
 
+def test_st01_concurrent_first_use_opens_one_store(spawn):
+    """Several processes auto-initialising an empty store at once: one
+    creates it, the others open it (not "already initialized")."""
+    procs = [spawn() for _ in range(8)]
+    results = _concurrently(procs, lambda i, p: p.call("open", auto_init=True)["store_id"])
+    assert all(status == "ok" for status, _ in results), results
+    assert len({store_id for _, store_id in results}) == 1
+
+
 # --------------------------------------------------------------------------- ST-02, content_version
 
 

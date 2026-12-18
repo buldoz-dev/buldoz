@@ -414,7 +414,10 @@ class S3Store:
         if meta is None:
             if not auto_init:
                 raise NotFound(f"no initialized store at {url} (run `bdz state init`)")
-            return cls.init(url, test_mode=test_mode, **kw)
+            try:
+                return cls.init(url, test_mode=test_mode, **kw)
+            except Conflict:  # another process initialized it meanwhile: open it
+                gen, meta, _ = store._latest("meta")
         if meta.get("state_version", 0) > SUPPORTED_STATE_VERSION:
             raise VersionTooNew(
                 f"store state_version {meta['state_version']} > supported {SUPPORTED_STATE_VERSION}; upgrade Buldoz"

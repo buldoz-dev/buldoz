@@ -183,6 +183,15 @@ class SQLiteStore:
         """Create ``meta`` (``bdz state init``). ``Conflict`` if already initialized."""
         options = options or {}
         store = cls(path, clock=clock)
+        try:
+            store._init_meta(path, options)
+        except BaseException:
+            store.close()
+            raise
+        return store
+
+    def _init_meta(self, path: str | Path, options: dict[str, Any]) -> None:
+        store = self
         with store._tx() as db:
             db.executescript_in_tx(_SCHEMA)
             if db.execute("SELECT 1 FROM meta").fetchone():
@@ -197,7 +206,6 @@ class SQLiteStore:
                 "settings": {"tombstone_retention_days": 30, **options.get("settings", {})},
             }
             db.execute("INSERT INTO meta (id, version, data) VALUES (1, 1, ?)", (_dump(meta),))
-        return store
 
     @classmethod
     def open(
@@ -208,7 +216,10 @@ class SQLiteStore:
         if not initialized:
             if not auto_init:
                 raise NotFound(f"no initialized store at {path} (run `bdz state init`)")
-            return cls.init(path, clock=clock)
+            try:
+                return cls.init(path, clock=clock)
+            except Conflict:
+                pass  # another process initialized it meanwhile: open it
         store = cls(path, clock=clock)
         meta, _ = store.meta()
         if meta.get("state_version", 0) > SUPPORTED_STATE_VERSION:
