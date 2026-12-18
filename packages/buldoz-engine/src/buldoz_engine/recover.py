@@ -50,6 +50,7 @@ from .execute import _iso, new_run_id, observe_lag
 from .knowledge import hmac_value, mask_echoes
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, rewrite_tag_list
+from .suspects import perpetual_diff_suspects
 
 __all__ = ["RecoverBlocked", "RecoverReport", "recover"]
 
@@ -386,10 +387,38 @@ class _Recover:
             if "found" in found:
                 identifier = found["found"]["identifier"]
         obs = self._observe(type_name, backend_id, identifier) if identifier is not None else None
+        if obs is not None and done is None and not self._proven_ours(entry, type_name, backend_id, type_entry, obs, markers):
+            obs = None  # a namesake (natural key): another owner's, never adopted as ours
         if obs is None:
             self._create_not_found(entry, row, type_entry, type_name, backend_id)
             return
         self._create_found(entry, row, type_entry, obs)
+
+    def _proven_ours(self, entry: Mapping[str, Any], type_name: str, backend_id: str,
+                     type_entry: Mapping[str, Any], obs: Mapping[str, Any], markers: Mapping[str, str]) -> bool:
+        """03 § Recover: identify may find an object by its natural key alone
+        (a namesake made by someone else, a create that met AlreadyExists).
+        Ours: the identifier the entry journaled (the provider's answer), our
+        markers, or — no markers to prove it (a tagless type, a create-then-tag
+        type whose tag call never ran), none of another owner — exactly what
+        the entry sent."""
+        hint = (entry.get("outcome") or {}).get("identifier")
+        if hint is not None and digest(hint) == digest(obs.get("identifier")):
+            return True
+        ownership = type_entry.get("ownership") or {}
+        if ownership.get("tag_property"):
+            tags = _tags_of(type_entry, obs)
+            if markers and all(tags.get(k) == v for k, v in markers.items()):
+                return True
+            if ownership.get("tag_on_create") or any(k in tags for k in markers):
+                return False  # the create would have carried them, or another owner's
+        config = (self.backends.get(backend_id) or {}).get("config") or {}
+        ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
+        tag_prop = (ownership.get("tag_property") or [None])[0]
+        sent = {k: v for k, v in ((entry.get("intent") or {}).get("inputs") or {}).items() if k != tag_prop}
+        return not perpetual_diff_suspects(address=entry["address"], type_name=type_name,
+                                           entry=type_entry, sent=sent, returned=obs.get("properties") or {},
+                                           ctx=ctx, quiet=True)
 
     def _create_not_found(self, entry: Mapping[str, Any], row: Row, type_entry: Mapping[str, Any],
                           type_name: str, backend_id: str) -> None:

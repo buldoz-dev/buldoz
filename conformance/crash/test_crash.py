@@ -299,3 +299,26 @@ def _tamper(crash, entry: dict, **patch) -> None:
         store.update_journal(entry["run_id"], entry["seq"], patch, version, 2**62)
     finally:
         store.close()
+
+
+# --------------------------------------------------------------------------- review of 12-18
+
+
+def test_recover_never_takes_a_namesake_for_the_object_of_a_create(crash):
+    """Finding 12: a create interrupted before its call (C1) on a natural-key
+    type whose name another owner already uses: recover's identify finds
+    that object by its natural key. It carries none of our markers (the
+    type tags on create): not ours, never adopted (a later destroy would
+    have deleted it)."""
+    from engine.conftest import INSTANCE
+
+    crash.control.control("create", instance=INSTANCE, type="fake:Named", properties={
+        "Name": "crash-named", "Target": "foreign", "Policy": {"Version": "1", "Allow": ["x"]}})
+    [foreign] = crash.objects("fake:Named")
+    crash.crash("C1", kind="named")
+    report = crash.recover(kind="named")
+    [entry] = report["entries"]
+    assert (entry["op"], entry["resolution"]) == ("create", "abandoned"), entry
+    assert crash.row() is None
+    crash.apply(kind="named", present="0")
+    assert [o["pid"] for o in crash.objects("fake:Named")] == [foreign["pid"]]
