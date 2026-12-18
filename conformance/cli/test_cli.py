@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 import adapter
-from cli.conftest import BDZ
+from cli.conftest import BDZ, clean_env
 
 STACK = "demo-dev"
 
@@ -619,8 +619,7 @@ def _on_a_terminal(project, *args: str, answer: str) -> tuple[int, str]:
     import pty
 
     master, slave = pty.openpty()
-    base = {k: v for k, v in os.environ.items() if not k.startswith("BULDOZ_")}
-    proc = subprocess.Popen([str(BDZ), *args], cwd=project.root, env=base, stdin=slave,
+    proc = subprocess.Popen([str(BDZ), *args], cwd=project.root, env=clean_env(), stdin=slave,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     os.close(slave)
     os.write(master, answer.encode())

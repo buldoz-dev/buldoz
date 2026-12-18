@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -26,9 +27,11 @@ def daemon():
     # AF_UNIX paths are limited to ~108 bytes: a fresh short directory per test.
     sock_dir = Path(tempfile.mkdtemp(prefix="tf-", dir="/tmp"))
     sock = sock_dir / "cloud.sock"
+    # the daemon's own defaults: not the extension-off run's switch (step 17), which is for the engine suites
+    env = {k: v for k, v in os.environ.items() if k != "BULDOZ_FAKE_EXTENSION"}
     proc = subprocess.Popen(
         [sys.executable, "-m", "buldoz_fake.daemon", "--socket", str(sock), "--registry", str(REGISTRY)],
-        stderr=subprocess.PIPE,
+        stderr=subprocess.PIPE, env=env,
     )
     deadline = time.monotonic() + 10
     while True:  # ready = accepts a connection

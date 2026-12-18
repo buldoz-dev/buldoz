@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from backend.conftest import REGISTRY, control, fake_cloud  # noqa: F401 - fixtures
+from backend.conftest import REGISTRY, control, fake_cloud, fake_overlay  # noqa: F401 - fixtures
 from engine.conftest import CONFIG, INSTANCE, SECRETS, STACK  # noqa: F401 - re-exported
 
 import adapter
@@ -35,6 +35,8 @@ class Rebuild:
             "command": [sys.executable, "-m", "buldoz_fake.provider"],
             "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(registry)},
         }}
+        if registry != REGISTRY:  # another bundle: its own plain-provider overlay (extension-off run)
+            self.providers["fake"]["plain_overlay"] = str(fake_overlay(registry, tmp / "overlay.json"))
 
     def run(self, program: str, *, plan_only: bool = False, strict: bool = False, stack: str = STACK,
             store_path: str | None = None, **config: Any) -> dict[str, Any]:
@@ -91,8 +93,9 @@ class Rebuild:
     def backends(self, rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """The backend instances of the rows (for a rebuild without the program)."""
         ids = {r["data"]["backend"] for r in rows.values()}
-        return {b: {"kind": "fake", "config": {"region": INSTANCE["region"], "account": INSTANCE["account"]}}
-                for b in ids}
+        # the config the programs' backends have (partition included: a plain
+        # provider's pids are built by the engine from it, 05 § describe)
+        return {b: {"kind": "fake", "config": dict(INSTANCE)} for b in ids}
 
 
 @pytest.fixture

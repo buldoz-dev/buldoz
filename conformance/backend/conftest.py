@@ -78,6 +78,18 @@ class FakeDriver:
         return "fake_caller_identity"
 
 
+def fake_overlay(registry: Path, out: Path) -> Path:
+    """The fake's plain-provider overlay for ``registry`` written at ``out``:
+    a test serving its own bundle (another type, another tag format) passes it
+    as the provider's ``plain_overlay`` for the extension-off run (step 17;
+    the checked-in overlay is the fake registry's)."""
+    from buldoz_fake.overlay import build, render
+    from buldoz_fake.registry import FakeRegistry
+
+    out.write_text(render(build(FakeRegistry(registry))), "utf-8")
+    return out
+
+
 @contextlib.contextmanager
 def fake_daemon(registry: Path = REGISTRY):
     """A fresh daemon serving ``registry`` on a short private socket path (AF_UNIX limit ~108 bytes)."""
