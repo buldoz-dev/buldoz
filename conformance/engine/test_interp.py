@@ -1,11 +1,16 @@
-"""EN-49 (07 § D, proposal): a string built from a value known only at apply.
+"""EN-49, EN-50 (07 § D, proposal): strings built from values known only at apply.
 
 ``Output.json_dumps({"arn": src.arn, "n": 1})`` with ``src`` created in the
 same run: the frontend emits a ``cel`` part that JSON-encodes the ARN (FE-02);
 the plan keeps it as an expression over the unknown ARN and the executor
 evaluates it once the ARN is known (08 § Unknowns). Before, the plan replaced
 the expression by the bare unknown and the ARN was sent unquoted: invalid
-JSON in the cloud, then a perpetual replace (review of 12-18)."""
+JSON in the cloud, then a perpetual replace (review of 12-18).
+
+EN-50: ``f"enabled={enabled}"`` with a boolean known only at apply: the plan,
+the apply and remote reads write a non-string part the same way
+(``interp_text``: ``json.dumps``). The apply wrote ``str(True)`` and the next
+plan ``true``: a perpetual replace."""
 
 from __future__ import annotations
 
@@ -72,3 +77,15 @@ def test_en49_through_a_plan_file(engine, control, tmp_path):
     assert out.get("status") == "finished", (code, out, err[-2000:])
     [src] = control.control("objects", type="fake:Tagged")
     assert json.loads(description(control, "doc")) == {"arn": src["properties"]["Arn"], "n": 1}
+
+
+# --------------------------------------------------------------------------- EN-50
+
+
+def test_en50_a_boolean_in_an_fstring_plans_and_applies_the_same_text(engine, control):
+    result = engine.run(PROGRAM, case="bool")
+    assert result["status"] == "finished", result
+    assert description(control, "flag") == "enabled=true"
+    assert engine.state()["flag"]["data"]["applied_inputs"]["Description"] == "enabled=true"
+    # planned with the value known now: the same text, nothing to do
+    assert engine.plan(PROGRAM, case="bool")["actions"] == []

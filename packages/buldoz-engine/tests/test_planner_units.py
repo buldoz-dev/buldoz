@@ -34,6 +34,15 @@ def test_interp_with_unknown_part_stays_an_interp():
     assert contains_unknown(value) and k.certain("t", ("Id",))
 
 
+def test_interp_known_parts_are_written_as_json():
+    """Non-string parts, a map included, are text now (interp_text), not unknowns."""
+    rows = {"t": {"status": "live", "applied_inputs": {}, "generation": 0,
+                  "observed": {"Id": "tagged-1", "Labels": ["a", "b"]}}}
+    k = _knowledge([_node("t", "Tagged", {}), _node("s", "Single", {"Name": "s", "Value": {"$t": "interp", "parts": [
+        {"$t": "ref", "address": "t", "path": ["Labels"]}, "/", {"$t": "lit", "v": {"on": True, "n": None}}]}})], rows)
+    assert k.desired("s")["Value"] == '["a", "b"]/{"on": true, "n": null}'
+
+
 def test_cel_over_an_unknown_stays_a_cel():
     """08 § Unknowns (proposal): evaluated at apply, alone or as an interp part."""
     cel = {"$t": "cel", "src": "v + '!'", "env": {"v": {"$t": "ref", "address": "t", "path": ["Id"]}}}

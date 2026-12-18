@@ -63,7 +63,7 @@ from .credentials import CredentialError, CredentialsExpired
 from .crypto import Keys, Redactor, enc_fields, is_enc, reencrypt
 from .diff import diff_node
 from .faults import FaultyStore, faults
-from .knowledge import contains_unknown, hmac_value
+from .knowledge import contains_unknown, hmac_value, interp_text
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_tag_list, source_wants
 from .ratelimit import FamilyLimiter, RateLimits
@@ -791,8 +791,8 @@ class Executor:
             return out
         if tag == "interp":
             parts = [self._fill(p, address, for_send=for_send, path=path) for p in value["parts"]]
-            if all(isinstance(p, str) or not isinstance(p, Mapping) for p in parts):
-                return "".join(p if isinstance(p, str) else str(p) for p in parts)
+            if all(not (isinstance(p, Mapping) and "$t" in p) for p in parts):  # a map value is text too
+                return interp_text(parts)  # the planner's text (str() wrote True, None…)
             if not for_send and any(isinstance(p, Mapping) and p.get("$t") == "hmac" for p in parts):
                 # 15 § Sensitivity: a string built from secrets is sensitive — the HMAC
                 # of the whole value, with the refs it came from (as the planner does)

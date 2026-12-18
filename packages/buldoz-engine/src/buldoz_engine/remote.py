@@ -29,6 +29,7 @@ from typing import Any
 from buldoz_store.api import Conflict, NotFound
 
 from .cel import CelError, evaluate
+from .knowledge import interp_text
 from .resolver import ResolveFailed
 
 __all__ = [
@@ -273,7 +274,7 @@ class _Evaluator:
             parts = [self.value(stack, part) for part in value["parts"]]
             if self.mode == "synth" and _has_sensitive(parts):
                 return {"$t": "secret", "ref": "(sensitive)"}
-            return "".join(p if isinstance(p, str) else json.dumps(p, separators=(",", ":")) for p in parts)
+            return interp_text(parts)  # the planner's text
         if tag == "cel":
             env = {k: self.value(stack, v) for k, v in (value.get("env") or {}).items()}
             if self.mode == "synth" and _has_sensitive(env):

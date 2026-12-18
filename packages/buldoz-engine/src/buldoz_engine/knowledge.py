@@ -28,7 +28,7 @@ from __future__ import annotations
 import hashlib
 import hmac as _hmac
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from buldoz_core import canonicalize, digest
@@ -43,6 +43,7 @@ __all__ = [
     "contains_unknown",
     "first_unknown",
     "hmac_value",
+    "interp_text",
     "unknown",
 ]
 
@@ -60,6 +61,21 @@ class UnresolvableRef(ValueError):
 
 def unknown(address: str, path: Path | list) -> dict[str, Any]:
     return {"$t": "unknown", "from": {"address": address, "path": list(path)}}
+
+
+def interp_text(parts: Iterable[Any]) -> str:
+    """The text of an ``interp`` whose parts are known (01 § Values): a string
+    part as it is, any other value as ``json.dumps(part)`` (default separators,
+    ASCII escapes; ``true``, ``null``, ``[1, 2]``), as the frontend does for
+    known values. One function for the plan, the apply and remote reads: a
+    part stringified two ways (``True`` at apply, ``true`` in the plan) is a
+    perpetual diff."""
+    return "".join(p if isinstance(p, str) else json.dumps(p) for p in parts)
+
+
+def _known_part(part: Any) -> bool:
+    """An interp part ``interp_text`` can write now: not a plan tag, no unknown inside."""
+    return not isinstance(part, Mapping) or ("$t" not in part and not contains_unknown(part))
 
 
 def contains_unknown(value: Any) -> bool:
@@ -256,8 +272,8 @@ class Knowledge:
             return self.attribute(value["address"], tuple(value["path"]), reader=address)
         if tag == "interp":
             parts = [self.resolve_value(p, address, path) for p in value["parts"]]
-            if all(not isinstance(p, Mapping) for p in parts):
-                return "".join(p if isinstance(p, str) else json.dumps(p) for p in parts)
+            if all(_known_part(p) for p in parts):
+                return interp_text(parts)
             derived = self._derived_hmac([p for p in parts])
             if derived is not None:
                 return derived
@@ -267,11 +283,11 @@ class Knowledge:
                     flat.extend(p["parts"])
                 elif isinstance(p, Mapping) and p.get("$t") in ("unknown", "hmac", "cel"):
                     flat.append(p)  # a cel over unknowns: evaluated at apply, its text spliced there
-                elif isinstance(p, Mapping):
+                elif not _known_part(p):
                     first = first_unknown(p)
                     flat.append(first or unknown(address, path))
                 else:
-                    flat.append(p if isinstance(p, str) else json.dumps(p))
+                    flat.append(interp_text([p]))
             return {"$t": "interp", "parts": flat}
         if tag == "cel":
             env = {k: self.resolve_value(v, address, path) for k, v in value.get("env", {}).items()}
@@ -363,8 +379,8 @@ class Knowledge:
                 if p.get("$t") != "hmac" or p["v"] not in self.plain:
                     return None
                 p = self.plain[p["v"]]
-            out.append(p if isinstance(p, str) else json.dumps(p))
-        return self._hash_plain("".join(out), _refs_of(parts))
+            out.append(p)
+        return self._hash_plain(interp_text(out), _refs_of(parts))
 
     def autoname(self, address: str, path: Path, value: Mapping[str, Any]) -> str:
         row = self.row_live(address)
