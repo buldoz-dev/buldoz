@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 
-# The Python packages (buldoz-dev/buldoz-python, private: read-only deploy key)
+# The Python packages (buldoz-dev/buldoz-python, public)
 # are path dependencies of this workspace (../buldoz-python): both jobs check
 # this repository out under buldoz/ and buldoz-python next to it, at the commit
 # pinned in BULDOZ_PYTHON_REV.
@@ -37,7 +37,6 @@ jobs:
           persist-credentials: false
           repository: buldoz-dev/buldoz-python
           ref: ${{ steps.pin.outputs.rev }}
-          ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
           path: buldoz-python
 
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -84,7 +83,6 @@ jobs:
           persist-credentials: false
           repository: buldoz-dev/buldoz-python
           ref: ${{ steps.pin.outputs.rev }}
-          ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
           path: buldoz-python
 
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
@@ -119,7 +117,6 @@ jobs:
           persist-credentials: false
           repository: buldoz-dev/buldoz-python
           ref: ${{ steps.pin.outputs.rev }}
-          ssh-key: ${{ secrets.BULDOZ_PYTHON_DEPLOY_KEY }}
           path: buldoz-python
 
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
