@@ -206,6 +206,7 @@ CLI flag > environment variable > `[env.<name>]` > top level > built-in default.
 | stack | `-s <stack>` | `BULDOZ_STACK` |
 | store | `--store <url>` | `BULDOZ_STORE` |
 | strict lock file | `--locked` | `BULDOZ_LOCKED=1` (CI) |
+| status line **(proposal)** | `--json` (off) | `BULDOZ_NO_PROGRESS=1`, `BULDOZ_PROGRESS=off\|ascii`; also off with `CI`, `TERM=dumb`; `NO_COLOR`, `COLORTERM` ([§ Status line](#status-line)) |
 
 Config values from `-c` and `BULDOZ_CONFIG_<KEY>` are **text** (programs
 convert with `get_int`, `get_bool`…); only an inline TOML array or table is
@@ -306,6 +307,95 @@ other change ([14](14-stack-moves.md#no-bdz-state-move-command)).
 
 `bdz apply` also takes `--lock-timeout <duration>` (default `PT5M`): how long
 to keep retrying lease acquisition before exit 5 ([14](14-stack-moves.md#locking)).
+
+### Status line
+
+**(proposal, 2026-12-19)** While a command that reads or changes the cloud
+runs (the commands that run the engine: `plan`, `apply`, `destroy`,
+`refresh`, `recover`, `state rebuild`, also `synth`, `lock`, `whoami`; not
+`reconcile`, meant for unattended runs), one status line at the bottom of the
+terminal says what it does, redrawn about 10 times a second, and is
+erased when the command ends: the output, the streamed action lines
+included, is exactly that of the same command without a terminal.
+
+```
+Bdz(                    0/8 · observing 120 resources · 0.4s
+         Bdz(⣀          5/8 · updating sqs:jobs · 11s
+            Bdz(⣦   ▂   5/8 · waiting lambda:api (settling) · 15s
+       Bdz╰         ▄   5/8 · ✖ 1 failed · ⚠ throttled, retrying in 2s · 17s
+```
+
+**When.** On stderr (stdout stays the command's output), only when stderr
+is a terminal, after the command has run 300 ms (fast commands never show
+it). Never with `--json`, `CI` set (any value), `BULDOZ_NO_PROGRESS` set
+(but to `0` or empty), `BULDOZ_PROGRESS=off` (or `0`, `no`, `false`,
+`none`), `TERM=dumb`. `NO_COLOR` removes the colours, not the line.
+`BULDOZ_PROGRESS=ascii` draws it in ASCII. Other output (action lines,
+warnings, `-v` log lines) clears the line, is printed, and the line is
+drawn again under it; a prompt (the apply confirmation, a passphrase, a
+forget confirmation) pauses it. The cursor is hidden while the line is
+drawn and shown again when the command ends, also on an error or
+Ctrl-C. The line never wraps: it is cut to the terminal's width less one
+column (`…`), re-read at each frame.
+
+**Text.** `<done>/<total> · ✖ <n> failed · <what> · <elapsed>`, the
+counter only in a phase with a total, the failed count only when some
+item of the phase failed. `<what>`: the latest wait (`waiting lambda:api
+(settling)`, `waiting net/db (operation running)`, `lease held by another
+run, retrying in 3s`; warnings signed: `⚠ throttled, retrying in 2s`,
+`⚠ read incomplete, retrying in 1s`), `, +N more` when several; else the
+actions running, grouped by verb (`creating lambda:api, kms:key, updating
+sqs:jobs`, at most 8 then `, +N more`); else the phase (`synthesizing`,
+`starting providers`, `checking credentials`, `recovering`, `reading change
+feeds`, `observing 120 resources`, `reading collections`, `planning`,
+`applying`, `writing observations`, `searching backends`, `writing rows`).
+Phases with a total: observing (the resources read) and applying (the
+actions). `<elapsed>` since the command started: `0.4s` below 10 s, then
+`14s`, `2m05s`, `1h02m`. The text is redacted like all output (15).
+
+**The dozer.** `Bdz(` on a track of at most 21 columns; the text starts 3
+columns after the track (its end is implied by the counter column). The
+track shrinks on a narrow terminal to keep 28 columns of text; under 12
+columns, the text alone is shown.
+
+- *Progress mode*: the dozer's place on the track is the phase's progress
+  (done/total). It slides there one column at a time (about 0.09 s a
+  column), never jumping; moving left it reverses, its blade tilted back:
+  `Bdz╰`. A phase with a total starts again at the left.
+- *The load*: every column moved forward scrapes dirt in front of the
+  blade, one character of braille dots in two stacks filled from the
+  bottom (a dot always rests on the bottom or on another dot): one dot
+  `⢀` first, a new dot on the shorter stack (right on a tie) as the
+  distance grows, up to 6 dots (`⣶`) over the whole track, and at a column
+  that adds no dot one dot rolls to the other stack (`⣰` `⢸` `⣰`…): the load
+  changes at every column. It stays while the dozer stops; it stops
+  against the pile (or the column where the first dump lands).
+- *Wait mode*: after 2 s with nothing finished (a long provider call, an
+  operation polled, settling, a backoff, a lease wait), or at once in a
+  phase without a total: the dozer pushes on to the end of the track with
+  its load, dwells there 0.15 s, dumps it on the pile, backs up to the left
+  (`Bdz╰`, empty blade) and pushes again: one pass about every 3 s. When
+  something finishes it slides back to its real place.
+- *The pile*: at the end of the track, `▁▂▃▄▅▆▇█`; each dump raises it by
+  2/8 of a cell whatever the load (it grows evenly); a full column (`█`)
+  overflows to the next column left, at most 4 columns. A load dumped when
+  the dozer turns left (the progress went back) lands on the pile too. The
+  pile starts empty when the line first appears and stays for the rest of
+  the command: a record of the waits.
+
+**Glyphs and colours.** The blade (`(` and `╰`) is amber: 256-colour 214,
+or `#FFB800` when `COLORTERM` is `truecolor` or `24bit`; `Bdz` and the
+dirt use the default colour. The failed count (`✖ 1 failed`) is red (SGR
+31), a warning (`⚠ …`) yellow (SGR 33). No colour with `NO_COLOR`; the
+signs stay. Every glyph is one column wide (`⚠` U+26A0 and `✖` U+2716
+without the emoji selector). ASCII (`BULDOZ_PROGRESS=ascii`): `Bdz(`
+forward, `Bdz\` reversing, load `.` `.` `:` `:` `#` `#` (1 to 6 dots), pile
+heights `..:::###` (1/8 to 8/8), separator ` - `, signs `!` and `x`, cut
+text ending in `...`.
+
+The engine reports through a narrow, thread-safe interface (a phase and
+its total, an item started or finished, a wait); without the line it is a
+no-op, and nothing of it is loaded by `bdz --help` / `--version`.
 
 ### `--target`
 

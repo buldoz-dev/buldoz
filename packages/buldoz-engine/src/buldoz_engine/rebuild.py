@@ -71,6 +71,7 @@ from .markers import encode
 from .migrate import MigratingStore
 from .normalize import normalize_property
 from .plan import _deps_of, _export_changes
+from .progress import progress_of
 from .ratelimit import RateLimits
 from .resolve import resolve
 from .resolver import StaticResolver
@@ -756,6 +757,8 @@ def rebuild(
         report.status, report.message = "refused", str(exc)
         return report
 
+    progress = progress_of(settings)
+    progress.phase("starting providers")
     with perf.phase("provider.start"):
         clients, started = _clients(providers, registries)  # the bundles the engine uses (05 § describe)
     all_backends: dict[str, Any] = dict(backends or {})
@@ -763,6 +766,7 @@ def rebuild(
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
         client.read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆
+        client.progress = progress
     try:
         try:  # 05 § describe: a rebuild may read every type of the bundles
             check_registry_entries(clients, {t: h for b in bundles.values() for t, h in b.index.items()})
@@ -796,6 +800,7 @@ def rebuild(
                                         hmac_key=hmac_key)
             base = ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients, auth=auth)
             lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
+            progress.phase("synthesizing")
             with perf.phase("synth"):
                 synth = run_synth(entry, hello=hello, resolver=KnowledgeResolver(base, knowledge), lock=lock,
                                   mode=mode, timeout=synth_timeout)
@@ -827,8 +832,10 @@ def rebuild(
         work = _Rebuild(store=store, stack=stack, store_id=store_id, bundles=bundles, clients=clients,
                         backends=all_backends, codecs=codecs, hmac_key=hmac_key, resolved=resolved,
                         secrets=secret_values, report=report, keys=keys, settings=settings)
+        progress.phase("searching backends")
         with perf.phase("rebuild.discover"):
             work.discover()
+        progress.phase("writing rows")
         with perf.phase("rebuild.write"):
             _apply(work, store=store, stack=stack, bundles=bundles, clients=clients, backends=all_backends,
                    dry_run=dry_run, prune=prune, settings=settings, report=report)

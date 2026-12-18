@@ -61,6 +61,34 @@ class Output:
         from .crypto import Redactor
 
         self.redactor: Callable[[str], str] = Redactor()
+        self.status: Any = None  # the status line (13 § Status line), once an engine run starts
+
+    def paused(self) -> Any:
+        """``with out.paused():`` around a prompt: no status line meanwhile."""
+        if self.status is None:
+            import contextlib
+
+            return contextlib.nullcontext()
+        return self.status.paused()
+
+    def progress(self) -> Any:
+        """The engine's progress sink (``settings["_progress"]``): the status
+        line's state when the line shows (13 § Status line), else a no-op."""
+        from .progress import OFF, Progress, StatusLine, line_settings
+
+        if self.status is not None:
+            return self.status.progress
+        mode = line_settings(os.environ, tty=getattr(sys.stderr, "isatty", bool)(), as_json=self.json)
+        if mode is None:
+            return OFF
+        self.status = StatusLine(Progress(), **mode, redact=lambda text: self.redactor(text)).start()
+        return self.status.progress
+
+    def close(self) -> None:
+        """Erase the status line and show the cursor again."""
+        status, self.status = self.status, None
+        if status is not None:
+            status.stop()
 
     def use(self, redactor: Any) -> None:
         if redactor is not None:
@@ -199,6 +227,7 @@ def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dic
     out.use(settings["_redactor"])
     settings["_on_synth"] = _synth_output_once(out)
     settings["_on_outcome"] = _stream_outcome(out)
+    settings["_progress"] = out.progress()
     if getattr(args, "lock_timeout", None):
         from .observe import parse_duration
 
@@ -219,11 +248,12 @@ def _ask_passphrase(out: Output, prompt: str, *, confirm: bool = False) -> str |
         return None
     import getpass
 
-    first = getpass.getpass(prompt)
-    if not first:
-        raise CliError("empty passphrase: nothing done")
-    if confirm and getpass.getpass("Same passphrase again: ") != first:
-        raise CliError("the passphrases differ: nothing done")
+    with out.paused():
+        first = getpass.getpass(prompt)
+        if not first:
+            raise CliError("empty passphrase: nothing done")
+        if confirm and getpass.getpass("Same passphrase again: ") != first:
+            raise CliError("the passphrases differ: nothing done")
     return first
 
 
@@ -560,7 +590,8 @@ def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> Ca
         if out.json or not sys.stdin.isatty():
             state["declined"] = "no terminal to confirm: pass --yes (or apply a plan file)"
             return False
-        answer = input("Apply these changes? Type 'yes' to confirm: ")
+        with out.paused():
+            answer = input("Apply these changes? Type 'yes' to confirm: ")
         if answer.strip() != "yes":
             state["declined"] = "apply declined: nothing changed"
             return False
@@ -1028,7 +1059,8 @@ def cmd_state_forget(args: argparse.Namespace, out: Output) -> int:
     if typed is None:
         if out.json or not sys.stdin.isatty():
             raise CliError("state forget needs the address typed: pass --confirm <address>")
-        typed = input(f"Type the address to forget ({args.address}): ").strip()
+        with out.paused():
+            typed = input(f"Type the address to forget ({args.address}): ").strip()
     if typed != args.address:
         raise CliError("the typed address does not match: nothing forgotten")
     store = _with_store(project)
@@ -1506,6 +1538,7 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     from .reconcile.commands import add_commands as reconcile_commands  # 17 (M6): argparse only
 
     reconcile_commands(commands, add)
+
     return parser
 
 
@@ -1556,6 +1589,7 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
             raise
         code = EXIT_ERROR
     finally:
+        out.close()
         if lines is not None:
             lines.detach()
     out.event("exit", code=code)

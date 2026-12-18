@@ -100,7 +100,8 @@ def test_cli_import_stays_light():
     engine's subsystems nor the heavy libraries (commands import them)."""
     code = ("import sys, buldoz_engine.cli; "
             "print(sorted(m for m in ('grpc', 'cryptography', 'jsonschema', 'jsonschema_rs', 'buldoz_store', "
-            "'buldoz_provider', 'buldoz_engine.run', 'buldoz_engine.config', 'buldoz_engine.synth') "
+            "'buldoz_provider', 'buldoz_engine.run', 'buldoz_engine.config', 'buldoz_engine.synth', "
+            "'buldoz_engine.progress') "
             "if m in sys.modules))")
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert result.stdout.strip() == "[]"
