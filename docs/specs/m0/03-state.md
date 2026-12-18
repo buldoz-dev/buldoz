@@ -128,6 +128,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `stack`, `address` | | |
 | `type` | pinned type ref | |
 | `backend` | backend id + its config hash | The hash covers only the `identity_config` fields of `describe` ([05](05-backend.md#describe--description)): an account/region change means a replace, a `default_tags` change does not. |
+| `backend_config` | `{kind, config}`? | **◆ Proposal (DX audit E3)** The backend instance the row was last written through, as the IR (or plan file) declared it. Lets `bdz destroy` delete the stack's objects when the program no longer synthesizes ([13 § Commands](13-cli-config.md#commands)): the IR is the only other place that says which account/region a row lives in. Written by every apply and by rebuild; absent on rows of older engines (such a row refuses a destroy from the state). Not secret: the same values are in the IR and the plan file. |
 | `pid` | string? | Physical identity. |
 | `identifier` | object? | Primary identifier values. |
 | `status` | enum | `creating` · `live` · `partial` · `tainted` · `deleting` · `moving` · `gone` |

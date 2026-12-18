@@ -140,6 +140,19 @@ class Exceeded(Exception):
     than the plan shows."""
 
 
+def with_backend_config(data: dict[str, Any], backends: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    """◆ (DX audit E3) A row records the backend instance it was written
+    through, ``backend_config: {kind, config}`` as the IR declared it (03
+    § resources): ``bdz destroy`` can then delete the stack's objects when
+    the program no longer synthesizes (the IR is the only other place)."""
+    backend_id = data.get("backend")
+    spec = backends.get(backend_id) if isinstance(backend_id, str) else None
+    if not isinstance(spec, Mapping) or not isinstance(spec.get("kind"), str):
+        return data
+    record = {"kind": spec["kind"], "config": dict(spec.get("config") or {})}
+    return data if data.get("backend_config") == record else {**data, "backend_config": record}
+
+
 def boottime() -> float:
     """A clock that keeps running during suspend (04 § Time)."""
     try:
@@ -698,6 +711,7 @@ class Executor:
 
     def _put(self, address: str, data: dict[str, Any], *, observation_only: bool = False) -> Row:
         current = self._row(address)
+        data = with_backend_config(data, self.backends)
         expected = current.row_version if current is not None else None
         if current is not None and isinstance(data.get("observed"), dict):
             # 03 § resources: generated secrets are never read back — the row is

@@ -582,6 +582,49 @@ def _apply_result(out: Output, result: Any, state: Mapping[str, Any], values: Ma
     return _report_apply(out, result, values)
 
 
+def cmd_destroy(args: argparse.Namespace, out: Output) -> int:
+    """``bdz destroy`` (◆ DX audit E3): ``apply --destroy`` under its own
+    name. When the program does not synthesize, the stack is destroyed from
+    its state (the backend instances its rows recorded), after a
+    confirmation that names the synth error; ``--from-state`` skips the
+    program, and is required for that with ``--yes``: a script must not
+    fall back silently."""
+    from .synth import SynthError
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        state: dict[str, Any] = {}
+        common = {"strict": False, "refresh": args.refresh, "targets": _targets(args), "destroy": True}
+        synth_error = None
+        if args.from_state:
+            result = _run(project, args, out, store, from_state=True,
+                          settings_extra=_confirming(out, args, state), **common)
+        else:
+            try:
+                result = _run(project, args, out, store, settings_extra=_confirming(out, args, state),
+                              **common)
+            except SynthError as exc:
+                synth_error = exc
+        if synth_error is not None:
+            report = program_report(synth_error)
+            program_output(out, synth_error, skip=report)
+            why = str(report["message"]).rstrip() if report is not None else str(synth_error)
+            if args.yes or out.json or not sys.stdin.isatty():
+                raise CliError(f"{why}\nThe program does not synthesize: nothing destroyed. `bdz destroy "
+                               "--from-state` destroys the stack from its state (the resources and backend "
+                               "instances its rows recorded).")
+            out.warn(f"the program does not synthesize:\n{why}")
+            out.text("Destroying from the stack's state instead (the resources and backend instances its rows "
+                     "recorded). Review the plan below.")
+            result = _run(project, args, out, store, from_state=True,
+                          settings_extra=_confirming(out, args, state), **common)
+        values = _applied_outputs(project, store, args, out, result)
+    finally:
+        store.close()
+    return _apply_result(out, result, state, values)
+
+
 def cmd_show(args: argparse.Namespace, out: Output) -> int:
     from .render import render_plan, render_row
 
@@ -1237,6 +1280,14 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     p.add_argument("--expect-hash", metavar="HASH")
     p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     p.add_argument("--lock-timeout", metavar="DURATION", help="lease wait before exit 5 (default PT5M)")
+    p = add("destroy", cmd_destroy, "delete every resource of the stack (apply --destroy)")
+    p.add_argument("--refresh", choices=("auto", "full", "none"), default="auto")
+    p.add_argument("--target", action="append", metavar="PREFIX", help="address prefix (repeatable)")
+    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    p.add_argument("--from-state", action="store_true",
+                   help="do not run the program: destroy what the stack's rows record")
+    p.add_argument("--lock-timeout", metavar="DURATION", help="lease wait before exit 5 (default PT5M)")
+    p.set_defaults(expect_hash=None)
     p = add("show", cmd_show, "render a plan file or a resource")
     p.add_argument("what", metavar="PLAN|ADDRESS")
     p = add("refresh", cmd_refresh, "observe and update the cached observations")

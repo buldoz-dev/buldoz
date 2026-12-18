@@ -611,6 +611,93 @@ def test_state_init_kek_adds_keys_to_a_store_without_them(project):
     assert again.code == 0, again.stdout + again.stderr
 
 
+# --------------------------------------------------------------------------- ◆ DX audit E3: bdz destroy
+
+
+def _on_a_terminal(project, *args: str, answer: str) -> tuple[int, str]:
+    """``bdz`` with a terminal on stdin (the confirmation prompts), ``answer`` typed."""
+    import pty
+
+    master, slave = pty.openpty()
+    base = {k: v for k, v in os.environ.items() if not k.startswith("BULDOZ_")}
+    proc = subprocess.Popen([str(BDZ), *args], cwd=project.root, env=base, stdin=slave,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    os.close(slave)
+    os.write(master, answer.encode())
+    try:
+        output, _ = proc.communicate(timeout=180)
+    finally:
+        os.close(master)
+    return proc.returncode, output
+
+
+def test_destroy_command_and_its_reasons(project):
+    assert project.bdz("apply", "--yes").code == 0
+    assert all(r["data"]["backend_config"]["kind"] == "fake" for r in project.state().values())
+    planned = project.bdz("plan", "--destroy", "--json").event("plan")
+    assert {a["reason"] for a in planned["actions"]} == {"destroy"}
+
+    destroyed = project.bdz("destroy", "--yes", "--target", "net")
+    assert destroyed.code == 0, destroyed.stderr
+    assert "reason: destroy" in destroyed.stdout and "removed from the program" not in destroyed.stdout
+    assert set(project.state()) == {"base"}
+    assert project.bdz("destroy", "--yes").code == 0
+    assert project.state() == {}
+    assert project.bdz("destroy", "--yes").code == 0  # nothing left: nothing to do
+
+
+PROTECTED_PROGRAM = """\
+from buldoz import ResourceOptions
+from buldoz.providers import fake
+
+fake.Tagged("kept", size=1, opts=ResourceOptions(protect=True))
+"""
+
+
+def test_destroy_refuses_a_protected_resource(project):
+    (project.root / "protected.py").write_text(PROTECTED_PROGRAM, "utf-8")
+    project.write_toml(entry="protected.py")
+    assert project.bdz("apply", "--yes").code == 0
+    refused = project.bdz("destroy", "--yes")
+    assert refused.code == 1 and "kept is protected and cannot be destroyed" in refused.stderr, refused.stderr
+    assert project.state()["kept"]["data"]["status"] == "live"
+
+
+def test_destroy_a_stack_whose_program_no_longer_synthesizes(project):
+    """The stack's rows say what to delete and through which backend
+    instance: a broken program can be torn down, on a terminal after a
+    confirmation naming the synth error, from a script only with
+    --from-state."""
+    assert project.bdz("apply", "--yes").code == 0
+    (project.root / "main.py").write_text("raise RuntimeError('broken on purpose')\n", "utf-8")
+
+    scripted = project.bdz("destroy", "--yes")
+    assert scripted.code == 1
+    assert "broken on purpose" in scripted.stderr and "--from-state" in scripted.stderr
+    assert len(project.state()) == 3
+
+    code, output = _on_a_terminal(project, "destroy", answer="no\n")
+    assert code == 1 and "broken on purpose" in output and "from the stack's state" in output, output
+    assert "Plan: 3 delete" in output and len(project.state()) == 3
+    code, output = _on_a_terminal(project, "destroy", answer="yes\n")
+    assert code == 0, output
+    assert project.state() == {}
+    assert adapter.exports(project.store_path, STACK)[0] == {}
+
+
+def test_destroy_from_state_needs_the_rows_backend_instance(project):
+    assert project.bdz("apply", "--yes").code == 0
+    adapter.patch_row(project.store_path, STACK, "base", {"backend_config": None})  # an older engine's row
+    refused = project.bdz("destroy", "--yes", "--from-state")
+    assert refused.code == 1 and "base: written by an engine that did not record" in refused.stderr
+    assert len(project.state()) == 3
+    assert project.bdz("apply", "--yes").code == 0  # nothing to change, the rows are as they were
+    adapter.patch_row(project.store_path, STACK, "base", {"backend_config": None})
+    destroyed = project.bdz("destroy", "--yes")  # with the program: its IR names the backend instances
+    assert destroyed.code == 0, destroyed.stderr
+    assert project.state() == {}
+
+
 # --------------------------------------------------------------------------- ◆ DX audit E4, E5: plan and apply output
 
 
