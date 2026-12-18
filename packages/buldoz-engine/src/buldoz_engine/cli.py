@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import re
 import sys
@@ -92,6 +93,44 @@ class Output:
         if not self.json:
             for line in lines:
                 print(self.redactor(line), file=sys.stderr, flush=True)
+
+
+class _LogLines(logging.Handler):
+    """``-v``: the engine's log lines (a read retried, 05 § observe ◆; a
+    perpetual-diff suspect) on stderr, redacted; ``--json``: ``log`` events."""
+
+    LOGGER = "buldoz.engine"
+
+    def __init__(self, out: Output):
+        super().__init__(logging.INFO)
+        self.out = out
+        self._level = logging.NOTSET
+
+    @classmethod
+    def attach(cls, out: Output) -> _LogLines:
+        handler = cls(out)
+        logger = logging.getLogger(cls.LOGGER)
+        handler._level = logger.level
+        logger.setLevel(logging.INFO)
+        logger.addHandler(handler)
+        return handler
+
+    def detach(self) -> None:
+        logger = logging.getLogger(self.LOGGER)
+        logger.removeHandler(self)
+        logger.setLevel(self._level)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            message = record.getMessage()
+        except Exception:  # noqa: BLE001 - a bad format string must not stop the run
+            self.handleError(record)
+            return
+        level = record.levelname.lower()
+        if self.out.json:
+            self.out.event("log", level=level, logger=record.name, message=message)
+        else:
+            print(self.out.redactor(f"{level}: {message}"), file=sys.stderr, flush=True)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -1400,6 +1439,7 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
         if not hasattr(args, name):
             setattr(args, name, None)
     out = Output(bool(args.json), args.verbose or 0)
+    lines = _LogLines.attach(out) if out.verbose else None
     try:
         with perf.phase("cli.command"):
             code = args.func(args, out)
@@ -1424,6 +1464,9 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
         if (args.verbose or 0) > 1:
             raise
         code = EXIT_ERROR
+    finally:
+        if lines is not None:
+            lines.detach()
     out.event("exit", code=code)
     return code
 

@@ -258,6 +258,7 @@ extension-only tests are skipped with their reason from
 | EN-40 | Refresh of N resources of one type = one bulk `observe` (call count independent of N). |
 | EN-41 | Fresh rows (within threshold) are not observed; stale ones are; `events` invalidation forces a read. |
 | EN-42 | `Partial` observation (one page fails) → no resource is concluded absent from that selector. |
+| EN-55 | **(proposal, real AWS 12-18)** A read answered `Transient` once (or an owner listing `Throttled` once) is read again ([05 § observe](05-backend.md#observerequests--stream-of-observation) ◆): the plan is complete and `--strict` plans. `Throttled` past `max_attempts` → incomplete, `--strict` refuses naming the read (`fake:Single by_ids: Throttled ThrottlingException after 3 attempts`), the plan's warning says the same. A `by_ids` read of N objects with one failing → N + 1 reads: only the failed item and those the provider left unanswered are read again. |
 
 ### Plan artifact & apply ([08](08-plan.md))
 

@@ -137,6 +137,34 @@ Plus `Absent(identifier)` for requested ids that do not exist,
 has been read completely: the engine concludes absence only from selectors
 that reached `Done` without `Partial`.
 
+**◆ Read retries** (proposal, real AWS 12-18). A request answered `Partial`
+whose every error is `Transient` or `Throttled` (and none asks for a
+credential refresh, which gets its one refresh-and-read of 10 § Expiry) is
+read again by the engine before the observation counts as incomplete — one
+flaky read (a connect timeout, a throttled `Describe*`) must not make
+`--strict` refuse a cron's plan. The budget is the executor's
+([§ Executor details](#error-taxonomy)): at most `max_attempts` reads in
+all (default 8), each pause `retry_after` when the provider gives one,
+else a jittered backoff (uniform in `[0, min(retry_cap, retry_base ·
+2^attempt)]`, defaults 0.05 s and 2 s); a read made under a lease (the
+executor's re-reads during an apply) never pauses past the lease's
+deadline minus its margin (04 § Time). Only what failed is sent again: the
+requests of the batch that came back complete are not, and a `by_ids`
+request sends only its identifiers left without an answer (neither an
+`Observation` nor `Absent`) or named by an error's `identifier` (a provider
+may name the item a per-item read failed on; the plain-provider fallback
+does, for its parallel `ReadResource`s); answers already given are kept
+(an object read twice: the later answer). Any other selector — a listing,
+whose partial answer proves nothing about what it did not return — is read
+again whole. Errors still there when the budget is spent carry `attempts`,
+and the plan names the read: `--strict: incomplete observation (<backend>
+<type> <selector>: Throttled ThrottlingException after 8 attempts)`, the
+same reason in the plan's warning without `--strict`. Every retry is a log
+line (`bdz -v`). There is no rate limiter on plan reads (the AIMD limiters
+are the executor's and `rebuild`'s); `rebuild`'s owner sweep retries its
+listings itself, through the op family's limiter (RB-12), with the same
+budget.
+
 ### `plan_resource(type, prior_applied, prior_private, observed, desired) → Planned`
 
 Optional. Returns `planned_properties` (with unknowns), `requires_replace:

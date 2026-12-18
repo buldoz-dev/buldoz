@@ -189,7 +189,10 @@ prints the end of the program's stderr (redacted) **(proposal)**.
 ## Commands
 
 Global: `-C`, `-e`, `-c`, `-s`, `--store`, `--json` (JSON-lines events on
-stdout for CI), `-v`. ◆ **(proposal)** `bdz --version` prints `bdz <version>
+stdout for CI), `-v`. ◆ `-v` also shows the engine's log lines (a read
+retried, [05 § observe](05-backend.md#observerequests--stream-of-observation);
+a perpetual-diff suspect) on stderr as `info: …` / `warning: …`, redacted;
+with `--json`, `log` events (`level`, `logger`, `message`). ◆ **(proposal)** `bdz --version` prints `bdz <version>
 (<engine>)` on stdout and exits 0; `--help` and `--version` load nothing but
 the CLI (target: < 50 ms).
 

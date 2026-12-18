@@ -63,7 +63,14 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import Conflict, ReadOnlyStore, Store, covers
 
 from . import perf
-from .backend import BackendClient, IdentityMismatch, RegistryMismatch, check_registry_entries
+from .backend import (
+    BackendClient,
+    IdentityMismatch,
+    ReadRetry,
+    RegistryMismatch,
+    check_registry_entries,
+    describe_errors,
+)
 from .credentials import PROVIDER_PHASES, CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import (
     LEGACY_HMAC,
@@ -350,9 +357,12 @@ def _run(
     all_backends.update((settings.get("encryption") or {}).get("backends") or {})
     auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
 
+    read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆: the executor's retry settings
+
     def ready(started_clients: Mapping[str, BackendClient]) -> None:
         for kind, client in started_clients.items():
             client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+            client.read_retry = read_retry
 
     starting.on_ready = ready
     starting.start()
@@ -508,7 +518,7 @@ def _run(
                 report=report,
             )
         if strict and report["partial"]:
-            incomplete = ", ".join(sorted({f"{p['backend']} {p['type']}" for p in report["partial"]}))
+            incomplete = "; ".join(sorted({_incomplete_read(p) for p in report["partial"]}))
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations,
                              message=f"--strict: incomplete observation ({incomplete}): drift cannot be asserted")
         with perf.phase("observe.children"):
@@ -544,8 +554,8 @@ def _run(
         artifact["summary"]["warnings"].extend(reader.warnings)  # moved rows followed (16)
         for item in report["partial"]:
             artifact["summary"]["warnings"].append({
-                "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}): "
-                           "no absence concluded, cached observations used"})
+                "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}"
+                           f"{_errors_of(item)}): no absence concluded, cached observations used"})
         if plan_only and plan_dir is not None and keys is not None and not no_secrets:
             _seal_literals(artifact, settings["_plain"], keys, store_id, stack)
         with perf.phase("plan.hash"):
@@ -716,6 +726,21 @@ def run(program: str | Path, **kwargs: Any) -> RunResult:
 
 
 # --------------------------------------------------------------------------- freshness (09)
+
+
+def _errors_of(item: Mapping[str, Any]) -> str:
+    """``": Throttled ThrottlingException after 8 attempts"``: why a read stayed
+    incomplete (05 § observe ◆: retryable classes were read again first)."""
+    errors = item.get("errors") or []
+    if not errors:
+        return ""
+    attempts = max(int(e.get("attempts") or 1) for e in errors)
+    return f": {describe_errors(errors)}" + (f" after {attempts} attempts" if attempts > 1 else "")
+
+
+def _incomplete_read(item: Mapping[str, Any]) -> str:
+    """One incomplete read, named for ``--strict``'s refusal."""
+    return f"{item['backend']} {item['type']} {item['selector']}{_errors_of(item)}"
 
 
 def _max_age(settings: Mapping[str, Any]):

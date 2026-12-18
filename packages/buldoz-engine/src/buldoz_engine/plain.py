@@ -1171,7 +1171,8 @@ class PlainBackend:
                     with ThreadPoolExecutor(max_workers=max(1, min(8, len(ids) or 1))) as pool:
                         for identifier, obs, exc in pool.map(one, ids):
                             if exc is not None and exc.error_class != "NotFound":
-                                slot["partial"].append(exc.to_dict())
+                                # the item that failed: only it is read again (05 § observe ◆)
+                                slot["partial"].append({**exc.to_dict(), "identifier": identifier})
                             elif obs is None:
                                 slot["absent"].append(identifier)
                             else:

@@ -32,7 +32,14 @@ from typing import Any
 from buldoz_core.registry import write_bundle
 from buldoz_store.api import NotFound, Store, covers
 
-from .backend import BackendClient, IdentityMismatch, RegistryMismatch, binary_hash, check_registry_entries
+from .backend import (
+    BackendClient,
+    IdentityMismatch,
+    ReadRetry,
+    RegistryMismatch,
+    binary_hash,
+    check_registry_entries,
+)
 from .credentials import CredentialError, PhaseAuth, SecretValues, secret_refs
 from .crypto import EncryptionError, Redactor, SealedStore, harden_process
 from .execute import Executor, StalePlan, new_run_id
@@ -155,6 +162,7 @@ def _apply_plan_in(
     auth = PhaseAuth(settings.get("credentials"), clients, backends)
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+        client.read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆
     settings.setdefault("refresh_credentials", auth.refresh)
     settings["principals"] = auth.principals
     secret_values = SecretValues(secrets, auth=auth, on_value=redactor.add)

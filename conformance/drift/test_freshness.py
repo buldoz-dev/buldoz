@@ -143,20 +143,22 @@ def test_dr06_refresh_none_makes_no_observation_call(drift):
 
 
 def test_en42_partial_observation_concludes_no_absence(drift):
+    # one attempt per read: a retryable class is read again otherwise (EN-55)
+    once = {"max_attempts": 1}
     assert_done(drift.run())
     drift.control.control("delete", pid=drift.state()["app"]["data"]["pid"])
     drift.control.control("delete", pid=drift.state()["single"]["data"]["pid"])
     # the owner list and the by-id list of Tagged fail; Single's read fails
     drift.control.control("fail", op="list", type="fake:Tagged", error="Transient", times=2)
     drift.control.control("fail", op="read", type="fake:Single", error="Transient")
-    plan = drift.plan(refresh="full")
+    plan = drift.plan(refresh="full", settings=once)
     assert "app" not in kinds(plan) and "single" not in kinds(plan)  # no "deleted outside"
     warnings = [w["message"] for w in plan["summary"]["warnings"]]
     assert any("fake:Tagged" in w and "incomplete" in w for w in warnings), warnings
     assert any("fake:Single" in w for w in warnings), warnings
 
     drift.control.control("fail", op="list", type="fake:Tagged", error="Transient", times=2)
-    refused = drift.plan(strict=True)
+    refused = drift.plan(strict=True, settings=once)
     assert refused["status"] == "refused" and "incomplete observation" in refused["message"]
 
     # complete reads: both are deleted outside

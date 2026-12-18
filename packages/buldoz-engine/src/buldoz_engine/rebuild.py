@@ -45,7 +45,14 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import Conflict, ReadOnlyStore, Row, Store
 
 from . import perf
-from .backend import BackendClient, IdentityMismatch, ProviderError, RegistryMismatch, check_registry_entries
+from .backend import (
+    BackendClient,
+    IdentityMismatch,
+    ProviderError,
+    ReadRetry,
+    RegistryMismatch,
+    check_registry_entries,
+)
 from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import EncryptionError, Keys, SealedStore
 from .diff import tags_to_map
@@ -382,27 +389,29 @@ class _Rebuild:
             for attempt in range(1, attempts + 1):
                 if limiter is not None:
                     limiter.acquire()
-                with inflight[spec["kind"]]:
-                    [result] = client.observe(backend_id, spec.get("config", {}), [request])
+                with inflight[spec["kind"]]:  # retried here, through the family's limiter
+                    [result] = client.observe(backend_id, spec.get("config", {}), [request], attempts=1)
                 throttled = [e for e in result["partial"] if e.get("class") == "Throttled"]
+                transient = bool(result["partial"]) and all(
+                    e.get("class") == "Transient" and not e.get("refresh_credentials") for e in result["partial"])
                 with lock:
                     stats["requests"] += 1
                     stats["throttled"] += 1 if throttled else 0
-                if not throttled:
+                if not (throttled or transient):
                     if limiter is not None:
                         limiter.on_success()
                     return result
                 # 05 § Error taxonomy: Throttled → lower the family's rate,
                 # wait `retry_after`, list again (the whole selector: a partial
-                # answer proves no absence)
-                retry_after = max((e.get("retry_after") or 0.0) for e in throttled)
-                if limiter is not None:
+                # answer proves no absence); Transient → backoff, list again
+                retry_after = max((e.get("retry_after") or 0.0) for e in result["partial"])
+                if throttled and limiter is not None:
                     limiter.on_throttle(retry_after or None)
                 if attempt < attempts:
                     with lock:
                         stats["retries"] += 1
-                    if limiter is None:
-                        time.sleep(retry_after or random.uniform(0.0, min(2.0, 0.05 * 2 ** attempt)))
+                    if not throttled or limiter is None:  # a throttled family: the limiter holds it back
+                        time.sleep(client.read_retry.pause(attempt, retry_after))
             return result
 
         workers = max(1, min(_SWEEP_WORKERS, len(jobs), sum(i.limit for i in inflight.values()) or 1))
@@ -753,6 +762,7 @@ def rebuild(
     auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+        client.read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆
     try:
         try:  # 05 § describe: a rebuild may read every type of the bundles
             check_registry_entries(clients, {t: h for b in bundles.values() for t, h in b.index.items()})
