@@ -96,8 +96,14 @@ hmac_keys: […]            # unchanged, store-wide (03)
 - **Rotation**: `bdz state keys rotate` adds a new key `active`, the old one
   becomes `retired` but readable; fields are re-encrypted when their row is
   next written; `bdz state rekey` does it eagerly.
+- ◆ **(proposal, correctness review 2026-12-18) Key ids** are
+  `<stack>-key-<n>` and `hmac-key-<n>` with `n` one above the highest `n`
+  in use: never the id of a key still listed (counting the keys reused the
+  highest id once a lower key was deleted, and lookups by id then found the
+  retired key).
 - **Deletion** (`bdz state keys delete`) is refused while any of these may
-  still reference the key: a row or journal entry (scan), a run that
+  still reference the key: a row, journal entry, export set or readers
+  entry (scan; `bdz state rekey` re-seals the last two in `full` mode), a run that
   started before the rotation and is still `running`, a plan artifact
   created before the rotation and not yet expired (plans older than
   `settings.plan_max_age`, default 7 days, are refused at apply anyway), or

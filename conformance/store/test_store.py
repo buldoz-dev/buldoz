@@ -649,6 +649,10 @@ def test_list_stacks(store):
     for stack in ("alpha", "beta"):
         p.call("put_resource", stack=stack, address="x", data=row(pid=f"fake/{stack}"), expected_version=None, fence=0)
     assert {"alpha", "beta"} <= set(p.call("list_stacks"))
+    # a producer whose only object left is a readers entry is still a stack
+    # (key deletion scans every stack's readers, 15 § Keys)
+    p.call("put_readers", producer="gamma", consumer="alpha", entries=[{"name": "url"}])
+    assert "gamma" in p.call("list_stacks")
 
 
 def test_unknown_method_is_bad_request(store):

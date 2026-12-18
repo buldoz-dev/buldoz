@@ -331,7 +331,8 @@ class SQLiteStore:
     def list_stacks(self) -> list[str]:
         rows = self._db.execute(
             "SELECT stack FROM resources UNION SELECT stack FROM leases UNION SELECT stack FROM exports "
-            "UNION SELECT stack FROM runs UNION SELECT stack FROM journal ORDER BY 1"
+            "UNION SELECT stack FROM runs UNION SELECT stack FROM journal UNION SELECT producer FROM readers "
+            "ORDER BY 1"
         ).fetchall()
         return [r[0] for r in rows]
 

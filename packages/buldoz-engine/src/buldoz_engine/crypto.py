@@ -439,7 +439,7 @@ class Keys:
             live = [k for k in keys if k.get("status") == "active"]
             if live:
                 return live[-1]["key_id"], b""
-            record, plain = self._new_record(f"hmac-key-{len(keys) + 1}", "*", "hmac-key")
+            record, plain = self._new_record(_next_key_id(keys, "hmac-key-"), "*", "hmac-key")
             keys.append(record)
             created[record["key_id"]] = plain
             return record["key_id"], plain
@@ -485,8 +485,7 @@ class Keys:
             live = [k for k in keys if k.get("stack") == stack and k.get("status") == "active"]
             if live:
                 return live[-1]["key_id"]
-            n = 1 + len([k for k in keys if k.get("stack") == stack])
-            record, plain = self._new_record(f"{stack}-key-{n}", stack, "data-key")
+            record, plain = self._new_record(_next_key_id(keys, f"{stack}-key-"), stack, "data-key")
             keys.append(record)
             created[record["key_id"]] = plain
             return record["key_id"]
@@ -546,12 +545,11 @@ class Keys:
         def change(meta: dict[str, Any]) -> str:
             if stack is None:
                 keys = meta.setdefault("hmac_keys", [])
-                record, plain = self._new_record(f"hmac-key-{len(keys) + 1}", "*", "hmac-key")
+                record, plain = self._new_record(_next_key_id(keys, "hmac-key-"), "*", "hmac-key")
             else:
                 enc = meta.setdefault("encryption", {"mode": self._mode or "fields", "keys": []})
                 keys = enc.setdefault("keys", [])
-                n = 1 + len([k for k in keys if k.get("stack") == stack])
-                record, plain = self._new_record(f"{stack}-key-{n}", stack, "data-key")
+                record, plain = self._new_record(_next_key_id(keys, f"{stack}-key-"), stack, "data-key")
             for k in keys:
                 if k.get("status") == "active" and (stack is None or k.get("stack") == stack):
                     k["status"] = "retired"
@@ -609,6 +607,16 @@ class Keys:
             self._plain.pop(key_id, None)
 
 
+def _next_key_id(records: list[dict[str, Any]], prefix: str) -> str:
+    """``<prefix><n>`` with ``n`` above every id of that form in ``records``:
+    never an id already in use (counting records would reuse the highest one
+    once a lower key is deleted; lookups by id would then find the retired
+    key). A deleted key's number may come back only if it was the highest."""
+    numbers = [int(m.group(1)) for r in records
+               if (m := re.fullmatch(re.escape(prefix) + r"(\d+)", str(r.get("key_id", ""))))]
+    return f"{prefix}{max(numbers, default=0) + 1}"
+
+
 def _running_runs(store: Any, stack: str) -> list[dict[str, Any]]:
     """Runs of ``stack`` still ``running``: found through their open journal entries."""
     seen: dict[str, dict[str, Any]] = {}
@@ -639,7 +647,8 @@ def _key_ids(value: Any, out: set[str]) -> set[str]:
 
 
 def key_references(store: Any, key_id: str) -> list[str]:
-    """``stack/address`` of every row and open journal entry naming ``key_id``."""
+    """``stack/address`` of every row, open journal entry, export set and
+    readers entry naming ``key_id``."""
     users = []
     for stack in store.list_stacks():
         for row in store.list_resources(stack, include_gone=True):
@@ -648,6 +657,11 @@ def key_references(store: Any, key_id: str) -> list[str]:
         for entry in store.open_journal(stack):
             if key_id in _key_ids(entry, set()):
                 users.append(f"journal {entry.get('run_id')}#{entry.get('seq')}")
+        if key_id in _key_ids(store.get_exports(stack)[0], set()):
+            users.append(f"{stack} exports")
+        for consumer, entries in store.list_readers(stack).items():
+            if key_id in _key_ids(entries, set()):
+                users.append(f"{stack} readers of {consumer}")
     return users
 
 
