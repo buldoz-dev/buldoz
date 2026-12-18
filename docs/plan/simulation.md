@@ -59,8 +59,10 @@ property, replace (change a create-only property or the trigger), remove
 (dependents removed with it), rename with an alias (move), rewire a
 reference, toggle a lifecycle option, rotate the secret. Protect only lands
 on resources without references (a replace upstream would make every plan
-`plan.protected`); `retain_on_delete` never on a child of an exclusive
-collection (F6).
+`plan.protected`); `retain_on_delete` on children of collections too:
+removed with their parent, the plan is refused (`plan.retained_child`,
+F6) and the harness keeps the previous program, as a user keeping the
+parent would.
 
 **Faults** (fake control rules, armed for one engine step; they also reach
 the `recover`/`plan` steps until the next engine step):
@@ -176,7 +178,9 @@ profiles (gcp digests), exports and stack references.
 Seeds run on 12-18 (32-core laptop): about 14,000 in batches between
 rounds of fixes (0–2999, 1000–2999, 3000–5999, 6000–8999), and, with the
 final code, **0–3999: no unknown violation**; 29 seeds xfail on known
-findings (F5: 25, F8: 2, F11: 3; some seeds hit two). Classes: **engine**
+findings (F5: 25, F8: 2, F11: 3; some seeds hit two). With F5, F6, F8 and
+F11 fixed (decisions of 12-18), **0–3999: 0 failing, no known finding
+left** (1662 s, 16 workers). Classes: **engine**
 bug, **fake** (or provider SDK) bug, **harness** bug, **spec** gap. Seeds
 are those of the first sighting; the generator changed since (fixes H*),
 so an old seed may no longer reproduce its finding — the regression tests
@@ -188,13 +192,13 @@ do.
 | F2 | engine (planner) | 8 | a dependent (CBD) of a resource replaced delete-before-replace: cyclic DAG, every action blocked, plan after plan | fixed: the dependent is replaced DBR too, `plan.replace_order` if explicitly CBD (08 ◆); planner test |
 | F3 | engine (executor) | 604, 124 | a lost update answer: the retry's `PreconditionFailed` re-read found the action's own write and stopped it "changed during apply" (forever on `state_only` types); a tags-only update (move, release) compared provider-computed attributes its first attempt changed | fixed: `_intent_holds` accepts a value already as sent and ignores read-only attributes; engine tests |
 | F4 | engine (executor, recover) | 90 | a create-then-tag composite whose create answer was lost: the object has no markers yet; the retry's `AlreadyExists` took it for another owner's, recover compared every input (not the create step's) and abandoned it: untracked, its name taken, the address blocked for good | fixed: no marker key at all + equal to the create step's inputs = ours (as 03 ◆ says for recover); engine + crash tests |
-| F5 | spec gap | 326, 459, 663 (25 of 0–3999) | create-then-tag `none` type (`fake:TaggedLate`): a create whose tag call fails definitively leaves an untagged object (05 says a definite error leaves none; 03 says the engine looks it up — impossible without a client token, natural key or derived identity); a create whose answer was lost is retried and the first object stays untagged. Neither is tracked nor reported as an orphan suspect (only recover searches `unowned_since`) | open (`known.py`): decide who answers — the provider rolls back an object its tag call could not mark, or carries its identifier in the error; the executor leaves the entry open (recover reports suspects) or does not retry such a create |
-| F6 | spec gap | 689 | `retain_on_delete` on a child of an exclusive collection whose parent is removed: the parent's delete meets `DependencyViolation` at every apply | open: the planner could refuse (a retained child of a deleted parent); the generator avoids it |
+| F5 | spec gap | 326, 459, 663 (25 of 0–3999) | create-then-tag `none` type (`fake:TaggedLate`): a create whose tag call fails definitively leaves an untagged object (05 says a definite error leaves none; 03 says the engine looks it up — impossible without a client token, natural key or derived identity); a create whose answer was lost is retried and the first object stays untagged. Neither is tracked nor reported as an orphan suspect (only recover searches `unowned_since`) | fixed (decision of 12-18): a tag call failing after the create names the object in its error (`Error.identifier`, 05 § apply ◆): kept, tagged by the next attempt (retryable) or the next apply (definite); such a type (no client token, natural key or derived identity) whose attempt may have made the object without naming it is not sent again: entry open (`possible_orphan`), the plan names it, recover reports the suspects; engine tests (EN-52), provider SDK test |
+| F6 | spec gap | 689, 3428 | `retain_on_delete` on a child of an exclusive collection whose parent is removed: the parent's delete meets `DependencyViolation` at every apply (an additive collection's parent too, seed 3428) | fixed (decision of 12-18, for exclusive collections; extended to additive ones, blocked the same way): the planner refuses it, `plan.retained_child` (08 ◆: keep the parent or drop `retain_on_delete`); the generator puts `retain_on_delete` on children again, the harness keeps the previous program when refused; planner test (PL-16) |
 | F7 | engine (executor) | 124, 127 | a move whose marker rewrite (X3) failed closed its entry and left the source row `moving` without it (verify: corrupt), for recover to roll back without looking at the markers | fixed: the entry stays open, recover follows 14's X2 rules; engine test |
-| F8 | fake / provider SDK, spec gap | 808, 1364 | a composite's `tags` step (put-style) replaces the whole tag set: tags another tool added are removed (03: never removed). The inline-tags path merges them; the composite step does not | open (`known.py`): 05 should say who keeps foreign keys in a put-style tag step (engine sends the observed foreign keys, or the provider merges); fix in buldoz-python's extension |
+| F8 | fake / provider SDK, spec gap | 808, 1364 | a composite's `tags` step (put-style) replaces the whole tag set: tags another tool added are removed (03: never removed). The inline-tags path merges them; the composite step does not | fixed (decision of 12-18): the engine sends the keys it owned before (`Prior.owned_tags`, 05 § apply ◆ Tags); a put-style tag write reads the object's tags and sends them without the owned keys the program dropped, plus the wanted ones (buldoz-python `put_tags`); engine test (EN-53), provider SDK tests |
 | F9 | engine (executor) | 549 | a create answer without its generated secret (a retry deduplicated by client token, an object found after a lost answer): the sink was skipped and the row left `live`, the secret lost for good | fixed: the row is `tainted` (as recover judges it); engine test |
 | F10 | engine (planner) | 696 (4 steps) | an autonamed natural-key object deleted outside was recreated with the next generation's name, its row keeping the generation: the next replace picked that name again, `AlreadyExists` on its own object, plan after plan | fixed: a recreate keeps its generation (09); engine test |
-| F11 | engine / spec gap | 1162, 1857, 3910 | a rename (alias move) of an object deleted outside: the marker rewrite fails `NotFound` at every apply (recover rolls the move back, the next plan moves again) | open (`known.py`): the planner should not move an object observed absent: recreate at the destination, the source row a tombstone (14) |
+| F11 | engine / spec gap | 1162, 1857, 3910 | a rename (alias move) of an object deleted outside: the marker rewrite fails `NotFound` at every apply (recover rolls the move back, the next plan moves again) | fixed (decision of 12-18): a same-stack alias whose source is observed absent is no move: `create` at the destination, `release` of the source (tombstone `vanished`; 14 § Source deleted outside ◆); planner and engine tests (MV-22) |
 | F12 | engine (executor) | 2667 | a `retain_on_delete` object deleted outside, then removed from the program: its release (marker removal) failed `NotFound` at every apply | fixed: nothing to release, tombstone `vanished` (08 ◆); engine test |
 | F13 | engine (recover) | 2640 | an update changing only a secret (write-only), killed before its call (C1): recover skipped what it cannot read back, closed the entry `done` and wrote the new HMAC as applied: empty plan, the old password for good | fixed: unless its LRO poll completed, such an entry is `abandoned` and the next plan sends the value (03 ◆); crash test |
 | F14 | engine (executor) | 3068, 3135, 3229, 3316 | a create-then-tag composite whose create call's tag call was throttled: the retried create met `AlreadyExists` on its own unmarked object, failed apply after apply (object untracked, name taken) | fixed: an attempt failed retryably on such a type counts as lost, F4's proof applies (05 ◆); engine test |
@@ -205,8 +209,6 @@ do.
 
 ## Next steps
 
-- F5, F8, F11: decisions (spec) then fixes; drop their `known.py` entries.
-  F6: the planner could refuse a retained child of a deleted parent.
 - The executor does not serialize two actions writing one row (F17 was
   fixed in the planner): a per-address lock would remove the class.
 - Coverage: S3 store variant, two stacks with moves between them, a racing

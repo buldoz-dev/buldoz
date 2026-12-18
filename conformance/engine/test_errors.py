@@ -245,22 +245,75 @@ def test_en34_not_found_on_update_is_reported_and_not_recreated(engine, control)
 
 
 def test_create_failing_retryably_on_a_non_idempotent_type_stays_open_for_recover(engine, control):
-    """Every create attempt failed with a retryable class on a type with no
-    idempotency (no token, no natural key): one attempt may have created the
-    object, so the entry and the `creating` row stay for recover, which looks
-    again; then the next apply creates it."""
-    control.control("fail", op="create", type="fake:TaggedLate", error="Transient", times=3)
+    """A create attempt failed with a class that may have made the object
+    (`Transient`) on a create-then-tag type with nothing to find that object
+    (no client token, natural key or derived identity): ◆ (simulation finding
+    F5) it is not sent again — a second object could not be told from the
+    first. The entry and the `creating` row stay for recover, the plan names
+    a possible orphan; recover looks again (and lists the type's unowned
+    objects created then), then the next apply creates it."""
+    control.control("fail", op="create", type="fake:TaggedLate", error="Transient", times=1)
     result = engine.run(PROGRAM, case="late", settings={"max_attempts": 3, "retry_base": 0.01})
     late = by_address(result)["late"]
     assert late["status"] == "failed" and "stays open" in late["error"]["message"]
+    assert "possible orphans" in late["error"]["message"]
+    assert len(calls_since(control, 0, "create", "fake:TaggedLate")) == 1  # not sent again
     [entry] = engine.info()["open_journal"]
     assert (entry["address"], entry["op"], entry["status"]) == ("late", "create", "intent")
+    assert entry["outcome"] == {"possible_orphan": True}
     assert engine.state()["late"]["data"]["status"] == "creating"
+    [blocked] = engine.plan(PROGRAM, case="late")["summary"]["blocked"]
+    assert blocked["address"] == "late" and "possible orphan" in blocked["message"]
     result = engine.run(PROGRAM, case="late")  # recovers first, then creates
     assert result["recovery"]["entries"][0]["resolution"] == "abandoned"
     assert_done(result)
     assert engine.info()["open_journal"] == []
     assert len(objects(control, "fake:TaggedLate", Description="late-1")) == 1
+
+
+def test_create_of_an_unfindable_type_made_then_failed_is_a_reported_orphan(engine, control):
+    """F5 (seed 326): the create made the object, then its answer failed
+    (`Transient`): retried, it made a second one and the first stayed
+    untagged, tracked by nothing, reported by nothing. Not sent again: the
+    next apply's recover reports the object as a possible orphan (never
+    deletes it), then creates."""
+    control.control("fail", op="create", type="fake:TaggedLate", error="Transient", created=True, times=1)
+    result = engine.run(PROGRAM, case="late")
+    assert by_address(result)["late"]["status"] == "failed"
+    [orphan] = objects(control, "fake:TaggedLate")
+    result = engine.run(PROGRAM, case="late")
+    [suspect] = result["recovery"]["orphan_suspects"]
+    assert suspect["address"] == "late" and [c["pid"] for c in suspect["candidates"]] == [orphan["pid"]]
+    assert_done(result)
+    assert orphan["pid"] in {o["pid"] for o in objects(control, "fake:TaggedLate")}  # never deleted
+    assert len(objects(control, "fake:TaggedLate")) == 2
+
+
+@pytest.mark.parametrize("error", ["Forbidden", "Transient"])
+def test_create_whose_tag_call_fails_keeps_the_object(engine, control, error):
+    """F5 (seeds 459, 663): the create of a create-then-tag type made the
+    object, then its tag call failed. The provider names the object in the
+    error (`Error.identifier`, 05 § apply): it is kept, never created again.
+    A definite error leaves the row without the markers, which the next plan
+    writes; a retryable one has the next attempt tag it, in the same run."""
+    control.control("fail", op="tag", type="fake:TaggedLate", error=error, times=1)
+    result = engine.run(PROGRAM, case="late")
+    [obj] = objects(control, "fake:TaggedLate")
+    row = engine.state()["late"]["data"]
+    assert row["pid"] == obj["pid"] and row["status"] == "live"
+    assert engine.info()["open_journal"] == []
+    if error == "Forbidden":
+        assert by_address(result)["late"]["status"] == "failed"
+        assert "buldoz:address" not in {t["Key"] for t in obj["properties"].get("Tags") or []}
+        assert result["suspects"] == []  # markers missing on purpose: no normalizer gap reported
+        assert_done(engine.run(PROGRAM, case="late"))  # the plan reverts the missing markers
+        [obj] = objects(control, "fake:TaggedLate")
+    else:
+        assert_done(result)
+        assert len(calls_since(control, 0, "create", "fake:TaggedLate")) == 1
+    tags = {t["Key"]: t["Value"] for t in obj["properties"]["Tags"]}
+    assert tags["buldoz:address"] == "late"
+    assert engine.plan(PROGRAM, case="late")["actions"] == []
 
 
 def test_create_failing_retryably_on_a_client_token_type_stays_open_for_recover(engine, control):

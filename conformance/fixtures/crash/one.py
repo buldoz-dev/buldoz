@@ -30,8 +30,9 @@ opts = ResourceOptions(delete_before_replace=True) if config.get("dbr") == "1" e
 fake.Single("keeper", name="crash-keeper", value="k")
 
 if present:
-    if kind == "tagged":
-        fake.Tagged("res", name=f"crash-tagged-{rename}", size=v, opts=opts)
+    if kind == "tagged":  # `tag`: one user tag key (F8: owned tags after a recovered update)
+        tag = config.get("tag")
+        fake.Tagged("res", name=f"crash-tagged-{rename}", size=v, opts=opts, **({"tags": {tag: "x"}} if tag else {}))
     elif kind == "named":
         fake.Named("res", name="crash-named", target=f"t{rename}", policy={"Version": "1", "Allow": [f"r{v}"]},
                    opts=opts)

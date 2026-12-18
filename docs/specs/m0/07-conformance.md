@@ -247,6 +247,8 @@ extension-only tests are skipped with their reason from
 | EN-49 | **(proposal)** `Output.json_dumps({"arn": src.arn, "n": 1})` with `src` created in the same run: the plan keeps the `cel` part over the unknown ARN ([08 § Unknowns](08-plan.md#unknowns)), the executor evaluates it at apply → the fake cloud holds valid JSON with the ARN, the row the same text, next plan empty; through a plan file too (`plan_cel`, valid against plan.schema.json). |
 | EN-50 | **(proposal)** `f"enabled={enabled}"` with a boolean known only at apply (a `cel` over an ARN made in the run): the cloud and the row hold `enabled=true`, the text the plan writes once the value is known ([01](01-ir.md) `interp`), next plan empty. |
 | EN-51 | **(proposal, review of 12-18 follow-up)** A lost long-running operation (`lose_operation`, its token answering `Transient` once the poll's retries are spent; [05 § poll](05-backend.md#polllro_token-deadline--done--pending--error)): a create without identifier that left nothing is sent again with a new client token, journaled in `resends` before the call (one object); one that went on is found by its markers and not sent again (one object, one create call); one whose `Pending` named the object is read, never sent again — absent, the entry stays open and recover concludes; a tagless client-token type without identifier is not sent again; re-sends stop at `max_attempts`; a lost update and a lost delete are sent again. Crash: C1 before the re-send → recover abandons without polling the lost token; C2 on the re-sent operation's poll → recover resumes its token, no third create. |
+| EN-52 | **(proposal, simulation finding F5)** `fake:TaggedLate` (create then tag, no client token, natural key or derived identity): its tag call failing after the create (`fail(tag)`) → the provider's error names the object (`identifier`), kept: a definite class → row `live` without markers, written by the next apply; a retryable one → tagged by the next attempt in the same run; one create call, one object. A create that made the object then answered `Transient` (`fail(create, created=true)`) → not sent again, entry open (`possible_orphan`, named in the plan's `blocked`), the next apply's recover reports the object as an orphan suspect (never deletes it), then creates. |
+| EN-53 | **(proposal, simulation finding F8)** A foreign tag added out of band on a `fake:Composite`, then the program's tags changed: the `tags` step (put-style) keeps the foreign tag, removes the owned key the program dropped, writes the new one (`Prior.owned_tags`). |
 
 ### Observation
 
@@ -275,6 +277,7 @@ extension-only tests are skipped with their reason from
 | PL-13 | Apply with the registry bundle and overlays deleted from disk and cache → succeeds from the entries embedded in the plan; a tampered embedded entry → refused. |
 | PL-14 | Provider binary replaced between plan and apply (different hash) → refused before any call. |
 | PL-15 | `bdz refresh` between plan and apply → plan not stale (`content_version` unchanged); an observation that actually changed is caught by the observation check. (Until `bdz refresh`, step 11, the test writes the observation-only row itself.) |
+| PL-16 | **(proposal, simulation finding F6)** A `fake:Parent` removed from the program with its `fake:Rule` child (`retain_on_delete`), or a `fake:Additive` with its `fake:Member` → `plan.retained_child` naming both; the child observed absent, or the parent retained too → planned (delete or release). |
 
 ### Drift & freshness ([09](09-drift.md))
 
@@ -340,6 +343,7 @@ extension-only tests are skipped with their reason from
 | MV-19 | `fake:Rule` moved to another stack without its `fake:Parent` → plan error; with it → both moved. |
 | MV-20 | Between X4 and X5, `find_by_pid` returns both rows and `verify` reports nothing (a `moving` row and its destination); any other duplicate pid still is reported (ST-05). |
 | MV-21 | `state rebuild` of the source stack recreates its `moved` tombstones from the destination rows' `aliases`; the source program still declaring the node then fails as in MV-07. |
+| MV-22 | **(proposal, simulation finding F11)** A same-stack alias whose source object was deleted outside (observed absent) → no `move`: `create` at the destination, `release` of the source (tombstone `vanished`), even when the source row is protected; the next plan empty. |
 
 ## CL. CLI and configuration
 

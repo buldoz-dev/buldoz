@@ -165,6 +165,10 @@ message Error {
   string correlation_id = 5;                  // provider request id
   google.protobuf.Duration retry_after = 6;   // THROTTLED / OPERATION_IN_PROGRESS hint
   bool refresh_credentials = 7;               // expired credentials: refresh, retry once (10 § Expiry)
+  // A CREATE that made the object, then failed (its tag call, a create-then-tag
+  // type): the object's identifier. The engine keeps it, never creates again
+  // (05 § apply, simulation finding F5).
+  JsonValue identifier = 8;
 }
 
 // ───────────────────────────── Describe ─────────────────────────────
@@ -382,6 +386,10 @@ message Prior {
   JsonValue observed = 2;
   bytes private = 3;       // opaque blob this provider returned earlier
   string etag = 4;         // sent as precondition when the API supports it
+  // Tag keys the engine wrote before (03 `owned_tags`): a put-style tag write
+  // removes those no longer wanted and keeps every other key it reads on the
+  // object (foreign tags; 05 § Tags, simulation finding F8).
+  repeated string owned_tags = 5;
 }
 
 message PollRequest {

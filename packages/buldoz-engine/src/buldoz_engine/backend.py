@@ -94,7 +94,7 @@ class ProviderError(Exception):
 
     def __init__(self, error_class: str, message: str, *, code: str = "", http_status: int = 0,
                  retry_after: float | None = None, refresh_credentials: bool = False, correlation_id: str = "",
-                 outcome_unknown: bool = False):
+                 outcome_unknown: bool = False, identifier: Any = None):
         super().__init__(f"{error_class}: {code + ': ' if code else ''}{message}")
         self.error_class = error_class
         self.code = code
@@ -106,6 +106,9 @@ class ProviderError(Exception):
         # The mutation may have happened: the provider got the call and its
         # answer was lost (RPC deadline, provider gone, an LRO past its deadline).
         self.outcome_unknown = outcome_unknown
+        # A create that made its object, then failed (the tag call of a
+        # create-then-tag type): the object's identifier (05 § apply, F5).
+        self.identifier = identifier
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"class": self.error_class, "message": self.message,
@@ -118,6 +121,8 @@ class ProviderError(Exception):
             out["refresh_credentials"] = True
         if self.outcome_unknown:
             out["outcome_unknown"] = True
+        if self.identifier is not None:
+            out["identifier"] = self.identifier
         return out
 
 
@@ -192,6 +197,7 @@ def _error(err: pb.Error) -> ProviderError:
         retry_after=retry,
         refresh_credentials=err.refresh_credentials,
         correlation_id=err.correlation_id,
+        identifier=json.loads(err.identifier.json) if err.HasField("identifier") and err.identifier.json else None,
     )
 
 
@@ -607,7 +613,8 @@ class BackendClient:
             phase=pb.PHASE_APPLY, backend=_backend(backend_id, config), op=_OPS[op], step=step or "",
             type=type_name, desired=_jv(dict(desired or {})),
             prior=pb.Prior(applied=_jv(prior.get("applied") or {}), observed=_jv(prior.get("observed") or {}),
-                           private=prior.get("private") or b"", etag=prior.get("etag") or ""),
+                           private=prior.get("private") or b"", etag=prior.get("etag") or "",
+                           owned_tags=sorted(prior.get("owned_tags") or [])),
             ownership_tags=dict(ownership_tags or {}), client_token=client_token,
         )
         if identifier is not None:

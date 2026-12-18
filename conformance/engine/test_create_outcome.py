@@ -34,13 +34,22 @@ def assert_done(result):
 
 
 def test_cbd_create_retried_after_a_transient_never_takes_the_old_object(engine, control):
-    """The retry's lookup (identify, a type with no client token) must not
-    return the old object, which carries the same address markers: it would
-    become the "new" object and be deleted as the old one (finding 1)."""
+    """The lookups after a failed create (identify, a type with no client
+    token) must not return the old object, which carries the same address
+    markers: it would become the "new" object and be deleted as the old one
+    (finding 1). ◆ (simulation finding F5) On this type nothing finds what a
+    failed attempt made: the create is not sent again, its entry stays open;
+    the next apply's recover abandons it (never the old object), then
+    replaces."""
     assert_done(engine.run(PROGRAM, case="cbd"))
     [old] = objects(control, "fake:TaggedLate")
     control.control("fail", op="create", type="fake:TaggedLate", error="Transient", times=1)
+    first = engine.run(PROGRAM, case="cbd", trig="b")
+    [late] = [o for o in first["outcomes"].values() if o["kind"] == "replace.create"]
+    assert late["status"] == "failed" and "stays open" in late["error"]["message"], late
+    assert engine.state()["late"]["data"]["pid"] == old["pid"]
     result = engine.run(PROGRAM, case="cbd", trig="b")
+    assert result["recovery"]["entries"][0]["resolution"] == "abandoned"
     assert_done(result)
     [new] = objects(control, "fake:TaggedLate")
     assert new["pid"] != old["pid"]

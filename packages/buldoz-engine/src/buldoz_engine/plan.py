@@ -10,6 +10,8 @@ plan.registry               the Registry layer refused the IR (resolve.py codes)
 plan.unresolvable           a value cannot be resolved (bad ref, CEL error)
 plan.protected              delete, replace or possible replace of a protected
                             resource (PL-10)
+plan.retained_child        a retain_on_delete child in a collection of a parent the plan
+                            deletes: the parent could never be deleted (simulation finding F6)
 plan.cbd_natural_key        create_before_destroy with a literal natural key (FE-21)
 plan.replace_order          create_before_destroy on a resource whose dependency is replaced
                             delete-before-replace in the same plan (simulation finding F2)
@@ -48,7 +50,7 @@ from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
 from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
-from .moves import move_refusal
+from .moves import child_of, move_refusal
 from .observe import observation_hash
 from .registry_pins import registry_banner
 from .remote import output_sensitive
@@ -259,18 +261,33 @@ def plan(
 
     blocked: list[dict[str, Any]] = []
     blocked_addresses: set[str] = set()
+    # ◆ (simulation finding F5) a create whose object nothing can find (no client
+    # token, natural key or derived identity; its tags not written) may have
+    # made one: not created again automatically, reported for a person to check
+    possible_orphans = {e.get("address") for e in open_entries or []
+                        if (e.get("outcome") or {}).get("possible_orphan")}
+
+    def orphan_note(address: str) -> str:
+        if address not in possible_orphans:
+            return ""
+        return ("; possible orphan: its create may have made an object nothing can find (no client token, "
+                "natural key or derived identity, its tags not written) — recover lists the type's unowned "
+                "objects created then, for a person to check; the next plan creates it")
+
     for address, row in state.items():
         status = row["data"].get("status")
         cause = _NON_TERMINAL.get(status) or ("replacing" if row["data"].get("replacing") else None)
         if cause:
             blocked.append({"address": address, "cause": cause,
-                            "message": f"{address} is {cause}: run `bdz recover` (or apply, which recovers first)"})
+                            "message": f"{address} is {cause}: run `bdz recover` (or apply, which recovers first)"
+                                       + orphan_note(address)})
             blocked_addresses.add(address)
     for entry in open_entries or []:
         address = entry.get("address")
         if address and address not in blocked_addresses:
             item = {"address": address, "cause": "open_journal_entry",
-                    "message": f"open journal entry {entry.get('run_id')}#{entry.get('seq')} on {address}"}
+                    "message": f"open journal entry {entry.get('run_id')}#{entry.get('seq')} on {address}"
+                               + orphan_note(address)}
             if entry.get("run_id") and re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", entry["run_id"]):
                 item["run"] = entry["run_id"]
             blocked.append(item)
@@ -279,6 +296,9 @@ def plan(
     # ---- moves (14): the first alias with a non-gone row is the move source
     moves: dict[str, dict[str, Any]] = {}
     move_sources: set[str] = set()
+    # ◆ (simulation finding F11) destination -> alias source (same stack) whose
+    # object is observed absent: no move, a create here, the source tombstoned
+    vanished: dict[str, str] = {}
     effective_rows: dict[str, dict[str, Any]] = {a: r["data"] for a, r in state.items()}
     read_foreign: dict[str, dict[str, Any]] = {}
     stacks_known = None if known_stacks is None else {*known_stacks, stack, *foreign}
@@ -323,6 +343,14 @@ def plan(
                 "both exist, choose one (remove the alias, or the row with `bdz state forget`)",
                 node.get("origin"),
             )
+        src_data = source["data"]
+        if src_stack == stack and ((observations or {}).get(src_address) or {}).get("absent") \
+                and src_data.get("status") in ("live", "partial", "tainted") and not src_data.get("deposed") \
+                and src_address not in blocked_addresses:
+            # 14 § Source deleted outside: nothing to move (its marker rewrite
+            # would fail NotFound at every apply)
+            vanished[address] = src_address
+            continue
         reason = move_refusal(source=source["data"], src_stack=src_stack, src_address=src_address, node=node,
                               entry=entries[address], backends=every_backend,
                               source_rows={a: r["data"] for a, r in rows_of.items()}, claimed=claimed, stack=stack)
@@ -376,6 +404,12 @@ def plan(
                 # object (our store, stack and address markers) and no row
                 # tracks it: adopt it, a create would duplicate it
                 decisions[address] = {"kind": "adopt", "identifier": obs["identifier"], "unrecorded": True}
+            elif address in vanished:
+                decisions[address] = {"kind": "create", "reason": f"alias source {vanished[address]} was deleted "
+                                                                  "outside: created here, no move (14)"}
+                knowledge.replaced.add(address)
+                strict_findings.append({"kind": "drift", "address": vanished[address],
+                                        "message": f"{vanished[address]} was deleted outside"})
             else:
                 decisions[address] = {"kind": "create", "reason": "new resource"}
                 knowledge.replaced.add(address)
@@ -587,6 +621,15 @@ def plan(
             add({**base, "kind": "await_move", "to_stack": moved_out[address],
                  "reason": f"moving to stack {moved_out[address]}"}, "main")
             continue
+        heir = next((dest for dest, src in vanished.items() if src == address), None)
+        if heir is not None:
+            # 14 § Source deleted outside: its row becomes a tombstone. A release
+            # (never a delete, whatever its lifecycle): the object observed
+            # absent answers NotFound, tombstone `vanished` (08 ◆ F12); one the
+            # observation missed keeps existing, without our markers.
+            add({**base, "kind": "release", "reason": f"deleted outside, alias of {heir}: no move, {heir} is "
+                                                      "created instead"}, "main")
+            continue
         life = data.get("lifecycle") or {}
         why = "destroy" if destroy else "removed from the program"
         if life.get("protect"):
@@ -598,6 +641,7 @@ def plan(
         else:
             add({**base, "kind": "delete", "pid": data["pid"], "reason": why}
                 if data.get("pid") else {**base, "kind": "delete", "reason": why}, "main")
+    _refuse_retained_children(actions, state, registries, observations or {})
     # ---- exclusive collections (02, 09): undeclared children of owned parents are drift
     for parent, collections in sorted((children or {}).items()):
         if parent not in nodes or decisions.get(parent, {}).get("kind") not in ("noop", "existing"):
@@ -743,6 +787,43 @@ def plan(
 def _backend_id(data: Mapping[str, Any]) -> str:
     backend = data.get("backend", "unknown.backend")
     return backend if isinstance(backend, str) else backend.get("id", "unknown.backend")
+
+
+def _refuse_retained_children(actions: list[dict[str, Any]], state: Mapping[str, Any],
+                              registries: Mapping[str, Bundle], observations: Mapping[str, Any]) -> None:
+    """◆ (simulation finding F6) A parent removed from the program (or
+    replaced: its old object) is deleted, and a child of one of its
+    collections (02), removed with it, is released (``retain_on_delete``):
+    the child object stays under the parent, whose delete then meets
+    ``DependencyViolation`` at every apply — or, a parent whose delete takes
+    its children along, the child is not retained after all. Either mode
+    (``exclusive``, ``additive``: an additive parent's delete is blocked by
+    its children the same way, seed 3428). Refused: keep the parent, or drop
+    ``retain_on_delete`` from the child (08 § Planner rules). A released
+    child observed absent (deleted outside) holds nothing."""
+    released = {a["address"] for a in actions if a["kind"] == "release"
+                and not (observations.get(a["address"]) or {}).get("absent")}
+    for action in actions:
+        if action["kind"] not in ("delete", "replace.delete") or action["address"] not in state \
+                or action.get("reason") == "deposed":
+            continue
+        parent = state[action["address"]]["data"]
+        try:
+            entry = registries[parent["type"].split(":", 1)[0]].entry(parent["type"])
+        except (KeyError, LookupError):
+            continue
+        for name, collection in sorted((entry.get("collections") or {}).items()):
+            prop = (collection.get("parent_property") or [None])[0]
+            kept = sorted(a for a in released if state[a]["data"].get("type") == collection.get("child")
+                          and child_of(state[a]["data"], prop, parent))
+            if kept:
+                raise PlanError.one(
+                    "plan.retained_child",
+                    f"{kept[0]} is removed with retain_on_delete, but it is a child in the collection {name} of "
+                    f"{action['address']}, which this plan deletes: the parent cannot be deleted while the child "
+                    f"exists. Keep {action['address']}, or drop retain_on_delete from "
+                    f"{', '.join(kept)} (apply it once with retain_on_delete=False, then remove it)",
+                    state[kept[0]]["data"].get("origin"))
 
 
 def _markers_of(obs: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping[str, Any]) -> dict[str, str] | None:

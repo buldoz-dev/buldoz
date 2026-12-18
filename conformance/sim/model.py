@@ -174,8 +174,9 @@ class _Gen:
         if r.random() < 0.08 and not _has_refs(res):
             # never on a resource with references: a replace upstream would replace it (plan.protected)
             res["opts"]["protect"] = True
-        if r.random() < 0.08 and kind not in ("Rule", "Member"):
-            # not on a child: a retained child keeps its parent from being deleted for good (F6)
+        if r.random() < 0.08:
+            # on a child too: removed with its parent, the plan is refused
+            # (plan.retained_child, F6) and the harness keeps the previous program
             res["opts"]["retain"] = True
         if r.random() < 0.15 and KINDS[kind]["replace"]:
             res["opts"]["dbr"] = True

@@ -434,6 +434,46 @@ def test_alias_moves_instead_of_destroy_and_create():
     assert not any(k == "create" for k, _ in kinds_)
 
 
+def test_alias_whose_source_was_deleted_outside_creates_instead_of_moving():
+    """Simulation finding F11 (seeds 1162, 1857, 3910): a rename of an object
+    deleted outside planned a move whose marker rewrite failed NotFound at
+    every apply. The source observed absent: no move — a create at the new
+    address, the source row released (tombstone `vanished`), whatever its
+    lifecycle (never a delete, never plan.protected)."""
+    rows = baseline(ir(node("s", "Single", {"Name": "s1", "Value": "v1"}, lifecycle={"protect": True})))
+    moved = ir(node("renamed", "Single", {"Name": "s1", "Value": "v1"}, aliases=[{"address": "s"}]))
+    p = plan(moved, rows, observations={"s": {"absent": True}})
+    assert sorted(kinds(p)) == [("create", "renamed"), ("release", "s")]
+    assert "deleted outside" in by_address(p, "renamed")[0]["reason"]
+    assert any(f["kind"] == "drift" and f["address"] == "s" for f in p["summary"]["strict_findings"])
+
+
+def test_retained_child_of_a_deleted_exclusive_parent_is_refused():
+    """Simulation finding F6 (seeds 689, 3428): a parent removed from the
+    program is deleted while a child of its collection (exclusive or
+    additive), removed with it, is released (retain_on_delete): the child
+    stays under the parent, whose
+    delete meets DependencyViolation at every apply. Refused (keep the parent
+    or drop retain_on_delete); a retained parent, or a released child already
+    deleted outside, is fine."""
+    def program(parent_life=None, rule_life=None):
+        return ir(node("parent", "Parent", {"Name": "p1"}, lifecycle=parent_life or {}),
+                  node("parent/rule", "Rule", {"ParentId": ref("parent", "Id"), "Port": 443, "Cidr": "10.0.0.0/8"},
+                       lifecycle=rule_life or {}))
+
+    rows = baseline(program(rule_life={"retain_on_delete": True}))
+    assert codes(lambda: plan(ir(), rows)) == ["plan.retained_child"]
+    assert sorted(kinds(plan(ir(), rows, observations={"parent/rule": {"absent": True}}))) == [
+        ("delete", "parent"), ("release", "parent/rule")]
+    both = baseline(program(parent_life={"retain_on_delete": True}, rule_life={"retain_on_delete": True}))
+    assert sorted(kinds(plan(ir(), both))) == [("release", "parent"), ("release", "parent/rule")]
+    # an additive collection's parent is blocked by its children too (seed 3428)
+    group = baseline(ir(node("group", "Additive", {"Name": "g"}),
+                        node("group/member", "Member", {"GroupId": ref("group", "Id"), "MemberName": "m"},
+                             lifecycle={"retain_on_delete": True})))
+    assert codes(lambda: plan(ir(), group)) == ["plan.retained_child"]
+
+
 def test_moved_out_awaits_instead_of_deleting():
     rows = baseline(SINGLE)
     p = plan(ir(moved_out=[{"address": "s", "to_stack": "other"}]), rows)

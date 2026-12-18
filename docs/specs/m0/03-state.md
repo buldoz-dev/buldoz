@@ -324,6 +324,13 @@ repeats 2–3b under the same entry: `resends` journaled (the lost
   up (client token, natural key, derived identity) and, when found with no
   other owner's markers, keeps it in the row (`partial` with step `tags`
   `failed`, or `live` with the markers missing: the next plan reverts them).
+  **◆** (simulation finding F5) The provider names the object in the error
+  (`identifier`, [05](05-backend.md#applyrequest--done--pending--error)): it is
+  kept without a lookup, and a retryable error has the next attempt tag it
+  (an update) instead of creating again. Such a type with no client token,
+  natural key or derived identity whose attempt may have made the object
+  without naming it is not sent again: the entry stays open (outcome
+  `possible_orphan`) for recover's orphan-suspect report (§ Recover).
 - **Store consistency errors** (a conditional write fails despite the lease)
   and an expired lease ([04 § Time](04-state-store.md#time)) abort the run
   without closing its open entries: recover reconciles them from the cloud.
@@ -398,7 +405,7 @@ processes journal entries not in a terminal status, oldest first:
 | op `sink` | Read the sink's tags (`Extension.SecretMeta`, never the value): same pid and generation → done; older or absent → the value is lost: row `tainted`. |
 | Transitional row, no open entry | `creating` (DBR after D3/D4: the old object deleted, the new one not created) → row removed, the next plan creates; `replacing` set → cleared; `deleting` or a `deposed` object `deleting` → observed: absent → gone, present → `live`. |
 | op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-stack-moves.md#recover). Takes the leases of both stacks (ordered). |
-| Non-idempotent create (**◆** or a tagless `client_token` one: the token is no recover clue) not found by any means | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
+| Non-idempotent create (**◆** or a tagless `client_token` one: the token is no recover clue) not found by any means — **◆** (simulation finding F5) the plan names such an open entry (outcome `possible_orphan`) a possible orphan | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
 
 Recover never calls `apply`: it only observes, polls, identifies, reads
 sink tags and fixes state. It is a run of its own (`kind: recover`): it
