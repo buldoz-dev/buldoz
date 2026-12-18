@@ -41,3 +41,28 @@ def test_an_owned_tag_removed_from_the_program_is_removed_from_the_object(engine
     assert "cost" not in tags and tags["team"] == "core" and tags["foreign"] == "x"
     assert "cost" not in engine.state()["tagged"]["data"]["owned_tags"]
     assert engine.plan(PROGRAM, tags="team=core")["actions"] == []
+
+
+def test_a_partial_composite_with_a_path_converged_outside_resumes_its_steps(engine, control):
+    """Finding 6: a composite left `partial` (its `versioning` step failed)
+    whose observed state matches the program on that step, and with another
+    change made out of band too (converged outside), was planned as a
+    `record`: the row became `live` with the step still `failed`, never run
+    again. The step is resumed; the record rides along."""
+    control.control("fail", op="update", type="fake:Composite", step="versioning", error="Invalid", times=1)
+    result = engine.run(PROGRAM, case="composite")
+    assert result["status"] == "failed"
+    row = engine.state()["comp"]["data"]
+    assert row["status"] == "partial" and row["substeps"]["versioning"]["status"] == "failed"
+    [obj] = control.control("objects", type="fake:Composite")
+    tags = [t for t in obj["properties"]["Tags"] if t["Key"] != "team"] + [{"Key": "team", "Value": "ops"}]
+    control.control("mutate", pid=obj["pid"], patch={"Tags": tags, "Versioning": "Enabled"})
+    plan = engine.plan(PROGRAM, case="composite", team="ops")
+    assert [(a["kind"], a.get("steps")) for a in plan["actions"]] == [("resume", ["versioning"])]
+    seq = control.control("calls")[-1]["seq"]
+    assert_done(engine.run(PROGRAM, case="composite", team="ops"))
+    assert [c["step"] for c in control.control("calls", since=seq) if c["op"] == "update"] == ["versioning"]
+    row = engine.state()["comp"]["data"]
+    assert row["status"] == "live" and row["substeps"]["versioning"]["status"] == "done"
+    assert {"Key": "team", "Value": "ops"} in row["applied_inputs"]["Tags"]
+    assert engine.plan(PROGRAM, case="composite", team="ops", strict=True)["actions"] == []

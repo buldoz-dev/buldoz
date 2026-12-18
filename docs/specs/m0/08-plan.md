@@ -119,7 +119,7 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. |
 | `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
 | `adopt` | Import + write markers. |
-| `resume` | Composite in `partial`: run the listed unfinished steps. |
+| `resume` | Composite in `partial`: run the listed unfinished steps. **◆** Also when the other paths only need a `record` (proposal, review of 12-18): a record would mark the steps applied; the last step writes every input. |
 | `record` | State-only: "converged outside", write `A := D` without any call. Also a **lifecycle-only change** (reason `lifecycle change`): the fields the row keeps for deletion differ from the node's, and the row takes the node's `lifecycle` and `deps` (planner rules). |
 | `revert` | Drift reverted (the default; `--strict` fails instead, [09](09-drift.md)). |
 

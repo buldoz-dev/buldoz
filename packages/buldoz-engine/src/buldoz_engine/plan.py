@@ -504,10 +504,16 @@ def plan(
                 kind, reason = "revert", "drift"
             elif result.entries:
                 kind, reason = "update", "change"
-            elif row.get("status") == "partial" and not (result.record or result.stop_managing):
+            elif row.get("status") == "partial":
+                # the unfinished steps run, even when other paths only need a
+                # record (a record would mark them applied, never run them); the
+                # last step writes every input, the recorded ones included
                 pending = [n for n, s in (row.get("substeps") or {}).items() if s.get("status") != "done"]
-                add({**base, "kind": "resume", "steps": pending or steps or ["create"], "after": after,
-                     "reason": "unfinished composite steps"}, "main")
+                resume = {**base, "kind": "resume", "steps": pending or steps or ["create"], "after": after,
+                          "reason": "unfinished composite steps"}
+                if result.record or result.stop_managing:
+                    resume["diff"] = [{"path": list(p), "class": "config"} for p in result.record + result.stop_managing]
+                add(resume, "main")
                 continue
             else:
                 kind = "record"
