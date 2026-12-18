@@ -344,6 +344,7 @@ extension-only tests are skipped with their reason from
 | MV-20 | Between X4 and X5, `find_by_pid` returns both rows and `verify` reports nothing (a `moving` row and its destination); any other duplicate pid still is reported (ST-05). |
 | MV-21 | `state rebuild` of the source stack recreates its `moved` tombstones from the destination rows' `aliases`; the source program still declaring the node then fails as in MV-07. |
 | MV-22 | **(proposal, simulation finding F11)** A same-stack alias whose source object was deleted outside (observed absent) → no `move`: `create` at the destination, `release` of the source (tombstone `vanished`), even when the source row is protected; the next plan empty. |
+| MV-23 | **(clarification of 14 § Source side)** A source program left with `moved_out` only (no resource, no provider declared) → plan and apply use the rows' recorded `backend_config`: `await_move` for the moved row, `delete` for a removed one; after the destination's move, the source plan is empty with "move complete". A live row without `backend_config` → plan refused, naming the row. |
 
 ## CL. CLI and configuration
 

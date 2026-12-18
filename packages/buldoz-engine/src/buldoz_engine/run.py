@@ -430,10 +430,18 @@ def _run(
                  and r["data"]["backend"] in all_backends}
         used |= {d["backend"] for d in row_data.values()
                  if d.get("status") in ("live", "partial", "tainted") and isinstance(d.get("backend"), str)}
-        missing = sorted(b for b in used if b not in all_backends)
+        missing = {b for b in used if b not in all_backends}
         if missing:
-            raise ValueError(f"state rows use backends that are not configured: {', '.join(missing)} "
-                             "(pass them in `backends=`)")
+            # 14 § Source side (clarification): a program that no longer declares
+            # a backend (its resources removed, or only `moved_out` left) reaches
+            # the rows through the instance they recorded, as `--from-state` does.
+            # (`missing` holds own rows' backends only: a foreign row counts once configured)
+            try:
+                all_backends.update(_recorded_backends(rows, missing, hint=(
+                    "declare the backend in the program again: an apply with it records the instance")))
+            except _NoBackend as exc:
+                raise ValueError(f"state rows use backends that are not configured: {', '.join(sorted(missing))} "
+                                 f"({exc})") from None
         # ---- observe credentials + whoami first (10): identity check + ownership codec
         codecs = {}
         try:
@@ -577,29 +585,40 @@ class _NoBackend(Exception):
 _STATE_ROWS = ("live", "partial", "tainted", "creating", "deleting", "moving")
 
 
-def _state_ir(stack: str, rows: list[Any], bundles: Mapping[str, Bundle], entry: Path) -> dict[str, Any]:
-    """The IR of a program declaring nothing, with the backend instances the
-    stack's rows were written through (``bdz destroy`` from the state, ◆ DX
-    audit E3). The ``program`` block says where it came from."""
-    from buldoz_core import digest
-
-    backends: dict[str, Any] = {}
+def _recorded_backends(rows: list[Any], wanted: set[str] | None, *, hint: str) -> dict[str, dict[str, Any]]:
+    """The backend instances the stack's rows were written through
+    (``backend_config``, 03), for the ids in ``wanted`` (every id when None).
+    A row without one (an older engine) or two rows of one id recording
+    different configurations raise ``_NoBackend``; ``hint`` says what to do."""
+    backends: dict[str, dict[str, Any]] = {}
     missing: list[str] = []
     for row in rows:
         data = row.data
         backend_id = data.get("backend")
         if data.get("status") not in _STATE_ROWS or not isinstance(backend_id, str):
             continue
+        if wanted is not None and backend_id not in wanted:
+            continue
         record = data.get("backend_config")
         if not isinstance(record, Mapping) or not isinstance(record.get("kind"), str):
             missing.append(row.address)
         elif backends.setdefault(backend_id, dict(record)) != dict(record):
             raise _NoBackend(f"rows of backend {backend_id} record different configurations "
-                             f"({row.address}): fix the program and destroy with it")
+                             f"({row.address}): {hint}")
     if missing:
         raise _NoBackend(f"{', '.join(sorted(missing)[:5])}{' …' if len(missing) > 5 else ''}: written by an "
-                         "engine that did not record the row's backend instance; fix the program and destroy "
-                         "with it (or apply it once, which records them)")
+                         f"engine that did not record the row's backend instance; {hint}")
+    return backends
+
+
+def _state_ir(stack: str, rows: list[Any], bundles: Mapping[str, Bundle], entry: Path) -> dict[str, Any]:
+    """The IR of a program declaring nothing, with the backend instances the
+    stack's rows were written through (``bdz destroy`` from the state, ◆ DX
+    audit E3). The ``program`` block says where it came from."""
+    from buldoz_core import digest
+
+    backends = _recorded_backends(rows, None, hint=(
+        "fix the program and destroy with it (or apply it once, which records them)"))
     return {
         "ir_version": "0.1", "stack": stack,
         "program": {"entry": entry.name, "sources_hash": digest({}), "buldoz": "(state)", "python": "(state)"},

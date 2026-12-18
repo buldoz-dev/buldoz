@@ -9,7 +9,8 @@ config key ``spec``:
 kinds: tagged (name, size), opaque (payload), parent (name), rule (parent: the
 name of a parent in the same list, or ``parent_id``: a literal), secretive
 (owner). The ``keeper`` key names a Single every stack declares (a program
-declaring nothing does not emit, 12).
+declaring nothing does not emit, 12), unless ``spec`` says ``"keeper": false``
+(a program left with ``moved_out`` only, MV-23).
 """
 import json
 
@@ -20,7 +21,8 @@ config = Config()
 spec = json.loads(config.get("spec") or "{}")
 providers = {name: fake.Provider(name, **conf) for name, conf in (spec.get("providers") or {}).items()}
 
-fake.Single("keeper", name=f"mv-keeper-{config.get('keeper') or 'x'}", value="k")
+if spec.get("keeper", True):
+    fake.Single("keeper", name=f"mv-keeper-{config.get('keeper') or 'x'}", value="k")
 
 
 def declare(items):
