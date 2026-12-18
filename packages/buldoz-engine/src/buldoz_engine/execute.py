@@ -58,6 +58,7 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import Lease, NotFound, Row, Store, StoreError, covers
 
 from .backend import BackendClient, Done, Pending, ProviderError
+from .cel import CelError, evaluate
 from .credentials import CredentialError, CredentialsExpired
 from .crypto import Keys, Redactor, enc_fields, is_enc, reencrypt
 from .diff import diff_node
@@ -764,6 +765,30 @@ class Executor:
             if not for_send and src["path"] and src["path"][0] in source["sensitive"]:
                 return hmac_value(*self.hmac_key, current)
             return current
+        if tag == "cel":
+            # 08 § Unknowns (proposal): a cel over values the plan did not know
+            # (``Output.json_dumps`` over an ARN made in this run), evaluated
+            # now with its env filled, as the planner evaluates a known one
+            env = {k: self._fill(v, address, for_send=True, path=path) for k, v in (value.get("env") or {}).items()}
+            try:
+                result = evaluate(value["src"], env)
+            except CelError as exc:
+                raise ExecutionError(f"{address} {list(path)}: cel: {exc}") from None
+            if for_send:
+                return result
+            stored = self._fill(value.get("env") or {}, address, for_send=False, path=path)
+            hmacs = _hmacs(stored)
+            if not hmacs:
+                return result
+            # 15 § Sensitivity: a cel over a sensitive binding is sensitive — its
+            # HMAC, with the refs it came from (as the planner does)
+            if isinstance(result, str):
+                self.redactor.add(result)
+            out = hmac_value(*self.hmac_key, result)
+            refs = sorted({r for h in hmacs for r in ([h["ref"]] if h.get("ref") else []) + list(h.get("refs") or [])})
+            if refs:
+                out["refs"] = refs
+            return out
         if tag == "interp":
             parts = [self._fill(p, address, for_send=for_send, path=path) for p in value["parts"]]
             if all(isinstance(p, str) or not isinstance(p, Mapping) for p in parts):
@@ -2125,6 +2150,17 @@ def _literal(value: Any) -> Any:
         items = {k: _literal(v) for k, v in value.items()}
         return _NOT_LITERAL if any(i is _NOT_LITERAL for i in items.values()) else items
     return value
+
+
+def _hmacs(value: Any) -> list[Mapping[str, Any]]:
+    """The HMACs (``$t: hmac``) anywhere in a stored value."""
+    if isinstance(value, Mapping):
+        if value.get("$t") == "hmac":
+            return [value]
+        return [h for v in value.values() for h in _hmacs(v)]
+    if isinstance(value, list):
+        return [h for v in value for h in _hmacs(v)]
+    return []
 
 
 def _maybe_stale(suspect: Mapping[str, Any], applied: Mapping[str, Any], before: Mapping[str, Any]) -> bool:

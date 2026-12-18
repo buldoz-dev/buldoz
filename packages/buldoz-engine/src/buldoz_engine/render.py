@@ -30,6 +30,10 @@ def fmt_value(value: Any) -> str:
             src = value.get("from") or {}
             where = ".".join(str(p) for p in src.get("path") or [])
             return f"(known after apply: {src.get('address', '?')}{'.' + where if where else ''})"
+        if tag == "cel":  # over values known only at apply (08 § Unknowns): evaluated then
+            inputs = [fmt_value(v) for v in (value.get("env") or {}).values()
+                      if isinstance(v, Mapping) and v.get("$t") == "unknown"]
+            return f"(computed at apply from {', '.join(inputs)})" if inputs else "(computed at apply)"
         if tag == "ref":
             where = ".".join(str(p) for p in value.get("path") or [])
             return f"ref({value.get('address')}{'.' + where if where else ''})"

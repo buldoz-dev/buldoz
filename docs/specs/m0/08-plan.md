@@ -186,6 +186,18 @@ those carry the ref, `{"$t":"unknown","from":…,"secret":R}`, resolved at
 apply with the `secrets` phase ([10](10-credentials.md#plan-without-secrets);
 **(proposal, step 12)**).
 
+◆ **(proposal, review of 12-18)** A `cel` value ([01](01-ir.md)) over such
+a value stays an expression: `{"$t":"cel","src":S,"env":{name: plan value}}`,
+its env resolved as far as the plan can (an `unknown` among them), alone or
+as an `interp` part. The executor evaluates `src` at apply once the
+unknowns are filled (late binding), with the planner's CEL environment; a
+sensitive binding makes the result its HMAC, as at plan
+([15](15-secrets.md)). Replacing the expression by the unknown of its input
+would send that input unchanged: `Output.json_dumps({"arn": a.arn})` over
+an ARN made in this plan sent the ARN unquoted (invalid JSON, then a
+perpetual diff). A `cel` whose env is known is evaluated by the planner, as
+before. Its unknowns are listed in `unknowns` like any other.
+
 Each entry of `unknowns`:
 
 ```json

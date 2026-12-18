@@ -2,7 +2,8 @@
 
 ``Knowledge`` turns IR values into **plan values** (08): literals, refs
 resolved to known values, or ``{"$t": "unknown", "from": {address, path}}``
-when the value only exists after apply; secret refs become HMACs; autonames
+when the value only exists after apply (a ``cel`` over such values stays a
+``cel`` whose env holds them, evaluated at apply); secret refs become HMACs; autonames
 become names. The planner uses it to compute every action's ``after``; the
 synth host uses it (through ``KnowledgeResolver``) to answer the ``known``
 RPC, so a program's ``apply`` runs on exactly the values the plan treats as
@@ -264,8 +265,8 @@ class Knowledge:
             for p in parts:
                 if isinstance(p, Mapping) and p.get("$t") == "interp":
                     flat.extend(p["parts"])
-                elif isinstance(p, Mapping) and p.get("$t") in ("unknown", "hmac"):
-                    flat.append(p)
+                elif isinstance(p, Mapping) and p.get("$t") in ("unknown", "hmac", "cel"):
+                    flat.append(p)  # a cel over unknowns: evaluated at apply, its text spliced there
                 elif isinstance(p, Mapping):
                     first = first_unknown(p)
                     flat.append(first or unknown(address, path))
@@ -280,7 +281,13 @@ class Knowledge:
                     # a cel over a secret this plan cannot read (--no-secrets): the apply
                     # cannot compute it from the plan alone — it needs the program
                     return {"$t": "unknown", "from": {"address": address, "path": list(path)}, "literal": True}
-                return missing
+                # 08 § Unknowns (proposal): a cel over values known only at apply
+                # stays an expression, its env resolved as far as the plan can;
+                # the executor evaluates it once the unknowns are filled. (The
+                # bare unknown of its input would send that input unchanged:
+                # `Output.json_dumps` over an ARN made in this plan sent the ARN
+                # unquoted.)
+                return {"$t": "cel", "src": value["src"], "env": env}
             marked = {k for k, v in env.items() if isinstance(v, Mapping) and v.get("$t") == "hmac"}
             if marked:
                 # 15 § Sensitivity: a cel over a sensitive binding is sensitive
