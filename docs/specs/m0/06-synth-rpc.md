@@ -55,7 +55,7 @@ answer out of order in the future but M0 doesn't need it.
 | `inventory` | `{backend, type, filter}` | `{items: [{pid, properties, tags}]}` | Existing unowned resources, from the preloaded snapshot. Lock-file backed.  Result also carries `lock_key`. `backend` may carry the backend `id` (the engine reads through that backend's provider, `ObserveBatch` with the `inventory` selector, `resolve`-phase credentials; the lock key keeps identity fields only — step 12). |
 | `data` | `{name, args}` | `{value}` | User-written Python data source, run by the engine in a worker process. Lock-file backed.  Result also carries `lock_key`. |
 | `secret` | `{ref}` | `{handle: {"$t":"secret","ref":…}}` | Never returns the value. Lets the program validate that a ref exists. |
-| `log` | `{level, message, origin}` | `null` | Becomes an IR diagnostic or console output. |
+| `log` | `{level, message, origin}` | `null` | Becomes an IR diagnostic or console output. ◆ **(DX audit E10)** The CLI shows the records of a synth that succeeded (`info` and up, `debug` under `-v`) and the program's stdout/stderr, as `synth:` lines on stderr ([13 § Commands](13-cli-config.md#commands)). |
 | `emit` | `{ir}` | `{ir_hash}` | Final. The engine validates (shape + graph) before acknowledging. |
 
 Errors: `LockMiss` (strict mode), `LookupFailed` (resolution error, with raw

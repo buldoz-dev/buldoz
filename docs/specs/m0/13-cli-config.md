@@ -183,6 +183,19 @@ resource changes, 1 export change.`), the `plan` event carries `changes:
 (`Exports written: vpc_id (added).`; event `apply.exports: [{name,
 change}]`).
 
+◆ **(DX audit E9, E10)** What the program says is shown, as Pulumi's
+"Diagnostics": every command that runs synth prints the program's `log`
+records (`buldoz.log.info/warn/error`; `debug` under `-v`), then what it
+printed on stdout and stderr, one `synth: <line>` each on **stderr** (stdout
+stays the command's own: the IR of `bdz synth`, the plan), before its own
+output; `--json` carries them in a `synth_output` event (`logs`, `stdout`,
+`stderr`). A program that raised is reported by the runtime's own text
+([12 § A7](12-frontend.md#a7-errors), `main.py:12: <message>` …) as the error, after
+what it logged and printed — not wrapped in `SynthError: ProgramFailed: the
+program exited with code 1`; exit code 1 as any error (the program's own
+exit code is not passed through: 2–7 mean something else here). Other synth
+errors (`LockMiss`, `InvalidIR`, `NoEmit`, `Timeout`, …) keep their code.
+
 | Command | Does | Spec |
 |---|---|---|
 | `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |

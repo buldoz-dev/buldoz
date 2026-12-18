@@ -380,13 +380,64 @@ def test_cl06_config_overrides_are_text(project):
 
 
 def test_cl06_failed_program_shows_its_stderr(project):
-    (project.root / "boom.py").write_text("raise RuntimeError('boom: missing setting xyz')\n", "utf-8")
+    (project.root / "boom.py").write_text("print('before the failure')\n"
+                                          "raise RuntimeError('boom: missing setting xyz')\n", "utf-8")
     project.write_toml(entry="boom.py")
     result = project.bdz("synth")
     assert result.code == 1
     assert "boom: missing setting xyz" in result.stderr
+    # ◆ DX audit E9: the program's own report is the error, without the
+    # engine's wrapper; what it printed first comes before it (E10)
+    assert "SynthError" not in result.stderr and "ProgramFailed" not in result.stderr, result.stderr
+    assert result.stderr.index("synth: before the failure") < result.stderr.index("error: ")
+    assert "boom: missing setting xyz" in result.stderr.split("error: ", 1)[1]
     as_json = project.bdz("synth", "--json")
     assert "boom: missing setting xyz" in as_json.event("program_output")["stderr"]
+    assert "boom: missing setting xyz" in as_json.event("error")["message"]
+    assert "SynthError" not in as_json.event("error")["message"]
+
+
+def test_cl06_other_synth_errors_keep_their_code(project):
+    """E9 covers a program that raised; an engine-side synth error (here a
+    program exiting 0 without emitting) still names its code."""
+    (project.root / "noemit.py").write_text("import os\nos._exit(0)\n", "utf-8")
+    project.write_toml(entry="noemit.py")
+    result = project.bdz("synth")
+    assert result.code == 1 and "SynthError: NoEmit" in result.stderr, result.stderr
+
+
+LOGGING_PROGRAM = """\
+from buldoz import export, log
+
+log.debug("debug detail")
+log.info("info line")
+log.warn("careful")
+print("printed line")
+export("x", 1)
+"""
+
+
+def test_program_logs_and_prints_are_shown_on_success(project):
+    """◆ DX audit E10: `buldoz.log` records (info and up; debug under -v) and
+    what the program printed, as `synth:` lines on stderr — stdout stays the
+    command's own (`bdz synth` prints the IR there)."""
+    (project.root / "logs.py").write_text(LOGGING_PROGRAM, "utf-8")
+    project.write_toml(entry="logs.py")
+    plan = project.bdz("plan")
+    assert plan.code == 0, plan.stderr
+    for line in ("synth: info line", "synth: warning: careful", "synth: printed line"):
+        assert line in plan.stderr, plan.stderr
+    assert "debug detail" not in plan.stderr + plan.stdout
+    assert "synth:" not in plan.stdout
+    assert "synth: debug: debug detail" in project.bdz("plan", "-v").stderr
+
+    synth = project.bdz("synth")
+    assert synth.code == 0 and json.loads(synth.stdout)["outputs"] == {"x": 1}
+    assert "synth: info line" in synth.stderr
+
+    event = project.bdz("plan", "--json").event("synth_output")
+    assert [(e["level"], e["message"]) for e in event["logs"]] == [("info", "info line"), ("warning", "careful")]
+    assert event["stdout"] == "printed line\n"
 
 
 def test_cl06_state_init_refuses_a_malformed_store_id(project):

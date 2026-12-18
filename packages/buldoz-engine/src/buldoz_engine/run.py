@@ -383,6 +383,9 @@ def _run(
         with perf.phase("synth"):
             synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
         last_synth[:] = [synth]
+        on_synth = settings.get("_on_synth")
+        if on_synth is not None:  # the CLI shows what the program logged and printed (◆ DX audit E10)
+            on_synth(synth)
         ir = synth.ir
         if destroy:  # 13 § --destroy: as if the program declared nothing (protect still applies)
             ir = {k: v for k, v in ir.items() if k not in ("stack_reads", "known_reads")}

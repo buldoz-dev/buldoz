@@ -84,6 +84,13 @@ class Output:
         else:
             print(f"warning: {self.redactor(message)}", file=sys.stderr, flush=True)
 
+    def program(self, lines: list[str]) -> None:
+        """What the program said (``synth:`` lines), on stderr: stdout stays
+        the command's own output (the IR of ``bdz synth``, a plan)."""
+        if not self.json:
+            for line in lines:
+                print(self.redactor(line), file=sys.stderr, flush=True)
+
 
 # --------------------------------------------------------------------------- helpers
 
@@ -149,6 +156,7 @@ def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dic
     settings = project.settings()
     settings["_redactor"] = Redactor()
     out.use(settings["_redactor"])
+    settings["_on_synth"] = _synth_output_once(out)
     if getattr(args, "lock_timeout", None):
         from .observe import parse_duration
 
@@ -1148,8 +1156,11 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
         out.error("interrupted")
         code = 130
     except Exception as exc:  # noqa: BLE001 - every engine error is a clean exit 1 with its message
-        out.error(f"{exc.__class__.__name__}: {exc}")
-        program_output(out, exc)
+        # what the program said comes first (it happened first); a program
+        # that raised is reported by its own text alone (◆ DX audit E9)
+        report = program_report(exc)
+        program_output(out, exc, skip=report)
+        out.error(str(report["message"]).rstrip() if report is not None else f"{exc.__class__.__name__}: {exc}")
         if (args.verbose or 0) > 1:
             raise
         code = EXIT_ERROR
@@ -1160,25 +1171,85 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
 PROGRAM_OUTPUT_LINES = 40
 
 
-def program_output(out: Output, exc: BaseException) -> None:
-    """A failed synth carries what the program said: its error logs (an
-    uncaught exception arrives as a structured ``log`` with its traceback, 06)
-    and its stderr. Show their end, redacted, or the user only sees "exited
-    with code 1"."""
-    logs = [entry for entry in getattr(exc, "logs", None) or [] if entry.get("level") in ("error", "warning")]
-    parts = [str(entry.get("message", "")) for entry in logs]
-    stderr = getattr(exc, "stderr", "") or ""
-    if stderr.strip():
-        parts.append(stderr)
-    text = "\n".join(p.rstrip() for p in parts if p.strip())
-    if not text:
-        return
-    tail = "\n".join(text.splitlines()[-PROGRAM_OUTPUT_LINES:])
+def synth_lines(logs: list[Mapping[str, Any]], stdout: str = "", stderr: str = "", *, verbose: int = 0,
+                skip: Any = None) -> list[str]:
+    """The program's log records (06 ``log``: ``buldoz.log.*``, warnings of
+    the runtime) then its stdout and stderr (``print``), one ``synth:`` line
+    each; ``debug`` records only under ``-v``. ``skip``: a record shown
+    otherwise (the failure report of a program that raised)."""
+    lines: list[str] = []
+    for entry in logs:
+        if entry is skip:
+            continue
+        level = str(entry.get("level") or "info")
+        if level == "debug" and verbose < 1:
+            continue
+        prefix = "" if level == "info" else f"{level}: "
+        for i, line in enumerate(str(entry.get("message", "")).rstrip().splitlines() or [""]):
+            lines.append(f"synth: {prefix if i == 0 else ''}{line}")
+    for stream in (stdout, stderr):
+        lines += [f"synth: {line}" for line in (stream or "").rstrip().splitlines()]
+    return lines
+
+
+def _synth_output_once(out: Output) -> Callable[[Any], None]:
+    """``settings["_on_synth"]`` (◆ DX audit E10): a synth that succeeded
+    shows what the program logged and printed, as Pulumi's "Diagnostics" —
+    once per command (an apply that recovers first synthesizes twice)."""
+    shown: list[bool] = []
+
+    def show(synth: Any) -> None:
+        if shown:
+            return
+        shown.append(True)
+        logs = [e for e in synth.logs if e.get("level") != "debug" or out.verbose]
+        if not (logs or synth.stdout.strip() or synth.stderr.strip()):
+            return
+        out.event("synth_output", logs=logs, stdout=synth.stdout, stderr=synth.stderr)
+        out.program(synth_lines(synth.logs, synth.stdout, synth.stderr, verbose=out.verbose))
+
+    return show
+
+
+def program_report(exc: BaseException) -> Mapping[str, Any] | None:
+    """◆ DX audit E9: the runtime's own report of a program that raised (06:
+    an uncaught exception becomes an ``error`` log, then exit 1) — the last
+    ``error`` record of a ``ProgramFailed`` synth. That report is the error,
+    not "SynthError: ProgramFailed: the program exited with code 1"."""
+    if getattr(exc, "code", None) != "ProgramFailed":
+        return None
+    from .synth import SynthError
+
+    if not isinstance(exc, SynthError):
+        return None
+    errors = [e for e in exc.logs if e.get("level") == "error" and str(e.get("message", "")).strip()]
+    return errors[-1] if errors else None
+
+
+def program_output(out: Output, exc: BaseException, *, skip: Any = None) -> None:
+    """A failed synth carries what the program said: its logs (an uncaught
+    exception arrives as a structured ``log`` with its traceback, 06), its
+    stdout and stderr. Show their end, redacted, as ``synth:`` lines (◆ DX
+    audit E10: what it printed before failing helps too), or the user only
+    sees "exited with code 1". ``skip``: the record shown as the error
+    (E9). ``--json``: the ``program_output`` event, as before (error and
+    warning records, then stderr)."""
+    logs = getattr(exc, "logs", None) or []
     if out.json:
-        out.event("program_output", stderr=out.redactor(tail))
-    else:
-        print("program output (last lines):", file=sys.stderr)
-        print(out.redactor(tail), file=sys.stderr, flush=True)
+        parts = [str(e.get("message", "")) for e in logs if e.get("level") in ("error", "warning")]
+        stderr = getattr(exc, "stderr", "") or ""
+        if stderr.strip():
+            parts.append(stderr)
+        text = "\n".join(p.rstrip() for p in parts if p.strip())
+        if text:
+            out.event("program_output", stderr=out.redactor("\n".join(text.splitlines()[-PROGRAM_OUTPUT_LINES:])))
+        return
+    lines = synth_lines(logs, getattr(exc, "stdout", "") or "", getattr(exc, "stderr", "") or "",
+                        verbose=out.verbose, skip=skip)
+    if len(lines) > PROGRAM_OUTPUT_LINES:
+        lines = [f"synth: ({len(lines) - PROGRAM_OUTPUT_LINES} earlier line(s) not shown)",
+                 *lines[-PROGRAM_OUTPUT_LINES:]]
+    out.program(lines)
 
 
 def entry() -> None:  # console scripts `buldoz` and `bdz`
