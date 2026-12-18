@@ -13,6 +13,13 @@ permissions:
 # this repository out under buldoz/ and buldoz-python next to it, at the commit
 # pinned in BULDOZ_PYTHON_REV.
 
+
+# A new push to a pull request cancels its run still in progress (other runs
+# are never grouped: each merge, nightly and manual run finishes).
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -63,7 +70,10 @@ jobs:
   # Crash safety (step 9): real SIGKILLs at every crash point, and the
   # simulation's fast tier (docs/plan/simulation.md: seeded programs, faults
   # and crashes); run in parallel with the main job, on the runner's 4 vCPUs.
+  # On main only (each merge), not on pull requests: ~8 runner minutes per PR
+  # saved; a crash-safety regression shows on main right after its merge.
   crash:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     defaults:
