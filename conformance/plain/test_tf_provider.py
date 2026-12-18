@@ -116,6 +116,25 @@ def test_wp10_read_id_is_checked_against_the_schema(plain_cloud):
         load_overlay(overlay_with(Named={"read_id_format": "{Name}"}))
 
 
+def test_overlay_types_the_provider_lacks_are_refused_when_used(plain_cloud):
+    """An overlay naming a resource type the provider's schema lacks (an older
+    provider than the overlay; a Buldoz provider with its extension off serving
+    a plan file's subset bundle) does not refuse the provider: the types it has
+    work, that one is refused when used, naming the missing resource type."""
+    overlay = load_overlay(OVERLAY)
+    overlay["types"]["fake:Gone"] = {"tf_type": "fake_gone", "identity": ["Id"]}
+    client = start(plain_cloud, overlay)
+    try:
+        assert "fake:Gone" not in client.description["types"]
+        [gone, named] = client.observe(BACKEND, INSTANCE, [{"type": "fake:Gone", "by_ids": [{"Id": "g-1"}]},
+                                                           {"type": "fake:Named", "by_ids": [{"Name": "n-1"}]}])
+        [error] = gone["partial"]
+        assert error["raw"]["code"] == "NoFallback" and "no resource type fake_gone" in error["message"]
+        assert named["absent"] == [{"Name": "n-1"}] and not named["partial"]
+    finally:
+        client.close()
+
+
 # --------------------------------------------------------------------------- WP-10 lists
 
 

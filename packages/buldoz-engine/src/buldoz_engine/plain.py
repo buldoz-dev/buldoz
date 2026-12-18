@@ -629,9 +629,14 @@ class PlainBackend:
         self._schema_optional = schemas.schema_optional
         self._facts_cache: dict[str, _Facts] = {}
         self._cty_cache: dict[tuple[str, str], cty.ObjectType] = {}
-        missing = sorted(t["tf_type"] for t in self._types.values() if t["tf_type"] not in schema.resource_schemas)
-        if missing:
-            raise PlainOverlayError(f"overlay of {self.kind} names resource types the provider lacks: {missing}")
+        # Overlay types this provider's schema lacks (an older provider than
+        # the overlay; a Buldoz provider with its extension off serving the
+        # subset bundle of a plan file) are not served: refused when used
+        # (``_spec``), not at start, so the types it has still work.
+        self._unserved = {name: spec["tf_type"] for name, spec in self._types.items()
+                          if spec["tf_type"] not in schema.resource_schemas}
+        for name in self._unserved:
+            del self._types[name]
         for name, spec in self._types.items():
             read_id = spec.get("read_id")
             if not read_id:
@@ -870,6 +875,10 @@ class PlainBackend:
 
         spec = self._types.get(type_name)
         if spec is None:
+            if type_name in self._unserved:
+                raise ProviderError("Invalid", f"type {type_name}: provider {self.kind} has no resource type "
+                                    f"{self._unserved[type_name]} (its plain-provider overlay names it)",
+                                    code="NoFallback")
             raise ProviderError("Invalid", f"type {type_name} is not in the plain-provider overlay of {self.kind}")
         return spec
 
