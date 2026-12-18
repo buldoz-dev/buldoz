@@ -35,7 +35,7 @@ every implementation.
 | `put_resource(row, expected_version, fence, versions?)` | CAS write. **(proposal)** `versions = [row_version, content_version]`, creates only: the created row takes them instead of `[1, 1]` (`bdz state copy` keeps the versions plans pin). | `Conflict`, `LeaseLost` |
 | `delete_resource(stack, address, expected_version, fence)` | Removes a row (recover's "row back to absent", `state forget`, tombstone purge). | `Conflict`, `LeaseLost` |
 | `find_by_pid(pid)` → rows | All rows with that pid, all stacks (several only during a move, or in a corrupt store). | |
-| `verify(stack?)` → findings | Full scan: duplicate live pids, rows `moving` without an open move entry, orphan journal entries. The only operation that reports `Corrupt`. | |
+| `verify(stack?)` → findings | Full scan: duplicate live pids, rows `moving` without an open move entry, orphan journal entries (open entries of a run that ended `finished`; a `failed` run leaves entries open on purpose for recover — an aborted run, a create whose outcome is unknown, [03](03-state.md#write-protocol); ◆ simulation finding F1, 12-18). The only operation that reports `Corrupt`. | |
 | `append_journal(entry, fence)` | Create-only on `(run_id, seq)`. | `Conflict`, `LeaseLost` |
 | `get_journal(run_id, seq)` | | `NotFound` |
 | `update_journal(run_id, seq, patch, expected_version, fence, writer_run?)` | Status transitions only forward (`intent → pending → done/failed/abandoned`). Fenced through `writer_run` (default: the entry's own run): recover closes the entries of an interrupted run as its own run. | `Conflict`, `IllegalTransition`, `LeaseLost` |

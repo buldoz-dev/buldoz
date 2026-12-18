@@ -237,7 +237,8 @@ class Store(Protocol):
     def verify(self, stack: str | None = None) -> list[dict[str, Any]]:
         """Findings ``{code, message, stack, address?}``, one per row involved;
         codes: ``duplicate_pid``, ``moving_without_entry``,
-        ``open_entry_of_finished_run``."""
+        ``open_entry_of_finished_run`` (a run that ended ``finished``; a
+        ``failed`` one may leave entries open for recover, 03)."""
         ...
 
     # journal
