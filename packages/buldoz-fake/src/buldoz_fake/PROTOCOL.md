@@ -86,6 +86,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `profile` | `instance, name` (`aws`\|`azure`\|`gcp`) | tag rules (03 § Ownership codec): count, key/value length and charset |
 | `extension` | `on, instance?` | the flag `cloud.config` reports (whole daemon or one instance) |
 | `stable_computed` | `type, on?=true` | provider-computed attributes of `type` stop changing on writes (by default they change on every write, PL-09; stable: PL-08) |
+| `returns_existing` | `type, on?=true` | a create of `type` (a natural key) whose object already exists with the same attributes (tags aside) answers that object, as made, instead of `AlreadyExists` (SQS `CreateQueue`); different attributes still answer `AlreadyExists`. A behaviour, not a fault: `calm` keeps it |
 | `respell` | `type, property, how?` | reads and mutation results return `property` of `type` spelled `how` (`upper`, `lower`, `cidr`, `reverse`, `trailing_dot`, `json_spaced`, `omit:<key>=<value>`: every nested `<key>` holding `<value>` left out, as AWS Budgets leaves out `ThresholdType: PERCENTAGE`): an equivalent value, the stored one unchanged; `how: null` clears (RG-07 post-apply check) |
 | `events_expire` | — | drop the change history: every cursor handed out so far is expired |
 | `kms_restrict` | `principal, stacks` | `kms_wrap`/`kms_unwrap` by `principal` refused (`Forbidden`) unless the context's `stack` is listed; `stacks: null` clears (SC-10) |

@@ -1027,8 +1027,13 @@ class Executor:
             # A retried create is not deduplicated by the provider (no client
             # token, or a plain provider that drops it): look for the object of
             # the first attempt before sending it again (03 § Recover).
+            # A create-then-tag type's object found unmarked is not taken as it
+            # is (its tag call never ran or failed): the create is sent again —
+            # a provider whose create of an existing identical natural-key object
+            # answers it (SQS CreateQueue) then tags it, in this run; one that
+            # answers AlreadyExists has it taken below (F14).
             def existing() -> Done | None:
-                return self._existing_create(action, desired, tokens[-1], lost=lost[0])
+                return self._existing_create(action, desired, tokens[-1], lost=lost[0] and not tag_after)
 
         try:
             while True:  # one pass per send of the operation (a lost one is sent again)
@@ -1349,7 +1354,9 @@ class Executor:
             raise ProviderError(lost.error_class, f"{lost.message}; {address}: its operation is lost, and nothing "
                                 "would tell a second object from the one it may have made: not sent again",
                                 code=lost.code, outcome_unknown=True)
-        return self._existing_create(action, desired, token, lost=True)
+        # a create-then-tag type's unmarked object: sent again, as before a retry (_call)
+        tag_after = bool(ownership.get("tag_property")) and not provable
+        return self._existing_create(action, desired, token, lost=not tag_after)
 
     def _tracked_pids(self, action: Mapping[str, Any]) -> list[str]:
         """The objects the row at ``action``'s address tracks that still exist
