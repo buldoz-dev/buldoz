@@ -375,3 +375,23 @@ def test_f4_recover_finds_the_composite_a_lost_create_made(crash):
     crash.converge(kind="composite")
     [obj] = crash.objects("fake:Composite")
     assert crash.row()["pid"] == obj["pid"]
+
+
+def test_f13_update_of_a_write_only_value_crashed_before_its_call_is_redone(crash):
+    """Simulation finding F13 (seed 2640): an update changing only a secret
+    (write-only) value, the engine killed before the call (C1). Recover
+    compared the object with the intent, skipping what cannot be read back,
+    found it "matching", closed the entry `done` and wrote the new value's
+    HMAC as applied: the plan was empty, the old password stayed for good.
+    Nothing proves an unreadable value was sent: abandoned, the next apply
+    sends it."""
+    crash.converge(kind="secretive", sink=1)
+    crash.secrets = {**crash.secrets, "env:DB_PASSWORD": "rotated-password-9876543210"}
+    crash.crash("C1", kind="secretive", sink=1)
+    report = crash.recover(kind="secretive", sink=1)
+    assert [(e["op"], e["resolution"]) for e in report["entries"]] == [("update", "abandoned")], report
+    planned = crash.plan(kind="secretive", sink=1)
+    assert [a["kind"] for a in planned["actions"]] == ["update"], planned["actions"]
+    crash.converge(kind="secretive", sink=1)
+    [obj] = crash.objects("fake:Secretive")
+    assert obj["write_only"]["Password"] == "rotated-password-9876543210"

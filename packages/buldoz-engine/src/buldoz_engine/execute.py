@@ -2081,11 +2081,19 @@ class Executor:
         row = self._row(address)
         seq = self._journal(address, "release", "", {"pid_expected": row.data.get("pid")})
         entry = self._entry(row.data["type"])
+        reason = "released"
         if (entry.get("ownership") or {}).get("tag_property"):
             markers = set(self._markers(row.data["backend"], address))
             tags = {k: v for k, v in self._current_tags(row).items() if k not in markers}
-            self._tags_only_update(action, outcome, seq, row, tags)
-        self._tombstone(address, "released")
+            try:
+                self._tags_only_update(action, outcome, seq, row, tags)
+            except ProviderError as exc:
+                if exc.error_class != "NotFound":
+                    raise
+                # Deleted outside: no object left to carry markers, nothing to
+                # release (like a delete's NotFound, 05); the row goes.
+                reason = "vanished"
+        self._tombstone(address, reason)
         self._journal_update(address, seq, {"status": "done"})
 
     def _do_replace_create(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:

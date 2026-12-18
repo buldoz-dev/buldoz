@@ -575,8 +575,7 @@ class _Recover:
             self._close(entry, "abandoned", "no row")
             return
         type_name, backend_id = row.data["type"], row.data["backend"]
-        if entry.get("status") == "pending":
-            self._poll(entry, type_name, backend_id)
+        polled = self._poll(entry, type_name, backend_id) if entry.get("status") == "pending" else None
         obs = self._observe(type_name, backend_id, row.data.get("identifier"))
         if obs is None:
             self._close(entry, "abandoned", "object absent: the next plan sees it deleted outside")
@@ -590,6 +589,13 @@ class _Recover:
         covered = _covered(type_entry, step, inputs) if step else set(inputs)
         if not _matches(type_entry, inputs, obs.get("properties") or {}, covered):
             self._close(entry, "abandoned", "observed does not match the intent: the next plan redoes it")
+            return
+        if polled is None and _unseen_changes(type_entry, inputs, row.data.get("applied_inputs") or {}, covered):
+            # A secret or write-only value this update changes cannot be read
+            # back: nothing proves it was sent (a crash before the call looks
+            # the same). The next plan sends it again (updates are idempotent).
+            self._close(entry, "abandoned", "a write-only value it changes cannot be observed: the next plan "
+                                            "sends it again")
             return
         data = dict(row.data)
         data.update({"observed": self._stored(obs, row.data.get("observed"), row.data.get("applied_inputs")),
@@ -860,6 +866,24 @@ def _tags_of(type_entry: Mapping[str, Any], obs: Mapping[str, Any]) -> dict[str,
     if isinstance(raw, list):
         return {t["Key"]: t["Value"] for t in raw}
     return dict(raw or {})
+
+
+def _unseen_changes(type_entry: Mapping[str, Any], inputs: Mapping[str, Any], applied: Mapping[str, Any],
+                    covered: set[str]) -> bool:
+    """Does the intent change, on ``covered``, a value `_matches` cannot
+    compare (secret HMAC, write-only) from what was last applied?
+    Generated secrets (`enc`) are not re-sent by an update and are skipped."""
+    write_only = {_top(p) for p in type_entry.get("write_only") or []}
+    for name in covered:
+        if name not in inputs:
+            continue
+        want = inputs[name]
+        kind = want.get("$t") if isinstance(want, Mapping) else None
+        if kind == "enc":  # a generated secret, carried over (not re-sent by an update)
+            continue
+        if (name in write_only or kind == "hmac") and digest(want) != digest(applied.get(name)):
+            return True
+    return False
 
 
 def _matches(type_entry: Mapping[str, Any], inputs: Mapping[str, Any], observed: Mapping[str, Any],

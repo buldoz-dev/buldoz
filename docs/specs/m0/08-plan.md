@@ -115,7 +115,7 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `update` | In-place change, limited to the paths in `diff` (composites: to `steps`). |
 | `replace` | Expanded at plan time into two actions `replace.create` and `replace.delete`, ordered by `create_before_destroy`; dependents' updates sit between them. Both carry `replace: {mode, generation, old_pid}`; `replace.delete` also carries the `pid` it deletes. |
 | `delete` | Remove object (ordering from state `deps`). A delete of a deposed object carries its `pid` (the address alone does not identify it). |
-| `release` | `retain_on_delete`: remove markers, tombstone. |
+| `release` | `retain_on_delete`: remove markers, tombstone. **◆** (simulation finding F12) The object deleted outside (`NotFound`): nothing to release, tombstone `vanished`. |
 | `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. |
 | `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
 | `adopt` | Import + write markers. |

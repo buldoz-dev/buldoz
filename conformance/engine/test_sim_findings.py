@@ -107,3 +107,17 @@ def test_f10_recreate_after_delete_outside_keeps_its_autoname(engine, control):
     _converges(engine, case="autonamed", target="t2")  # a replace: the next generation's name
     [replaced] = control.control("objects", type="fake:Named")
     assert replaced["pid"] != obj["pid"] and replaced["properties"]["Target"] == "t2"
+
+
+def test_f12_release_of_an_object_deleted_outside(engine, control):
+    """F12 (seed 2667): a retain_on_delete object deleted outside, then
+    removed from the program: the release's marker removal met NotFound and
+    failed, apply after apply. Nothing is left to release: the row goes
+    (tombstone `vanished`), like a delete's NotFound."""
+    _converges(engine, case="retained", v="1")
+    [obj] = control.control("objects", type="fake:Tagged")
+    control.control("delete", pid=obj["pid"])
+    _converges(engine, case="retained", v="2")
+    row = engine.state()["kept"]["data"]
+    assert row["status"] == "gone" and row["tombstone"]["reason"] == "vanished"
+    assert control.control("objects", type="fake:Tagged") == []
