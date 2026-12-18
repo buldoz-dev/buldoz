@@ -133,6 +133,53 @@ def test_rb04_vanished_rows_kept_unless_prune(rb, control):
     assert gone["status"] == "gone" and gone["tombstone"]["reason"] == "vanished"
 
 
+def _apply_before_the_lease(monkeypatch, store_path, change):
+    """Run ``change(store)`` (another process's apply) after rebuild decided
+    what to write but before it takes its lease."""
+    from buldoz_store.sqlite import SQLiteStore
+
+    real = SQLiteStore.acquire
+    done = []
+
+    def acquire(self, stack, *args, **kwargs):
+        if not done:
+            done.append(1)
+            other = SQLiteStore.open(store_path)
+            try:
+                change(other)
+            finally:
+                other.close()
+        return real(self, stack, *args, **kwargs)
+
+    monkeypatch.setattr(SQLiteStore, "acquire", acquire)
+    return done
+
+
+def test_rb04_rebuild_never_overwrites_a_row_changed_since_it_decided(rb, control, monkeypatch):
+    """03 § Rebuild: rows are read and the cloud searched without the lease;
+    the writes then CAS on the versions decided from. An apply that wrote a
+    row in between keeps its row; rebuild reports a conflict."""
+    assert_done(rb.run("all_types.py"))
+    pid = rb.state()["slow"]["data"]["pid"]
+    control.control("delete", pid=pid)
+    rows = rb.lose_rows("tagged")  # lost: rebuild will write it from the cloud
+
+    def concurrent_apply(store):
+        slow = store.get_resource(STACK, "slow")  # re-created by the apply: not vanished
+        store.raw_put_resource(STACK, "slow", {**slow.data, "pid": "fake/recreated"})
+        store.raw_put_resource(STACK, "tagged", {**rows["tagged"]["data"], "applied_inputs": {"by": "apply"}})
+
+    done = _apply_before_the_lease(monkeypatch, rb.store_path, concurrent_apply)
+    report = rb.rebuild("all_types.py", prune=True)
+    assert done
+    changed = {c["address"] for c in report["conflicts"] if c.get("reason") == "changed during rebuild"}
+    assert changed == {"slow", "tagged"}
+    state = rb.state()
+    assert state["slow"]["data"]["status"] == "live" and state["slow"]["data"]["pid"] == "fake/recreated"
+    assert state["tagged"]["data"]["applied_inputs"] == {"by": "apply"}
+    assert "tagged" not in _rows(report)
+
+
 # --------------------------------------------------------------------------- RB-05
 
 

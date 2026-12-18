@@ -456,6 +456,12 @@ Details settled by the prototype (step 13, **(proposal)**,
 - Rows not found are confirmed by a read by identifier before being reported
   `vanished`; found that way, they are kept (their markers are missing: the
   next plan reverts them).
+- ◆ **(proposal, correctness review 2026-12-18)** The rows are read and the
+  cloud searched without a lease (a long search must not block applies);
+  the writes, under the exclusive lease, are compare-and-sets on the row
+  versions read before the search (absent: a create). A row an apply wrote
+  in between is left as the apply wrote it and reported as a conflict
+  (`reason: changed during rebuild`); a rerun decides again from it.
 
 **◆ Proposal** — the owner sweep (step 1's bulk observe by marker) at the
 scale of a cloud provider (~1,700 types for AWS; finding of the buldoz-aws
@@ -541,4 +547,7 @@ After a rebuild, `A` is unknown: rows are `D` vs `O` only, differences shown as
 - A reader that meets a `row_schema` or `state_version` newer than it knows
   refuses to write and tells the user to upgrade. No downgrades.
 - `bdz state migrate` exists for eager migration (rewrite every row), never
-  required.
+  required. In `mode: full` it upgrades rows decrypted and writes them
+  sealed, like any engine write ([15](15-secrets.md#whole-state-encryption-mode-full)).
+- The row schema an engine writes and the highest `state_version` its
+  stores open are one number.

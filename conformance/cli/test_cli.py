@@ -137,6 +137,14 @@ def test_cl04_exit_0_1_2(project):
     assert project.bdz("apply", "--yes").code == 0  # nothing to do
     assert project.bdz("plan", "--detailed-exitcode").code == 0
     assert project.bdz("plan", "-e", "nope").code == 1
+    # a usage error is an error (1), never 2 ("changes planned" for CI)
+    bad = project.bdz("plan", "--detailed-exitcode", "--refresh=bogus")
+    assert bad.code == 1 and "--refresh" in bad.stderr
+    assert project.bdz("plan", "--no-such-flag").code == 1
+    bad = project.bdz("plan", "--json", "--refresh=bogus")
+    assert bad.code == 1 and bad.events[-1] == {"event": "exit", "code": 1}
+    assert bad.events[0]["event"] == "error" and "--refresh" in bad.events[0]["message"]
+    assert project.bdz("--version").code == 0
     # apply without a terminal and without --yes: refused before any mutation
     declined = project.bdz("apply", "-c", "v=3", "-s", STACK)
     assert declined.code == 1 and "--yes" in declined.stderr
@@ -301,24 +309,49 @@ def test_redaction_of_secrets(project):
         assert secret not in result.stdout + result.stderr, args
 
 
-def test_state_hmac_audit_lists_rows_on_a_retired_key(project):
+@pytest.mark.parametrize("encryption", ["fields", "full"])
+def test_state_hmac_audit_lists_rows_on_a_retired_key(project, encryption):
     """SE-03 (03 § HMAC key): after `state keys rotate --hmac`, rows still hold
-    HMACs under the retired key until their next apply."""
+    HMACs under the retired key until their next apply. In `full` mode the
+    HMACs are inside the sealed payloads: the audit reads them decrypted."""
     project.write_toml('', entry="secret.py")
     text = (project.root / "buldoz.toml").read_text().replace(
         '[config]\n', '[config]\ndb_password = { secret = "env:DB_PASSWORD" }\n')
     (project.root / "buldoz.toml").write_text(text)
     env = {"DB_PASSWORD": "another-secret-password-42", "BULDOZ_PASSPHRASE": "audit-passphrase"}
-    init = project.bdz("state", "init", "--kek", "passphrase", env=env)
+    init = project.bdz("state", "init", "--kek", "passphrase", "--encryption", encryption, env=env)
     assert init.code == 0, init.stderr
     applied = project.bdz("apply", "--yes", env=env)
     assert applied.code == 0, applied.stderr
-    assert project.bdz("state", "hmac-audit", "--json").event("hmac_audit")["keys"] == []
+    assert project.bdz("state", "hmac-audit", "--json", env=env).event("hmac_audit")["keys"] == []
     assert project.bdz("state", "keys", "rotate", "--hmac", env=env).code == 0
-    audit = project.bdz("state", "hmac-audit", "--json")
+    audit = project.bdz("state", "hmac-audit", "--json", env=env)
     assert audit.code == 0, audit.stderr
     [retired] = audit.event("hmac_audit")["keys"]
     assert retired["status"] == "retired" and any(r.endswith("/secret") for r in retired["references"])
+
+
+def test_state_show_in_full_mode_without_reveal(project):
+    """15 § mode full: the row is sealed; `state show` / `show` without
+    --reveal open it (decrypt rights) and render its encrypted fields as
+    (sensitive), not "no decrypt rights"."""
+    project.write_toml('', entry="secret.py")
+    text = (project.root / "buldoz.toml").read_text().replace(
+        '[config]\n', '[config]\ndb_password = { secret = "env:DB_PASSWORD" }\n')
+    (project.root / "buldoz.toml").write_text(text)
+    secret = "full-mode-secret-password-7"
+    env = {"DB_PASSWORD": secret, "BULDOZ_PASSPHRASE": "show-passphrase"}
+    assert project.bdz("state", "init", "--kek", "passphrase", "--encryption", "full", env=env).code == 0
+    assert project.bdz("apply", "--yes", env=env).code == 0
+    for args in (("state", "show", "secret"), ("show", "secret")):
+        shown = project.bdz(*args, env=env)
+        assert shown.code == 0, (args, shown.stderr)
+        assert secret not in shown.stdout + shown.stderr
+    denied = project.bdz("state", "show", "secret", env={"DB_PASSWORD": secret})  # no passphrase
+    assert denied.code == 1
+    migrated = project.bdz("state", "migrate", env=env)  # through the sealed view (03 § Migrations)
+    assert migrated.code == 0, migrated.stderr
+    assert project.bdz("state", "show", "secret", env=env).code == 0
 
 
 # --------------------------------------------------------------------------- CL-06

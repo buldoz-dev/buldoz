@@ -69,6 +69,15 @@ def test_st01_auto_init(spawn):
     assert spawn().call("meta")["meta"]["store_id"] == store_id
 
 
+def test_st01_concurrent_first_use_opens_one_store(spawn):
+    """Several processes auto-initialising an empty store at once: one
+    creates it, the others open it (not "already initialized")."""
+    procs = [spawn() for _ in range(8)]
+    results = _concurrently(procs, lambda i, p: p.call("open", auto_init=True)["store_id"])
+    assert all(status == "ok" for status, _ in results), results
+    assert len({store_id for _, store_id in results}) == 1
+
+
 # --------------------------------------------------------------------------- ST-02, content_version
 
 
@@ -290,6 +299,21 @@ def test_st07_open_journal_order_and_filter(store):
     assert p.call("open_journal", stack=STACK, subtree="network") == []
 
 
+@pytest.mark.parametrize("status", ["failed", "interrupted", "running"])
+def test_st07_open_journal_sees_entries_of_runs_not_finished(store, status):
+    """An apply that aborts (LeaseExpired, store error) leaves its entries open
+    for recover and ends its run `failed`: open_journal must still list them,
+    like those of an interrupted or crashed run (04 § S3 layout: only the
+    journals of finished runs are skipped)."""
+    p = store()
+    rid = "01J0000000000000000000FAIL"
+    p.call("begin_run", run=run(rid))
+    p.call("append_journal", entry=entry(rid, 1, "a"), fence=0)
+    if status != "running":
+        p.call("end_run", run_id=rid, status=status, summary={})
+    assert [(e["run_id"], e["seq"]) for e in p.call("open_journal", stack=STACK)] == [(rid, 1)]
+
+
 # --------------------------------------------------------------------------- ST-08
 
 
@@ -350,6 +374,25 @@ def test_st09_expiry_takeover_with_store_time(store):
     assert code_of(old.call, "put_resource", stack=STACK, address="net/vpc", data=row(note="stale"),
                    expected_version=r["row_version"], fence=lease["fence"]) == "LeaseLost"
     assert code_of(old.call, "renew", lease=lease) == "LeaseLost"
+
+
+def test_st09_an_expired_lease_is_kept_until_taken_over(store):
+    """An acquisition that does not overlap an expired lease leaves it in the
+    record: a later overlapping acquisition still finds it, takes it over and
+    interrupts its run (else the stale run keeps its journal rights)."""
+    old, new = store(), store()
+    rid = "01J0000000000000000000KEEP"
+    lease, _ = _holder_with_row(old, rid)  # net/vpc
+    _set_offset([old, new], TTL + 1)
+    new.call("acquire", stack=STACK, subtree="other", mode="exclusive", holder=holder("NEW1"))
+    assert new.call("get_run", run_id=rid)["status"] == "running"
+    renewed = old.call("renew", lease=lease)  # nobody took it: its holder may still renew it
+    assert renewed["fence"] == lease["fence"]
+    _set_offset([old, new], 3 * TTL)
+    new.call("acquire", stack=STACK, subtree="other2", mode="exclusive", holder=holder("NEW2"))
+    new.call("acquire", stack=STACK, subtree="net", mode="exclusive", holder=holder("NEW3"))
+    assert new.call("get_run", run_id=rid)["status"] == "interrupted"
+    assert code_of(old.call, "append_journal", entry=entry(rid, 1, "net/vpc"), fence=lease["fence"]) == "LeaseLost"
 
 
 def test_st09_holder_clock_is_irrelevant(store):
@@ -634,6 +677,10 @@ def test_list_stacks(store):
     for stack in ("alpha", "beta"):
         p.call("put_resource", stack=stack, address="x", data=row(pid=f"fake/{stack}"), expected_version=None, fence=0)
     assert {"alpha", "beta"} <= set(p.call("list_stacks"))
+    # a producer whose only object left is a readers entry is still a stack
+    # (key deletion scans every stack's readers, 15 § Keys)
+    p.call("put_readers", producer="gamma", consumer="alpha", entries=[{"name": "url"}])
+    assert "gamma" in p.call("list_stacks")
 
 
 def test_unknown_method_is_bad_request(store):

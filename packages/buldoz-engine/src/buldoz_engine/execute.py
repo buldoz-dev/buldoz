@@ -327,6 +327,7 @@ class Executor:
             "actor": self._actor(),
         })
         result = ExecutionResult(self.run_id, "finished")
+        started = False  # past the leases and the stale check: the plan's actions may run
         try:
             self._acquire(plan.get("subtrees") or [""], source_wants(plan.get("actions") or [], self.stack))
             for row in self.store.list_resources(self.stack, include_gone=True):
@@ -349,6 +350,7 @@ class Executor:
                     result.status = "stale"
                     result.stale = list(exc.changed)
                     return result
+            started = True
             self._run_dag(plan, result, stops)
             if any(o.status not in ("done", "narrowed") for o in result.outcomes.values()):
                 result.status = "failed"
@@ -370,6 +372,8 @@ class Executor:
                 result.suspects = sorted(self._suspects, key=lambda s: (s["address"], s["path"]))
             # runs.status has no `stale`: an aborted run is `failed`, its summary says why
             summary = dict(result.summary)
+            if not started:  # Locked, or a failure before the first action: not applied (08 § Apply 2)
+                summary.setdefault("aborted", "not started")
             if self.principals is not None:
                 summary["principals"] = dict(self.principals())  # incl. phases first used during the run
             self.store.end_run(self.run_id, "failed" if result.status == "stale" else result.status,

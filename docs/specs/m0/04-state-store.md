@@ -27,7 +27,7 @@ every implementation.
 | Operation | Semantics | Errors |
 |---|---|---|
 | `init(url, options)` | Create `meta` (new `store_id`, keys, settings). Only `bdz state init` calls it. **(proposal)** `options.store_id` reuses an existing id, 26 characters of `a-z2-7` (`bdz state init --store-id`, which refuses any other form): an empty store for `state rebuild` after the old one is lost, since ownership markers carry the id ([03 § Rebuild](03-state.md#rebuild)). | `Conflict` (exists) |
-| `open(url)` → handle | Connect to an initialized store. An empty store is an error (except with the test-only option `auto_init`). | `NotFound`, `Unavailable`, `VersionTooNew` |
+| `open(url)` → handle | Connect to an initialized store. An empty store is an error (except with the option `auto_init`, which creates it; another process creating it at the same time is not an error: the store it made is opened). | `NotFound`, `Unavailable`, `VersionTooNew` |
 | `meta()` / `put_meta(meta, expected_version)` | Read / CAS-write `meta` (keys, settings). | `Conflict` |
 | `list_stacks()` | Stacks present in the store. | |
 | `list_resources(stack, subtree?, include_gone?)` | Consistent snapshot of rows under a prefix (S3: as of the shard versions read). | |
@@ -75,11 +75,17 @@ All leases of a stack live in **one lease record** per stack:
                 "granted_at": "<store time>", "ttl_s": 60 } ] }
 ```
 
-- `acquire` reads the record, drops expired leases, checks overlap
+- `acquire` reads the record, takes over (drops, and marks their runs
+  `interrupted`) the expired leases that overlap its subtree, checks overlap
   (segment-wise prefix, [03](03-state.md#locks--authoritative-while-held-disposable-after-expiry))
-  against the rest, appends the new lease with `fence = ++fence_counter`, and
+  against the live ones, appends the new lease with `fence = ++fence_counter`, and
   writes the record back with compare-and-set. Two concurrent acquisitions
   of overlapping subtrees cannot both succeed: one CAS loses and retries.
+  ◆ **(proposal, correctness review 2026-12-18)** Expired leases that do
+  not overlap stay in the record (their holder may still renew them) until
+  an overlapping acquisition takes them over: dropped without interrupting
+  their run, a later acquisition of their subtree would find nothing to take
+  over, and the stale run would keep appending to the journal.
 - The record is never deleted; `fence_counter` only grows. Fences are
   therefore comparable across all subtrees of a stack.
 - `renew` and `release` are CAS updates of the record.
@@ -132,6 +138,9 @@ All leases of a stack live in **one lease record** per stack:
   updated in the same transaction as the writes they guard.
 - File path default: `.buldoz/state.db` next to the program; MUST be
   git-ignored by `bdz init`.
+- Errors stay in the closed set: a busy timeout, a full disk or an I/O
+  error is `Unavailable` (the run aborts, its entries stay open for
+  recover), any other SQLite error `Corrupt`.
 - ◆ **(proposal, perf)** Group commit: the writes one process makes through
   one store handle (the executor's threads share it) may share a `BEGIN
   IMMEDIATE` transaction, each write in its own savepoint (a failed check
@@ -189,6 +198,38 @@ numeric order.
   `settings.history_generations` (default 16); a reader whose `GET` races
   that deletion re-lists. The retained generations are the history
   (`bdz state history <address>`).
+- ◆ **(proposal, correctness review 2026-12-18) Writes that land behind,
+  and retried PUTs.** Deleting generation `n + 1` frees its key: a writer
+  that listed `n`, then stalled while others created `n + 1 … n + 17` and
+  GC deleted `n + 1`, would see its `PUT n + 1` succeed behind the newest
+  generation, its write lost though reported done. And a PUT whose first
+  attempt committed but whose response was lost gets, on the SDK's retry,
+  the `412` of its own write. Within the create-only layout:
+  - Each generation carries user metadata `bdz-w` (a random token of the
+    create that wrote it) and `bdz-p` (the token of the generation it was
+    written on). A `412` whose key holds our `bdz-w` is our own write.
+  - GC deletes a generation only once it is `history_generations` behind
+    **and** the next generation is at least 10 s old (`Last-Modified`
+    against the store time of the GC's last response), oldest first,
+    stopping at the first one kept or not deleted.
+  - A writer measures, on a clock that keeps running during suspend, from
+    before its LIST to the end of its PUT. Below 10 s − 3 s (whole-second
+    store times, skew between front ends) its slot cannot have been taken
+    and collected meanwhile: no check, no extra request. Slower, it LISTs
+    its generation and the next: none (newest, done); `n + 2` whose
+    `bdz-p` is its token (built on it, done) or not (behind); `n + 2`
+    gone, which had it been built on ours needs 10 s after ours was
+    written (its `Last-Modified`, against the LIST's `Date`): behind if
+    less, else `Unavailable` (outcome unknown). A write that landed
+    behind is never the newest (GC never deletes the newest, so nobody
+    reads it); the writer deletes it and treats it as a lost race (`412`):
+    retry, or `Conflict` for the single-attempt writes (`put_meta`,
+    `update_journal`, `put_exports`). `init` (meta generation 1, which a
+    concurrent `init` also creates) is always checked.
+  - Cost: GC keeps the generations of the last 10 s on top of the last
+    16. Rejected: re-listing after every write (one more request each);
+    overwriting old generations with tombstones (keys never freed, but
+    the LIST of a chain grows without bound).
 - **Sharding.** `shard = sha256(address)[0] mod S`, `S` fixed at stack
   creation (`meta.settings.shards`, default 16). One object per row would
   make `list_resources` cost one GET per resource (the Terraform slowness we
@@ -200,11 +241,13 @@ numeric order.
   row under the subtree in a shard with no floor) before returning.
 - **Store time** is the `Date` header of the store's own responses (second
   resolution), never the caller's clock.
-- **Journal**: `append_journal` creates `<seq>/000000000001.json`;
+- **Journal**: `append_journal` creates the run's `run-index/` marker in
+  the entry's stack (if this process has not yet), then `<seq>/000000000001.json`;
   `update_journal` creates the next version. Journal writes are fenced
   through the run (an `interrupted` run refuses appends, 04 § Fences in the
   data). `open_journal` lists the stack's `run-index/` and only reads the
-  journals of runs that are not finished.
+  journals of runs that are not `finished` (a `failed` run's are read: an
+  apply that aborts leaves its entries open for recover).
 - **Group commit** (batching several row writes to one shard into one
   generation) is an optimisation for later; M0 retries each write
   independently, with jittered backoff.

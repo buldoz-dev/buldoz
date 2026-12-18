@@ -37,7 +37,7 @@ from .migrate import MigratingStore
 from .observe import observation_hash, observe, observe_children
 from .planfile import EmbeddedRegistry, PlanFileError, check_plan_auth, load_plan
 from .recover import recover
-from .remote import RemoteSecrets
+from .remote import RemoteSecrets, exports_changed_since_plan
 from .run import _DEFAULT_HMAC, RunResult, _clients, _run_hmac_key, run_keys
 from .state_copy import PartialCopy, refuse_partial
 
@@ -104,7 +104,8 @@ def _apply_plan(
                             f"the plan is for store {artifact['store_id']}, this store is {store_id}")
     stack = artifact["stack"]
     previous = store.find_run(plan_hash)
-    if previous is not None and (previous.get("summary") or {}).get("aborted") != "stale plan":
+    # a run stopped before its first action (stale, or never got its leases) did not apply it
+    if previous is not None and (previous.get("summary") or {}).get("aborted") not in ("stale plan", "not started"):
         return RunResult("already_applied", artifact, plan_hash, {}, run_id=previous.get("run_id"),
                          plan_path=str(path),
                          message=f"plan {plan_hash} already applied by run {previous.get('run_id')}")
@@ -228,7 +229,8 @@ def apply_plan(path: str | Path, **kwargs: Any) -> RunResult:
 
 def _check_rows(executor: Executor, plan: Mapping[str, Any], store: Store) -> None:
     """08 § Apply step 4: rows of the planned subtrees (leased: the executor
-    loaded them under its leases), foreign rows and foreign export sets."""
+    loaded them under its leases), foreign rows, foreign export sets, and the
+    stack's own exports the plan changes (each still as the plan saw it)."""
     pre = plan["preconditions"]
     subtrees = plan.get("subtrees") or [""]
     # --target (13): the leased subtrees plus the dependency rows the plan read
@@ -248,6 +250,8 @@ def _check_rows(executor: Executor, plan: Mapping[str, Any], store: Store) -> No
             if planned != now:
                 changed.append({"kind": "foreign_row", "stack": other, "address": address,
                                 "planned": planned, "now": now})
+    if plan.get("exports") and list(subtrees) == [""]:  # this stack's own export changes (16)
+        changed += exports_changed_since_plan(plan["exports"], store.get_exports(plan["stack"])[0])
     for other, planned in sorted((pre.get("foreign_exports") or {}).items()):
         _, now = store.get_exports(other)
         if planned != now:

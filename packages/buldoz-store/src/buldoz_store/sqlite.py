@@ -22,6 +22,7 @@ SQLite gives its ``-wal`` and ``-shm`` files the database file's mode
 from __future__ import annotations
 
 import base64
+import functools
 import json
 import os
 import sqlite3
@@ -37,14 +38,17 @@ from buldoz_core import canonicalize
 from .api import (
     JOURNAL_TERMINAL,
     JOURNAL_TRANSITIONS,
+    RPC_METHODS,
     SUPPORTED_STATE_VERSION,
     Conflict,
+    Corrupt,
     IllegalTransition,
     Lease,
     LeaseLost,
     Locked,
     NotFound,
     Row,
+    Unavailable,
     VersionTooNew,
     covers,
     new_dev_hmac_key,
@@ -179,6 +183,15 @@ class SQLiteStore:
         """Create ``meta`` (``bdz state init``). ``Conflict`` if already initialized."""
         options = options or {}
         store = cls(path, clock=clock)
+        try:
+            store._init_meta(path, options)
+        except BaseException:
+            store.close()
+            raise
+        return store
+
+    def _init_meta(self, path: str | Path, options: dict[str, Any]) -> None:
+        store = self
         with store._tx() as db:
             db.executescript_in_tx(_SCHEMA)
             if db.execute("SELECT 1 FROM meta").fetchone():
@@ -193,7 +206,6 @@ class SQLiteStore:
                 "settings": {"tombstone_retention_days": 30, **options.get("settings", {})},
             }
             db.execute("INSERT INTO meta (id, version, data) VALUES (1, 1, ?)", (_dump(meta),))
-        return store
 
     @classmethod
     def open(
@@ -204,7 +216,10 @@ class SQLiteStore:
         if not initialized:
             if not auto_init:
                 raise NotFound(f"no initialized store at {path} (run `bdz state init`)")
-            return cls.init(path, clock=clock)
+            try:
+                return cls.init(path, clock=clock)
+            except Conflict:
+                pass  # another process initialized it meanwhile: open it
         store = cls(path, clock=clock)
         meta, _ = store.meta()
         if meta.get("state_version", 0) > SUPPORTED_STATE_VERSION:
@@ -331,7 +346,8 @@ class SQLiteStore:
     def list_stacks(self) -> list[str]:
         rows = self._db.execute(
             "SELECT stack FROM resources UNION SELECT stack FROM leases UNION SELECT stack FROM exports "
-            "UNION SELECT stack FROM runs UNION SELECT stack FROM journal ORDER BY 1"
+            "UNION SELECT stack FROM runs UNION SELECT stack FROM journal UNION SELECT producer FROM readers "
+            "ORDER BY 1"
         ).fetchall()
         return [r[0] for r in rows]
 
@@ -563,17 +579,22 @@ class SQLiteStore:
                         subtree=lease.subtree,
                         mode=lease.mode,
                     )
+            kept = list(alive)
             for lease in expired:
-                # Taking over an expired overlapping lease: its run can no
-                # longer append to the journal (04 § Fences in the data).
-                if overlaps(lease.subtree, subtree) and lease.holder.get("run_id"):
+                if not overlaps(lease.subtree, subtree):
+                    # not taken over: it stays (its holder may still renew it)
+                    # until an overlapping acquisition takes it over
+                    kept.append(lease)
+                elif lease.holder.get("run_id"):
+                    # Taking over an expired overlapping lease: its run can no
+                    # longer append to the journal (04 § Fences in the data).
                     db.execute(
                         "UPDATE runs SET status = 'interrupted' WHERE run_id = ? AND status = 'running'",
                         (lease.holder["run_id"],),
                     )
             counter += 1
             lease = Lease(stack, subtree, mode, counter, dict(holder), now, float(ttl_s))
-            db.save_lease_record(stack, counter, [*alive, lease])
+            db.save_lease_record(stack, counter, [*kept, lease])
             if mode == "exclusive":
                 db.execute(
                     "INSERT INTO fence_floors (stack, subtree, floor) VALUES (?, ?, ?) "
@@ -705,6 +726,23 @@ class SQLiteStore:
         return Row(stack, address, data, rv, cv)
 
 
+def _store_errors(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """SQLite's own errors as store errors (04 § Operations: a closed set):
+    a busy timeout, a full disk or an I/O error is ``Unavailable`` (the
+    executor aborts the run, entries stay open for recover), anything else
+    from SQLite ``Corrupt``. Never a raw ``sqlite3`` exception, which callers
+    would take for an ordinary failure."""
+    @functools.wraps(fn)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except sqlite3.OperationalError as exc:
+            raise Unavailable(f"sqlite: {exc}") from exc
+        except sqlite3.Error as exc:
+            raise Corrupt(f"sqlite: {exc}") from exc
+    return wrapper
+
+
 def _initial_versions(expected_version: int | None, versions: list[int] | None) -> tuple[int, int]:
     """``versions`` (``bdz state copy``, proposal): the ``[row_version,
     content_version]`` a created row takes instead of ``[1, 1]``, so a copy
@@ -785,3 +823,12 @@ class _Tx:
             "ON CONFLICT (stack) DO UPDATE SET fence_counter = excluded.fence_counter, leases = excluded.leases",
             (stack, counter, _dump([x.to_wire() for x in leases])),
         )
+
+
+for _name in (*RPC_METHODS, "raw_put_resource"):
+    _attr = SQLiteStore.__dict__.get(_name)
+    if isinstance(_attr, classmethod):
+        setattr(SQLiteStore, _name, classmethod(_store_errors(_attr.__func__)))
+    elif callable(_attr):
+        setattr(SQLiteStore, _name, _store_errors(_attr))
+del _name, _attr

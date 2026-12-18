@@ -278,13 +278,22 @@ bdz apply <plan> [--expect-hash sha256:…]
    plan (CI artifacts).
 2. Refuse if a `runs` row already applied this `plan_hash` ("already applied",
    exit 4). A run that stopped at step 4 (`summary.aborted: stale plan`)
-   does not count; re-applying it is stale again anyway.
+   does not count; re-applying it is stale again anyway. ◆ **(proposal,
+   correctness review 2026-12-18)** Nor does a run that stopped before its
+   first action for another reason (`summary.aborted: not started`: its
+   leases not acquired within the lock timeout, exit 5, or a store error
+   before step 6): the run record exists from before step 3.
 3. Acquire exclusive leases on `subtrees`, plus each move source address in
    its own stack, in `(stack, subtree)` order, releasing all on conflict
    ([14](14-stack-moves.md#locking)); run `recover` on them.
 4. **Row check**: every `preconditions.rows` and `foreign_rows` entry must match. Any mismatch
    → abort before the first cloud call ("stale plan: N rows changed since
-   plan", listing them). Cheap: one store read.
+   plan", listing them). Cheap: one store read. ◆ **(proposal, correctness review
+   2026-12-18)** So must the stack's own exports the plan changes: each
+   still as the plan saw it (`before`; absent for `added`), else stale
+   (`kind: export`): an older exports-only plan applied after a newer one
+   would otherwise silently undo it. Publishing (end of the run) checks the
+   same and writes nothing if it no longer holds (a warning).
 5. **Observation check**: bulk re-observe the resources touched by actions
    (bulk, so cost is per type, not per resource). An action whose observation
    hash differs is stopped (`changed since plan`), its dependents blocked; the

@@ -18,12 +18,14 @@ import json
 from collections.abc import Callable
 from typing import Any
 
-from buldoz_store.api import Conflict, Row, VersionTooNew
+from buldoz_store.api import SUPPORTED_STATE_VERSION, Conflict, Row, VersionTooNew
 
 __all__ = ["ROW_SCHEMA", "UPGRADES", "MigratingStore", "migrate_all", "upgrade"]
 
 # The row schema this engine writes. Version 1 is the first: no upgrade yet.
-ROW_SCHEMA = 1
+# One number with the store's: the first write in a new schema raises
+# meta.state_version to it, which the store's `open` must then accept.
+ROW_SCHEMA = SUPPORTED_STATE_VERSION
 # from-version -> function upgrading a row's data from that version to the next
 UPGRADES: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {}
 
@@ -108,10 +110,13 @@ class MigratingStore:
 def migrate_all(store: Any, stack: str, fence: int) -> int:
     """``bdz state migrate``: rewrite every row of ``stack`` in ``ROW_SCHEMA``
     (never required). The caller holds an exclusive lease (``fence``).
-    Returns the number of rows rewritten."""
-    view = MigratingStore(store)
+    ``store``: the engine's view (``state_cmd.keys_session``; in ``mode:
+    full`` a ``MigratingStore`` over the ``SealedStore``, so rows are upgraded
+    decrypted and written sealed), or a plain store. Returns the number of
+    rows rewritten."""
+    view = store if isinstance(store, MigratingStore) else MigratingStore(store)
     written = 0
-    for row in store.list_resources(stack, include_gone=True):
+    for row in view._store.list_resources(stack, include_gone=True):  # as stored (decrypted), not upgraded
         if int(row.data.get("row_schema", 1)) == ROW_SCHEMA:
             continue
         upgraded = view._row(row)

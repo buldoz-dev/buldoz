@@ -139,9 +139,16 @@ def env_secrets(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return {f"env:{name}": value for name, value in environ.items()}
 
 
-def _engine_args(project: Project, args: argparse.Namespace) -> dict[str, Any]:
+def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    """The engine call's arguments. The run's redactor is made here and used by
+    ``out`` from now on: what is printed before the run returns (the plan
+    shown for confirmation, an exception's message) is redacted too (15)."""
+    from .crypto import Redactor
+
     secrets = env_secrets()
     settings = project.settings()
+    settings["_redactor"] = Redactor()
+    out.use(settings["_redactor"])
     if getattr(args, "lock_timeout", None):
         from .observe import parse_duration
 
@@ -158,7 +165,7 @@ def _engine_args(project: Project, args: argparse.Namespace) -> dict[str, Any]:
 def _run(project: Project, args: argparse.Namespace, out: Output, store: Store, **kwargs: Any) -> Any:
     from .run import run
 
-    engine = _engine_args(project, args)
+    engine = _engine_args(project, args, out)
     engine["settings"].update(kwargs.pop("settings_extra", None) or {})
     result = run(project.entry, store=store, **engine, **kwargs)
     out.use(result.redactor)
@@ -368,7 +375,7 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
 
             if args.target or args.destroy or args.strict:
                 raise CliError("--target, --destroy and --strict are fixed when the plan is made, not at apply")
-            engine = _engine_args(project, args)
+            engine = _engine_args(project, args, out)
             result = apply_plan(args.plan, store=store, providers=engine["providers"], secrets=engine["secrets"],
                                 settings=engine["settings"], expect_hash=args.expect_hash)
             out.use(result.redactor)
@@ -482,7 +489,10 @@ def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: 
     project = _project(args)
     store = _with_store(project)
     try:
-        with _keys_session(project, store, args, secrets=reveal) as (keys, view):
+        # `full` mode: the row itself is sealed, opening it needs the keys even
+        # when its encrypted fields are only shown as (sensitive)
+        full = (store.meta()[0].get("encryption") or {}).get("mode") == "full"
+        with _keys_session(project, store, args, secrets=reveal or full) as (keys, view):
             try:
                 row = state_show(keys, view, project.stack, address, reveal=reveal)
             except NotFound:
@@ -682,7 +692,7 @@ def cmd_state_rebuild(args: argparse.Namespace, out: Output) -> int:
 
     project = _project(args)
     store = _with_store(project)
-    engine = _engine_args(project, args)
+    engine = _engine_args(project, args, out)
     program = None if args.no_program or not project.entry.is_file() else project.entry
     try:
         report = rebuild(program, stack=project.stack, store=store, providers=engine["providers"],
@@ -756,11 +766,14 @@ def cmd_state_migrate(args: argparse.Namespace, out: Output) -> int:
     store = _with_store(project)
     try:
         holder = {"run_id": new_run_id(), "host": socket.gethostname(), "pid": os.getpid()}
-        lease = store.acquire(project.stack, "", "exclusive", holder, 60.0)
-        try:
-            written = migrate_all(store, project.stack, lease.fence)
-        finally:
-            store.release(lease)
+        # the engine's view: in `full` mode rows are upgraded decrypted, written sealed
+        full = (store.meta()[0].get("encryption") or {}).get("mode") == "full"
+        with _keys_session(project, store, args, secrets=full) as (_keys, view):
+            lease = store.acquire(project.stack, "", "exclusive", holder, 60.0)
+            try:
+                written = migrate_all(view, project.stack, lease.fence)
+            finally:
+                store.release(lease)
     finally:
         store.close()
     out.event("migrated", stack=project.stack, rows=written)
@@ -808,11 +821,13 @@ def cmd_state_hmac_audit(args: argparse.Namespace, out: Output) -> int:
     try:
         meta, _ = store.meta()
         report = []
-        for key in meta.get("hmac_keys") or []:
-            if key.get("status") == "active":
-                continue
-            users = key_references(store, key["key_id"])
-            report.append({"key_id": key["key_id"], "status": key.get("status"), "references": users})
+        retired = [k for k in meta.get("hmac_keys") or [] if k.get("status") != "active"]
+        full = (meta.get("encryption") or {}).get("mode") == "full"
+        # full mode: the HMACs are inside the sealed payloads, read them decrypted
+        with _keys_session(project, store, args, secrets=full and bool(retired)) as (keys, view):
+            for key in retired:
+                users = key_references(store, key["key_id"], view=view if full and keys is not None else None)
+                report.append({"key_id": key["key_id"], "status": key.get("status"), "references": users})
     finally:
         store.close()
     out.event("hmac_audit", keys=report)
@@ -961,8 +976,22 @@ class _Version(argparse.Action):
         parser.exit()
 
 
+class _UsageError(Exception):
+    def __init__(self, parser: argparse.ArgumentParser, message: str):
+        super().__init__(message)
+        self.parser = parser
+
+
+class _Parser(argparse.ArgumentParser):
+    """A usage error is exit 1 like any error (13), not argparse's 2: 2 means
+    "changes planned" under ``--detailed-exitcode``. ``main`` reports it."""
+
+    def error(self, message: str) -> Any:  # type: ignore[override]
+        raise _UsageError(self, message)
+
+
 def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog=prog, description="Buldoz: infrastructure as code")
+    parser = _Parser(prog=prog, description="Buldoz: infrastructure as code")
     parser.add_argument("--version", action=_Version, help="print the engine version and exit")
     _global_options(parser, sub=False)
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
@@ -1086,7 +1115,15 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
     perf.mark("main")
     prog = prog or Path(sys.argv[0]).name or "bdz"
     parser = build_parser("bdz" if prog not in ("buldoz",) else prog)
-    args = parser.parse_args(argv)
+    try:
+        args = parser.parse_args(argv)
+    except _UsageError as exc:
+        out = Output("--json" in (sys.argv[1:] if argv is None else argv))
+        if not out.json:
+            exc.parser.print_usage(sys.stderr)
+        out.error(f"{exc.parser.prog}: {exc}")
+        out.event("exit", code=EXIT_ERROR)
+        return EXIT_ERROR
     from buldoz_store.api import Locked
 
     from .config import ConfigError

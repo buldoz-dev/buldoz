@@ -380,9 +380,9 @@ LISTed `n` and stalls while others write `n+1 … n+17` sees its `PUT n+1
 If-None-Match: *` succeed (that key was deleted), and its write is silently
 behind the latest generation. Needs ≥ 16 writes to one shard during one
 stall, so unlikely, but not impossible on a busy stack (several runs on
-subtrees of one stack share its shards). Possible fix (spec 04): GC only
-generations whose `LastModified` is older than the lease TTL, and a writer
-whose LIST is older than its lease TTL re-lists before its PUT.
+subtrees of one stack share its shards). Fixed (2026-12-18, spec 04 § S3
+layout ◆): GC waits until the next generation is 10 s old, and a write
+slower than that checks after its PUT that it did not land behind.
 
 ## Running it
 

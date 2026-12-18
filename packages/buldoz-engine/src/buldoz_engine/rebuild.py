@@ -34,14 +34,14 @@ import re
 import socket
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from buldoz_core.registry import Bundle
-from buldoz_store.api import NotFound, ReadOnlyStore, Row, Store
+from buldoz_store.api import Conflict, ReadOnlyStore, Row, Store
 
 from . import perf
 from .backend import BackendClient, IdentityMismatch, ProviderError
@@ -931,30 +931,35 @@ def _apply(work: _Rebuild, *, store: Store, stack: str, bundles: Mapping[str, Bu
                          "subtrees": [""], "started_at": _now(),
                          "actor": {"host": holder["host"], "pid": holder["pid"],
                                    "engine": "buldoz-engine (python)"}})
-        for row in drops:
-            current = store.get_resource(stack, row.address)
-            store.delete_resource(stack, row.address, current.row_version, lease.fence)
-        for address, data, _ in writes:
-            data = {**data, "applied_run": run_id}
+        # Every write is a compare-and-set on the version the decision above
+        # was made from (read before the lease): a row an apply changed since
+        # is left as it is and reported, never overwritten (03 § Rebuild).
+        def guarded(address: str, write: Callable[[], Any]) -> bool:
             try:
-                current = store.get_resource(stack, address)
-                version = current.row_version
-            except NotFound:
-                version = None
-            store.put_resource(stack, address, data, version, lease.fence)
+                write()
+                return True
+            except Conflict as exc:
+                report.conflicts.append({"address": address, "reason": "changed during rebuild",
+                                         "current_version": exc.details.get("current_version")})
+                return False
+
+        for row in drops:
+            guarded(row.address, lambda row=row: store.delete_resource(stack, row.address, row.row_version,
+                                                                       lease.fence))
+        for address, data, row in writes:
+            data = {**data, "applied_run": run_id}
+            if not guarded(address, lambda address=address, data=data, row=row: store.put_resource(
+                    stack, address, data, row.row_version if row is not None else None, lease.fence)):
+                report.rows = [r for r in report.rows if r["address"] != address]
         for row in vanish:
-            current = store.get_resource(stack, row.address)
-            data = {**current.data, "status": "gone",
-                    "tombstone": {"at": _now(), "run": run_id, "reason": "vanished"}}
-            store.put_resource(stack, row.address, data, current.row_version, lease.fence)
+            data = {**row.data, "status": "gone", "tombstone": {"at": _now(), "run": run_id, "reason": "vanished"}}
+            guarded(row.address, lambda row=row, data=data: store.put_resource(stack, row.address, data,
+                                                                               row.row_version, lease.fence))
         for address, data in tombstones:
             data["tombstone"]["run"] = run_id
-            try:
-                current = store.get_resource(stack, address)
-                version = current.row_version
-            except NotFound:
-                version = None
-            store.put_resource(stack, address, data, version, lease.fence)
+            current = existing.get(address)
+            guarded(address, lambda address=address, data=data, current=current: store.put_resource(
+                stack, address, data, current.row_version if current is not None else None, lease.fence))
         summary = {"rows": len(writes), "kept": len(report.kept), "conflicts": len(report.conflicts),
                    "vanished": len(report.vanished), "pruned": len(vanish), "moved": len(tombstones),
                    "partial": len(report.partial)}

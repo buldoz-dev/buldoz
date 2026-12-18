@@ -96,13 +96,23 @@ hmac_keys: […]            # unchanged, store-wide (03)
 - **Rotation**: `bdz state keys rotate` adds a new key `active`, the old one
   becomes `retired` but readable; fields are re-encrypted when their row is
   next written; `bdz state rekey` does it eagerly.
+- ◆ **(proposal, correctness review 2026-12-18) Key ids** are
+  `<stack>-key-<n>` and `hmac-key-<n>` with `n` one above the highest `n`
+  in use: never the id of a key still listed (counting the keys reused the
+  highest id once a lower key was deleted, and lookups by id then found the
+  retired key).
 - **Deletion** (`bdz state keys delete`) is refused while any of these may
-  still reference the key: a row or journal entry (scan), a run that
+  still reference the key: a row, journal entry, export set or readers
+  entry (scan; `bdz state rekey` re-seals the last two in `full` mode), a run that
   started before the rotation and is still `running`, a plan artifact
   created before the rotation and not yet expired (plans older than
   `settings.plan_max_age`, default 7 days, are refused at apply anyway), or
   S3 object versions younger than the bucket's noncurrent-version
-  retention. The same rules apply to HMAC keys.
+  retention. The same rules apply to HMAC keys. In `full` mode the scan and the run
+  check read the store decrypted as well (HMACs, field keys and a run's
+  `started_at` are inside the sealed payloads); what cannot be decrypted
+  refuses the deletion, and so does a running run whose start is unknown.
+  `bdz state hmac-audit` reads the same way.
 - **Moves** ([14](14-stack-moves.md)): the associated data contains stack and
   address, so a move re-encrypts each encrypted field under the destination
   key. A move of a row with encrypted fields needs the `secrets` phase.
@@ -116,7 +126,9 @@ hmac_keys: […]            # unchanged, store-wide (03)
   store, stack, address).
 - Journal entries, run records, `exports` and `readers` objects are
   encrypted the same way (payload `enc`, keys in plaintext).
-- Without `kms:Decrypt`, `state list` shows addresses only; `plan` needs the
+- Without `kms:Decrypt`, `state list` shows addresses only; `state show`
+  (and `show ADDRESS`) needs it even without `--reveal` (the row is
+  sealed; its encrypted fields still render `(sensitive)`); `plan` needs the
   `secrets` phase, and so do `remote()` reads of a `full`-mode producer
   ([16](16-remote-values.md)). That is the price; hence `fields` is the
   default.
@@ -142,7 +154,9 @@ each of them (and their base64 / URL-encoded / JSON-escaped forms) by
 `(sensitive)` in raw provider errors, diagnostics, journal outcomes, logs
 and events. Values shorter than 6 characters are not substring-redacted
 (too many false hits); they are still never rendered where the mark is
-known.
+known. The CLI makes the run's redactor before the run starts, so what it
+prints while the run is under way (the plan shown for confirmation) or
+when it fails (an exception's message) is redacted too.
 
 ### Process hygiene
 

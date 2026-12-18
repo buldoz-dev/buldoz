@@ -72,6 +72,19 @@ class Rebuild:
             Path(self.store_path + suffix).unlink(missing_ok=True)
         return rows
 
+    def lose_rows(self, *addresses: str, stack: str = STACK) -> dict[str, dict[str, Any]]:
+        """Delete some rows of the store (test-only, no lease); returns them."""
+        from buldoz_store.sqlite import SQLiteStore
+
+        rows = self.state(stack=stack)
+        store = SQLiteStore.open(self.store_path)
+        try:
+            for address in addresses:
+                store.delete_resource(stack, address, rows[address]["row_version"], 10**9)
+        finally:
+            store.close()
+        return {a: rows[a] for a in addresses}
+
     def state(self, include_gone: bool = False, stack: str = STACK) -> dict[str, dict[str, Any]]:
         return adapter.state(self.store_path, stack, include_gone=include_gone)
 
