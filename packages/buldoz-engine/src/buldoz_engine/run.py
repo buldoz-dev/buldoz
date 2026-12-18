@@ -63,7 +63,7 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import Conflict, ReadOnlyStore, Store, covers
 
 from . import perf
-from .backend import BackendClient, IdentityMismatch
+from .backend import BackendClient, IdentityMismatch, RegistryMismatch, check_registry_entries
 from .credentials import PROVIDER_PHASES, CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import (
     LEGACY_HMAC,
@@ -78,7 +78,7 @@ from .crypto import (
     harden_process,
     reencrypt,
 )
-from .environment import passphrase
+from .environment import passphrase, registry_env
 from .execute import ExecutionResult, Executor, new_run_id
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
@@ -90,7 +90,7 @@ from .planfile import write_plan
 from .recover import RecoverReport, recover
 from .registry_pins import RegistryNotPinned, pin_registries
 from .remote import RemoteSecretError, RemoteSecrets, StackReader, needs_bookkeeping
-from .resolve import resolve
+from .resolve import pin_type, resolve
 from .resolver import StaticResolver
 from .sensitive import carry_enc
 from .state_copy import PartialCopy, refuse_partial
@@ -157,12 +157,16 @@ def _entry_file(program: str | Path) -> Path:
     return path
 
 
-def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], list[BackendClient]]:
+def _clients(providers: Mapping[str, Any], registries: Mapping[str, str | Path] | None = None,
+             ) -> tuple[dict[str, BackendClient], list[BackendClient]]:
     """``providers``: kind -> BackendClient (started, owned by the caller) |
     command list | {"command": [...], "env": {...}, "binary": path, "plain_overlay": path, "schema_key": str}
     (launched and closed here; ``plain_overlay``: the plain-provider overlay,
     step 17, else ``BULDOZ_PLAIN_OVERLAYS``; ``schema_key``: names the binary
-    for the plain-provider schema cache, an installed provider's zip hash)."""
+    for the plain-provider schema cache, an installed provider's zip hash).
+    ``registries`` (ns -> bundle directory): a provider launched here gets
+    the bundle of its kind's namespace in ``BULDOZ_<KIND>_REGISTRY`` unless
+    its ``env`` names one (``environment.registry_env``, 05 § describe)."""
     clients: dict[str, BackendClient] = {}
     started: list[BackendClient] = []
     try:
@@ -172,6 +176,8 @@ def _clients(providers: Mapping[str, Any]) -> tuple[dict[str, BackendClient], li
                 continue
             command = spec["command"] if isinstance(spec, Mapping) else list(spec)
             env = spec.get("env") if isinstance(spec, Mapping) else None
+            if registries and kind in registries:
+                env = registry_env(kind, registries[kind], env)
             binary = spec.get("binary") if isinstance(spec, Mapping) else None
             overlay = spec.get("plain_overlay") if isinstance(spec, Mapping) else None
             schema_key = spec.get("schema_key") if isinstance(spec, Mapping) else None
@@ -193,8 +199,9 @@ class _Starting(Mapping[str, BackendClient]):
     Any access waits for the start and raises its error, as ``_clients``
     would have. ``on_ready(clients)`` runs on that thread once they are up."""
 
-    def __init__(self, providers: Mapping[str, Any]):
+    def __init__(self, providers: Mapping[str, Any], registries: Mapping[str, str | Path] | None = None):
         self._providers = providers
+        self._registries = registries
         self._clients: dict[str, BackendClient] = {}
         self._started: list[BackendClient] = []
         self._error: BaseException | None = None
@@ -210,7 +217,7 @@ class _Starting(Mapping[str, BackendClient]):
     def _start(self) -> None:
         try:
             with perf.phase("provider.start"):
-                self._clients, self._started = _clients(self._providers)
+                self._clients, self._started = _clients(self._providers, self._registries)
             if self.on_ready is not None:
                 self.on_ready(self._clients)
         except BaseException as exc:  # noqa: BLE001 - raised to whoever needs the providers
@@ -335,7 +342,7 @@ def _run(
 
     # Providers start while synth runs (inventories are read through them,
     # resolve phase): `clients` waits for them on first use.
-    starting = _Starting(providers)
+    starting = _Starting(providers, registries)  # each provider gets the bundle the engine uses
     clients: Mapping[str, BackendClient] = starting
     all_backends: dict[str, Any] = dict(backends or {})
     # 15 § Keys: the backend serving a kms: KEK must be known before the
@@ -442,6 +449,12 @@ def _run(
             except _NoBackend as exc:
                 raise ValueError(f"state rows use backends that are not configured: {', '.join(sorted(missing))} "
                                  f"({exc})") from None
+        # 05 § describe: the providers implement the registry entries this run
+        # plans with (the same package and bundle), before any call for them
+        try:
+            check_registry_entries(clients, _used_entries(ir, row_data, foreign_rows, bundles))
+        except RegistryMismatch as exc:
+            return refused(str(exc), ir)
         # ---- observe credentials + whoami first (10): identity check + ownership codec
         codecs = {}
         try:
@@ -654,6 +667,27 @@ def _merge_foreign(*sources: Mapping[str, list[dict[str, Any]]]) -> dict[str, li
             for row in rows_:
                 merged.setdefault(other, {}).setdefault(row["address"], row)
     return {other: list(by_address.values()) for other, by_address in merged.items()}
+
+
+def _used_entries(ir: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]],
+                  foreign_rows: Mapping[str, list[dict[str, Any]]], bundles: Mapping[str, Bundle]) -> dict[str, str]:
+    """Type → entry hash of the registry entries this run uses: the types of
+    the program's resources and of the rows it may act on (this stack's, the
+    move sources'), as ``resolve`` pins them. A type no bundle knows is left
+    to the planner's diagnostics."""
+    refs = {str(n.get("type", "")) for n in ir.get("resources", [])}
+    refs |= {str(d.get("type", "")) for d in rows.values() if d.get("status") != "gone"}
+    refs |= {str(r["data"].get("type", "")) for rows_ in foreign_rows.values() for r in rows_
+             if r["data"].get("status") != "gone"}
+    out: dict[str, str] = {}
+    for ref in refs:
+        bundle = bundles.get(ref.split(":", 1)[0])
+        if bundle is None:
+            continue
+        pinned, _ = pin_type(ref, bundle)
+        if pinned is not None:
+            out[pinned] = bundle.index[pinned]
+    return out
 
 
 def _alias_sources(store: Store, ir: Mapping[str, Any], stack: str,

@@ -42,8 +42,9 @@ class PlanFiles:
         self.binary.chmod(self.binary.stat().st_mode | stat.S_IXUSR)
         self.providers = {"fake": {
             "command": [str(self.binary)],
-            "env": {"BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY),
-                    "PATH": os.environ.get("PATH", "")},
+            # no BULDOZ_FAKE_REGISTRY: the engine hands the provider its bundle
+            # (a plan file's apply: the entries the plan embeds, 05 § describe)
+            "env": {"BULDOZ_FAKE_SOCKET": cloud_socket, "PATH": os.environ.get("PATH", "")},
         }}
         self.jobs = 0
 

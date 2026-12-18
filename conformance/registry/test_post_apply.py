@@ -29,7 +29,7 @@ class Prog:
         shutil.copytree(FIXTURES / "registry", self.dir, ignore=shutil.ignore_patterns("__pycache__"))
         self.providers = {"fake": {
             "command": [sys.executable, "-m", "buldoz_fake.provider"],
-            "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY)},
+            "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket},  # the engine hands it its bundle
         }}
 
     def run(self, registry: Path = REGISTRY, program: str = "perpetual.py", **kwargs: Any) -> dict[str, Any]:

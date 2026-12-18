@@ -44,7 +44,7 @@ class Crash:
         self.control = control
         self.providers = {"fake": {
             "command": [sys.executable, "-m", "buldoz_fake.provider"],
-            "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY)},
+            "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket},  # the engine hands it its bundle
         }}
         self.registry = REGISTRY  # the engine's bundle (engine.conftest.project_registry to layer it)
         self.program = str(tmp / "prog" / "one.py")

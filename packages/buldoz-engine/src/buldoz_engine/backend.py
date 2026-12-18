@@ -51,7 +51,9 @@ __all__ = [
     "ProviderError",
     "Pending",
     "Done",
+    "RegistryMismatch",
     "binary_hash",
+    "check_registry_entries",
 ]
 
 ERROR_CLASSES = {
@@ -78,6 +80,11 @@ class BackendError(RuntimeError):
 
 class PlainProviderUnsupported(BackendError):
     """The provider has no buldoz.v1 extension and no plain-provider overlay."""
+
+
+class RegistryMismatch(BackendError):
+    """A provider implements another registry entry than the one the run uses
+    for a type (05 § describe)."""
 
 
 class IdentityMismatch(BackendError):
@@ -250,6 +257,29 @@ def _operation(result: pb.OperationResult) -> Done | Pending:
 
 
 # --------------------------------------------------------------------------- client
+
+
+def check_registry_entries(clients: Mapping[str, Any], expected: Mapping[str, str]) -> None:
+    """05 § describe ◆: ``expected`` maps each type the run uses to the
+    entry hash of the registry entry it plans or applies with; the provider
+    of its namespace (the backend kind, 13 § Providers) must report the same
+    ``registry_entry_hash`` at ``Describe``, else ``RegistryMismatch``,
+    before any call for that type. A difference means the provider process
+    loaded another copy of its package or bundle than the engine (a stale
+    install, another ``sys.path``): it would build its calls from another
+    entry (a property the plan sends that the provider's entry calls
+    read-only is dropped). A type the provider reports without a hash (a
+    plain Terraform provider: the engine builds its entries itself) or does
+    not report is not checked here."""
+    for type_name, want in sorted(expected.items()):
+        kind = type_name.split(":", 1)[0]
+        client = clients.get(kind)
+        description = getattr(client, "description", None) or {}
+        got = (description.get("types") or {}).get(type_name)
+        if got and got != want:
+            raise RegistryMismatch(
+                f"provider {kind} serves registry entry {got} for {type_name}, the plan uses {want}: "
+                "the provider and the engine see different provider packages/bundles")
 
 
 def binary_hash(command: Sequence[str], binary: str | None = None) -> str:

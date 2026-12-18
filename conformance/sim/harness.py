@@ -22,7 +22,6 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-from backend.conftest import REGISTRY
 from engine.conftest import CONFIG, INSTANCE, observe_lag_overlay, project_registry
 
 import adapter
@@ -82,7 +81,7 @@ class World:
         shutil.copy(PROGRAM, self.program_path)
         self.providers = {"fake": {
             "command": [sys.executable, "-m", "buldoz_fake.provider"],
-            "env": {**os.environ, "BULDOZ_FAKE_SOCKET": socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY)},
+            "env": {**os.environ, "BULDOZ_FAKE_SOCKET": socket},  # the engine hands it its bundle
         }}
         self.registry = str(sim_registry())
         self.settings = {**BASE_SETTINGS, "max_inflight": {"fake": 4 if scenario.settings.get("parallel") else 1}}

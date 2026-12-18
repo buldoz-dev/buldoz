@@ -45,7 +45,7 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import Conflict, ReadOnlyStore, Row, Store
 
 from . import perf
-from .backend import BackendClient, IdentityMismatch, ProviderError
+from .backend import BackendClient, IdentityMismatch, ProviderError, RegistryMismatch, check_registry_entries
 from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import EncryptionError, Keys, SealedStore
 from .diff import tags_to_map
@@ -748,12 +748,17 @@ def rebuild(
         return report
 
     with perf.phase("provider.start"):
-        clients, started = _clients(providers)
+        clients, started = _clients(providers, registries)  # the bundles the engine uses (05 § describe)
     all_backends: dict[str, Any] = dict(backends or {})
     auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
     try:
+        try:  # 05 § describe: a rebuild may read every type of the bundles
+            check_registry_entries(clients, {t: h for b in bundles.values() for t, h in b.index.items()})
+        except RegistryMismatch as exc:
+            report.status, report.message = "refused", str(exc)
+            return report
         # 15 § Keys: rebuilt rows use the store's keys like an apply (the
         # HMAC key, encrypted fields, `full` sealing, row migrations).
         keys = run_keys(store, store_id, settings, auth, create=not dry_run, secrets=True)
