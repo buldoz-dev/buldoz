@@ -46,7 +46,8 @@ from buldoz_store.api import JOURNAL_TERMINAL, Lease, NotFound, Row, Store, cove
 
 from .backend import BackendClient, Done, Pending, ProviderError
 from .crypto import enc_fields, is_enc, reencrypt
-from .execute import _iso, new_run_id, observe_lag
+from .execute import _iso, create_inputs, new_run_id, observe_lag
+from .execute import generated_secrets as _generated_secrets
 from .knowledge import hmac_value, mask_echoes
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, rewrite_tag_list
@@ -416,6 +417,8 @@ class _Recover:
         ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
         tag_prop = (ownership.get("tag_property") or [None])[0]
         sent = {k: v for k, v in ((entry.get("intent") or {}).get("inputs") or {}).items() if k != tag_prop}
+        # ◆ (simulation finding F4) a composite's create call carries its create step's properties only
+        sent = create_inputs(type_entry, sent)
         return not perpetual_diff_suspects(address=entry["address"], type_name=type_name,
                                            entry=type_entry, sent=sent, returned=obs.get("properties") or {},
                                            ctx=ctx, quiet=True)
@@ -835,14 +838,6 @@ def _status_before_delete(data: Mapping[str, Any]) -> str:
     if any(s.get("status") != "done" for s in (data.get("substeps") or {}).values()):
         return "partial"
     return "live"
-
-
-def _generated_secrets(type_entry: Mapping[str, Any]) -> set[str]:
-    """Read-only and sensitive: returned only by create (15 § Storage classes)."""
-    props = type_entry.get("properties") or {}
-    read_only = {p[0] if isinstance(p, list) else str(p).strip("/").split("/")[0]
-                 for p in type_entry.get("read_only") or []}
-    return {name for name in read_only if (props.get("/" + name) or {}).get("sensitive")}
 
 
 def _top(path: Any) -> str:

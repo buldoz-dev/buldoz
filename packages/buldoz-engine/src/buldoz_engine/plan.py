@@ -378,6 +378,7 @@ def plan(
         elif obs is not None and obs.get("absent"):
             decisions[address] = {"kind": "create", "reason": "deleted outside", "drift": True}
             knowledge.replaced.add(address)
+            knowledge.recreated.add(address)
             strict_findings.append({"kind": "drift", "address": address, "message": f"{address} was deleted outside"})
         elif row.get("status") == "tainted":
             decisions[address] = {"kind": "replace", "reasons": ["tainted"]}

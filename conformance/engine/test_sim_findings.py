@@ -1,0 +1,109 @@
+"""Regression tests of the simulation's findings (docs/plan/simulation.md §
+Findings), outside the simulation: each fails without its fix."""
+
+from __future__ import annotations
+
+PROGRAM = "sim_findings.py"
+
+
+def _converges(engine, **config):
+    applied = engine.run(PROGRAM, **config)
+    assert applied["status"] == "finished", applied["outcomes"]
+    assert engine.plan(PROGRAM, **config)["actions"] == []
+    assert engine.info()["open_journal"] == []
+    return applied
+
+
+def test_f3_lost_update_answer_is_not_a_change_during_apply(engine, control):
+    """F3 (seed 604): the update was made, its answer lost; the retry's etag is
+    the old one (PreconditionFailed) and the re-read object holds what the
+    update sends — this action's own write, not a change by someone else."""
+    _converges(engine, case="tagged", v="1")
+    control.control("lose_response", op="update", type="fake:Tagged", times=1)
+    _converges(engine, case="tagged", v="2")
+    [obj] = control.control("objects", type="fake:Tagged")
+    assert obj["properties"]["Size"] == 2
+
+
+def test_f3_move_whose_tag_call_fails_once(engine, control):
+    """F3 (seed 124): a move's tags-only update sends the observed state back,
+    provider-computed Endpoint included; its first attempt changed that
+    Endpoint (an update, then the tag call failed): not a change by someone
+    else either, and no `moving` row is left behind."""
+    _converges(engine, case="move", v="1")
+    [before] = control.control("objects", type="fake:Tagged")
+    control.control("fail", op="tag", type="fake:Tagged", error="Transient", times=1)
+    _converges(engine, case="move", v="2")
+    [after] = control.control("objects", type="fake:Tagged")
+    assert after["pid"] == before["pid"]
+    tags = {t["Key"]: t["Value"] for t in after["properties"]["Tags"]}
+    assert tags["buldoz:address"] == "moved"
+    rows = engine.state()
+    assert rows["moved"]["data"]["status"] == "live" and rows["res"]["data"]["status"] == "gone"
+
+
+def test_f7_failed_move_leaves_its_entry_open_for_recover(engine, control):
+    """F7 (seeds 124, 127): a move whose marker rewrite (X3) fails closed its
+    entry `failed` and left the source row `moving` without it (`verify`:
+    `moving_without_entry`, corrupt). The entry stays open: recover decides
+    from the object's markers (14 § Recover, X2)."""
+    _converges(engine, case="move", v="1")
+    control.control("fail", op="tag", type="fake:Tagged", error="Invalid", times=1)
+    failed = engine.run(PROGRAM, case="move", v="2")
+    assert failed["status"] == "failed"
+    from adapter import verify_store
+
+    assert verify_store(engine.store_path, engine.stack) == []
+    [entry] = engine.info()["open_journal"]
+    assert entry["op"] == "move"
+    _converges(engine, case="move", v="2")
+    assert engine.state()["moved"]["data"]["status"] == "live"
+
+
+def test_f4_lost_create_of_a_create_then_tag_composite_is_ours(engine, control):
+    """F4 (seed 90): a composite (natural key, tagged by a later step) made by
+    an attempt whose answer was lost has no markers yet. The retry met it
+    (AlreadyExists), took it for another owner's, failed — and every later
+    apply too (its name taken by our own untracked object). Equal to what the
+    create step sent, with no marker at all, it is this create's object."""
+    control.control("fail", op="create", type="fake:Composite", error="Transient", created=True, times=1)
+    first = engine.run(PROGRAM, case="composite")
+    assert first["status"] == "finished", first["outcomes"]
+    # its markers are missing (the tag call never ran): the next plan reverts them (03 § Write protocol)
+    _converges(engine, case="composite")
+    [obj] = control.control("objects", type="fake:Composite")
+    assert engine.state()["comp"]["data"]["pid"] == obj["pid"]
+    tags = {t["Key"]: t["Value"] for t in obj["properties"]["Tags"]}
+    assert tags["buldoz:address"] == "comp" and tags["team"] == "core"
+
+
+def test_f9_create_answer_without_its_generated_secret_is_tainted(engine, control):
+    """F9 (seed 549): the create's answer lost, the retry deduplicated by its
+    client token answers without the generated secret (only a create returns
+    it). The sink was skipped and the row left `live`: the secret lost for
+    good, the plan empty. The row is `tainted`; the next apply replaces it."""
+    control.control("lose_response", op="create", type="fake:Secretive", times=1)
+    first = engine.run(PROGRAM, case="sink")
+    assert first["status"] == "finished", first["outcomes"]
+    assert engine.state()["secret"]["data"]["status"] == "tainted"
+    _converges(engine, case="sink")
+    row = engine.state()["secret"]["data"]
+    meta = control.cloud("secret_meta", uri="ssm:/sim-findings/secret")
+    assert meta["exists"] and meta["tags"]["buldoz:pid"] == row["pid"]
+
+
+def test_f10_recreate_after_delete_outside_keeps_its_autoname(engine, control):
+    """F10 (seed 696): an autonamed natural-key object deleted outside was
+    recreated with the *next* generation's name while its row kept the
+    generation; the next replace then picked that name again: AlreadyExists
+    on its own object, plan after plan. The recreate keeps the generation and
+    its name (09)."""
+    _converges(engine, case="autonamed")
+    [obj] = control.control("objects", type="fake:Named")
+    control.control("delete", pid=obj["pid"])
+    _converges(engine, case="autonamed")
+    [again] = control.control("objects", type="fake:Named")
+    assert again["pid"] == obj["pid"]  # same name, same derived identity
+    _converges(engine, case="autonamed", target="t2")  # a replace: the next generation's name
+    [replaced] = control.control("objects", type="fake:Named")
+    assert replaced["pid"] != obj["pid"] and replaced["properties"]["Target"] == "t2"

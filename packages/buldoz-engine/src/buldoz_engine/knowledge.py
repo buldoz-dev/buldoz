@@ -198,6 +198,9 @@ class Knowledge:
         # Addresses whose object this plan creates or replaces: their
         # provider-assigned attributes are unknown. Set by the planner.
         self.replaced: set[str] = set()
+        # Of those, objects deleted outside that the plan recreates over their row:
+        # same generation, so same autoname (09; the executor keeps the row's).
+        self.recreated: set[str] = set()
         # Addresses this plan updates: their provider_computed attributes may change.
         self.updated: set[str] = set()
         self._resolved: dict[str, dict[str, Any]] = {}
@@ -220,7 +223,10 @@ class Knowledge:
     def generation(self, address: str) -> int:
         row = self.row_live(address)
         base = int(row.get("generation", 0)) if row else 0
-        return base + 1 if (row and address in self.replaced) else base
+        # ◆ (simulation finding F10) a recreate keeps the generation: given the
+        # next one's autoname, its row (generation kept) made the next replace
+        # pick that same name again (AlreadyExists, plan after plan)
+        return base + 1 if (row and address in self.replaced and address not in self.recreated) else base
 
     def observed_props(self, address: str) -> Mapping[str, Any] | None:
         obs = self.observations.get(address)

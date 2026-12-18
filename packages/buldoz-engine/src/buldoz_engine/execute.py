@@ -999,8 +999,9 @@ class Executor:
                             if fresh is None:
                                 raise ProviderError("NotFound", f"{address}: deleted outside during apply",
                                                     code=exc.code) from None
+                            read_only = {str(p[0]) for p in self._entry(type_name).get("read_only") or []}
                             if not _intent_holds(desired, prior.get("observed"), fresh.get("properties") or {},
-                                                 self.hmac_key):
+                                                 self.hmac_key, read_only):
                                 raise ProviderError(
                                     "PreconditionFailed",
                                     f"{address}: changed during apply (the object changed after the plan observed it; "
@@ -1320,15 +1321,28 @@ class Executor:
 
     def _lost_tagless(self, action: Mapping[str, Any], obs: Mapping[str, Any],
                       desired: Mapping[str, Any] | None) -> bool:
-        """A tagless ``natural_key`` object equal to what this create sent."""
+        """A ``natural_key`` object with no markers to prove it equal to what
+        this create sent: a tagless type, or ◆ (simulation finding F4, as
+        recover's rule, 03 § Recover) a create-then-tag one whose tag call
+        never ran — no marker key at all (another owner's would be there) —
+        compared on what its create call carries (a composite: the create
+        step's properties)."""
         entry = self._entry(action["type"])
         ownership = entry.get("ownership") or {}
-        if ownership.get("tag_property") or ownership.get("idempotency") != "natural_key" or desired is None:
+        if ownership.get("idempotency") != "natural_key" or desired is None:
             return False
+        tag_prop = (ownership.get("tag_property") or [None])[0]
+        if tag_prop:
+            if ownership.get("tag_on_create"):
+                return False  # the create would have carried the markers
+            tags = obs.get("tags") or _tag_map((obs.get("properties") or {}).get(tag_prop)) or {}
+            if any(key in tags for key in self._markers(action["backend"], action["address"])):
+                return False
+        sent = create_inputs(entry, {k: v for k, v in desired.items() if k != tag_prop})
         config = (self.backends.get(action["backend"]) or {}).get("config", {})
         ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
         return not perpetual_diff_suspects(address=action["address"], type_name=action["type"], entry=entry,
-                                           sent=desired, returned=obs.get("properties") or {}, ctx=ctx, quiet=True)
+                                           sent=sent, returned=obs.get("properties") or {}, ctx=ctx, quiet=True)
 
     def _owned(self, type_name: str, obs: Mapping[str, Any], markers: Mapping[str, str]) -> bool:
         entry = self._entry(type_name)
@@ -1671,6 +1685,12 @@ class Executor:
                                   generation=generation, substeps=substeps)
             if steps:
                 data["status"] = "partial"
+            if any(props.get(name) is None for name in generated_secrets(entry)):
+                # ◆ (simulation finding F9) the answer lacks a generated secret (a
+                # retry the provider deduplicated by client token, an object found
+                # after a lost answer): it cannot be read back, no sink got it — lost,
+                # as recover judges it (03 § Recover): `tainted`, the next plan replaces.
+                data["status"] = "tainted"
             if finalize is not None:
                 data = finalize(data)
         except (LeaseExpired, StoreError, CredentialError):
@@ -2204,7 +2224,15 @@ class Executor:
             tags = {**{k: v for k, v in self._current_tags(source, foreign=foreign).items() if k not in before},
                     **after_markers}
             via = dataclasses.replace(source, data={**source.data, "backend": dest_backend})
-            done = self._tags_only_update({**action, "address": dest}, outcome, seq, via, tags, foreign=foreign)
+            try:
+                done = self._tags_only_update({**action, "address": dest}, outcome, seq, via, tags, foreign=foreign)
+            except ProviderError:
+                # ◆ (simulation finding F7) the markers may be half rewritten: the entry
+                # stays open, and recover decides from the object's markers (14 §
+                # Recover, X2) — closed `failed`, it left the source row `moving`
+                # without its entry (`verify`: corrupt) for recover to roll back blindly.
+                self._leave_open(dest, seq)
+                raise
             props, stored = self._observed(done, source.data.get("observed"), address=src_addr, applied=applied,
                                            stack=src_stack)
             applied = rewrite_tag_list(applied, tag_prop, before, after_markers)
@@ -2312,6 +2340,25 @@ class _Keyed:
         return True
 
 
+def generated_secrets(entry: Mapping[str, Any]) -> set[str]:
+    """Read-only and sensitive: returned only by create (15 § Storage classes)."""
+    props = entry.get("properties") or {}
+    read_only = {p[0] if isinstance(p, list) else str(p).strip("/").split("/")[0]
+                 for p in entry.get("read_only") or []}
+    return {name for name in read_only if (props.get("/" + name) or {}).get("sensitive")}
+
+
+def create_inputs(entry: Mapping[str, Any], inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """What a create call carries of ``inputs``: a composite's create step
+    covers only some properties (the later steps set the others)."""
+    steps = (entry.get("composite") or {}).get("steps") or []
+    create = next((step for step in steps if step.get("op") == "create"), None)
+    if create is None:
+        return dict(inputs)
+    covered = {c[0] if isinstance(c, list) else str(c).strip("/").split("/")[0] for c in create.get("covers", [])}
+    return {k: v for k, v in inputs.items() if k in covered}
+
+
 def _tag_map(value: Any) -> dict[str, Any] | None:
     if isinstance(value, list) and all(isinstance(t, Mapping) and "Key" in t for t in value):
         return {t["Key"]: t.get("Value") for t in value}
@@ -2319,17 +2366,30 @@ def _tag_map(value: Any) -> dict[str, Any] | None:
 
 
 def _intent_holds(desired: Mapping[str, Any] | None, planned: Mapping[str, Any] | None,
-                  fresh: Mapping[str, Any], hmac_key: tuple[str, bytes] | None = None) -> bool:
+                  fresh: Mapping[str, Any], hmac_key: tuple[str, bytes] | None = None,
+                  read_only: set[str] | frozenset[str] = frozenset()) -> bool:
     """05 § PreconditionFailed: the plan's intent still holds if nothing the
     action sends changed since the plan's observation. Maps (tags) are compared
     on the keys the action sends only, so a foreign tag added meanwhile does
     not stop the action. A value the plan observed as an HMAC (sensitive, 15)
     is compared as the HMAC of the re-read one (``fresh`` is plaintext); an
     encrypted one as its HMAC field. Without an HMAC key it cannot be judged:
-    the intent does not hold."""
+    the intent does not hold.
+
+    ◆ (simulation finding F3) A value the re-read object already has (what
+    the action sends) holds too: the change is this action's own earlier
+    attempt, its answer lost (``Transient`` after the write, a provider whose
+    update then failed on its tag call) — sent again, it changes nothing.
+    ``read_only`` attributes are never sent (a tags-only update carries the
+    observed state, provider-computed values included, which that earlier
+    attempt changed): not compared."""
     planned = planned or {}
     for key, want in (desired or {}).items():
+        if key in read_only:
+            continue
         before, now = planned.get(key), fresh.get(key)
+        if now == want:
+            continue
         if isinstance(before, Mapping) and before.get("$t") in ("hmac", "enc"):
             held = before.get("v") if before["$t"] == "hmac" else before.get("h")
             if now is None or hmac_key is None or hmac_key[0] == "none" or \
@@ -2339,7 +2399,7 @@ def _intent_holds(desired: Mapping[str, Any] | None, planned: Mapping[str, Any] 
         want_map = _tag_map(want)
         if want_map is not None and (_tag_map(before) is not None or _tag_map(now) is not None):
             before_map, now_map = _tag_map(before) or {}, _tag_map(now) or {}
-            if any(before_map.get(k) != now_map.get(k) for k in want_map):
+            if any(before_map.get(k) != now_map.get(k) and now_map.get(k) != v for k, v in want_map.items()):
                 return False
         elif before != now:
             return False

@@ -361,3 +361,17 @@ def test_recover_never_takes_a_namesake_for_the_object_of_a_create(crash):
     assert crash.row() is None
     crash.apply(kind="named", present="0")
     assert [o["pid"] for o in crash.objects("fake:Named")] == [foreign["pid"]]
+
+
+def test_f4_recover_finds_the_composite_a_lost_create_made(crash):
+    """Simulation finding F4: a create-then-tag composite created, the engine
+    killed before the answer (C2). Recover finds it by its natural key, with
+    no marker (its tags step never ran): equal to what the create *step* sent
+    (Name), it is ours — compared on every input (Versioning, Encryption: set
+    by later steps), it was abandoned and leaked, its name taken for good."""
+    crash.crash_held("C2", "create", "fake:Composite", kind="composite")
+    report = crash.recover(kind="composite")
+    assert [e["resolution"] for e in report["entries"]] == ["done"], report
+    crash.converge(kind="composite")
+    [obj] = crash.objects("fake:Composite")
+    assert crash.row()["pid"] == obj["pid"]
