@@ -73,3 +73,31 @@ def test_cbd_create_with_ambiguous_candidates_is_not_sent_again(engine, control)
     with pytest.raises(RuntimeError, match="recover is blocked"):
         engine.run(PROGRAM, case="cbd", trig="b")
     assert old["pid"] in {o["pid"] for o in objects(control, "fake:TaggedLate")}
+
+
+# --------------------------------------------------------------------------- after Done
+
+
+def test_a_sink_write_failing_after_the_create_never_orphans_the_object(engine, control):
+    """The create returned Done, then the sink write was refused: the entry
+    stays open over the transitional row (never closed `failed`, which
+    recover would read as "nothing was made" and the next apply would create
+    a duplicate, finding 2). The next apply's recover records the object —
+    `tainted`, no sink holds its secret — and the plan replaces it."""
+    control.control("fail", op="put_secret", error="Forbidden", times=1)
+    result = engine.run(PROGRAM, case="sink")
+    res = by_address(result)["res"]
+    assert res["status"] == "failed" and "stays open" in res["error"]["message"], res
+    [first] = objects(control, "fake:Secretive")
+    assert [(e["address"], e["op"]) for e in engine.info()["open_journal"]] == [("res", "create")]
+    result = engine.run(PROGRAM, case="sink")
+    [entry] = [e for e in result["recovery"]["entries"] if e["op"] == "create"]
+    assert entry["resolution"] == "done" and "tainted" in entry["detail"], entry
+    assert {a["kind"] for a in result["actions"]} == {"replace.create", "replace.delete"}
+    assert result["status"] == "finished", result["outcomes"]
+    [now] = objects(control, "fake:Secretive")
+    assert now["pid"] != first["pid"]
+    row = engine.state()["res"]["data"]
+    assert (row["pid"], row["status"]) == (now["pid"], "live")
+    assert engine.info()["open_journal"] == []
+    assert engine.plan(PROGRAM, case="sink")["actions"] == []

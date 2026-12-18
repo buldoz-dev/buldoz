@@ -297,7 +297,12 @@ C1 is between 1 and 2 (intent recorded, nothing sent).
   closed. A crash between intent and row leaves an entry without a row:
   nothing was sent. A closed entry never leaves a `creating` row tracking an
   object; the only `creating` row without an open entry is DBR's D3/D4 (no
-  object), which recover removes.
+  object), which recover removes. **◆** (proposal, review of 12-18) Once a
+  create's `Done` is received, a failure before its row is written (a sink
+  write refused, the row's data not computable) never closes the entry
+  `failed`: the identifier is journaled in `outcome` and the entry stays
+  open, so the next apply's recover records the object (`tainted` when no
+  sink holds its generated secret).
 - **Composites** run each step with the whole protocol (own entry `op: step`,
   C1/C4/C5) and write the row after each: `substeps[step] = done`, status
   `partial` until the last step; a failed step leaves `partial` with that

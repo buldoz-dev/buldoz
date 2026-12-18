@@ -704,6 +704,17 @@ class Executor:
         if patch.get("status") in ("done", "failed", "abandoned") and (address, seq) in self._local.open:
             self._local.open.remove((address, seq))
 
+    def _leave_open(self, address: str, seq: int, outcome: Mapping[str, Any] | None = None) -> None:
+        """The entry stays open for recover whatever the action's outcome (the
+        object may exist): ``outcome`` (the identifier known) is journaled first."""
+        if outcome:
+            try:
+                self._journal_update(address, seq, {"outcome": dict(outcome)})
+            except Exception:  # noqa: BLE001 - recover still finds it by markers / identify
+                pass
+        if (address, seq) in self._local.open:
+            self._local.open.remove((address, seq))
+
     def _client_token(self, address: str, op: str, step: str = "") -> str:
         """03 § journal: deterministic per (run, address, op, step), reused on retries."""
         return hashlib.sha256(f"{self.run_id}|{address}|{op}|{step}|0".encode()).hexdigest()[:32]
@@ -1519,8 +1530,7 @@ class Executor:
                     # last answer was lost: the object may exist. The entry stays
                     # open with the transitional row: recover looks again and
                     # reports orphan suspects (03 § Recover).
-                    if (address, seq) in self._local.open:
-                        self._local.open.remove((address, seq))
+                    self._leave_open(address, seq)
                     raise ProviderError(exc.error_class, f"{exc.message}; the object may exist: its journal "
                                         "entry stays open for `bdz recover`", code=exc.code,
                                         outcome_unknown=exc.outcome_unknown) from None
@@ -1528,24 +1538,34 @@ class Executor:
                     undo()
                 raise
             done = found
-        props, stored = self._observed(done, None, address=address, applied=applied)
-        for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
-            stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)
-        sensitive = {p[0] for p in done.sensitive_paths if p}
-        self._set_result(address, props, sensitive)
-        with self._lock:
-            self._created_at[address] = time.monotonic()
-        self.faults.hit(points[1])
-        substeps = None
-        if stepwise:
-            substeps = {"create": {"status": "done", "at": _iso()},
-                        **{name: {"status": "pending", "at": _iso()} for name in steps}}
-        data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
-                              generation=generation, substeps=substeps)
-        if steps:
-            data["status"] = "partial"
-        if finalize is not None:
-            data = finalize(data)
+        try:
+            props, stored = self._observed(done, None, address=address, applied=applied)
+            for name, uri in self._write_sinks(action, outcome, done, props, generation).items():
+                stored[name] = hmac_value(*self.hmac_key, props[name], ref=uri)
+            sensitive = {p[0] for p in done.sensitive_paths if p}
+            self._set_result(address, props, sensitive)
+            with self._lock:
+                self._created_at[address] = time.monotonic()
+            self.faults.hit(points[1])
+            substeps = None
+            if stepwise:
+                substeps = {"create": {"status": "done", "at": _iso()},
+                            **{name: {"status": "pending", "at": _iso()} for name in steps}}
+            data = self._row_data(action, done=done, applied=applied, stored_observed=stored, base=base,
+                                  generation=generation, substeps=substeps)
+            if steps:
+                data["status"] = "partial"
+            if finalize is not None:
+                data = finalize(data)
+        except (LeaseExpired, StoreError, CredentialError):
+            raise  # the run aborts: its open entries stay for recover
+        except Exception as exc:
+            # 03 § Write protocol: the object exists (Done), so the entry is never
+            # closed `failed` over the transitional row — the next apply's recover
+            # finds the object (journaled identifier), writes its row and checks
+            # its sinks (a generated secret no sink holds: `tainted`).
+            self._leave_open(address, seq, {"identifier": done.identifier})
+            raise _after_create(exc, address) from exc
         self._put(address, data)
         self.faults.hit(points[2])
         self._journal_update(address, seq, {"status": "done", "outcome": {"identifier": done.identifier}})
@@ -2130,6 +2150,15 @@ class Executor:
         if not found or found == ours:
             return None
         return found
+
+
+def _after_create(exc: Exception, address: str) -> ProviderError:
+    """The error of a create that failed after the object was made (a sink
+    write, the row's data): reported on the action, the entry left open."""
+    what = exc.message if isinstance(exc, ProviderError) else f"{type(exc).__name__}: {exc}"
+    return ProviderError(exc.error_class if isinstance(exc, ProviderError) else "Fatal",
+                         f"{address}: created, then {what}; its journal entry stays open for `bdz recover`",
+                         code=exc.code if isinstance(exc, ProviderError) else "")
 
 
 def _sink_target(uri: str, default_backend: str) -> tuple[str, str]:
