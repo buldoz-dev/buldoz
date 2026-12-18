@@ -145,7 +145,7 @@ partition + account, Azure tenant + subscription, GCP project.
 
 ## Later
 
-`bdz iam policy --phase observe|apply --stack S` can generate least-privilege
-policies from the registry (each type declares the API calls its observe and
-apply paths use). Not M0, but the registry should record those calls from M2
-on so the generator is possible.
+Least-privilege permissions per phase (`bdz permissions show|policy|check`,
+a pre-apply check): **(proposal, M7)** [18](18-permissions.md). The registry
+records the provider calls per operation (`api_calls`) since M2, which is
+the fallback source there.

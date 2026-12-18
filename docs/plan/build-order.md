@@ -110,6 +110,21 @@ in-memory queue/scheduler and a local git repository.
 | M6.5 | Registry `health`, status aggregation, failure budget, fighting detection, `lock: managed` and `config` triggers, drift hints | RC-11, RC-12, RC-16, RC-18, RC-19 |
 | M6.6 | AWS runtime: container image, Lambda + Fargate/CodeBuild runners, SQS FIFO, EventBridge rules (webhook, SSM/AppConfig, CloudTrail), Scheduler, per-trust-domain roles; deployed as a Buldoz stack | RC-* on AWS (nightly) |
 
+### M7 — Permissions (proposal)
+
+Spec: [18-permissions.md](../specs/m0/18-permissions.md). Least-privilege
+requirements per phase (stack mode and plan mode), native documents, and a
+pre-apply identity check. Needs M1 step 18 (CLI) for M7.1; M7.1–M7.3 run
+entirely against the fake; M7.4–M7.5 are in `buldoz-dev/buldoz-aws`.
+
+| # | Step | Repos | Closes |
+|---|---|---|---|
+| M7.1 | Neutral model + `permissions.schema.json`, aggregation, stack and plan mode from registry `api_calls` and plain overlays, S3 store requirements, `bdz permissions show` | buldoz | PM-01, PM-02 (registry level), PM-11, PM-12, PM-18, PM-20 |
+| M7.2 | `buldoz.v1` additions (`Permissions`, `RenderPermissionDocuments`, `CheckPermissions`); provider SDK + contract-kit checks; fake capability + `enforce_permissions` control | buldoz, buldoz-python | PM-03, PM-04, PM-06, PM-07, PM-16, PM-19 |
+| M7.3 | `bdz permissions policy` / `check`, plan artifact `permissions`, `plan --check-permissions`, apply pre-check (08 step 4b), `Forbidden` enrichment, `[permissions]` config | buldoz | PM-05, PM-08…10, PM-13…15, PM-17 |
+| M7.4 | AWS: Service Authorization Reference snapshot, derivation from mappings (`x-permissions`), hook call declarations, CloudFormation cross-check, Cloud Control types, IAM policy render with splitting, `SimulatePrincipalPolicy` check | buldoz-aws | provider tests (18 § Conformance) |
+| M7.5 | test-infra runner allows generated (diffed against the hand-written ones, then replacing them); nightly under the generated documents | buldoz-aws | nightly green |
+
 ## Notes on order
 
 - Step 1 established the test conventions every later step follows:

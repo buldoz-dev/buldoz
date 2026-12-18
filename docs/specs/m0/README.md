@@ -25,6 +25,7 @@ reopen these documents.
 | [15-secrets.md](15-secrets.md) | Sensitivity marks, HMAC / encrypted fields / sinks, per-stack keys, `full` mode, redaction | engine, stores |
 | [16-remote-values.md](16-remote-values.md) | Values from other stacks: exports as pointers read live (same store), cloud publishing (across stores/tools), readers | users, engine |
 | [17-reconciler.md](17-reconciler.md) | **(proposal, M6)** Reconciler ("Argo CD mode"): triggers, per-stack FIFO queue, iteration state machine, holds/gate/approvals, yield and continuation, outbox fan-out, status and health | reconciler runtime, engine, users |
+| [18-permissions.md](18-permissions.md) | **(proposal, M7)** Least-privilege permissions: neutral requirement model (phase, native action, resource selector, ownership-tag conditions, why), stack and plan modes, optional `permissions` / render / check backend capability, `bdz permissions show\|policy\|check`, pre-apply check; AWS realization from the Service Authorization Reference | engine, providers, users, CI |
 
 Machine-readable contracts (validated in CF-01):
 
@@ -131,6 +132,12 @@ These fill gaps the design conversation left open. Each is marked
     the whole plan for approval by `plan_hash`; an iteration can span
     invocations by continuing the same plan; cross-stack fan-out follows
     value changes through `readers` via an outbox ([17](17-reconciler.md)).
+17. Permissions are cloud-neutral in the engine: a requirement is a phase, an
+    opaque provider-native action, a resource selector, conditions (ownership
+    markers only where the provider says the cloud enforces them) and a
+    `why`; providers contribute through an optional capability (requirements,
+    native documents, identity checks) and fall back to the registry's
+    `api_calls` ([18](18-permissions.md)).
 
 ## Open questions from the handoff
 
