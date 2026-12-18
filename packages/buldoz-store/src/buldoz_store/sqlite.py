@@ -568,17 +568,22 @@ class SQLiteStore:
                         subtree=lease.subtree,
                         mode=lease.mode,
                     )
+            kept = list(alive)
             for lease in expired:
-                # Taking over an expired overlapping lease: its run can no
-                # longer append to the journal (04 § Fences in the data).
-                if overlaps(lease.subtree, subtree) and lease.holder.get("run_id"):
+                if not overlaps(lease.subtree, subtree):
+                    # not taken over: it stays (its holder may still renew it)
+                    # until an overlapping acquisition takes it over
+                    kept.append(lease)
+                elif lease.holder.get("run_id"):
+                    # Taking over an expired overlapping lease: its run can no
+                    # longer append to the journal (04 § Fences in the data).
                     db.execute(
                         "UPDATE runs SET status = 'interrupted' WHERE run_id = ? AND status = 'running'",
                         (lease.holder["run_id"],),
                     )
             counter += 1
             lease = Lease(stack, subtree, mode, counter, dict(holder), now, float(ttl_s))
-            db.save_lease_record(stack, counter, [*alive, lease])
+            db.save_lease_record(stack, counter, [*kept, lease])
             if mode == "exclusive":
                 db.execute(
                     "INSERT INTO fence_floors (stack, subtree, floor) VALUES (?, ?, ?) "

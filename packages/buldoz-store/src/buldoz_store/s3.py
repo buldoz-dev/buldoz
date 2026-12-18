@@ -753,10 +753,12 @@ class S3Store:
             counter = record["fence_counter"] + 1
             lease = Lease(stack, subtree, mode, counter, dict(holder), now, float(ttl_s))
             outcome["lease"] = lease
-            outcome["taken_over"] = [
-                x.holder["run_id"] for x in expired if overlaps(x.subtree, subtree) and x.holder.get("run_id")
-            ]
-            return {"fence_counter": counter, "leases": [x.to_wire() for x in (*alive, lease)]}
+            taken = [x for x in expired if overlaps(x.subtree, subtree)]
+            outcome["taken_over"] = [x.holder["run_id"] for x in taken if x.holder.get("run_id")]
+            # an expired lease not taken over stays (its holder may still renew
+            # it) until an overlapping acquisition takes it over
+            kept = [*alive, *(x for x in expired if not overlaps(x.subtree, subtree))]
+            return {"fence_counter": counter, "leases": [x.to_wire() for x in (*kept, lease)]}
 
         self._update(f"stacks/{stack}/leases", mutate)
         lease: Lease = outcome["lease"]

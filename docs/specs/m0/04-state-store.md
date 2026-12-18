@@ -75,11 +75,17 @@ All leases of a stack live in **one lease record** per stack:
                 "granted_at": "<store time>", "ttl_s": 60 } ] }
 ```
 
-- `acquire` reads the record, drops expired leases, checks overlap
+- `acquire` reads the record, takes over (drops, and marks their runs
+  `interrupted`) the expired leases that overlap its subtree, checks overlap
   (segment-wise prefix, [03](03-state.md#locks--authoritative-while-held-disposable-after-expiry))
-  against the rest, appends the new lease with `fence = ++fence_counter`, and
+  against the live ones, appends the new lease with `fence = ++fence_counter`, and
   writes the record back with compare-and-set. Two concurrent acquisitions
   of overlapping subtrees cannot both succeed: one CAS loses and retries.
+  ◆ **(proposal, correctness review 2026-12-18)** Expired leases that do
+  not overlap stay in the record (their holder may still renew them) until
+  an overlapping acquisition takes them over: dropped without interrupting
+  their run, a later acquisition of their subtree would find nothing to take
+  over, and the stale run would keep appending to the journal.
 - The record is never deleted; `fence_counter` only grows. Fences are
   therefore comparable across all subtrees of a stack.
 - `renew` and `release` are CAS updates of the record.

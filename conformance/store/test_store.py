@@ -367,6 +367,25 @@ def test_st09_expiry_takeover_with_store_time(store):
     assert code_of(old.call, "renew", lease=lease) == "LeaseLost"
 
 
+def test_st09_an_expired_lease_is_kept_until_taken_over(store):
+    """An acquisition that does not overlap an expired lease leaves it in the
+    record: a later overlapping acquisition still finds it, takes it over and
+    interrupts its run (else the stale run keeps its journal rights)."""
+    old, new = store(), store()
+    rid = "01J0000000000000000000KEEP"
+    lease, _ = _holder_with_row(old, rid)  # net/vpc
+    _set_offset([old, new], TTL + 1)
+    new.call("acquire", stack=STACK, subtree="other", mode="exclusive", holder=holder("NEW1"))
+    assert new.call("get_run", run_id=rid)["status"] == "running"
+    renewed = old.call("renew", lease=lease)  # nobody took it: its holder may still renew it
+    assert renewed["fence"] == lease["fence"]
+    _set_offset([old, new], 3 * TTL)
+    new.call("acquire", stack=STACK, subtree="other2", mode="exclusive", holder=holder("NEW2"))
+    new.call("acquire", stack=STACK, subtree="net", mode="exclusive", holder=holder("NEW3"))
+    assert new.call("get_run", run_id=rid)["status"] == "interrupted"
+    assert code_of(old.call, "append_journal", entry=entry(rid, 1, "net/vpc"), fence=lease["fence"]) == "LeaseLost"
+
+
 def test_st09_holder_clock_is_irrelevant(store):
     """Only the store's clock decides: a holder whose own clock runs 10 min
     ahead does not expire its lease early (SQLite: each process is the store
