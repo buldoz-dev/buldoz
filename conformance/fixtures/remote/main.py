@@ -8,7 +8,8 @@
 - `pub` (`with_pub=1`): a Secretive whose generated secret is published to
   the fake SSM (16 § C);
 - exports: `vpc_id` (provider-assigned), `vpc_name` (interp), `size`
-  (applied input), `size_label` (cel), `db_password` (given secret),
+  (applied input), `size_label` (cel, prefix `label_prefix`, default `n-`),
+  `db_password` (given secret),
   `db_secret` (generated secret); `drop` (comma list) removes some.
 
 `role=app` — the consumer; `reads` (comma list) picks what it reads:
@@ -33,7 +34,7 @@ if role == "net":
             "vpc_id": vpc.id,
             "vpc_name": Output.concat("vpc-", vpc.name),
             "size": vpc.size,
-            "size_label": cel("'n-' + string(s)", s=vpc.size),
+            "size_label": cel(f"'{config.get('label_prefix') or 'n-'}' + string(s)", s=vpc.size),
         }
     else:
         exports = {}

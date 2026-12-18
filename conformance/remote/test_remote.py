@@ -99,6 +99,20 @@ def test_rv03_producer_apply_between_plan_and_apply_is_stale(rv):
     assert any(c["kind"] == "foreign_exports" for c in out["execution"]["changed"])
 
 
+def test_rv03_an_older_plan_never_undoes_a_newer_export_change(rv):
+    """The stack's own export set: an exports-only plan (`size_label` n- → b-)
+    applied after a newer apply (n- → c-) is stale, not applied on top."""
+    rv.net()
+    path, _ = rv.plan_file(NET, label_prefix="b-")
+    exports = json.loads(path.read_text())["exports"]
+    assert [(c["name"], c["change"]) for c in exports] == [("size_label", "changed")]
+    assert rv.net(label_prefix="c-")["status"] == "finished"
+    code, out, err = rv.apply_file(path)
+    assert (code, out["status"]) == (4, "stale"), (out, err[-2000:])
+    assert [(c["kind"], c.get("name")) for c in out["execution"]["changed"]] == [("export", "size_label")]
+    assert "'c-'" in json.dumps(rv.exports(NET)[0]["size_label"]["definition"])
+
+
 # --------------------------------------------------------------------------- RV-04
 
 

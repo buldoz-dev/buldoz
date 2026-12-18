@@ -414,6 +414,27 @@ def _now() -> str:
     return _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def exports_changed_since_plan(changes: list[Mapping[str, Any]], current: Mapping[str, Any]
+                               ) -> list[dict[str, Any]]:
+    """The planned export changes whose export no longer is what the plan
+    saw (its ``before``; absent for an addition): another apply changed it
+    since (16; correctness review 2026-12-18). Applying the change on top
+    would silently undo that apply."""
+    from buldoz_core import digest
+
+    stale = []
+    for change in changes:
+        entry = current.get(change["name"])
+        now = entry.get("definition") if isinstance(entry, Mapping) and "definition" in entry else entry
+        if change["change"] == "added":
+            same = entry is None
+        else:
+            same = entry is not None and digest(now) == digest(change.get("before"))
+        if not same:
+            stale.append({"kind": "export", "name": change["name"], "change": change["change"]})
+    return stale
+
+
 def publish(executor: Any, plan: Mapping[str, Any], result: Any) -> None:
     """End of an apply, under the run's leases (16, 03): the export set when
     the plan changes it (whole-stack lease only) and this stack's readers
@@ -430,6 +451,9 @@ def publish(executor: Any, plan: Mapping[str, Any], result: Any) -> None:
         else:
             try:
                 current, version = store.get_exports(stack)
+                stale = exports_changed_since_plan(changes, current)
+                if stale:
+                    raise Conflict("changed since plan: " + ", ".join(c["name"] for c in stale))
                 new = dict(current)
                 for change in changes:
                     if change["change"] == "removed":
