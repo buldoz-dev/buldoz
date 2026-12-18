@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 
 import pytest
 
@@ -73,3 +74,49 @@ def test_automtls_with_go_provider_fails_as_documented(provider_path, socket_dir
         finally:
             client.kill()
     assert "connect" in str(excinfo.value).lower() or "handshake" in str(excinfo.value).lower()
+
+
+RANDOM_OVERLAY = {
+    "kind": "tfrandom", "provider": SOURCE, "launch": {"auto_mtls": False}, "identity_config": [],
+    "ownership_codec": {"keys": {"managed_by": "buldoz:managed-by", "stack": "buldoz:stack",
+                                 "address": "buldoz:address"},
+                        "value_charset": ".", "value_max": 256, "case_sensitive": True},
+    "types": {"tfrandom:random_id": {"tf_type": "random_id", "identity": ["id"]}},
+}
+
+
+def test_wp01_plain_backend_starts_from_the_cached_schema(provider_path, tmp_path, monkeypatch):
+    """tf-aws.md § Design 2 with a real Go provider: the first start asks the
+    schema once and keeps the process as the first instance; the next start
+    launches nothing (plain marker, keyed by the zip hash), a lifecycle then
+    works on processes never asked for their schema when the provider allows it."""
+    from buldoz_engine.backend import BackendClient
+
+    monkeypatch.setenv("BULDOZ_SCHEMA_CACHE", str(tmp_path))
+    key = "sha256:" + provider_path.parent.name  # the install directory is named by the zip hash
+    first = BackendClient("tfrandom", [str(provider_path)], plain_overlay=RANDOM_OVERLAY, schema_key=key).start()
+    try:
+        assert first.plain and first._plain.protocol_version == 5
+        assert "GetSchema" in first.rpc_log and (tmp_path / f"{provider_path.parent.name}.plain").is_file()
+        first.apply("r", {}, op="create", type_name="tfrandom:random_id", desired={"byte_length": 4})
+        assert first._plain._spare is None and len(first._plain._instances) == 1  # the schema process, adopted
+    finally:
+        first.close()
+
+    second = BackendClient("tfrandom", [str(provider_path)], plain_overlay=RANDOM_OVERLAY, schema_key=key)
+    began = time.perf_counter()
+    second.start()
+    started = time.perf_counter() - began
+    try:
+        assert second._client is None and second.rpc_log == [] and started < 0.5, started
+        done = second.apply("r", {}, op="create", type_name="tfrandom:random_id", desired={"byte_length": 4})
+        assert len(done.identifier["id"]) >= 6 and done.properties["byte_length"] == 4
+        [slot] = second.observe("r", {}, [{"type": "tfrandom:random_id", "by_ids": [done.identifier]}])
+        [obs] = slot["observations"]
+        assert obs["pid"] == done.pid
+        second.apply("r", {}, op="delete", type_name="tfrandom:random_id", identifier=done.identifier,
+                     prior={"observed": done.properties})
+        optional = second._plain._schema_optional
+        assert second.rpc_log.count("GetSchema") == (0 if optional else 2)
+    finally:
+        second.close()

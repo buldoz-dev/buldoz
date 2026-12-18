@@ -5,7 +5,8 @@ layer", build-order § After M1, M5). Provider chosen by Antoine:
 **hashicorp/aws** from `registry.opentofu.org`. Role (decision of 12-14):
 a user escape hatch beside the native `aws` provider, not a tier of it.
 
-Status: **plan, measured, no code** (2026-12-17). Every number below was
+Status: **plan, measured; build-order steps 1 and 3 done** (2026-12-18,
+§ [Steps 1 and 3](#steps-1-and-3-done-2026-12-18)). Every number below was
 measured on this machine (AMD Ryzen AI MAX+ 395, 32 threads, 121 GB,
 NVMe, Debian trixie, kernel 7.3) against hashicorp/aws **6.75.0**
 linux_amd64 and Floci 2.6.0 (`buldoz-floci`, region eu-west-1), driven
@@ -186,7 +187,8 @@ engine.
 Did not, or only with care:
 
 1. **Reads need `id`** (engine bug, above): the overlay identity must be the
-   attribute the provider reads by, or the engine must fill `id`.
+   attribute the provider reads by, or the engine must fill `id`. **Fixed**
+   (step 1): overlay `read_id`.
 2. **`skip_requesting_account_id = true` breaks identity import** ("Provider
    configured with Account ID "" cannot be used to import resources from
    account 000000000000") **and the VPC list** (0 objects). Floci answers
@@ -197,23 +199,111 @@ Did not, or only with care:
    and by identity. Reads by that URL work. Real AWS URLs parse.
 4. **IAM role list objects have `tags: {}`** (`ListRoles` returns no tags):
    a tag filter on list objects silently misses ours. Owner search must read
-   each listed role (or skip the list for this type).
+   each listed role (or skip the list for this type). **Fixed** (step 1):
+   `list_complete: false`.
 5. **No tag filter in any list config**: `by_owner` lists every object of
    the type in the region and filters client-side.
 6. **Overlay limits** of step 17's format: `list_config` is provider-wide
    (`region` is unknown to `aws_iam_role`'s list schema) and `{}` falls back
    to the default `{tags: $owner_tags}`, which no tfaws list schema has.
+   **Fixed** (step 1): per-type `list_config`, keys a list schema lacks
+   dropped, `{}` honoured.
 7. **Provider waits**: SQS create/update 25 s, delete 42 s, read just after
    delete 35 s, inside single RPCs the engine cannot cut (EN-26 limit).
 8. Nested blocks: the engine sends `null` for absent list/set blocks where
    Terraform sends empty collections. SDKv2 accepted it (S3's nine blocks
    planned unknown, then empty); framework resources may not. Send what
-   Terraform sends.
+   Terraform sends. **Fixed** (step 1).
 
 One stray call: a validation probe configured without the endpoint
 overrides reached real AWS STS/IAM with the fake `test` keys and got 403
 `InvalidClientTokenId` (no resource touched). Tests must always set the
 endpoints, as `aws_smoke` refuses a non-local endpoint.
+
+**Stray calls, found 2026-12-18 in the 12-17 logs**: every S3 bucket read
+above also sent S3 Control `ListTagsForResource` to **real AWS**
+(`000000000000.s3-control.eu-west-1.amazonaws.com`, 5 requests in
+`calls.log`/`list.log`, answered 403 `AccessDenied` to the `test` keys; the
+provider then fell back to `GetBucketTagging` on Floci, no resource
+touched): `endpoints` overrode `s3` but not `s3control`. With `s3control`
+set to Floci the provider addresses S3 Control by host
+(`000000000000.127.0.0.1:19566`, "no such host") and the bucket create
+fails. So **`aws_s3_bucket` cannot run Floci-only** until Floci answers S3
+Control on a host the provider can build (or the provider takes a
+path-style S3 Control endpoint); the tfaws Floci CI (step 6) must set
+`s3control` and keep S3 cases out, or route `*.127.0.0.1` names. The
+2026-12-18 check below leaves S3 out.
+
+## Steps 1 and 3 (done 2026-12-18)
+
+Engine (`plain.py`, `backend.py`, `config.py`, `run.py`), the fake's plain
+surface (`buldoz_fake/plain.py`) and buldoz-python (`goplugin` stderr tail,
+lazy registry validators). Spec: [05 § Plain-provider
+overlay](../specs/m0/05-backend.md#plain-provider-overlay), [step17-plain.md
+§ Overlay](step17-plain.md#overlay-proposal); tests WP-10, WP-11
+([07](../specs/m0/07-conformance.md)) in `conformance/plain/test_tf_provider.py`,
+WP-01 (`hashicorp/random` through `BackendClient`, schema cached).
+
+**Step 1.** Overlay type keys `read_id` (+ `read_id_format`): the engine
+fills the provider's read key from the identity before `ReadResource`, a
+plan/apply of an existing object and `ImportResourceState` (its id text),
+and never sends it in a configuration; `list_config` per type (`{}` = no
+filter; values `$owner_tags`, `config.<key>`, literals; keys a type's list
+schema lacks dropped); `list_complete: false` (each listed object read, ≤
+`max_inflight` in parallel, before the owner filter); absent nested blocks
+sent as Terraform does (list/set → `[]`, map → `{}`, group → object of
+nulls); `default_tags`/`ignore_tags` setting or hiding a marker key refused
+(literals at load, resolved values before the launch); goplugin keeps a
+bounded stderr tail without lines below `info` (4 KiB per line), and an RPC
+failing on a dead provider quotes its last 20 lines. The fake learnt each
+behaviour (`BULDOZ_FAKE_PLAIN_QUIRKS`: `read_by_id`, `blocks`,
+`list_untagged`, `list_no_tag_filter`).
+
+**Step 3.** `BackendClient(schema_key=…)`; `config.providers()` sets it to
+the installed zip's `sha256:` (this platform's lock hash). The raw
+`GetSchema`/`GetMetadata`/`GetResourceIdentitySchemas` answers are cached in
+one file, `~/.cache/buldoz/schemas/<zip sha256>.plain` (`BULDOZ_SCHEMA_CACHE`;
+header + zlib, written atomically, a damaged entry is dropped and fetched
+again); the file is the plain marker: a start with it launches nothing and
+sends nothing. Without it, the process that answered `Describe` and the
+schema is adopted, unconfigured, as the first (backend, phase) instance.
+cty types are built per type on first use; a provider without
+`get_provider_schema_optional` gets `GetProviderSchema` before
+`ConfigureProvider` on every process (the fake's
+`BULDOZ_FAKE_PLAIN_SCHEMA_REQUIRED`). The fake's process starts faster too:
+its cloud module and the registry's `jsonschema` validators are loaded on
+first use (neither is needed by a provider process).
+
+Measured 2026-12-18 on the shared machine (load average 30–35 on 32 threads:
+absolute times are above the unloaded ones of § Measurements; before and
+after interleaved in the same minutes):
+
+| | Before (main 8104f86) | After |
+|---|---|---|
+| Fake: `BackendClient.start()` | 0.30 s (launch, `Describe`, schema, all types) | **0.001 s** (cache: no process) |
+| Fake: provider launch + handshake | 0.36 s (median of 12) | **0.28 s** (lazy imports) |
+| Fake: start + first call of a phase | 0.60–0.66 s | **0.27–0.29 s** |
+| Fake: processes after a plan + apply phase | 3: RSS 209–219 MB, PSS 78–85 MB | 2: RSS 134 MB, PSS 50 MB |
+| hashicorp/aws: `start()` | 3.6 s (1.6–1.8 s unloaded, above) | **0.044 s** warm (read + inflate + parse 6.7 MB); 1.1 s without a key (no cty for all types) |
+| hashicorp/aws: first start, cold cache | – | 1.4 s, then the first phase only configures (0.08 s) |
+| hashicorp/aws: processes after a plan + apply phase, warm | describe process (≈ 560 MB private with the schema) + 2 instances | 2 instances: RSS 841 MB, PSS 627 MB, private 413 MB |
+| hashicorp/aws: cache entry | – | 597 KB (zlib) |
+
+The first call of a phase is the provider launch + `Configure`
+(hashicorp/aws: 0.44–0.65 s at this load, 0.18–0.30 s unloaded): the cache
+removes the describe process, not that launch. A cold-cache start keeps the
+process that answered the schema, so that instance holds the schema's
++160 MB (Go does not give it back) for the command.
+
+**hashicorp/aws 6.75.0 on Floci** (manual, not in CI; `endpoints` for sqs,
+s3, s3control, sts, iam, ec2): `aws_iam_role` with identity `name` +
+`read_id: id` + `list_complete: false`, and `aws_vpc` with the overlay-wide
+`list_config: {region: config.region}` (`region` dropped for the role, kept
+for the VPC): create, `by_ids` with the natural identity (found; absent after
+delete), `by_owner` (the role found by reading each listed role, the VPC by
+the list), import by natural identity, delete: all ✓, 8–27 ms per call once
+the instances run. Two resource types converted to cty, the other 1,773
+never.
 
 ## Design
 
@@ -278,7 +368,8 @@ that never got `GetSchema`).
   would save that and add a lifecycle. Revisit for the reconciler (M6),
   where a runner can keep its instances for the iteration.
 - **Logs**: drain stderr, parse the JSON lines, keep `warn`/`error` for
-  error reports (the 200-line tail is all trace today).
+  error reports (the 200-line tail is all trace today). Done (step 1): ◆
+  the tail keeps `info` and above (and lines without a level: panics).
 - Never call `PrepareProviderConfig` on the hot path (1.3 s with
   `endpoints`); validate the provider config against the schema.
 
@@ -440,9 +531,9 @@ depends on tfaws**.
 
 | Metric | Today (measured) | Target |
 |---|---|---|
-| tfaws overhead per command, warm cache (excl. cloud calls) | 1.6–1.8 s start + 0.2–0.3 s per phase | ≤ 0.3 s per (backend, phase); no describe process |
+| tfaws overhead per command, warm cache (excl. cloud calls) | 1.6–1.8 s start + 0.2–0.3 s per phase | ≤ 0.3 s per (backend, phase); no describe process — **done**: start 0.044 s, no describe process (§ Steps 1 and 3) |
 | First use of a version | not measured as one step: 4 s download + 4.5 s unzip + 0.35 s schema | ≤ 10 s, once per version and platform |
-| Engine schema handling | 1.0 s (all types) | ≤ 20 ms + 0.5 ms per type used |
+| Engine schema handling | 1.0 s (all types) | ≤ 20 ms + 0.5 ms per type used — 44 ms measured under load (inflate + parse of the cached 6.7 MB) + per type used |
 | Provider pin check per plan/apply | 0.64 s hash | ≤ 5 ms (install manifest) |
 | Memory per tfaws backend (plan / apply) | describe process with schema + 2 instances ≈ 0.8–1 GB RSS | ≤ 0.25 GB / ≤ 0.5 GB |
 | Plan-time provider plan | n/a | ≤ 5 ms per planned resource (measured 1–4 ms) |
@@ -493,9 +584,9 @@ follow them there.
 
 | # | Step | Repo | Closes |
 |---|---|---|---|
-| 1 | **Plain-path fixes found here**, fake first: overlay `read_id` (fill `id` before read/import), per-type `list_config` (drop keys the list schema lacks, `{}` honoured), `list_complete: false` → read each listed object, empty collections for absent list/set blocks, refuse `default_tags`/`ignore_tags` on marker keys, stderr log filtering. The fake learns the matching behaviours | buldoz | new WP tests (reads by id, list without tags, per-type list config) |
+| 1 ✅ | **Plain-path fixes found here**, fake first: overlay `read_id` (fill `id` before read/import), per-type `list_config` (drop keys the list schema lacks, `{}` honoured), `list_complete: false` → read each listed object, empty collections for absent list/set blocks, refuse `default_tags`/`ignore_tags` on marker keys, stderr log filtering. The fake learns the matching behaviours | buldoz | new WP tests (reads by id, list without tags, per-type list config) |
 | 2 | **Acquisition**: lock `providers` section written (resolve/strict, all platforms from `packages`), signature against pinned fingerprints, install manifest + plan pin from the lock (no per-run executable hash), cache prune | buldoz (installer → buldoz-python after the split) | PL pins, offline tests on recorded registry answers |
-| 3 | **Schema cache + lean start**: cache keyed by zip sha256, plain marker (no `Describe` probe), no describe process, lazy cty types; `get_provider_schema_optional` respected | buldoz | start ≤ 0.3 s per (backend, phase) on the fake; WP-01 still green with `hashicorp/random` |
+| 3 ✅ | **Schema cache + lean start**: cache keyed by zip sha256, plain marker (no `Describe` probe), no describe process, lazy cty types; `get_provider_schema_optional` respected | buldoz | start ≤ 0.3 s per (backend, phase) on the fake; WP-01 still green with `hashicorp/random` |
 | 4 | **Generated layer from tfplugin schemas**: `bdz-registry` importer (schema, read-only, provider-computed, sensitive, write-only, identity, list, tags, implied cty type), overlay generated from the bundle | buldoz (registry tool) | RG tests on the fake's schema + a recorded small provider schema |
 | 5 | **Provider plan at plan time** for plain types: `plan_resource` → `requires_replace` (replace), planned unknowns, no-change suppression; sensitive prior values sent decrypted (SC-12) | buldoz | WP tests with a fake ForceNew-only attribute and a StateFunc-like one; SC-12 |
 | 6 | **tfaws content + Floci CI**: curated layer and overlay for the M2 type set, MPL generated bundle pinned to 6.75.0, diagnostics table, `conformance/tfaws` (contract kit, lifecycle, drift, rebuild) per push | buldoz-aws ◆ | CF-02 on a real Terraform provider (07, M5) |

@@ -35,20 +35,35 @@ Diagnostics carry no machine code: the first error diagnostic is classified
 by the overlay's pattern table, then the engine's default table; unmatched →
 ``Fatal`` (05 § Errors in fallback).
 
-Overlay format: docs/plan/step17-plain.md § Overlay (proposal).
+Overlay format: docs/plan/step17-plain.md § Overlay (proposal), with the
+per-type keys of docs/plan/tf-aws.md (``read_id``, ``list_config``,
+``list_complete``).
+
+Start (tf-aws.md § Design 2): the provider's raw ``GetProviderSchema`` /
+``GetMetadata`` / ``GetResourceIdentitySchemas`` answers are cached under a
+key naming the binary (the zip sha256 of an installed provider), with the
+plain marker: a later start launches nothing and asks nothing (no
+``Describe`` probe). Without a cached copy, the process that answered
+``Describe`` becomes the first (backend, phase) instance. Per-type cty types
+are built on first use.
 """
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
 import shutil
+import struct
 import tempfile
 import threading
+import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -68,9 +83,13 @@ from .environment import provider_env
 if TYPE_CHECKING:  # pragma: no cover
     from .backend import BackendClient
 
-__all__ = ["PlainBackend", "PlainOverlayError", "classify", "find_overlay", "load_overlay", "DEFAULT_PATTERNS"]
+__all__ = ["PlainBackend", "PlainOverlayError", "ProviderSchemas", "check_provider_tags", "classify",
+           "fetch_schemas", "find_overlay", "load_cached_schemas", "load_overlay", "schema_cache_dir",
+           "store_schemas", "DEFAULT_PATTERNS"]
 
 OVERLAY_ENV = "BULDOZ_PLAIN_OVERLAYS"  # os.pathsep-separated directories holding <kind>.json
+SCHEMA_CACHE_ENV = "BULDOZ_SCHEMA_CACHE"  # directory of the schema cache (default: <XDG cache>/buldoz/schemas)
+STDERR_IN_ERRORS = 20  # last plugin stderr lines (already filtered by level) quoted when a provider dies
 
 # The engine's default diagnostic table (05 § Errors in fallback), tried after
 # the overlay's. Conservative: phrases the large providers' SDKs use; anything
@@ -114,14 +133,59 @@ def load_overlay(source: str | Path | Mapping[str, Any]) -> dict[str, Any]:
     for key in ("kind", "types", "identity_config", "ownership_codec"):
         if key not in data:
             raise PlainOverlayError(f"plain-provider overlay: missing {key!r}")
+    if "list_config" in data and not isinstance(data["list_config"], Mapping):
+        raise PlainOverlayError("plain-provider overlay: list_config must be an object")
     for name, spec in data["types"].items():
         if not isinstance(spec, Mapping) or not spec.get("tf_type"):
             raise PlainOverlayError(f"plain-provider overlay: type {name!r} needs a tf_type")
+        if "list_config" in spec and not isinstance(spec["list_config"], Mapping):
+            raise PlainOverlayError(f"plain-provider overlay: type {name!r}: list_config must be an object")
+        if "read_id" in spec and not (isinstance(spec["read_id"], str) and spec["read_id"]):
+            raise PlainOverlayError(f"plain-provider overlay: type {name!r}: read_id must name an attribute")
+        if "read_id_format" in spec and "read_id" not in spec:
+            raise PlainOverlayError(f"plain-provider overlay: type {name!r}: read_id_format without read_id")
     for rule in data.get("diagnostics", []):
         re.compile(rule["match"])
         if rule.get("class") not in _CLASSES and rule.get("class") != "$class":
             raise PlainOverlayError(f"plain-provider overlay: unknown class {rule.get('class')!r}")
+    # literal values only here; references (config.<key>, credentials) are checked once resolved
+    check_provider_tags({k: v for k, v in (data.get("provider_config") or {}).items() if not isinstance(v, str)},
+                        data["ownership_codec"])
     return data
+
+
+def _as_blocks(value: Any) -> list[Any]:
+    """A provider-config block as Terraform encodes it: one object, or a list
+    of them (``default_tags`` is a list block of at most one element)."""
+    if value is None or isinstance(value, str):
+        return []
+    if isinstance(value, Mapping):
+        return [value]
+    return list(value) if isinstance(value, list | tuple) else []
+
+
+def check_provider_tags(provider_config: Mapping[str, Any], codec: Mapping[str, Any]) -> None:
+    """Refuse a provider configuration whose ``default_tags`` set, or whose
+    ``ignore_tags`` hide, a Buldoz marker key (tf-aws.md § 4): the markers are
+    merged per resource into its tag attribute, and a provider-wide tag or an
+    ignored key would stamp every object (imported ones too) or make ours
+    invisible to owner searches. Raises ``PlainOverlayError``."""
+    fold = (lambda s: s) if codec.get("case_sensitive", True) else str.lower
+    markers = {fold(str(k)) for k in (codec.get("keys") or {}).values() if k}
+    problems = []
+    for block in _as_blocks(provider_config.get("default_tags")):
+        tags = block.get("tags") if isinstance(block, Mapping) and "tags" in block else block
+        if isinstance(tags, Mapping):
+            problems += [f"default_tags sets {k!r}" for k in tags if fold(str(k)) in markers]
+    for block in _as_blocks(provider_config.get("ignore_tags")):
+        if not isinstance(block, Mapping):
+            continue
+        problems += [f"ignore_tags.keys holds {k!r}" for k in block.get("keys") or () if fold(str(k)) in markers]
+        problems += [f"ignore_tags.key_prefixes holds {p!r}" for p in block.get("key_prefixes") or ()
+                     if any(m.startswith(fold(str(p))) for m in markers)]
+    if problems:
+        raise PlainOverlayError("plain-provider configuration must leave the Buldoz marker keys "
+                                f"({', '.join(sorted(markers))}) alone: {'; '.join(problems)}")
 
 
 def classify(diagnostics: Sequence[Mapping[str, Any]], table: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
@@ -160,6 +224,7 @@ class _TF:
     fields the fallback uses are the same)."""
 
     def __init__(self, client: PluginClient):
+        self.client = client
         self.version = client.protocol_version
         if self.version == 5:
             self.pb, self.stub = tf5, tf5_grpc.ProviderStub(client.channel)
@@ -176,18 +241,31 @@ class _TF:
             try:
                 return method(*args, **kwargs)
             except grpc.RpcError as exc:
-                raise _rpc_error(name, exc) from None
+                raise _rpc_error(name, exc, self.client) from None
 
         return call
 
-    def metadata(self, timeout: float):
-        return self._rpc("GetMetadata")(self.pb.GetMetadata.Request(), timeout=timeout)
+    def _raw(self, name6: str, name5: str | None, request: Any, timeout: float) -> bytes:
+        """A unary call answered as the response's wire bytes (what the schema
+        cache stores; parsing is the caller's)."""
+        name = name5 if self.version == 5 and name5 else name6
+        self.calls.append(name)
+        method = self.client.channel.unary_unary(f"/tfplugin{self.version}.Provider/{name}",
+                                                 request_serializer=type(request).SerializeToString,
+                                                 response_deserializer=None)
+        try:
+            return method(request, timeout=timeout)
+        except grpc.RpcError as exc:
+            raise _rpc_error(name, exc, self.client) from None
 
-    def schema(self, timeout: float):
-        return self._rpc("GetProviderSchema", "GetSchema")(self.pb.GetProviderSchema.Request(), timeout=timeout)
+    def metadata_raw(self, timeout: float) -> bytes:
+        return self._raw("GetMetadata", None, self.pb.GetMetadata.Request(), timeout)
 
-    def identity_schemas(self, timeout: float):
-        return self._rpc("GetResourceIdentitySchemas")(self.pb.GetResourceIdentitySchemas.Request(), timeout=timeout)
+    def schema_raw(self, timeout: float) -> bytes:
+        return self._raw("GetProviderSchema", "GetSchema", self.pb.GetProviderSchema.Request(), timeout)
+
+    def identity_schemas_raw(self, timeout: float) -> bytes:
+        return self._raw("GetResourceIdentitySchemas", None, self.pb.GetResourceIdentitySchemas.Request(), timeout)
 
     def configure(self, config: bytes, timeout: float):
         req = (self.pb.Configure.Request if self.version == 5 else self.pb.ConfigureProvider.Request)(
@@ -238,22 +316,30 @@ class _TF:
         try:
             yield from stream
         except grpc.RpcError as exc:
-            raise _rpc_error("ListResource", exc) from None
+            raise _rpc_error("ListResource", exc, self.client) from None
 
     def read_data_source(self, type_name: str, config: bytes, timeout: float):
         return self._rpc("ReadDataSource")(self.pb.ReadDataSource.Request(
             type_name=type_name, config=self.pb.DynamicValue(msgpack=config)), timeout=timeout)
 
 
-def _rpc_error(name: str, exc: grpc.RpcError) -> Exception:
+def _rpc_error(name: str, exc: grpc.RpcError, client: PluginClient | None = None) -> Exception:
     """A failed RPC (not a diagnostic): the plugin crashed or is unreachable.
-    Unavailable / deadline → Transient (retried); anything else → Fatal."""
+    Unavailable / deadline → Transient (retried); anything else → Fatal. A
+    plugin that exited is quoted: the last lines of its stderr tail
+    (``goplugin`` keeps no log line below info: a Terraform provider logs at
+    trace whatever ``TF_LOG`` says)."""
     from .backend import ProviderError
 
     code = exc.code() if hasattr(exc, "code") else None
     cls = "Transient" if code in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED) else "Fatal"
     details = exc.details() if hasattr(exc, "details") else str(exc)
-    return ProviderError(cls, f"{name} failed: {details}", code=f"rpc:{code.name if code else 'UNKNOWN'}",
+    message = f"{name} failed: {details}"
+    if client is not None and client.process.poll() is not None:
+        tail = "".join(client.stderr_tail().splitlines(keepends=True)[-STDERR_IN_ERRORS:]).strip()
+        message += f" (provider exited with code {client.process.returncode}" + (
+            f"; its stderr ends with:\n{tail})" if tail else ")")
+    return ProviderError(cls, message, code=f"rpc:{code.name if code else 'UNKNOWN'}",
                          outcome_unknown=name == "ApplyResourceChange")
 
 
@@ -290,6 +376,155 @@ def _unscrubbed(value: Any) -> Any:
     return value
 
 
+# --------------------------------------------------------------------------- schemas and their cache
+
+
+@dataclass
+class ProviderSchemas:
+    """A plain provider's schema answers as wire bytes (``b""``: the provider
+    does not implement that RPC), parsed on demand. 1,775 resource types of
+    hashicorp/aws: 6.7 MB, parsed in ≈ 15 ms; their cty types are built per
+    type on first use (``PlainBackend._facts``)."""
+
+    protocol: int
+    schema: bytes
+    metadata: bytes = b""
+    identity: bytes = b""
+    _parsed: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    def _parse(self, which: str, message: str) -> Any:
+        if which not in self._parsed:
+            raw = getattr(self, which)
+            pb = tf5 if self.protocol == 5 else tf6
+            self._parsed[which] = getattr(pb, message).Response.FromString(raw) if raw else None
+        return self._parsed[which]
+
+    @property
+    def provider_schema(self) -> Any:
+        return self._parse("schema", "GetProviderSchema")
+
+    @property
+    def provider_metadata(self) -> Any:
+        return self._parse("metadata", "GetMetadata")
+
+    @property
+    def identity_schemas(self) -> Any:
+        return self._parse("identity", "GetResourceIdentitySchemas")
+
+    @property
+    def schema_optional(self) -> bool:
+        """``get_provider_schema_optional``: the provider serves a process
+        that was never asked for its schema. Without it (or without
+        ``GetMetadata``, older providers), every process launched gets a
+        ``GetProviderSchema`` before ``ConfigureProvider``, as Terraform does."""
+        for msg in (self.provider_metadata, self.provider_schema):
+            if msg is not None and msg.HasField("server_capabilities") \
+                    and msg.server_capabilities.get_provider_schema_optional:
+                return True
+        return False
+
+
+def fetch_schemas(client: PluginClient, timeout: float) -> tuple[ProviderSchemas, list[str]]:
+    """Ask a launched plain provider for its schema, metadata and resource
+    identity schemas (the last two are optional RPCs). Returns the schemas and
+    the RPC names called; an error diagnostic → ``PlainOverlayError``."""
+    from .backend import ProviderError
+
+    tf = _TF(client)
+    schemas = ProviderSchemas(client.protocol_version, tf.schema_raw(timeout))
+    problems = _diags(schemas.provider_schema.diagnostics)
+    if any(p["severity"] == "error" for p in problems):
+        raise PlainOverlayError(f"GetProviderSchema failed: {problems}")
+    try:
+        schemas.metadata = tf.metadata_raw(timeout)
+    except ProviderError:  # older providers: no GetMetadata
+        pass
+    try:
+        schemas.identity = tf.identity_schemas_raw(timeout)
+    except ProviderError:  # providers before resource identity
+        pass
+    return schemas, tf.calls
+
+
+def schema_cache_dir() -> Path:
+    """``BULDOZ_SCHEMA_CACHE``, else ``<XDG_CACHE_HOME or ~/.cache>/buldoz/schemas``
+    (beside the installed providers, not inside their verified directories)."""
+    explicit = os.environ.get(SCHEMA_CACHE_ENV)
+    if explicit:
+        return Path(explicit)
+    return Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "buldoz" / "schemas"
+
+
+_CACHE_MAGIC = b"BULDOZ-PLAIN-SCHEMAS 1\n"  # the plain marker: a file in this format says "plain provider"
+
+
+def _cache_file(key: str) -> Path:
+    """``sha256:<hex>`` (an installed provider's zip) → ``<hex>.plain``; any
+    other key is hashed into a file name."""
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", key):
+        name = key.split(":", 1)[1]
+    else:
+        name = "k-" + hashlib.sha256(key.encode("utf-8")).hexdigest()
+    return schema_cache_dir() / f"{name}.plain"
+
+
+def load_cached_schemas(key: str) -> ProviderSchemas | None:
+    """The cached schemas of the binary ``key`` names, or None (absent, or
+    unreadable: a damaged entry is removed and fetched again)."""
+    path = _cache_file(key)
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+    try:
+        if not data.startswith(_CACHE_MAGIC):
+            raise ValueError("not a schema cache file")
+        pos = len(_CACHE_MAGIC)
+        (size,) = struct.unpack_from(">I", data, pos)
+        header = json.loads(data[pos + 4:pos + 4 + size])
+        if header.get("key") != key or not header.get("plain"):
+            raise ValueError("another key")
+        payload = zlib.decompress(data[pos + 4 + size:])
+        lengths = [int(header["lengths"][k]) for k in ("schema", "metadata", "identity")]
+        if sum(lengths) != len(payload):
+            raise ValueError("truncated")
+        parts, at = [], 0
+        for n in lengths:
+            parts.append(payload[at:at + n])
+            at += n
+        schemas = ProviderSchemas(int(header["protocol"]), *parts)
+        schemas.provider_schema  # noqa: B018 - parse now: a damaged entry must fail here
+        return schemas
+    except Exception:  # noqa: BLE001 - any damage: drop the entry, the caller asks the provider again
+        with contextlib.suppress(OSError):
+            path.unlink(missing_ok=True)
+        return None
+
+
+def store_schemas(key: str, schemas: ProviderSchemas) -> Path | None:
+    """Cache ``schemas`` under ``key`` (best effort: an unwritable cache only
+    costs the next start a provider launch). Atomic: a reader sees the old
+    entry, the new one or none."""
+    path = _cache_file(key)
+    header = json.dumps({"key": key, "plain": True, "protocol": schemas.protocol,
+                         "lengths": {"schema": len(schemas.schema), "metadata": len(schemas.metadata),
+                                     "identity": len(schemas.identity)}}, sort_keys=True).encode("utf-8")
+    body = zlib.compress(schemas.schema + schemas.metadata + schemas.identity, 6)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(_CACHE_MAGIC + struct.pack(">I", len(header)) + header + body)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+    except OSError:
+        return None
+    return path
+
+
 # --------------------------------------------------------------------------- the adapter
 
 
@@ -309,10 +544,66 @@ class _Instance:
             shutil.rmtree(self.socket_dir, ignore_errors=True)
 
 
-class PlainBackend:
-    """The semantic operations of ``BackendClient`` over plain tfplugin RPCs."""
+@dataclass
+class _Facts:
+    """What the fallback needs of one resource type's schema, built on first
+    use (0.5 ms a type instead of 1 s for the 1,775 of hashicorp/aws)."""
 
-    def __init__(self, owner: BackendClient, overlay: Mapping[str, Any]):
+    type: cty.ObjectType
+    block: Any  # Schema.Block
+    sensitive: set[str]
+    computed_only: set[str]
+    optional_computed: set[str]
+
+
+# Schema.NestedBlock.NestingMode values (identical in tfplugin5 and 6)
+_SINGLE, _LIST, _SET, _MAP, _GROUP = 1, 2, 3, 4, 5
+
+
+def _fill_blocks(block: Any, value: Any) -> Any:
+    """``value`` (an object of ``block``) with absent nested blocks as
+    Terraform sends them: list and set blocks → empty collections, map blocks
+    → an empty map, group blocks → an object of nulls (and so on inside);
+    single blocks stay null. SDKv2 resources take null; framework resources
+    may refuse it (tf-aws.md, "what did not" 8)."""
+    if not isinstance(value, dict) or not len(block.block_types):
+        return value
+    for nested in block.block_types:
+        name, mode, child = nested.type_name, nested.nesting, nested.block
+        current = value.get(name)
+        if current is None:
+            if mode in (_LIST, _SET):
+                value[name] = []
+            elif mode == _MAP:
+                value[name] = {}
+            elif mode == _GROUP:
+                value[name] = _fill_blocks(child, {a.name: None for a in child.attributes})
+        elif mode in (_LIST, _SET) and isinstance(current, list):
+            value[name] = [_fill_blocks(child, dict(v)) if isinstance(v, Mapping) else v for v in current]
+        elif mode == _MAP and isinstance(current, Mapping):
+            value[name] = {k: _fill_blocks(child, dict(v)) if isinstance(v, Mapping) else v
+                           for k, v in current.items()}
+        elif mode in (_SINGLE, _GROUP) and isinstance(current, Mapping):
+            value[name] = _fill_blocks(child, dict(current))
+    return value
+
+
+def _format_id(template: str, identity: Mapping[str, Any]) -> str | None:
+    """``read_id_format`` (``"{GroupId}/{MemberName}"``) over the identity; a
+    missing attribute → None."""
+    try:
+        return re.sub(r"\{(\w+)\}", lambda m: str(identity[m.group(1)]), template)
+    except KeyError:
+        return None
+
+
+class PlainBackend:
+    """The semantic operations of ``BackendClient`` over plain tfplugin RPCs.
+
+    ``schemas``: the provider's (``fetch_schemas`` or the cache)."""
+
+    def __init__(self, owner: BackendClient, overlay: Mapping[str, Any], schemas: ProviderSchemas, *,
+                 rpc_log: Sequence[str] = ()):
         self.owner = owner
         self.overlay = dict(overlay)
         self.kind = owner.kind
@@ -324,42 +615,75 @@ class PlainBackend:
         self._types: dict[str, dict[str, Any]] = {k: dict(v) for k, v in self.overlay["types"].items()}
         self._by_tf = {v["tf_type"]: k for k, v in self._types.items()}
         self._patterns = list(self.overlay.get("diagnostics", []))
-        self.rpc_log: list[str] = []
-        # schema discovery on the process the owner launched for Describe
-        assert owner._client is not None
-        meta_tf = _TF(owner._client)
-        self.protocol_version = meta_tf.version
-        schema = meta_tf.schema(self._timeout)
-        problems = _diags(schema.diagnostics)
-        if any(p["severity"] == "error" for p in problems):
-            raise PlainOverlayError(f"GetProviderSchema of {self.kind} failed: {problems}")
-        from .backend import ProviderError
-
-        try:
-            meta = meta_tf.metadata(self._timeout)
-            self._listable = {m.type_name for m in meta.list_resources}
-        except ProviderError:  # older providers: no GetMetadata
-            self._listable = set()
+        self.rpc_log: list[str] = list(rpc_log)
+        self.schemas = schemas
+        self.protocol_version = schemas.protocol
+        self._spare: _Instance | None = None  # see adopt
+        schema = schemas.provider_schema
+        self._schema = schema
+        meta = schemas.provider_metadata
+        self._listable = {m.type_name for m in meta.list_resources} if meta is not None else set()
         self._listable |= set(schema.list_resource_schemas.keys())
-        try:
-            ids = meta_tf.identity_schemas(self._timeout)
-            self._identity_schemas = dict(ids.identity_schemas)
-        except ProviderError:  # providers before resource identity
-            self._identity_schemas = {}
-        self.rpc_log.extend(meta_tf.calls)
-        self._provider_type = cty.block_type(schema.provider.block)
-        self._resource_types = {k: cty.block_type(v.block) for k, v in schema.resource_schemas.items()}
-        self._data_types = {k: cty.block_type(v.block) for k, v in schema.data_source_schemas.items()}
-        self._list_types = {k: cty.block_type(v.block) for k, v in schema.list_resource_schemas.items()}
-        self._sensitive = {k: {a.name for a in v.block.attributes if a.sensitive}
-                           for k, v in schema.resource_schemas.items()}
-        self._computed_only = {k: {a.name for a in v.block.attributes if a.computed and not a.optional}
-                               for k, v in schema.resource_schemas.items()}
-        self._optional_computed = {k: {a.name for a in v.block.attributes if a.computed and a.optional}
-                                   for k, v in schema.resource_schemas.items()}
-        missing = sorted(t["tf_type"] for t in self._types.values() if t["tf_type"] not in self._resource_types)
+        ids = schemas.identity_schemas
+        self._identity_schemas = dict(ids.identity_schemas) if ids is not None else {}
+        self._schema_optional = schemas.schema_optional
+        self._facts_cache: dict[str, _Facts] = {}
+        self._cty_cache: dict[tuple[str, str], cty.ObjectType] = {}
+        missing = sorted(t["tf_type"] for t in self._types.values() if t["tf_type"] not in schema.resource_schemas)
         if missing:
             raise PlainOverlayError(f"overlay of {self.kind} names resource types the provider lacks: {missing}")
+        for name, spec in self._types.items():
+            read_id = spec.get("read_id")
+            if not read_id:
+                continue
+            if read_id not in {a.name for a in schema.resource_schemas[spec["tf_type"]].block.attributes}:
+                raise PlainOverlayError(f"overlay of {self.kind}: {name}: read_id {read_id!r} is not an attribute "
+                                        f"of {spec['tf_type']}")
+            if not spec.get("read_id_format") and len(self._identity_attrs(name)) != 1:
+                raise PlainOverlayError(f"overlay of {self.kind}: {name}: a read_id over several identity "
+                                        "attributes needs a read_id_format")
+
+    def adopt(self, client: PluginClient, socket_dir: str) -> None:
+        """Take the process that answered the schema (never configured) as
+        the first (backend, phase) instance, instead of stopping it and
+        launching another (tf-aws.md § Design 2: no describe process)."""
+        with self._lock:
+            old, self._spare = self._spare, _Instance(client, socket_dir)
+        if old is not None:
+            old.close()
+
+    # ------------------------------------------------------------------ schema, lazily
+
+    def _facts(self, tf_type: str) -> _Facts:
+        facts = self._facts_cache.get(tf_type)
+        if facts is None:
+            block = self._schema.resource_schemas[tf_type].block
+            facts = _Facts(cty.block_type(block), block,
+                           {a.name for a in block.attributes if a.sensitive},
+                           {a.name for a in block.attributes if a.computed and not a.optional},
+                           {a.name for a in block.attributes if a.computed and a.optional})
+            with self._lock:
+                facts = self._facts_cache.setdefault(tf_type, facts)
+        return facts
+
+    def _cty(self, kind: str, name: str) -> cty.ObjectType | None:
+        """The implied type of a data source (``data``), list resource
+        (``list``) or the provider configuration (``provider``); None when
+        the provider has no such schema."""
+        key = (kind, name)
+        t = self._cty_cache.get(key)
+        if t is None:
+            if kind == "provider":
+                block = self._schema.provider.block
+            else:
+                schemas = self._schema.data_source_schemas if kind == "data" else self._schema.list_resource_schemas
+                if name not in schemas:
+                    return None
+                block = schemas[name].block
+            t = cty.block_type(block)
+            with self._lock:
+                t = self._cty_cache.setdefault(key, t)
+        return t
 
     # ------------------------------------------------------------------ describe
 
@@ -394,6 +718,9 @@ class PlainBackend:
     def close(self) -> None:
         with self._lock:
             instances, self._instances = list(self._instances.values()), {}
+            if self._spare is not None:
+                instances.append(self._spare)
+                self._spare = None
         for inst in instances:
             try:
                 inst.close()
@@ -416,15 +743,38 @@ class PlainBackend:
             creds = self._credentials.get(key)
         if inst is not None and inst.client.process.poll() is None:
             return inst
-        socket_dir = tempfile.mkdtemp(prefix="trp-", dir="/tmp")
-        os.chmod(socket_dir, 0o700)
-        env = provider_env(self.owner._env)  # 13 § Provider environment
-        client = launch(self.owner._command, env=env, auto_mtls=self.owner._auto_mtls, versions=(5, 6),
-                        socket_dir=socket_dir, timeout=self._timeout)
-        inst = _Instance(client, socket_dir)
+        provider_config = self._provider_config(config, creds)  # refused before any launch
+        with self._lock:  # the process that answered the schema, never configured yet: no launch
+            spare, self._spare = self._spare, None
+        if spare is not None and spare.client.process.poll() is None:
+            inst = spare
+        else:
+            if spare is not None:
+                spare.close()
+            socket_dir = tempfile.mkdtemp(prefix="trp-", dir="/tmp")
+            os.chmod(socket_dir, 0o700)
+            env = provider_env(self.owner._env)  # 13 § Provider environment
+            try:
+                client = launch(self.owner._command, env=env, auto_mtls=self.owner._auto_mtls, versions=(5, 6),
+                                socket_dir=socket_dir, timeout=self._timeout)
+            except BaseException:
+                shutil.rmtree(socket_dir, ignore_errors=True)
+                raise
+            inst = _Instance(client, socket_dir)
         try:
-            resp = inst.tf.configure(cty.encode_msgpack(self._provider_config(config, creds), self._provider_type),
-                                     self._timeout)
+            if inst.client.protocol_version != self.protocol_version:
+                from .backend import BackendError
+
+                if self.owner._schema_key:  # a stale entry (the key should name one binary): asked again next time
+                    with contextlib.suppress(OSError):
+                        _cache_file(self.owner._schema_key).unlink(missing_ok=True)
+                raise BackendError(f"provider {self.kind} negotiated protocol {inst.client.protocol_version}, its "
+                                   f"schemas were read with {self.protocol_version}: the cached entry is dropped, "
+                                   "run again")
+            if not self._schema_optional and inst is not spare:
+                # no get_provider_schema_optional: the provider expects its schema asked first
+                inst.tf.schema_raw(self._timeout)
+            resp = inst.tf.configure(cty.encode_msgpack(provider_config, self._cty("provider", "")), self._timeout)
             self._raise(resp.diagnostics, inst)
         except BaseException:
             inst.close()
@@ -438,18 +788,32 @@ class PlainBackend:
 
     def _provider_config(self, config: Mapping[str, Any], creds: Any) -> dict[str, Any]:
         """The overlay's ``provider_config``: attribute → ``"config.<key>"``,
-        ``"credentials"`` (all of them), ``"credentials.<key>"`` or a literal."""
-        out: dict[str, Any] = {name: None for name in self._provider_type.attrs}
+        ``"credentials"`` (all of them), ``"credentials.<key>"`` or a literal.
+        ``default_tags`` / ``ignore_tags`` touching a marker key are refused
+        (``check_provider_tags``)."""
+        out: dict[str, Any] = {name: None for name in self._cty("provider", "").attrs}
         for name, source in (self.overlay.get("provider_config") or {}).items():
-            value: Any = source
-            if isinstance(source, str) and source.startswith("config."):
-                value = config.get(source[len("config."):])
-            elif source == "credentials":
-                value = dict(creds) if isinstance(creds, Mapping) else None
-            elif isinstance(source, str) and source.startswith("credentials."):
-                value = (creds or {}).get(source[len("credentials."):]) if isinstance(creds, Mapping) else None
-            out[name] = value
+            out[name] = self._resolve(source, config, creds)
+        check_provider_tags(out, self.overlay["ownership_codec"])
         return out
+
+    @staticmethod
+    def _resolve(source: Any, config: Mapping[str, Any], creds: Any = None,
+                 owner_tags: Mapping[str, str] | None = None) -> Any:
+        """An overlay value: ``config.<key>`` (backend config), ``credentials``
+        / ``credentials.<key>`` (the phase's), ``$owner_tags`` (list configs:
+        the marker filter), else the literal."""
+        if not isinstance(source, str):
+            return source
+        if source.startswith("config."):
+            return config.get(source[len("config."):])
+        if source == "credentials":
+            return dict(creds) if isinstance(creds, Mapping) else None
+        if source.startswith("credentials."):
+            return creds.get(source[len("credentials."):]) if isinstance(creds, Mapping) else None
+        if source == "$owner_tags" and owner_tags is not None:
+            return dict(owner_tags)
+        return source
 
     def _log(self, inst: _Instance) -> None:
         calls, inst.tf.calls = inst.tf.calls, []
@@ -486,12 +850,12 @@ class PlainBackend:
 
         ident = self.overlay.get("identity") or {}
         source = ident.get("data_source")
-        if not source or source not in self._data_types:
+        t = self._cty("data", source) if source else None
+        if t is None:
             raise IdentityUnavailable(
                 f"plain provider {self.kind}: the overlay names no identity data source, so the identity of "
                 f"backend {backend_id} (phase {phase}) cannot be checked (10 § Identity check)")
         inst = self._instance(backend_id, config, phase)
-        t = self._data_types[source]
         resp = inst.tf.read_data_source(source, cty.encode_msgpack({k: None for k in t.attrs}, t), self._timeout)
         self._raise(resp.diagnostics, inst)
         state = _jsonable(cty.decode_msgpack(resp.state.msgpack, t)) or {}
@@ -549,10 +913,42 @@ class PlainBackend:
         return {a: state[a] for a in attrs}
 
     def _full(self, tf_type: str, values: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """Every schema attribute (null when unset), absent list/set/map/group
+        blocks as Terraform sends them (``_fill_blocks``)."""
         if values is None:
             return None
-        t = self._resource_types[tf_type]
-        return {name: values.get(name) for name in t.attrs}
+        facts = self._facts(tf_type)
+        return _fill_blocks(facts.block, {name: values.get(name) for name in facts.type.attrs})
+
+    def _with_read_id(self, type_name: str, values: dict[str, Any] | None,
+                      identity: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """Fill the overlay's ``read_id`` attribute from the identity when it
+        is null: an SDKv2 resource reads (and imports) by ``id`` only, a state
+        with ``id`` null reads as gone (tf-aws.md, "what did not" 1). Its value:
+        ``read_id_format`` over the identity, else the single identity value."""
+        spec = self._spec(type_name)
+        attr = spec.get("read_id")
+        if values is None or not attr or values.get(attr) is not None or not identity:
+            return values
+        values[attr] = self._read_id_value(type_name, identity)
+        return values
+
+    def _read_id_value(self, type_name: str, identity: Mapping[str, Any]) -> str | None:
+        spec = self._spec(type_name)
+        if spec.get("read_id_format"):
+            return _format_id(spec["read_id_format"], identity)
+        value = identity.get(self._identity_attrs(type_name)[0])
+        return None if value is None else str(value)
+
+    def _provider_set(self, type_name: str) -> set[str]:
+        """Attributes never sent in a configuration: computed-only ones and
+        the ``read_id`` attribute (the provider's id; SDKv2 marks it
+        optional+computed, Terraform configurations never set it)."""
+        spec = self._spec(type_name)
+        out = set(self._facts(spec["tf_type"]).computed_only)
+        if spec.get("read_id"):
+            out.add(spec["read_id"])
+        return out
 
     def _tags_of(self, type_name: str, state: Mapping[str, Any]) -> dict[str, str]:
         spec = self._spec(type_name)
@@ -585,8 +981,9 @@ class PlainBackend:
         spec = self._spec(type_name)
         tf_type = spec["tf_type"]
         tag_attr = spec.get("tag_attribute")
-        for name in self._resource_types[tf_type].attrs:
-            if name == tag_attr or name in self._computed_only.get(tf_type, set()):
+        provider_set = self._provider_set(type_name)
+        for name in self._facts(tf_type).type.attrs:
+            if name == tag_attr or name in provider_set:
                 continue
             if values.get(name) is None and applied.get(name) is None and observed.get(name) is not None:
                 values[name] = observed[name]
@@ -622,7 +1019,7 @@ class PlainBackend:
         if identity is None:
             return None
         props = {k: v for k, v in state.items() if v is not None}
-        sensitive = sorted(k for k in self._sensitive.get(spec["tf_type"], set()) if k in props)
+        sensitive = sorted(k for k in self._facts(spec["tf_type"]).sensitive if k in props)
         return {"pid": self.pid(type_name, config, identity), "identifier": identity, "type": type_name,
                 "properties": props, "sensitive_paths": [[k] for k in sensitive],
                 "tags": self._tags_of(type_name, state), "via": via,
@@ -642,9 +1039,9 @@ class PlainBackend:
               identifier: Mapping[str, Any]) -> dict[str, Any] | None:
         spec = self._spec(type_name)
         tf_type = spec["tf_type"]
-        t = self._resource_types[tf_type]
+        t = self._facts(tf_type).type
         identifier = self._ident(type_name, identifier)
-        current = self._full(tf_type, identifier)
+        current = self._with_read_id(type_name, self._full(tf_type, identifier), identifier)
         resp = inst.tf.read(tf_type, cty.encode_msgpack(current, t), b"", self._timeout,
                             self._identity_bytes(tf_type, identifier))
         self._raise(resp.diagnostics, inst)
@@ -657,14 +1054,20 @@ class PlainBackend:
 
     def _list(self, inst: _Instance, type_name: str, config: Mapping[str, Any],
               tags: Mapping[str, str]) -> list[dict[str, Any]]:
+        """``ListResource``, results filtered by ``tags`` (no list config has a
+        tag filter on hashicorp/aws: every object of the type comes back). A
+        type whose list objects are incomplete (``list_complete: false``: IAM
+        roles are listed without their tags) has each listed object read."""
+        from .backend import ProviderError
+
         spec = self._spec(type_name)
         tf_type = spec["tf_type"]
-        lt = self._list_types.get(tf_type)
-        list_config = {name: None for name in (lt.attrs if lt is not None else {})}
-        for name, source in (self.overlay.get("list_config") or {"tags": "$owner_tags"}).items():
-            list_config[name] = dict(tags) if source == "$owner_tags" else source
-        out = []
-        t = self._resource_types[tf_type]
+        lt = self._cty("list", tf_type)
+        list_config = self._list_config(type_name, config, tags)
+        complete = spec.get("list_complete", True) is not False
+        t = self._facts(tf_type).type
+        listed: list[dict[str, Any]] = []
+        to_read: list[dict[str, Any]] = []
         stream = inst.tf.list_(tf_type, cty.encode_msgpack(list_config, lt) if lt is not None else b"",
                                self._timeout)
         for event in stream:
@@ -672,18 +1075,54 @@ class PlainBackend:
                 self._raise(event.diagnostic, inst)
             identity = self._decode_identity(tf_type, event.identity.identity_data) if event.HasField(
                 "identity") else None
-            if event.resource_object.msgpack:
-                state = cty.decode_msgpack(event.resource_object.msgpack, t)
+            state = cty.decode_msgpack(event.resource_object.msgpack, t) if event.resource_object.msgpack else None
+            if state and complete:
                 obs = self._observation(type_name, config, state, identity, "bulk")
-            elif identity is not None:
-                obs = self._read(inst, type_name, config, identity)
                 if obs is not None:
-                    obs["via"] = "bulk"
-            else:
-                obs = None
-            if obs is not None and all(obs["tags"].get(k) == v for k, v in tags.items()):
-                out.append(obs)
+                    listed.append(obs)
+                continue
+            # read it: the overlay's identity from the object when it has one, else the provider's
+            ident = (self._identity_of(type_name, _jsonable(dict(state))) if state else None) or identity
+            if ident is not None:
+                to_read.append(ident)
+        if to_read:
+            def one(ident: dict[str, Any]) -> dict[str, Any] | None:
+                try:
+                    return self._read(inst, type_name, config, ident)
+                except ProviderError as exc:
+                    if exc.error_class == "NotFound":  # deleted since it was listed
+                        return None
+                    raise
+
+            workers = max(1, min(int(self.overlay.get("max_inflight") or 8), len(to_read)))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for obs in pool.map(one, to_read):
+                    if obs is not None:
+                        obs["via"] = "bulk"
+                        listed.append(obs)
         self._log(inst)
+        return [o for o in listed if all(o["tags"].get(k) == v for k, v in tags.items())]
+
+    def _list_config(self, type_name: str, config: Mapping[str, Any],
+                     tags: Mapping[str, str]) -> dict[str, Any] | None:
+        """The type's ``list_config`` if it has one (``{}`` included: no
+        filter), else the overlay's, else ``{tags: $owner_tags}``; keys this
+        type's list schema lacks are dropped (list schemas differ per type:
+        ``region`` is unknown to ``aws_iam_role``'s)."""
+        spec = self._spec(type_name)
+        lt = self._cty("list", spec["tf_type"])
+        if lt is None:
+            return None
+        if "list_config" in spec:
+            template = spec["list_config"]
+        elif "list_config" in self.overlay:
+            template = self.overlay["list_config"]
+        else:
+            template = {"tags": "$owner_tags"}
+        out: dict[str, Any] = {name: None for name in lt.attrs}
+        for name, source in template.items():
+            if name in lt.attrs:
+                out[name] = self._resolve(source, config, owner_tags=tags)
         return out
 
     def observe(self, backend_id: str, config: Mapping[str, Any], requests: Sequence[Mapping[str, Any]],
@@ -779,14 +1218,15 @@ class PlainBackend:
 
         spec = self._spec(type_name)
         tf_type = spec["tf_type"]
-        t = self._resource_types[tf_type]
+        facts = self._facts(tf_type)
+        t = facts.type
         inst = self._instance(backend_id, config, "apply")
         prior = dict(prior or {})
         prior_state = None
         ident = self._ident(type_name, identifier) if identifier is not None else None
         if op != "create":
             observed = _unscrubbed(dict(prior.get("observed") or {}))
-            prior_state = self._full(tf_type, {**observed, **(ident or {})})
+            prior_state = self._with_read_id(type_name, self._full(tf_type, {**observed, **(ident or {})}), ident)
         if op == "delete":
             config_v = proposed = None
         else:
@@ -794,12 +1234,13 @@ class PlainBackend:
             if op == "update":
                 self._keep_foreign(type_name, values, _unscrubbed(dict(prior.get("applied") or {})), observed)
             self._with_markers(type_name, values, ownership_tags)
-            for name in self._computed_only.get(tf_type, set()):
+            provider_set = self._provider_set(type_name)
+            for name in provider_set:
                 values.pop(name, None)
             config_v = self._full(tf_type, values)
             proposed = dict(config_v)
             if prior_state is not None:  # ProposedNew: computed values carry over
-                for name in self._computed_only.get(tf_type, set()) | self._optional_computed.get(tf_type, set()):
+                for name in provider_set | facts.optional_computed:
                     if proposed.get(name) is None:
                         proposed[name] = prior_state.get(name)
 
@@ -861,7 +1302,12 @@ class PlainBackend:
         inst = self._instance(backend_id, config, "apply")
         ident = self._ident(type_name, identifier)
         identity_bytes = self._identity_bytes(tf_type, ident)
-        id_text = str(next(iter(ident.values()))) if len(ident) == 1 else json.dumps(ident, sort_keys=True)
+        if spec.get("read_id"):  # an SDKv2 resource imports by its id, as `terraform import` passes it
+            id_text = self._read_id_value(type_name, ident) or ""
+        elif len(ident) == 1:
+            id_text = str(next(iter(ident.values())))
+        else:
+            id_text = json.dumps(ident, sort_keys=True)
         resp = inst.tf.import_(tf_type, identity_bytes, id_text, self._timeout)
         self._raise(resp.diagnostics, inst)
         if not resp.imported_resources:

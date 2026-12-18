@@ -46,7 +46,6 @@ from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2_grpc
 from buldoz_provider.goplugin import serve
 
 from .client import FakeCloudClient
-from .cloud import make_pid
 from .plain import Provider, tf_schema, tf_type_name  # noqa: F401 - plain tfplugin6 surface (4b)
 from .registry import FakeRegistry, TypeSpec
 
@@ -61,6 +60,8 @@ DEFAULT_REGISTRY = Path(__file__).resolve().parents[4] / "docs" / "specs" / "m0"
 
 def pid_for(spec: TypeSpec, instance: dict[str, Any], identifier: dict[str, Any]) -> str:
     """Same format as the daemon (cloud.make_pid)."""
+    from .cloud import make_pid  # the cloud module is the daemon's: not imported at provider start
+
     region = "-" if spec.global_location else instance["region"]
     return make_pid(instance.get("partition", "fake"), instance["account"], region, spec.name, identifier)
 

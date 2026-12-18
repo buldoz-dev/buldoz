@@ -35,13 +35,23 @@ fallback uses are identical.
 
 **Schema.** `GetProviderSchema` (+ `GetMetadata` for the listable types,
 `GetResourceIdentitySchemas`) is read once on the process that answered
-`Describe`. The overlay's resource types must all exist in it.
+`Describe`. The overlay's resource types must all exist in it. Since
+[tf-aws](tf-aws.md) step 3 (2026-12-18): the raw answers are cached under the
+provider spec's `schema_key` (an installed provider: its zip sha256, set by
+`config.providers()`) in `BULDOZ_SCHEMA_CACHE` (default
+`~/.cache/buldoz/schemas/<zip sha256>.plain`, zlib); a cached entry is the
+plain marker, so the next start launches nothing and sends no `Describe`.
+Without a cached entry, the process that answered `Describe` and the schema
+is kept, unconfigured, and becomes the first (backend, phase) instance (no
+describe process). cty types are built per type on first use. A provider
+whose answers lack `get_provider_schema_optional` gets `GetProviderSchema`
+on every process before `ConfigureProvider`.
 
 **One instance per (backend, phase)** (10). `update_credentials` stores the
 phase's credentials and drops that instance; the next call launches a fresh
 process and `ConfigureProvider`s it from the overlay's `provider_config`
 template (backend config + that phase's credentials). A refresh is the same
-thing (restart). The describe process is never configured.
+thing (restart).
 
 **Pids** are built by the engine: `<kind>/<identity_config values>/<type>/<JCS
 of the identity>`; keys a type lists in `global_config` read `-` (global
@@ -94,6 +104,10 @@ dynamic) in the provider configuration and forwards them on every daemon
 call with `surface: tfplugin` (the call log records `surface`); its pids now
 use the plain format (same pids whether the extension is on or off);
 `BULDOZ_FAKE_PLAIN_UNLISTED` hides `ListResource` for listed types (WP-05);
+`BULDOZ_FAKE_PLAIN_QUIRKS` gives types what hashicorp/aws does (reads by
+`id` only, nested blocks refusing null, list objects without tags, a list
+configuration without a tag filter) and `BULDOZ_FAKE_PLAIN_SCHEMA_REQUIRED`
+drops `get_provider_schema_optional` (WP-10, WP-11; `buldoz_fake/plain.py`);
 `BULDOZ_FAKE_EXTENSION=off` starts the daemon with the extension off. Its
 overlay `buldoz_fake/overlays/fake.json` is generated from the registry
 (`python -m buldoz_fake.overlay <registry>`; a test keeps them equal).
@@ -121,7 +135,30 @@ overlay `buldoz_fake/overlays/fake.json` is generated from the registry
 ```
 
 `provider_config` values: `"config.<key>"` (backend config), `"credentials"`
-(the phase's credentials object), `"credentials.<key>"`, or a literal.
+(the phase's credentials object), `"credentials.<key>"`, or a literal; a
+`default_tags` that sets, or an `ignore_tags` that hides (`keys`,
+`key_prefixes`), a marker key is refused, at load for literals and before
+the launch for resolved values.
+
+Per-type keys added by [tf-aws](tf-aws.md) step 1 (2026-12-18), for what
+hashicorp/aws does:
+
+- `read_id`: the attribute the provider reads and imports by (SDKv2: `id`).
+  The engine fills it from the identity before `ReadResource`, a plan/apply
+  of an existing object and `ImportResourceState` (the import id text), and
+  never sends it in a configuration. Value: `read_id_format`
+  (`"{GroupId}/{MemberName}"` over the identity) or the single identity
+  attribute's value.
+- `list_config`: this type's list configuration (`{}` = no filter),
+  instead of the overlay-wide one (default `{tags: "$owner_tags"}`). Values:
+  `$owner_tags`, `config.<key>`, literals; keys the type's list schema lacks
+  are dropped.
+- `list_complete: false`: listed objects lack attributes (IAM roles are
+  listed without tags): each one is read (≤ `max_inflight` in parallel)
+  before the owner filter.
+
+Values sent for absent nested blocks follow Terraform: list and set blocks
+→ empty collections, map → `{}`, group → an object of nulls.
 `launch.auto_mtls: false` for Go Terraform providers (step 4b caveat).
 Registry property names are the provider's attribute names (the registry
 layer generated from `GetProviderSchema`, 11); a mapping between

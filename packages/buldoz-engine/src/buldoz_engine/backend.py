@@ -263,9 +263,13 @@ class BackendClient:
 
     def __init__(self, kind: str, command: Sequence[str], *, env: Mapping[str, str] | None = None,
                  timeout: float = 30.0, binary: str | None = None,
-                 plain_overlay: str | os.PathLike[str] | Mapping[str, Any] | None = None):
+                 plain_overlay: str | os.PathLike[str] | Mapping[str, Any] | None = None,
+                 schema_key: str | None = None):
         self.kind = kind
         self._overlay_source = plain_overlay
+        # Names the binary for the plain-provider schema cache (an installed
+        # provider: "sha256:<zip>"); None: no cache (tf-aws.md § Design 2).
+        self._schema_key = schema_key
         self._overlay: dict[str, Any] | None = None
         self._plain: _plain.PlainBackend | None = None
         self._auto_mtls = True
@@ -308,11 +312,28 @@ class BackendClient:
         return self._plain is None or self._plain.supports(type_name, selector)
 
     def start(self) -> BackendClient:
+        """Negotiate the provider. A plain provider whose schemas are cached
+        (``schema_key``) starts without any process: no ``Describe`` probe,
+        its (backend, phase) instances are launched on first use."""
+        try:
+            return self._start()
+        except BaseException:
+            self.close()  # never leave a provider process behind a failed start
+            raise
+
+    def _start(self) -> BackendClient:
         source = self._overlay_source if self._overlay_source is not None else _plain.find_overlay(self.kind)
         self._overlay = _plain.load_overlay(source) if source is not None else None
         # Go Terraform providers announce P-521 certificates the gRPC TLS stack
         # refuses: their overlay turns AutoMTLS off (step 4b).
         self._auto_mtls = bool(((self._overlay or {}).get("launch") or {}).get("auto_mtls", True))
+        if self._overlay is not None and self._schema_key:
+            with perf.phase("provider.schema_cache"):
+                cached = _plain.load_cached_schemas(self._schema_key)
+            if cached is not None:  # the plain marker: no Describe probe, no process
+                self._plain = _plain.PlainBackend(self, self._overlay, cached)
+                self.description = self._plain.describe()
+                return self
         self._socket_dir = tempfile.mkdtemp(prefix="trb-", dir="/tmp")
         os.chmod(self._socket_dir, 0o700)
         env = provider_env(self._env)  # 13 § Provider environment: an allowlist, never os.environ
@@ -362,8 +383,7 @@ class BackendClient:
                         f"no plain-provider overlay ({_plain.OVERLAY_ENV}/{self.kind}.json or the provider's "
                         "plain_overlay setting)"
                     ) from None
-                self._plain = _plain.PlainBackend(self, self._overlay)
-                return self._plain.describe()
+                return self._start_plain()
             raise BackendError(f"Describe failed for {self.kind}: {exc}") from None
         conc = resp.concurrency
         return {
@@ -384,6 +404,20 @@ class BackendClient:
                 "op_family": {t: dict(f.by_op) for t, f in conc.op_family.items()},
             },
         }
+
+    def _start_plain(self) -> dict[str, Any]:
+        """The process that answered ``Describe`` is a plain provider: read its
+        schemas (cached under ``schema_key``), then hand the process to the
+        fallback layer as its first (backend, phase) instance: one launch
+        fewer per command (tf-aws.md § Design 2)."""
+        assert self._client is not None and self._overlay is not None
+        schemas, calls = _plain.fetch_schemas(self._client, self._timeout)
+        if self._schema_key:
+            _plain.store_schemas(self._schema_key, schemas)
+        self._plain = _plain.PlainBackend(self, self._overlay, schemas, rpc_log=calls)
+        self._plain.adopt(self._client, self._socket_dir or "")
+        self._client, self._socket_dir, self._stub = None, None, None
+        return self._plain.describe()
 
     # ------------------------------------------------------------------ identity
 
@@ -696,6 +730,9 @@ class BackendClient:
     def wrap_key(self, backend_id: str, config: Mapping[str, Any], *, key_uri: str, plaintext: bytes,
                  context: Mapping[str, str]) -> bytes:
         """15 § Keys (step 14): wrap a store key under a KEK this provider serves (``secrets`` phase)."""
+        if self._plain is not None:
+            return self._plain.unsupported("wrap_key")
+
         def ask() -> Any:
             resp = self.stub.WrapKey(pb.WrapKeyRequest(phase=pb.PHASE_SECRETS, backend=_backend(backend_id, config),
                                                        key_uri=key_uri, plaintext=plaintext, context=dict(context)),
@@ -709,6 +746,9 @@ class BackendClient:
     def unwrap_key(self, backend_id: str, config: Mapping[str, Any], *, key_uri: str, wrapped: bytes,
                    context: Mapping[str, str]) -> bytes:
         """The plaintext key (memory only); ``Forbidden`` without decrypt rights for ``context``."""
+        if self._plain is not None:
+            return self._plain.unsupported("unwrap_key")
+
         def ask() -> Any:
             resp = self.stub.UnwrapKey(pb.UnwrapKeyRequest(phase=pb.PHASE_SECRETS,
                                                            backend=_backend(backend_id, config), key_uri=key_uri,
