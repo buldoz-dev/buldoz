@@ -67,6 +67,7 @@ class PlanFileError(Exception):
         super().__init__(f"{code}: {message}")
         self.code = code
         self.message = message
+        self.where = ""
 
 
 def _plan_validator() -> Validator:
@@ -108,11 +109,13 @@ def write_plan(artifact: Mapping[str, Any], directory: str | Path, *,
                 found.append((action["address"], path))
     if found:
         where = ", ".join(f"{address} {'/'.join(map(str, path))}" for address, path in found[:5])
-        raise PlanFileError("planfile.sensitive_literal",
-                            f"the plan sends sensitive values ({where}) it cannot carry — literals the program "
-                            "marks sensitive, or values computed from secrets: configure the store keys "
-                            "(settings encryption.kek, `bdz state keys init`) so they travel sealed, plan with "
-                            "the secrets phase (a plan made without secrets cannot carry them), or use secret()")
+        error = PlanFileError("planfile.sensitive_literal",
+                              f"the plan sends sensitive values ({where}) it cannot carry — literals the program "
+                              "marks sensitive, or values computed from secrets: configure the store keys "
+                              "(settings encryption.kek, `bdz state keys init`) so they travel sealed, plan with "
+                              "the secrets phase (a plan made without secrets cannot carry them), or use secret()")
+        error.where = where  # the CLI words it for its user (◆ DX audit E2)
+        raise error
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = directory / plan_file_name(artifact)

@@ -381,7 +381,7 @@ shipped with the SDK.
 |---|---|
 | program runs during deployment; `apply` callbacks run when values resolve | program runs at synth; `apply` runs on values known at plan, else traced (A4) |
 | `Pulumi.<stack>.yaml`, `pulumi config set --secret` | `buldoz.toml` `[config]`, `[env.<name>]`; secrets are refs (`{ secret = "ssm:/…" }`) |
-| `pulumi up` / `preview` / `refresh` / `destroy` | `bdz apply` / `plan` / `refresh`; destroy = remove from program (or `bdz apply --destroy`, [13](13-cli-config.md)) |
+| `pulumi up` / `preview` / `refresh` / `destroy` | `bdz apply` / `plan` / `refresh`; `bdz destroy` (◆ DX audit E3; or `bdz apply --destroy`, [13](13-cli-config.md#commands)), or remove from the program |
 | URN, `urn=` option | address (A2) |
 | random autoname suffix stored in state | deterministic suffix from store, stack, address, generation (A5) |
 | property names of `pulumi_aws` (Terraform-shaped) | CloudFormation names, as `pulumi_aws_native` |

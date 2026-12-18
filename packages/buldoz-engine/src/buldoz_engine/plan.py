@@ -210,8 +210,11 @@ def plan(
     known_stacks: Iterable[str] | None = None,
     read_rows: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
     ir_validated: bool = False,
+    destroy: bool = False,
 ) -> dict[str, Any]:
-    """``ir_validated``: the caller already ran ``validate_ir`` on this very
+    """``destroy`` (``bdz destroy``, ``--destroy``: the IR declares nothing):
+    deletes read as a destroy, not as resources removed from the program
+    (◆ DX audit E3). ``ir_validated``: the caller already ran ``validate_ir`` on this very
     IR (synth's ``emit`` does, 06), so the shape and graph checks are not run
     twice. ``foreign_rows``: rows of the other stacks the IR's aliases name (14)
     and reads (16). ``known_stacks``: every stack of the store (None: not
@@ -585,14 +588,16 @@ def plan(
                  "reason": f"moving to stack {moved_out[address]}"}, "main")
             continue
         life = data.get("lifecycle") or {}
+        why = "destroy" if destroy else "removed from the program"
         if life.get("protect"):
-            raise PlanError.one("plan.protected", f"{address} is protected and was removed from the program",
-                                data.get("origin"))
+            raise PlanError.one("plan.protected", f"{address} is protected and "
+                                + ("cannot be destroyed (remove `protect` first)" if destroy
+                                   else "was removed from the program"), data.get("origin"))
         if life.get("retain_on_delete"):
-            add({**base, "kind": "release", "reason": "removed from the program, retain_on_delete"}, "main")
+            add({**base, "kind": "release", "reason": f"{why}, retain_on_delete"}, "main")
         else:
-            add({**base, "kind": "delete", "pid": data["pid"], "reason": "removed from the program"}
-                if data.get("pid") else {**base, "kind": "delete", "reason": "removed from the program"}, "main")
+            add({**base, "kind": "delete", "pid": data["pid"], "reason": why}
+                if data.get("pid") else {**base, "kind": "delete", "reason": why}, "main")
     # ---- exclusive collections (02, 09): undeclared children of owned parents are drift
     for parent, collections in sorted((children or {}).items()):
         if parent not in nodes or decisions.get(parent, {}).get("kind") not in ("noop", "existing"):
@@ -650,6 +655,17 @@ def plan(
 
     exports = _export_changes(resolved.get("outputs", {}), exports_current or {}, readers or {},
                               export_sensitive)
+    shown = settings.get("_export_values")
+    if isinstance(shown, dict):  # ◆ DX audit E4: the values the CLI shows (never in the artifact)
+        for change in exports:
+            if "after" in change and not change["sensitive"]:
+                try:
+                    value = knowledge.resolve_value(change["after"], f"outputs.{change['name']}",
+                                                    ("outputs", change["name"]))
+                except Exception:  # noqa: BLE001 - known only after apply
+                    continue
+                if not _has_marker(value):
+                    shown[change["name"]] = value
     for change in exports:
         if change["readers"] and change["change"] in ("removed", "changed"):
             strict_findings.append({"kind": "reader_break", "export": change["name"], "readers": change["readers"],
@@ -1292,3 +1308,12 @@ def _embed_registry(actions, state, registries) -> dict[str, Any]:
             continue
         out[type_ref] = {"entry_hash": bundle.index[type_ref], "entry": copy.deepcopy(bundle.entry(type_ref))}
     return out
+
+
+def _has_marker(value: Any) -> bool:
+    """A ``$t`` value (unknown, hmac, interp, cel…) at any depth: not a plain value yet."""
+    if isinstance(value, Mapping):
+        return "$t" in value or any(_has_marker(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_marker(v) for v in value)
+    return False

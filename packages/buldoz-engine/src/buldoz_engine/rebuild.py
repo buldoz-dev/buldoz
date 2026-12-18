@@ -49,7 +49,7 @@ from .backend import BackendClient, IdentityMismatch, ProviderError
 from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretValues
 from .crypto import EncryptionError, Keys, SealedStore
 from .diff import tags_to_map
-from .execute import _Inflight, new_run_id
+from .execute import _Inflight, new_run_id, with_backend_config
 from .knowledge import (
     Knowledge,
     KnowledgeResolver,
@@ -710,7 +710,7 @@ class _Rebuild:
         }
         if obs.get("etag"):
             data["observed_etag"] = obs["etag"]
-        return data
+        return with_backend_config(data, self.backends)
 
 
 def rebuild(

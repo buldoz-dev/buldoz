@@ -380,13 +380,64 @@ def test_cl06_config_overrides_are_text(project):
 
 
 def test_cl06_failed_program_shows_its_stderr(project):
-    (project.root / "boom.py").write_text("raise RuntimeError('boom: missing setting xyz')\n", "utf-8")
+    (project.root / "boom.py").write_text("print('before the failure')\n"
+                                          "raise RuntimeError('boom: missing setting xyz')\n", "utf-8")
     project.write_toml(entry="boom.py")
     result = project.bdz("synth")
     assert result.code == 1
     assert "boom: missing setting xyz" in result.stderr
+    # ◆ DX audit E9: the program's own report is the error, without the
+    # engine's wrapper; what it printed first comes before it (E10)
+    assert "SynthError" not in result.stderr and "ProgramFailed" not in result.stderr, result.stderr
+    assert result.stderr.index("synth: before the failure") < result.stderr.index("error: ")
+    assert "boom: missing setting xyz" in result.stderr.split("error: ", 1)[1]
     as_json = project.bdz("synth", "--json")
     assert "boom: missing setting xyz" in as_json.event("program_output")["stderr"]
+    assert "boom: missing setting xyz" in as_json.event("error")["message"]
+    assert "SynthError" not in as_json.event("error")["message"]
+
+
+def test_cl06_other_synth_errors_keep_their_code(project):
+    """E9 covers a program that raised; an engine-side synth error (here a
+    program exiting 0 without emitting) still names its code."""
+    (project.root / "noemit.py").write_text("import os\nos._exit(0)\n", "utf-8")
+    project.write_toml(entry="noemit.py")
+    result = project.bdz("synth")
+    assert result.code == 1 and "SynthError: NoEmit" in result.stderr, result.stderr
+
+
+LOGGING_PROGRAM = """\
+from buldoz import export, log
+
+log.debug("debug detail")
+log.info("info line")
+log.warn("careful")
+print("printed line")
+export("x", 1)
+"""
+
+
+def test_program_logs_and_prints_are_shown_on_success(project):
+    """◆ DX audit E10: `buldoz.log` records (info and up; debug under -v) and
+    what the program printed, as `synth:` lines on stderr — stdout stays the
+    command's own (`bdz synth` prints the IR there)."""
+    (project.root / "logs.py").write_text(LOGGING_PROGRAM, "utf-8")
+    project.write_toml(entry="logs.py")
+    plan = project.bdz("plan")
+    assert plan.code == 0, plan.stderr
+    for line in ("synth: info line", "synth: warning: careful", "synth: printed line"):
+        assert line in plan.stderr, plan.stderr
+    assert "debug detail" not in plan.stderr + plan.stdout
+    assert "synth:" not in plan.stdout
+    assert "synth: debug: debug detail" in project.bdz("plan", "-v").stderr
+
+    synth = project.bdz("synth")
+    assert synth.code == 0 and json.loads(synth.stdout)["outputs"] == {"x": 1}
+    assert "synth: info line" in synth.stderr
+
+    event = project.bdz("plan", "--json").event("synth_output")
+    assert [(e["level"], e["message"]) for e in event["logs"]] == [("info", "info line"), ("warning", "careful")]
+    assert event["stdout"] == "printed line\n"
 
 
 def test_cl06_state_init_refuses_a_malformed_store_id(project):
@@ -476,3 +527,229 @@ def test_cl07_rebuild_reports_exports_the_next_apply_writes(project):
     applied = project.bdz("apply", "--yes", *new, "-c", "label=a")
     assert applied.code == 0 and "Exports written: base_id (added), label (added)." in applied.stdout
     assert set(adapter.exports(str(project.root / ".buldoz" / "rebuilt.db"), STACK)[0]) == {"base_id", "label"}
+
+
+# --------------------------------------------------------------------------- ◆ DX audit E2: keys on first use
+
+LITERAL_PROGRAM = """\
+from buldoz import Config
+from buldoz.providers import fake
+
+fake.Secretive("secret", owner="owner-1", password="literal-password-" + (Config().get("v") or "0042"))
+"""
+
+
+def _meta(project) -> dict:
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(project.store_path)
+    try:
+        return store.meta()[0]
+    finally:
+        store.close()
+
+
+def test_first_plan_makes_the_store_keys_it_needs(project):
+    """A write-only literal must travel sealed in the plan file: the first
+    plan of an empty local store creates the store keys (passphrase KEK)
+    instead of failing; without a passphrase it names the command to run."""
+    (project.root / "literal.py").write_text(LITERAL_PROGRAM, "utf-8")
+    project.write_toml(entry="literal.py")
+    refused = project.bdz("plan")
+    assert refused.code == 1
+    assert "secret Password" in refused.stderr and "bdz state init --kek passphrase" in refused.stderr
+    assert not (project.root / ".buldoz" / "plans").exists() or not list((project.root / ".buldoz" / "plans").iterdir())
+
+    env = {"BULDOZ_PASSPHRASE": "first-use-passphrase"}
+    plan = project.bdz("plan", "--json", env=env)
+    assert plan.code == 0, plan.stderr
+    assert plan.event("state_keys_created")["kek"] == "passphrase"
+    path = plan.event("plan")["plan_path"]
+    assert os.path.exists(path + ".auth")  # authenticated under the new HMAC key
+    raw = open(path).read()
+    assert "literal-password-0042" not in raw and '"sealed"' in raw
+    meta = _meta(project)
+    assert meta["encryption"]["kek"].startswith("passphrase:") and "dev_hmac_key" not in meta
+    assert [k["stack"] for k in meta["encryption"]["keys"]] == [STACK]
+
+    applied = project.bdz("apply", path, env=env)
+    assert applied.code == 0, applied.stderr
+    assert project.state()["secret"]["data"]["status"] == "live"
+    again = project.bdz("plan", "--detailed-exitcode", env=env)
+    assert again.code == 0 and "No changes." in again.stdout, again.stdout + again.stderr
+    assert "state_keys_created" not in [e["event"] for e in project.bdz("plan", "--json", env=env).events]
+    missing = project.bdz("plan")  # the keys are wrapped by the passphrase now
+    assert missing.code == 1 and "BULDOZ_PASSPHRASE" in missing.stderr
+
+
+def test_state_init_kek_adds_keys_to_a_store_without_them(project):
+    """A store used without keys (here applied once) gets them from `state
+    init --kek passphrase` instead of "already initialized"; its next plan
+    then sends the HMAC-compared values once more, and stops there."""
+    (project.root / "literal.py").write_text(LITERAL_PROGRAM, "utf-8")
+    project.write_toml(entry="literal.py")
+    assert project.bdz("apply", "--yes").code == 0
+    store_id = _meta(project)["store_id"]
+
+    # a store with state never gets keys behind the user's back, even with a passphrase at hand
+    held = project.bdz("plan", "-c", "v=2", env={"BULDOZ_PASSPHRASE": "not-used"})
+    assert held.code == 1 and "bdz state init --kek passphrase" in held.stderr, held.stdout + held.stderr
+    assert project.bdz("state", "init").code == 1
+    env = {"BULDOZ_PASSPHRASE": "upgrade-passphrase"}
+    init = project.bdz("state", "init", "--kek", "passphrase", env=env)
+    assert init.code == 0, init.stderr
+    assert "Store keys added" in init.stdout and "changed once" in init.stdout
+    meta = _meta(project)
+    assert meta["store_id"] == store_id and "dev_hmac_key" not in meta and meta["hmac_keys"]
+    twice = project.bdz("state", "init", "--kek", "passphrase", env=env)
+    assert twice.code == 1 and "with store keys" in twice.stderr
+
+    plan = project.bdz("plan", env=env)
+    assert plan.code == 0 and "Plan: 1 update." in plan.stdout, plan.stdout + plan.stderr
+    assert project.bdz("apply", "--yes", env=env).code == 0
+    again = project.bdz("plan", "--detailed-exitcode", env=env)
+    assert again.code == 0, again.stdout + again.stderr
+
+
+# --------------------------------------------------------------------------- ◆ DX audit E3: bdz destroy
+
+
+def _on_a_terminal(project, *args: str, answer: str) -> tuple[int, str]:
+    """``bdz`` with a terminal on stdin (the confirmation prompts), ``answer`` typed."""
+    import pty
+
+    master, slave = pty.openpty()
+    base = {k: v for k, v in os.environ.items() if not k.startswith("BULDOZ_")}
+    proc = subprocess.Popen([str(BDZ), *args], cwd=project.root, env=base, stdin=slave,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    os.close(slave)
+    os.write(master, answer.encode())
+    try:
+        output, _ = proc.communicate(timeout=180)
+    finally:
+        os.close(master)
+    return proc.returncode, output
+
+
+def test_destroy_command_and_its_reasons(project):
+    assert project.bdz("apply", "--yes").code == 0
+    assert all(r["data"]["backend_config"]["kind"] == "fake" for r in project.state().values())
+    planned = project.bdz("plan", "--destroy", "--json").event("plan")
+    assert {a["reason"] for a in planned["actions"]} == {"destroy"}
+
+    destroyed = project.bdz("destroy", "--yes", "--target", "net")
+    assert destroyed.code == 0, destroyed.stderr
+    assert "reason: destroy" in destroyed.stdout and "removed from the program" not in destroyed.stdout
+    assert set(project.state()) == {"base"}
+    assert project.bdz("destroy", "--yes").code == 0
+    assert project.state() == {}
+    assert project.bdz("destroy", "--yes").code == 0  # nothing left: nothing to do
+
+
+PROTECTED_PROGRAM = """\
+from buldoz import ResourceOptions
+from buldoz.providers import fake
+
+fake.Tagged("kept", size=1, opts=ResourceOptions(protect=True))
+"""
+
+
+def test_destroy_refuses_a_protected_resource(project):
+    (project.root / "protected.py").write_text(PROTECTED_PROGRAM, "utf-8")
+    project.write_toml(entry="protected.py")
+    assert project.bdz("apply", "--yes").code == 0
+    refused = project.bdz("destroy", "--yes")
+    assert refused.code == 1 and "kept is protected and cannot be destroyed" in refused.stderr, refused.stderr
+    assert project.state()["kept"]["data"]["status"] == "live"
+
+
+def test_destroy_a_stack_whose_program_no_longer_synthesizes(project):
+    """The stack's rows say what to delete and through which backend
+    instance: a broken program can be torn down, on a terminal after a
+    confirmation naming the synth error, from a script only with
+    --from-state."""
+    assert project.bdz("apply", "--yes").code == 0
+    (project.root / "main.py").write_text("raise RuntimeError('broken on purpose')\n", "utf-8")
+
+    scripted = project.bdz("destroy", "--yes")
+    assert scripted.code == 1
+    assert "broken on purpose" in scripted.stderr and "--from-state" in scripted.stderr
+    assert len(project.state()) == 3
+
+    code, output = _on_a_terminal(project, "destroy", answer="no\n")
+    assert code == 1 and "broken on purpose" in output and "from the stack's state" in output, output
+    assert "Plan: 3 delete" in output and len(project.state()) == 3
+    code, output = _on_a_terminal(project, "destroy", answer="yes\n")
+    assert code == 0, output
+    assert project.state() == {}
+    assert adapter.exports(project.store_path, STACK)[0] == {}
+
+
+def test_destroy_from_state_needs_the_rows_backend_instance(project):
+    assert project.bdz("apply", "--yes").code == 0
+    adapter.patch_row(project.store_path, STACK, "base", {"backend_config": None})  # an older engine's row
+    refused = project.bdz("destroy", "--yes", "--from-state")
+    assert refused.code == 1 and "base: written by an engine that did not record" in refused.stderr
+    assert len(project.state()) == 3
+    assert project.bdz("apply", "--yes").code == 0  # nothing to change, the rows are as they were
+    adapter.patch_row(project.store_path, STACK, "base", {"backend_config": None})
+    destroyed = project.bdz("destroy", "--yes")  # with the program: its IR names the backend instances
+    assert destroyed.code == 0, destroyed.stderr
+    assert project.state() == {}
+
+
+# --------------------------------------------------------------------------- ◆ DX audit E4, E5: plan and apply output
+
+
+def test_plan_and_apply_say_what_they_send_and_what_came_out(project):
+    (project.root / "exports.py").write_text(EXPORTS_PROGRAM.replace(
+        'base = fake.Tagged("base", size=1)',
+        'base = fake.Tagged("base", size=1, tags={"owner": "me"})\nexport("base_name", base.name)'), "utf-8")
+    project.write_toml(entry="exports.py")
+
+    plan = project.bdz("plan", "-c", "label=a")
+    assert plan.code == 0, plan.stderr
+    lines = plan.stdout.splitlines()
+    block = lines[lines.index("  + create          base  (fake:Tagged)") + 1:][:4]
+    assert block[1:] == [f'      name: "{block[1].split(chr(34))[1]}"', "      size: 1", '      tags.owner: "me"']
+    assert not any("buldoz:" in line for line in lines)  # the ownership markers are the engine's
+    name = block[1].split('"')[1]
+    assert f"  export base_name: added = {name}" in lines
+    assert "  export base_id: added = (known after apply: base.id)" in lines
+    assert "  export label: added = a" in lines
+    event = project.bdz("plan", "--json", "-c", "label=a").event("plan")
+    assert {e["name"]: e.get("value") for e in event["exports"]} == {"base_id": None, "base_name": name, "label": "a"}
+
+    applied = project.bdz("apply", "--yes", "-c", "label=a")
+    assert applied.code == 0, applied.stderr
+    out = applied.stdout.splitlines()
+    done = [line for line in out if line.startswith("  done ")]
+    assert len(done) == 1 and done[0].startswith("  done      create base (") and done[0].endswith("s)")
+    base_id = project.state()["base"]["data"]["observed"]["Id"]
+    tail = out[out.index("Outputs:"):]
+    assert tail == ["Outputs:", f"  base_id = {base_id}", f"  base_name = {name}", "  label = a", "Apply finished."]
+
+    as_json = project.bdz("apply", "--yes", "--json", "-c", "label=b")
+    result = as_json.event("apply")
+    assert result["outputs"] == {"base_id": base_id, "base_name": name, "label": "b"}
+    nothing = project.bdz("apply", "--yes", "-c", "label=b")
+    assert nothing.code == 0 and "Outputs:" not in nothing.stdout  # nothing applied: nothing to report
+
+    updated = project.bdz("apply", "--yes", "--json", "-c", "label=b", "-c", "v=2")
+    assert updated.code == 0
+    assert all(isinstance(o["seconds"], float) for o in updated.event("apply")["outcomes"].values())
+
+
+def test_apply_streams_results_as_actions_end(project, control):
+    """A slow action does not hold back the lines of the others: results are
+    printed in completion order, each with its duration."""
+    control.control("lro", type="fake:Named", polls=2, ops=["create"])  # net/named's create: two polls of 0.6 s
+    control.control("latency", op="poll", seconds=0.6)
+    applied = project.bdz("apply", "--yes")
+    assert applied.code == 0, applied.stderr
+    done = [line.split()[2] for line in applied.stdout.splitlines() if line.startswith("  done ")]
+    assert done[-1] == "net/named", applied.stdout
+    assert set(done) == {"base", "net/other", "net/named"}  # as they ended
+    slow = next(line for line in applied.stdout.splitlines() if line.startswith("  done      create net/named"))
+    assert slow.endswith(" s)") and float(slow.rsplit("(", 1)[1].split()[0]) >= 1.2, slow
+    assert "Outputs:" in applied.stdout

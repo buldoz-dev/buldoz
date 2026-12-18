@@ -110,7 +110,7 @@ Each table is marked **authoritative** (cannot be rebuilt from the cloud) or
 | `state_version` | Highest schema version written to this store. |
 | `created_at` | |
 | `hmac_keys` | List of `{key_id, location, status: active|retired}`. Location is an SSM parameter or a KMS-encrypted blob reference — **never the key**. |
-| `dev_hmac_key` | **◆ Proposal** (security review, 2026-12-17) `{key_id, key}`: the HMAC key of a store **without store keys** (no KEK, [15 § Prototype decisions](15-secrets.md#prototype-decisions-step-14-proposals)), 32 random bytes made by `state init`, stored **in clear** — the one exception to "never the key", and why a KEK is required for real secrets. |
+| `dev_hmac_key` | **◆ Proposal** (security review, 2026-12-17) `{key_id, key}`: the HMAC key of a store **without store keys** (no KEK, [15 § Prototype decisions](15-secrets.md#prototype-decisions-step-14-proposals)), 32 random bytes made by `state init`, stored **in clear** — the one exception to "never the key", and why a KEK is required for real secrets. ◆ **(DX audit E2)** Removed when the store gets its first wrapped HMAC key ([15](15-secrets.md#prototype-decisions-step-14-proposals)): unused from then on, it would only keep the HMACs made under it testable by any reader of the store. |
 | `encryption` | `{mode: fields|full, keys: [{key_id, stack, wrapped, kek, status}]}` — per-stack data keys, wrapped ([15](15-secrets.md#keys)). **◆** In `full` mode also `plaintext_stacks`: stacks still read in clear until rekeyed ([15](15-secrets.md#prototype-decisions-step-14-proposals)). |
 | `settings` | Store-level settings (S3 shard count, tombstone retention). |
 | `copy` | **(proposal)** `{status: in_progress, run_id, stacks, started_at}` while `bdz state copy` fills this store ([13](13-cli-config.md#commands)); every command refuses a store so flagged. Replaced by `copied: {run_id, stacks, at}` once the copy is verified. |
@@ -128,6 +128,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `stack`, `address` | | |
 | `type` | pinned type ref | |
 | `backend` | backend id + its config hash | The hash covers only the `identity_config` fields of `describe` ([05](05-backend.md#describe--description)): an account/region change means a replace, a `default_tags` change does not. |
+| `backend_config` | `{kind, config}`? | **◆ Proposal (DX audit E3)** The backend instance the row was last written through, as the IR (or plan file) declared it. Lets `bdz destroy` delete the stack's objects when the program no longer synthesizes ([13 § Commands](13-cli-config.md#commands)): the IR is the only other place that says which account/region a row lives in. Written by every apply and by rebuild; absent on rows of older engines (such a row refuses a destroy from the state). Not secret: the same values are in the IR and the plan file. |
 | `pid` | string? | Physical identity. |
 | `identifier` | object? | Primary identifier values. |
 | `status` | enum | `creating` · `live` · `partial` · `tainted` · `deleting` · `moving` · `gone` |

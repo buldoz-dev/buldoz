@@ -119,8 +119,8 @@ class PassphraseKek:
 
     def _key(self, kek: str) -> bytes:
         if not self._passphrase:
-            raise EncryptionError("denied", f"{kek}: no passphrase (settings encryption.passphrase or "
-                                            "BULDOZ_PASSPHRASE)")
+            raise EncryptionError("denied", f"the store keys are wrapped by a passphrase ({kek}): set "
+                                            "BULDOZ_PASSPHRASE (or settings encryption.passphrase)")
         parts = kek.split(":")
         if len(parts) != 3 or parts[1] != "argon2id":
             raise EncryptionError("no_kek", f"unsupported passphrase KEK {kek!r} (passphrase:argon2id:<salt>)")
@@ -448,6 +448,9 @@ class Keys:
                 return live[-1]["key_id"], b""
             record, plain = self._new_record(_next_key_id(keys, "hmac-key-"), "*", "hmac-key")
             keys.append(record)
+            # ◆ (DX audit E2) the store's clear development key is used no more:
+            # kept, it would leave the HMACs made under it testable by any reader
+            meta.pop("dev_hmac_key", None)
             created[record["key_id"]] = plain
             return record["key_id"], plain
         key_id, plain = self._update_meta(change)

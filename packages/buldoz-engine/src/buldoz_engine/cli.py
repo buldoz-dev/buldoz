@@ -55,6 +55,8 @@ class Output:
     def __init__(self, as_json: bool, verbose: int = 0):
         self.json = as_json
         self.verbose = verbose
+        self.synth_shown = False  # the program's output, once per command (◆ DX audit E10)
+        self.streamed: set[str] = set()  # action ids whose outcome was printed as it ended (◆ DX audit E5)
         from .crypto import Redactor
 
         self.redactor: Callable[[str], str] = Redactor()
@@ -83,6 +85,13 @@ class Output:
             self.event("warning", message=message)
         else:
             print(f"warning: {self.redactor(message)}", file=sys.stderr, flush=True)
+
+    def program(self, lines: list[str]) -> None:
+        """What the program said (``synth:`` lines), on stderr: stdout stays
+        the command's own output (the IR of ``bdz synth``, a plan)."""
+        if not self.json:
+            for line in lines:
+                print(self.redactor(line), file=sys.stderr, flush=True)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -149,6 +158,8 @@ def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dic
     settings = project.settings()
     settings["_redactor"] = Redactor()
     out.use(settings["_redactor"])
+    settings["_on_synth"] = _synth_output_once(out)
+    settings["_on_outcome"] = _stream_outcome(out)
     if getattr(args, "lock_timeout", None):
         from .observe import parse_duration
 
@@ -162,14 +173,91 @@ def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dic
     }
 
 
+def _ask_passphrase(out: Output, prompt: str, *, confirm: bool = False) -> str | None:
+    """A passphrase typed on the terminal (◆ DX audit E2); None without one
+    (``--json``, CI): the caller then says to set ``BULDOZ_PASSPHRASE``."""
+    if out.json or not sys.stdin.isatty():
+        return None
+    import getpass
+
+    first = getpass.getpass(prompt)
+    if not first:
+        raise CliError("empty passphrase: nothing done")
+    if confirm and getpass.getpass("Same passphrase again: ") != first:
+        raise CliError("the passphrases differ: nothing done")
+    return first
+
+
+def _passphrase(store: Store, args: argparse.Namespace, out: Output, settings: dict[str, Any]) -> None:
+    """A store whose keys are wrapped by a passphrase KEK (15) needs the
+    passphrase: ``BULDOZ_PASSPHRASE``, else typed on the terminal (asked
+    once per command) into ``settings.encryption.passphrase``."""
+    from .environment import passphrase
+
+    typed = getattr(args, "_passphrase", None)
+    if typed is None and passphrase() is None:
+        meta, _ = store.meta()
+        enc = meta.get("encryption") or {}
+        keks = [enc.get("kek"), *(k.get("kek") for k in [*(enc.get("keys") or []), *(meta.get("hmac_keys") or [])])]
+        if any(isinstance(k, str) and k.startswith("passphrase:") for k in keks):
+            typed = _ask_passphrase(out, "Passphrase of the store keys (or set BULDOZ_PASSPHRASE): ")
+            args._passphrase = typed
+    if typed:
+        settings["encryption"] = {**(settings.get("encryption") or {}), "passphrase": typed}
+
+
 def _run(project: Project, args: argparse.Namespace, out: Output, store: Store, **kwargs: Any) -> Any:
     from .run import run
 
     engine = _engine_args(project, args, out)
+    if not kwargs.get("no_secrets"):
+        _passphrase(store, args, out, engine["settings"])
     engine["settings"].update(kwargs.pop("settings_extra", None) or {})
+    # the export values known at plan, filled by the planner (◆ DX audit E4)
+    values = engine["settings"].setdefault("_export_values", {})
     result = run(project.entry, store=store, **engine, **kwargs)
+    result.export_values = values
     out.use(result.redactor)
     return result
+
+
+def _stream_outcome(out: Output) -> Callable[[Any], None]:
+    """``settings["_on_outcome"]`` (◆ DX audit E5): one line per action as it
+    ends, in completion order, with its duration; the final report lists
+    only the rest (blocked before starting, stale)."""
+    def show(outcome: Any) -> None:
+        if out.json or outcome.status in ("pending", "stale"):
+            return
+        from .render import render_outcome
+
+        out.streamed.add(outcome.id)
+        out.text(render_outcome(outcome.to_dict()))
+
+    return show
+
+
+def _stack_outputs(project: Project, store: Store, args: argparse.Namespace, out: Output) -> dict[str, Any] | None:
+    """The stack's export values after an apply, as ``bdz output`` prints
+    them (sensitive ones masked, ◆ DX audit E5); None when they cannot be
+    evaluated (the apply's own report stands)."""
+    from buldoz_core.registry import Bundle
+
+    from .remote import output_values
+
+    try:
+        meta, _ = store.meta()
+        full = (meta.get("encryption") or {}).get("mode") == "full"
+        bundles = {ns: Bundle.open(path) for ns, path in project.registries.items()}
+        with _keys_session(project, store, args, secrets=full, out=out) as (keys, view):
+            return output_values(view, project.stack, bundles=bundles, store_id=meta["store_id"], keys=keys,
+                                 reveal=False, secrets=env_secrets())
+    except Exception:  # noqa: BLE001 - e.g. an export over a value the cache does not hold
+        return None
+
+
+def _with_values(exports: list[Mapping[str, Any]], values: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The plan event's export changes, each with its ``value`` when known at plan (◆ DX audit E4)."""
+    return [{**e, "value": values[e["name"]]} if e.get("name") in values else dict(e) for e in exports]
 
 
 def _action_brief(action: Mapping[str, Any]) -> dict[str, Any]:
@@ -186,17 +274,19 @@ def _changes(plan: Mapping[str, Any]) -> dict[str, int]:
 
 
 def _plan_event(out: Output, result: Any) -> None:
+    values = getattr(result, "export_values", None) or {}
     out.event("plan", status=result.status, plan_hash=result.plan_hash, plan_path=result.plan_path,
               stack=result.plan.get("stack"), subtrees=result.plan.get("subtrees"),
               actions=[_action_brief(a) for a in result.actions], summary=result.plan.get("summary", {}),
-              exports=result.plan.get("exports", []), changes=_changes(result.plan))
+              exports=_with_values(result.plan.get("exports", []), values), changes=_changes(result.plan))
 
 
 def _show_plan(out: Output, result: Any) -> None:
     from .render import render_plan
 
     _plan_event(out, result)
-    out.text(render_plan(result.plan, plan_hash=result.plan_hash, plan_path=result.plan_path))
+    out.text(render_plan(result.plan, plan_hash=result.plan_hash, plan_path=result.plan_path, verbose=out.verbose,
+                         export_values=getattr(result, "export_values", None)))
 
 
 def _apply_exit(result: Any) -> int:
@@ -212,7 +302,9 @@ def _apply_exit(result: Any) -> int:
     return EXIT_ERROR
 
 
-def _report_apply(out: Output, result: Any) -> int:
+def _report_apply(out: Output, result: Any, values: Mapping[str, Any] | None = None) -> int:
+    """``values``: the stack's export values after the apply (◆ DX audit
+    E5), printed as ``bdz output`` does; --json: ``apply.outputs``."""
     from .render import render_outcomes
 
     code = _apply_exit(result)
@@ -220,9 +312,11 @@ def _report_apply(out: Output, result: Any) -> int:
     exports = list(result.execution.exports) if result.execution is not None else []
     out.event("apply", status=result.status, run_id=result.run_id, plan_hash=result.plan_hash,
               outcomes=result.outcomes, stale=result.execution.stale if result.execution is not None else [],
-              warnings=warnings, exports=exports, message=result.message)
+              warnings=warnings, exports=exports, message=result.message,
+              **({"outputs": dict(values)} if values is not None else {}))
     if result.outcomes or exports:
-        out.text(render_outcomes(result.outcomes, result.status, exports))
+        out.text(render_outcomes(result.outcomes, result.status, exports, shown=out.streamed.__contains__,
+                                 values=values))
     elif result.status == "finished":
         out.text("No changes. Nothing to apply.")
     for warning in warnings:
@@ -319,13 +413,73 @@ def _targets(args: argparse.Namespace) -> list[str] | None:
     return list(args.target) if getattr(args, "target", None) else None
 
 
+def _first_use_keys(project: Project, store: Store, args: argparse.Namespace, out: Output) -> bool:
+    """◆ DX audit E2: a plan file carries sensitive literals only sealed
+    (``planfile.sensitive_literal``), which needs store keys. On a local
+    store that holds nothing yet (made on first use by this very command),
+    create them with a passphrase KEK — ``BULDOZ_PASSPHRASE``, else typed
+    twice on the terminal — as ``bdz state init --kek passphrase`` would,
+    and say so. True when created (the plan is made again: its HMACs must be
+    under the new key). Never for a shared (S3) store, a store with rows,
+    runs or exports, or without a passphrase: the caller then names the
+    command to run."""
+    from .environment import passphrase
+    from .state_cmd import has_store_keys, init_passphrase_keys
+
+    if not project.store_url.startswith("sqlite:") or has_store_keys(store.meta()[0]) or store.list_stacks():
+        return False
+    why = ("This plan sends sensitive values, which a plan file carries only encrypted: the store needs its "
+           "keys.")
+    typed = None
+    if passphrase() is None:
+        if out.json or not sys.stdin.isatty():
+            return False
+        out.text(why + " They are wrapped by a passphrase (a passphrase KEK).")
+        typed = _ask_passphrase(out, "Passphrase for the new store keys: ", confirm=True)
+        args._passphrase = typed
+        why = ""
+    init_passphrase_keys(store, settings=project.settings(), stacks=[project.stack], passphrase=typed)
+    meta, _ = store.meta()
+    out.event("state_keys_created", store_id=meta["store_id"], url=project.store_url, kek="passphrase")
+    out.text(f"{why + ' ' if why else ''}Store keys created in {project.store_url} (passphrase KEK, as `bdz "
+             "state init --kek passphrase`): every command on this store now needs the same passphrase "
+             "(BULDOZ_PASSPHRASE).")
+    return True
+
+
+def _keys_needed(project: Project, exc: Exception) -> str:
+    """The exact commands when the store keys could not be made on first use."""
+    if project.store_url.startswith("s3://"):
+        how = "`bdz state init --kek passphrase` (or a kms: KEK for a shared store, 15 § Keys)"
+    else:
+        how = "`BULDOZ_PASSPHRASE=<passphrase> bdz state init --kek passphrase`"
+    return (f"the plan sends sensitive values ({getattr(exc, 'where', '') or '?'}): a plan file carries them only "
+            f"encrypted with the store keys, and this store has none. Create them with {how}, then plan again "
+            "(or `bdz apply` without a plan file, which carries nothing).")
+
+
 def cmd_plan(args: argparse.Namespace, out: Output) -> int:
+    from .planfile import PlanFileError
+    from .state_cmd import has_store_keys
+
     project = _project(args)
     store = _with_store(project)
     try:
-        result = _run(project, args, out, store, plan_only=True, strict=args.strict, refresh=args.refresh,
-                      no_secrets=args.no_secrets, plan_dir=args.out or project.plans_dir,
-                      targets=_targets(args), destroy=args.destroy)
+        def plan() -> Any:
+            return _run(project, args, out, store, plan_only=True, strict=args.strict, refresh=args.refresh,
+                        no_secrets=args.no_secrets, plan_dir=args.out or project.plans_dir,
+                        targets=_targets(args), destroy=args.destroy)
+
+        try:
+            result = plan()
+        except PlanFileError as exc:
+            if exc.code != "planfile.sensitive_literal" or args.no_secrets:
+                raise
+            if not _first_use_keys(project, store, args, out):
+                if has_store_keys(store.meta()[0]):
+                    raise
+                raise CliError(_keys_needed(project, exc)) from None
+            result = plan()
     finally:
         store.close()
     if result.status == "refused":
@@ -337,18 +491,28 @@ def cmd_plan(args: argparse.Namespace, out: Output) -> int:
     return EXIT_CHANGES if args.detailed_exitcode and any(_changes(result.plan).values()) else EXIT_OK
 
 
+def _confirming(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> dict[str, Any]:
+    """The run settings of ``bdz apply`` / ``bdz destroy`` without a plan file."""
+    confirm = _confirm(out, args, state)
+    return {"_confirm": confirm, "_export_values": state["values"]}
+
+
 def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> Callable[[Mapping[str, Any]], bool]:
+    """The confirmation of ``bdz apply`` without a plan file. Pass
+    ``_export_values: state["values"]`` with it: the planner fills it."""
     from .plan import plan_hash
     from .render import render_plan
+
+    values = state.setdefault("values", {})
 
     def confirm(artifact: Mapping[str, Any]) -> bool:
         digest_ = plan_hash(artifact)
         state["plan_hash"] = digest_
         out.event("plan", status="planned", plan_hash=digest_, stack=artifact.get("stack"),
                   subtrees=artifact.get("subtrees"), actions=[_action_brief(a) for a in artifact.get("actions", [])],
-                  summary=artifact.get("summary", {}), exports=artifact.get("exports", []),
+                  summary=artifact.get("summary", {}), exports=_with_values(artifact.get("exports", []), values),
                   changes=_changes(artifact))
-        out.text(render_plan(artifact, plan_hash=digest_))
+        out.text(render_plan(artifact, plan_hash=digest_, verbose=out.verbose, export_values=values))
         if args.expect_hash and args.expect_hash != digest_:
             state["stale"] = f"the plan is {digest_}, not the expected {args.expect_hash}: nothing applied"
             return False
@@ -376,15 +540,31 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
             if args.target or args.destroy or args.strict:
                 raise CliError("--target, --destroy and --strict are fixed when the plan is made, not at apply")
             engine = _engine_args(project, args, out)
+            _passphrase(store, args, out, engine["settings"])
             result = apply_plan(args.plan, store=store, providers=engine["providers"], secrets=engine["secrets"],
                                 settings=engine["settings"], expect_hash=args.expect_hash)
             out.use(result.redactor)
-            return _report_apply(out, result)
+            return _report_apply(out, result, _applied_outputs(project, store, args, out, result))
         state: dict[str, Any] = {}
         result = _run(project, args, out, store, strict=args.strict, refresh=args.refresh, targets=_targets(args),
-                      destroy=args.destroy, settings_extra={"_confirm": _confirm(out, args, state)})
+                      destroy=args.destroy, settings_extra=_confirming(out, args, state))
+        values = _applied_outputs(project, store, args, out, result)
     finally:
         store.close()
+    return _apply_result(out, result, state, values)
+
+
+def _applied_outputs(project: Project, store: Store, args: argparse.Namespace, out: Output,
+                     result: Any) -> dict[str, Any] | None:
+    """The export values to end an apply's report with (◆ DX audit E5):
+    when it ran (actions or export changes)."""
+    if result.execution is None or not (result.outcomes or result.execution.exports):
+        return None
+    return _stack_outputs(project, store, args, out)
+
+
+def _apply_result(out: Output, result: Any, state: Mapping[str, Any], values: Mapping[str, Any] | None) -> int:
+    """``bdz apply`` / ``bdz destroy`` without a plan file: the run's result."""
     if result.status == "declined":
         if "stale" in state:
             out.error(state["stale"])
@@ -399,7 +579,50 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
         raise CliError(result.message)
     if result.status == "finished" and not result.actions and "plan_hash" not in state:
         _show_plan(out, result)
-    return _report_apply(out, result)
+    return _report_apply(out, result, values)
+
+
+def cmd_destroy(args: argparse.Namespace, out: Output) -> int:
+    """``bdz destroy`` (◆ DX audit E3): ``apply --destroy`` under its own
+    name. When the program does not synthesize, the stack is destroyed from
+    its state (the backend instances its rows recorded), after a
+    confirmation that names the synth error; ``--from-state`` skips the
+    program, and is required for that with ``--yes``: a script must not
+    fall back silently."""
+    from .synth import SynthError
+
+    project = _project(args)
+    store = _with_store(project)
+    try:
+        state: dict[str, Any] = {}
+        common = {"strict": False, "refresh": args.refresh, "targets": _targets(args), "destroy": True}
+        synth_error = None
+        if args.from_state:
+            result = _run(project, args, out, store, from_state=True,
+                          settings_extra=_confirming(out, args, state), **common)
+        else:
+            try:
+                result = _run(project, args, out, store, settings_extra=_confirming(out, args, state),
+                              **common)
+            except SynthError as exc:
+                synth_error = exc
+        if synth_error is not None:
+            report = program_report(synth_error)
+            program_output(out, synth_error, skip=report)
+            why = str(report["message"]).rstrip() if report is not None else str(synth_error)
+            if args.yes or out.json or not sys.stdin.isatty():
+                raise CliError(f"{why}\nThe program does not synthesize: nothing destroyed. `bdz destroy "
+                               "--from-state` destroys the stack from its state (the resources and backend "
+                               "instances its rows recorded).")
+            out.warn(f"the program does not synthesize:\n{why}")
+            out.text("Destroying from the stack's state instead (the resources and backend instances its rows "
+                     "recorded). Review the plan below.")
+            result = _run(project, args, out, store, from_state=True,
+                          settings_extra=_confirming(out, args, state), **common)
+        values = _applied_outputs(project, store, args, out, result)
+    finally:
+        store.close()
+    return _apply_result(out, result, state, values)
 
 
 def cmd_show(args: argparse.Namespace, out: Output) -> int:
@@ -413,7 +636,7 @@ def cmd_show(args: argparse.Namespace, out: Output) -> int:
         out.event("plan", plan_hash=digest_, plan_path=str(path), stack=artifact.get("stack"),
                   actions=[_action_brief(a) for a in artifact.get("actions", [])], summary=artifact.get("summary"),
                   exports=artifact.get("exports", []), changes=_changes(artifact))
-        out.text(render_plan(artifact, plan_hash=digest_, plan_path=str(path)))
+        out.text(render_plan(artifact, plan_hash=digest_, plan_path=str(path), verbose=out.verbose))
         return EXIT_OK
     return _state_show(args, out, args.what, reveal=False, render=render_row)
 
@@ -475,10 +698,14 @@ def cmd_whoami(args: argparse.Namespace, out: Output) -> int:
 # ---- state
 
 
-def _keys_session(project: Project, store: Store, args: argparse.Namespace, secrets: bool = True):
+def _keys_session(project: Project, store: Store, args: argparse.Namespace, secrets: bool = True,
+                  out: Output | None = None):
     from .state_cmd import keys_session
 
-    return keys_session(store, settings=project.settings(), providers=project.providers(), secrets=secrets)
+    settings = project.settings()
+    if secrets and out is not None:
+        _passphrase(store, args, out, settings)
+    return keys_session(store, settings=settings, providers=project.providers(), secrets=secrets)
 
 
 def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: bool, render: Callable) -> int:
@@ -492,7 +719,7 @@ def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: 
         # `full` mode: the row itself is sealed, opening it needs the keys even
         # when its encrypted fields are only shown as (sensitive)
         full = (store.meta()[0].get("encryption") or {}).get("mode") == "full"
-        with _keys_session(project, store, args, secrets=reveal or full) as (keys, view):
+        with _keys_session(project, store, args, secrets=reveal or full, out=out) as (keys, view):
             try:
                 row = state_show(keys, view, project.stack, address, reveal=reveal)
             except NotFound:
@@ -510,7 +737,15 @@ def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: 
 
 
 def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
+    """``bdz state init``: create the store's ``meta``; with ``--kek
+    passphrase``, its store keys too. ◆ DX audit E2: ``--kek`` on a store
+    that exists without store keys (the first ``bdz plan`` made a local
+    store on first use) adds them instead of refusing — the alternative was
+    deleting the store."""
     from buldoz_store.api import Conflict
+
+    from .crypto import EncryptionError
+    from .state_cmd import has_store_keys, init_passphrase_keys
 
     project = _project(args)
     options: dict[str, Any] = {}
@@ -524,7 +759,11 @@ def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
     if args.hmac_key:
         raise CliError("--hmac-key: an external HMAC key location is not supported yet; the store creates its own "
                        "HMAC key (15)")
+    if args.kek and args.kek != "passphrase":
+        raise CliError("--kek: only `passphrase` (BULDOZ_PASSPHRASE) from the CLI so far; a kms: KEK needs "
+                       "its backend instance (see docs/plan/step18-cli.md)")
     url = project.store_url
+    existed = False
     try:
         if url.startswith("s3://"):
             from buldoz_store.s3 import S3Store
@@ -541,22 +780,38 @@ def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             store = SQLiteStore.init(path, options)
     except Conflict as exc:
-        raise CliError(str(exc)) from None
+        if not args.kek or options:
+            raise CliError(f"{exc}" + ("" if options else " (`--kek passphrase` adds store keys to a store that "
+                                                          "has none)")) from None
+        store = open_store(url, create=False)
+        existed = True
     try:
         meta, _ = store.meta()
+        if existed and has_store_keys(meta):
+            raise CliError(f"store {url} is already initialized, with store keys (`bdz state keys list`)")
         if args.kek:
-            if args.kek != "passphrase":
-                raise CliError("--kek: only `passphrase` (BULDOZ_PASSPHRASE) from the CLI so far; a kms: KEK needs "
-                               "its backend instance (see docs/plan/step18-cli.md)")
-            from .crypto import new_passphrase_kek
-            from .state_cmd import keys_init, keys_session
+            typed = None
+            from .environment import passphrase
 
-            # a fresh salt per store: the KEK reference recorded in meta is passphrase:argon2id:<salt>
-            settings = {**project.settings(), "encryption": {"kek": new_passphrase_kek(), "mode": args.encryption}}
-            with keys_session(store, settings=settings) as (keys, _view):
-                keys_init(keys, mode=args.encryption)
-        out.event("state_init", store_id=meta["store_id"], url=url)
-        out.text(f"Store initialized: {url} (store id {meta['store_id']})")
+            if passphrase() is None:
+                typed = _ask_passphrase(out, "Passphrase for the new store keys: ", confirm=True)
+                if typed is None:
+                    raise CliError("--kek passphrase: set BULDOZ_PASSPHRASE (or run from a terminal to type it)")
+            try:
+                # a fresh salt per store: the KEK reference recorded in meta is passphrase:argon2id:<salt>;
+                # the project's stack gets its data key now, so a plan can seal (a plan creates no key)
+                init_passphrase_keys(store, settings=project.settings(), mode=args.encryption,
+                                     stacks=[project.stack], passphrase=typed)
+            except EncryptionError as exc:
+                raise CliError(str(exc)) from None
+        out.event("state_init", store_id=meta["store_id"], url=url, keys=bool(args.kek), existing=existed)
+        if existed:
+            out.text(f"Store keys added to {url} (store id {meta['store_id']}, passphrase KEK, mode "
+                     f"{args.encryption})."
+                     + (" Values compared through their HMAC (secrets, write-only and sensitive values) show as "
+                        "changed once: the next apply sends them again, same values." if store.list_stacks() else ""))
+        else:
+            out.text(f"Store initialized: {url} (store id {meta['store_id']})")
     finally:
         store.close()
     return EXIT_OK
@@ -593,7 +848,7 @@ def cmd_state_keys(args: argparse.Namespace, out: Output) -> int:
     project = _project(args)
     store = _with_store(project)
     try:
-        with _keys_session(project, store, args, secrets=args.keys_command != "list") as (keys, _view):
+        with _keys_session(project, store, args, secrets=args.keys_command != "list", out=out) as (keys, _view):
             if args.keys_command == "list":
                 meta, _ = store.meta()
                 enc = meta.get("encryption") or {}
@@ -627,7 +882,7 @@ def cmd_state_rekey(args: argparse.Namespace, out: Output) -> int:
     project = _project(args)
     store = _with_store(project)
     try:
-        with _keys_session(project, store, args) as (keys, view):
+        with _keys_session(project, store, args, out=out) as (keys, view):
             written = rekey(keys, view, project.stack)
     finally:
         store.close()
@@ -668,7 +923,7 @@ def cmd_output(args: argparse.Namespace, out: Output) -> int:
     store = _with_store(project)
     try:
         bundles = {ns: Bundle.open(path) for ns, path in project.registries.items()}
-        with _keys_session(project, store, args, secrets=args.reveal) as (keys, view):
+        with _keys_session(project, store, args, secrets=args.reveal, out=out) as (keys, view):
             meta, _ = store.meta()
             try:
                 values = output_values(view, project.stack, bundles=bundles, store_id=meta["store_id"], keys=keys,
@@ -693,6 +948,7 @@ def cmd_state_rebuild(args: argparse.Namespace, out: Output) -> int:
     project = _project(args)
     store = _with_store(project)
     engine = _engine_args(project, args, out)
+    _passphrase(store, args, out, engine["settings"])
     program = None if args.no_program or not project.entry.is_file() else project.entry
     try:
         report = rebuild(program, stack=project.stack, store=store, providers=engine["providers"],
@@ -768,7 +1024,7 @@ def cmd_state_migrate(args: argparse.Namespace, out: Output) -> int:
         holder = {"run_id": new_run_id(), "host": socket.gethostname(), "pid": os.getpid()}
         # the engine's view: in `full` mode rows are upgraded decrypted, written sealed
         full = (store.meta()[0].get("encryption") or {}).get("mode") == "full"
-        with _keys_session(project, store, args, secrets=full) as (_keys, view):
+        with _keys_session(project, store, args, secrets=full, out=out) as (_keys, view):
             lease = store.acquire(project.stack, "", "exclusive", holder, 60.0)
             try:
                 written = migrate_all(view, project.stack, lease.fence)
@@ -824,7 +1080,7 @@ def cmd_state_hmac_audit(args: argparse.Namespace, out: Output) -> int:
         retired = [k for k in meta.get("hmac_keys") or [] if k.get("status") != "active"]
         full = (meta.get("encryption") or {}).get("mode") == "full"
         # full mode: the HMACs are inside the sealed payloads, read them decrypted
-        with _keys_session(project, store, args, secrets=full and bool(retired)) as (keys, view):
+        with _keys_session(project, store, args, secrets=full and bool(retired), out=out) as (keys, view):
             for key in retired:
                 users = key_references(store, key["key_id"], view=view if full and keys is not None else None)
                 report.append({"key_id": key["key_id"], "status": key.get("status"), "references": users})
@@ -1024,6 +1280,14 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     p.add_argument("--expect-hash", metavar="HASH")
     p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     p.add_argument("--lock-timeout", metavar="DURATION", help="lease wait before exit 5 (default PT5M)")
+    p = add("destroy", cmd_destroy, "delete every resource of the stack (apply --destroy)")
+    p.add_argument("--refresh", choices=("auto", "full", "none"), default="auto")
+    p.add_argument("--target", action="append", metavar="PREFIX", help="address prefix (repeatable)")
+    p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    p.add_argument("--from-state", action="store_true",
+                   help="do not run the program: destroy what the stack's rows record")
+    p.add_argument("--lock-timeout", metavar="DURATION", help="lease wait before exit 5 (default PT5M)")
+    p.set_defaults(expect_hash=None)
     p = add("show", cmd_show, "render a plan file or a resource")
     p.add_argument("what", metavar="PLAN|ADDRESS")
     p = add("refresh", cmd_refresh, "observe and update the cached observations")
@@ -1148,8 +1412,11 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
         out.error("interrupted")
         code = 130
     except Exception as exc:  # noqa: BLE001 - every engine error is a clean exit 1 with its message
-        out.error(f"{exc.__class__.__name__}: {exc}")
-        program_output(out, exc)
+        # what the program said comes first (it happened first); a program
+        # that raised is reported by its own text alone (◆ DX audit E9)
+        report = program_report(exc)
+        program_output(out, exc, skip=report)
+        out.error(str(report["message"]).rstrip() if report is not None else f"{exc.__class__.__name__}: {exc}")
         if (args.verbose or 0) > 1:
             raise
         code = EXIT_ERROR
@@ -1160,25 +1427,84 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
 PROGRAM_OUTPUT_LINES = 40
 
 
-def program_output(out: Output, exc: BaseException) -> None:
-    """A failed synth carries what the program said: its error logs (an
-    uncaught exception arrives as a structured ``log`` with its traceback, 06)
-    and its stderr. Show their end, redacted, or the user only sees "exited
-    with code 1"."""
-    logs = [entry for entry in getattr(exc, "logs", None) or [] if entry.get("level") in ("error", "warning")]
-    parts = [str(entry.get("message", "")) for entry in logs]
-    stderr = getattr(exc, "stderr", "") or ""
-    if stderr.strip():
-        parts.append(stderr)
-    text = "\n".join(p.rstrip() for p in parts if p.strip())
-    if not text:
-        return
-    tail = "\n".join(text.splitlines()[-PROGRAM_OUTPUT_LINES:])
+def synth_lines(logs: list[Mapping[str, Any]], stdout: str = "", stderr: str = "", *, verbose: int = 0,
+                skip: Any = None) -> list[str]:
+    """The program's log records (06 ``log``: ``buldoz.log.*``, warnings of
+    the runtime) then its stdout and stderr (``print``), one ``synth:`` line
+    each; ``debug`` records only under ``-v``. ``skip``: a record shown
+    otherwise (the failure report of a program that raised)."""
+    lines: list[str] = []
+    for entry in logs:
+        if entry is skip:
+            continue
+        level = str(entry.get("level") or "info")
+        if level == "debug" and verbose < 1:
+            continue
+        prefix = "" if level == "info" else f"{level}: "
+        for i, line in enumerate(str(entry.get("message", "")).rstrip().splitlines() or [""]):
+            lines.append(f"synth: {prefix if i == 0 else ''}{line}")
+    for stream in (stdout, stderr):
+        lines += [f"synth: {line}" for line in (stream or "").rstrip().splitlines()]
+    return lines
+
+
+def _synth_output_once(out: Output) -> Callable[[Any], None]:
+    """``settings["_on_synth"]`` (◆ DX audit E10): a synth that succeeded
+    shows what the program logged and printed, as Pulumi's "Diagnostics" —
+    once per command (an apply that recovers first synthesizes twice, a
+    plan that made the store keys plans twice)."""
+    def show(synth: Any) -> None:
+        if out.synth_shown:
+            return
+        out.synth_shown = True
+        logs = [e for e in synth.logs if e.get("level") != "debug" or out.verbose]
+        if not (logs or synth.stdout.strip() or synth.stderr.strip()):
+            return
+        out.event("synth_output", logs=logs, stdout=synth.stdout, stderr=synth.stderr)
+        out.program(synth_lines(synth.logs, synth.stdout, synth.stderr, verbose=out.verbose))
+
+    return show
+
+
+def program_report(exc: BaseException) -> Mapping[str, Any] | None:
+    """◆ DX audit E9: the runtime's own report of a program that raised (06:
+    an uncaught exception becomes an ``error`` log, then exit 1) — the last
+    ``error`` record of a ``ProgramFailed`` synth. That report is the error,
+    not "SynthError: ProgramFailed: the program exited with code 1"."""
+    if getattr(exc, "code", None) != "ProgramFailed":
+        return None
+    from .synth import SynthError
+
+    if not isinstance(exc, SynthError):
+        return None
+    errors = [e for e in exc.logs if e.get("level") == "error" and str(e.get("message", "")).strip()]
+    return errors[-1] if errors else None
+
+
+def program_output(out: Output, exc: BaseException, *, skip: Any = None) -> None:
+    """A failed synth carries what the program said: its logs (an uncaught
+    exception arrives as a structured ``log`` with its traceback, 06), its
+    stdout and stderr. Show their end, redacted, as ``synth:`` lines (◆ DX
+    audit E10: what it printed before failing helps too), or the user only
+    sees "exited with code 1". ``skip``: the record shown as the error
+    (E9). ``--json``: the ``program_output`` event, as before (error and
+    warning records, then stderr)."""
+    logs = getattr(exc, "logs", None) or []
     if out.json:
-        out.event("program_output", stderr=out.redactor(tail))
-    else:
-        print("program output (last lines):", file=sys.stderr)
-        print(out.redactor(tail), file=sys.stderr, flush=True)
+        parts = [str(e.get("message", "")) for e in logs if e.get("level") in ("error", "warning")]
+        stderr = getattr(exc, "stderr", "") or ""
+        if stderr.strip():
+            parts.append(stderr)
+        text = "\n".join(p.rstrip() for p in parts if p.strip())
+        if text:
+            out.event("program_output", stderr=out.redactor("\n".join(text.splitlines()[-PROGRAM_OUTPUT_LINES:])))
+        return
+    lines = synth_lines(logs, getattr(exc, "stdout", "") or "", getattr(exc, "stderr", "") or "",
+                        verbose=out.verbose, skip=skip)
+    if len(lines) > PROGRAM_OUTPUT_LINES:
+        lines = [f"synth: ({len(lines) - PROGRAM_OUTPUT_LINES} earlier line(s) not shown)",
+                 *lines[-PROGRAM_OUTPUT_LINES:]]
+    out.program(lines)
 
 
 def entry() -> None:  # console scripts `buldoz` and `bdz`

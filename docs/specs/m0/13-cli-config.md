@@ -183,17 +183,60 @@ resource changes, 1 export change.`), the `plan` event carries `changes:
 (`Exports written: vpc_id (added).`; event `apply.exports: [{name,
 change}]`).
 
+◆ **(DX audit E4, E5)** What a plan sends and what an apply did, as a
+reader needs it (human output; `--json` only gains fields):
+
+- **Program spelling.** Property paths read as the program wrote them: the
+  registry's `names` (the front-end mapping of [02](02-registry.md), embedded
+  in the plan's `registry`) turn `VisibilityTimeout` into
+  `visibility_timeout` and `Tags.owner` into `tags.owner`; map keys stay as
+  written. The `python` runtime (the only one) spells properties that way
+  ([12 § B2](12-frontend.md#b2-modules-and-classes)); the JSON keeps the
+  registry names.
+- **A create lists its inputs**, one leaf a line (`redrive_policy.max_receive_count: 5`),
+  without the engine's ownership markers (`buldoz:…` tags, `buldoz-…`
+  labels), sensitive values as `(sensitive)`; folded past 12 lines, all
+  with `-v`.
+- **Values known only after apply are named**, with where they go:
+  `dlq.arn → queue.redrive_policy` (the plan's `unknowns`).
+- **Export changes show their value** when the plan knows it, sensitive
+  ones excepted (`export bucket_name: added = uploads-h6le5um`; `= (known
+  after apply: bucket.arn)`, `= (sensitive)`); `plan` event:
+  `exports[].value`. The value is computed by the planner for the CLI and
+  is **not** in the plan artifact (no schema change): `bdz show <plan>`
+  shows literal values only.
+- **Apply streams one line per action as it ends**, in completion order,
+  with its duration (`done      create worker (5.1 s)`); the final report
+  lists only the rest (stale, blocked before starting), `Exports written:`,
+  then the stack's export values as `bdz output` prints them (`Outputs:`,
+  sensitive ones `(sensitive)`) when the apply did something. `apply`
+  event: `outcomes[].seconds`, `outputs: {name: value}`.
+
+◆ **(DX audit E9, E10)** What the program says is shown, as Pulumi's
+"Diagnostics": every command that runs synth prints the program's `log`
+records (`buldoz.log.info/warn/error`; `debug` under `-v`), then what it
+printed on stdout and stderr, one `synth: <line>` each on **stderr** (stdout
+stays the command's own: the IR of `bdz synth`, the plan), before its own
+output; `--json` carries them in a `synth_output` event (`logs`, `stdout`,
+`stderr`). A program that raised is reported by the runtime's own text
+([12 § A7](12-frontend.md#a7-errors), `main.py:12: <message>` …) as the error, after
+what it logged and printed — not wrapped in `SynthError: ProgramFailed: the
+program exited with code 1`; exit code 1 as any error (the program's own
+exit code is not passed through: 2–7 mean something else here). Other synth
+errors (`LockMiss`, `InvalidIR`, `NoEmit`, `Timeout`, …) keep their code.
+
 | Command | Does | Spec |
 |---|---|---|
 | `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |
 | `bdz synth [--out f]` | Run synth, print/write the IR. | 06, 12 |
-| `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode]` | Synth + observe + plan. Writes nothing to the store. | 08, 09, 10 |
+| `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode]` | Synth + observe + plan. Writes nothing to the store. ◆ **(DX audit E2)** Except, on an empty local store, the store keys a plan file needs to seal a sensitive literal (passphrase KEK, [15](15-secrets.md#prototype-decisions-step-14-proposals)). | 08, 09, 10 |
 | `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…] [--destroy]` | Apply a plan file, or plan+confirm+apply. `--destroy` plans as if the program declared nothing (all owned resources deleted, `protect` still applies). **◆** A plan file needs its `.auth` sidecar, or `--expect-hash` ([08 § Apply](08-plan.md#apply)). | 08 |
+| `bdz destroy [--yes] [--target p…] [--refresh auto\|full\|none] [--from-state]` | **◆ Proposal (DX audit E3)** `apply --destroy` under its own name; the plan's reasons read `destroy` (also for `plan --destroy`), and a `protect`ed resource is refused with "cannot be destroyed (remove `protect` first)". When the program does not synthesize, the stack is destroyed from its **state**: an IR declaring nothing, whose backend instances are the ones the rows recorded (`backend_config`, [03](03-state.md#resources)); on a terminal after a warning naming the synth error and the usual confirmation of the plan, otherwise (`--yes`, `--json`, no terminal) only with `--from-state`: a script never falls back silently. `--from-state` does not run the program at all. A live row written by an engine that did not record its backend instance refuses the destroy from the state. | 08 |
 | `bdz show <plan>` / `bdz show <address>` | Render a plan / a resource (state + last observation + origin). | 08 |
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
 | `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either stack. | 03, 14 |
 | `bdz whoami` | Principal per (backend, phase), checked against backend config. | 10 |
-| `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n] [--store-id id]` | Create the store's `meta`. **(proposal)** `--store-id` reuses the id of a lost store (the managed-by marker of any owned object), so `state rebuild` can find its objects. | 03, 04, 15 |
+| `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n] [--store-id id]` | Create the store's `meta`. **(proposal)** `--store-id` reuses the id of a lost store (the managed-by marker of any owned object), so `state rebuild` can find its objects. ◆ **(DX audit E2)** `--kek passphrase` also creates the project's stack data key, and on a store that exists without store keys adds them instead of refusing ([15](15-secrets.md#prototype-decisions-step-14-proposals)). | 03, 04, 15 |
 | `bdz state list \| show <a> [--reveal] \| history <a>` | Inspect rows; `--reveal` decrypts sensitive fields (`secrets` phase). | 03, 15 |
 | `bdz state keys list \| rotate [--stack s] [--hmac] \| delete <key_id>` | Data and HMAC key management; deletion rules in 15. | 15 |
 | `bdz state rekey [-s stack]` | Re-encrypt fields under the active data key. | 15 |

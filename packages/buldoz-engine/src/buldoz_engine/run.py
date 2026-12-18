@@ -268,6 +268,7 @@ def _run(
     destroy: bool = False,
     synth_only: bool = False,
     whoami_only: bool = False,
+    from_state: bool = False,
 ) -> RunResult:
     """Run ``program`` (a file, or a directory with ``main.py``/``__main__.py``)
     against ``stack``. ``registries``: ns -> bundle directory. ``backends``:
@@ -283,8 +284,16 @@ def _run(
     status ``synthesized``); ``whoami_only`` (``bdz whoami``: the principal of
     every (backend, phase), status ``whoami``). ``settings["_confirm"]``
     (``bdz apply`` without a plan file): called with the artifact before any
-    apply credential or mutation; False → status ``declined``."""
+    apply credential or mutation; False → status ``declined``.
+
+    ``from_state`` (with ``destroy``; ``bdz destroy`` when the program no
+    longer synthesizes, ◆ DX audit E3): the program is not run; the IR is
+    the stack's rows' backend instances (``backend_config``, recorded by
+    the applies that wrote them) and nothing else. A live row without one
+    (written by an older engine) refuses the run."""
     targets = [t for t in (targets or []) if t] or None
+    if from_state and not destroy:
+        raise ValueError("from_state is for destroy: the program declares the rest")
     settings = dict(settings or {})
     if refresh not in ("auto", "full", "none"):
         raise ValueError(f"refresh mode {refresh!r}: auto, full or none")
@@ -296,7 +305,8 @@ def _run(
         # 09 § --strict: drift cannot be asserted from the cache.
         return RunResult("refused", {"actions": [], "summary": {}}, "", {},
                          message="--strict with --refresh=none: drift cannot be asserted from the cache")
-    entry = _entry_file(program)
+    # from_state: the program is not run (it may be broken, or gone)
+    entry = Path(program) if from_state else _entry_file(program)
     with perf.phase("registry.open"):
         bundles = {ns: Bundle.open(str(path)) for ns, path in registries.items()}
     harden_process(dumpable=False)  # 15 § Process hygiene: RLIMIT_CORE=0, inherited by providers
@@ -378,11 +388,16 @@ def _run(
         resolver = StackReader(KnowledgeResolver(base, knowledge), store=store, stack=stack, bundles=bundles,
                                remote=None if secret_values is None else remote)
         synth_readers[:] = [resolver]
+        if from_state:
+            return rows, row_data, _state_ir(stack, rows, bundles, entry)
         lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
         pin_registries(lock, bundles, mode)  # 11 § Pinning: strict refuses an unpinned bundle
         with perf.phase("synth"):
             synth = run_synth(entry, hello=hello, resolver=resolver, lock=lock, mode=mode, timeout=synth_timeout)
         last_synth[:] = [synth]
+        on_synth = settings.get("_on_synth")
+        if on_synth is not None:  # the CLI shows what the program logged and printed (◆ DX audit E10)
+            on_synth(synth)
         ir = synth.ir
         if destroy:  # 13 § --destroy: as if the program declared nothing (protect still applies)
             ir = {k: v for k, v in ir.items() if k not in ("stack_reads", "known_reads")}
@@ -397,7 +412,7 @@ def _run(
     try:
         try:
             rows, row_data, ir = do_synth()
-        except RegistryNotPinned as exc:
+        except (RegistryNotPinned, _NoBackend) as exc:
             return refused(str(exc))
         if synth_only:
             return RunResult("synthesized", {"actions": [], "summary": {}}, "", ir, synth=last_synth[0])
@@ -491,7 +506,7 @@ def _run(
                     providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
                     known_stacks=known_stacks, subtrees=targets,
                     # synth's emit validated this IR (06); --destroy's empty one is checked again (cheap)
-                    ir_validated=not destroy,
+                    ir_validated=not destroy, destroy=destroy,
                 )
         except RemoteSecretError as exc:  # 16: another stack's secret this run may not read
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations, message=str(exc))
@@ -546,6 +561,44 @@ def _run(
     finally:
         starting.close()
 
+
+
+class _NoBackend(Exception):
+    """``from_state``: a row does not say which backend instance it lives in."""
+
+
+_STATE_ROWS = ("live", "partial", "tainted", "creating", "deleting", "moving")
+
+
+def _state_ir(stack: str, rows: list[Any], bundles: Mapping[str, Bundle], entry: Path) -> dict[str, Any]:
+    """The IR of a program declaring nothing, with the backend instances the
+    stack's rows were written through (``bdz destroy`` from the state, ◆ DX
+    audit E3). The ``program`` block says where it came from."""
+    from buldoz_core import digest
+
+    backends: dict[str, Any] = {}
+    missing: list[str] = []
+    for row in rows:
+        data = row.data
+        backend_id = data.get("backend")
+        if data.get("status") not in _STATE_ROWS or not isinstance(backend_id, str):
+            continue
+        record = data.get("backend_config")
+        if not isinstance(record, Mapping) or not isinstance(record.get("kind"), str):
+            missing.append(row.address)
+        elif backends.setdefault(backend_id, dict(record)) != dict(record):
+            raise _NoBackend(f"rows of backend {backend_id} record different configurations "
+                             f"({row.address}): fix the program and destroy with it")
+    if missing:
+        raise _NoBackend(f"{', '.join(sorted(missing)[:5])}{' …' if len(missing) > 5 else ''}: written by an "
+                         "engine that did not record the row's backend instance; fix the program and destroy "
+                         "with it (or apply it once, which records them)")
+    return {
+        "ir_version": "0.1", "stack": stack,
+        "program": {"entry": entry.name, "sources_hash": digest({}), "buldoz": "(state)", "python": "(state)"},
+        "lock_hash": digest({}), "registries": {ns: b.root for ns, b in sorted(bundles.items())},
+        "backends": backends, "resources": [], "outputs": {},
+    }
 
 
 def _whoami(auth: PhaseAuth, backend_ids: list[str], ir: dict[str, Any]) -> RunResult:
