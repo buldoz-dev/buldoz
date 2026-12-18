@@ -706,3 +706,33 @@ def test_test_methods_need_test_mode(spawn):
     init.call("init")
     production = spawn(test_mode=False)
     assert code_of(production.call, "_test.advance_clock", seconds=1) == "BadRequest"
+
+
+# --------------------------------------------------------------------------- ST-22
+
+
+def test_st22_documents_compare_and_set(store):
+    """◆ (proposal, M6) Documents: the reconciler's records (17 § State
+    additions), compare-and-set by key like `meta`, segment-wise listing, a
+    deleted document is absent and can be created again."""
+    p, q = store(), store()
+    assert code_of(p.call, "get_doc", key="reconcile/app/status") == "NotFound"
+    assert p.call("list_docs", prefix="") == []
+    v1 = p.call("put_doc", key="reconcile/app/status", doc={"sync": "Synced"}, expected_version=None)["version"]
+    assert code_of(q.call, "put_doc", key="reconcile/app/status", doc={}, expected_version=None) == "Conflict"
+    assert q.call("get_doc", key="reconcile/app/status") == {"doc": {"sync": "Synced"}, "version": v1}
+    v2 = q.call("put_doc", key="reconcile/app/status", doc={"sync": "Error"}, expected_version=v1)["version"]
+    assert v2 > v1
+    assert code_of(p.call, "put_doc", key="reconcile/app/status", doc={}, expected_version=v1) == "Conflict"
+    p.call("put_doc", key="reconcile/app/enrollment", doc={"stack": "app"}, expected_version=None)
+    p.call("put_doc", key="reconcile/application/enrollment", doc={"stack": "application"}, expected_version=None)
+    assert p.call("list_docs", prefix="reconcile/app") == ["reconcile/app/enrollment", "reconcile/app/status"]
+    assert len(p.call("list_docs", prefix="reconcile")) == 3
+    assert code_of(p.call, "delete_doc", key="reconcile/app/status", expected_version=v1) == "Conflict"
+    p.call("delete_doc", key="reconcile/app/status", expected_version=v2)
+    assert code_of(q.call, "get_doc", key="reconcile/app/status") == "NotFound"
+    assert p.call("list_docs", prefix="reconcile/app") == ["reconcile/app/enrollment"]
+    assert p.call("put_doc", key="reconcile/app/status", doc={"sync": "Synced"}, expected_version=None)["version"]
+    for bad in ("", "/x", "a//b", "a/../b", "a b"):
+        assert code_of(p.call, "get_doc", key=bad) == "BadRequest", bad
+    assert "app" not in p.call("list_stacks")  # documents are not stacks

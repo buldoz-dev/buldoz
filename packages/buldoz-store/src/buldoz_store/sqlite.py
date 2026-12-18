@@ -50,7 +50,9 @@ from .api import (
     Row,
     Unavailable,
     VersionTooNew,
+    check_doc_key,
     covers,
+    doc_under,
     new_dev_hmac_key,
     overlaps,
 )
@@ -114,6 +116,16 @@ CREATE TABLE IF NOT EXISTS readers (
     data TEXT NOT NULL,
     PRIMARY KEY (producer, consumer)
 );
+"""
+
+# Documents (◆ proposal, M6): the table is created by the first put_doc, so
+# reading documents never writes to a store (RC-21).
+_DOCS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS docs (
+    key TEXT PRIMARY KEY,
+    version INTEGER NOT NULL,
+    data TEXT NOT NULL
+)
 """
 
 
@@ -713,6 +725,52 @@ class SQLiteStore:
             "SELECT consumer, data FROM readers WHERE producer = ? ORDER BY consumer", (producer,)
         ).fetchall()
         return {consumer: json.loads(data) for consumer, data in rows}
+
+    # ------------------------------------------------------------------ documents (◆ proposal, M6)
+
+    def _docs_exist(self) -> bool:
+        return self._db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'docs'").fetchone() is not None
+
+    def get_doc(self, key: str) -> tuple[dict[str, Any], int]:
+        check_doc_key(key)
+        row = self._db.execute("SELECT data, version FROM docs WHERE key = ?", (key,)).fetchone() \
+            if self._docs_exist() else None
+        if row is None:
+            raise NotFound(f"no document {key}")
+        return json.loads(row[0]), row[1]
+
+    def put_doc(self, key: str, doc: dict[str, Any], expected_version: int | None) -> int:
+        check_doc_key(key)
+        if not isinstance(doc, dict):
+            raise ValueError("a document is a JSON object")
+        with self._tx() as db:
+            db.execute(_DOCS_SCHEMA)
+            row = db.execute("SELECT version FROM docs WHERE key = ?", (key,)).fetchone()
+            current = row[0] if row else None
+            if current != expected_version:
+                raise Conflict(f"document {key} is at version {current}", current_version=current)
+            version = (current or 0) + 1
+            db.execute("INSERT INTO docs (key, version, data) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE "
+                       "SET version = excluded.version, data = excluded.data", (key, version, _dump(doc)))
+            return version
+
+    def delete_doc(self, key: str, expected_version: int) -> None:
+        check_doc_key(key)
+        with self._tx() as db:
+            db.execute(_DOCS_SCHEMA)
+            row = db.execute("SELECT version FROM docs WHERE key = ?", (key,)).fetchone()
+            if row is None or row[0] != expected_version:
+                raise Conflict(f"document {key} is not at version {expected_version}",
+                               current_version=row[0] if row else None)
+            db.execute("DELETE FROM docs WHERE key = ?", (key,))
+
+    def list_docs(self, prefix: str) -> list[str]:
+        check_doc_key(prefix, prefix=True)
+        if not self._docs_exist():
+            return []
+        keys = self._db.execute("SELECT key FROM docs ORDER BY key").fetchall()
+        return [k for (k,) in keys if doc_under(prefix, k)]
 
     # ------------------------------------------------------------------ test support
 

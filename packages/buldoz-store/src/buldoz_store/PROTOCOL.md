@@ -65,11 +65,20 @@ are JSON forms:
 | `put_exports` | `stack, exports, expected_version (int\|null), fence, version?` | `{version}` |
 | `put_readers` | `producer, consumer, entries` | `null` |
 | `list_readers` | `producer` | `{consumer: [entry]}` |
+| `get_doc` | `key` | `{doc, version}` (`NotFound` if absent) |
+| `put_doc` | `key, doc, expected_version (int\|null)` | `{version}` |
+| `delete_doc` | `key, expected_version` | `null` |
+| `list_docs` | `prefix` | `[key]` |
 
 **(proposal, `bdz state copy`)** `versions` = `[row_version, content_version]`
 and `version` give a **created** row / export set (`expected_version` null)
 those versions instead of `[1, 1]` / `1`, so a copied store keeps the versions
 plans pin (08 § Preconditions); with `expected_version` set → `BadRequest`.
+
+**◆ (proposal, M6)** Documents: small JSON objects by key (`/`-separated
+segments of `[A-Za-z0-9._:-]`, e.g. `reconcile/app/status`), compare-and-set
+like `meta`, unfenced; `list_docs` is segment-wise (`""` lists all). The
+reconciler's records live there ([17 § State additions](../../../../docs/specs/m0/17-reconciler.md#state-additions)).
 
 `Row` = `{stack, address, data, row_version, content_version}`;
 `Lease` = `{stack, subtree, mode, fence, holder, granted_at, ttl_s}`.
