@@ -1031,6 +1031,12 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
         roles = by_node.get(address, {})
         return roles.get("main") or roles.get("create") or roles.get("move")
 
+    def old_objects(address: str) -> list[str]:
+        """The actions deleting ``address``'s old objects (a replace's delete,
+        deposed ones): each may still reference what it referenced."""
+        return [action_id for role, action_id in by_node.get(address, {}).items()
+                if role == "delete" or role.startswith("deposed")]
+
     dependents: dict[str, set[str]] = {}
     for address, node in nodes.items():
         for dep in _deps_of(node):
@@ -1053,6 +1059,10 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
                 after(roles["delete"], roles["create"])
                 for dependent in dependents.get(address, ()):
                     after(roles["delete"], ready_id(dependent))
+                    # ◆ (simulation finding F16) a dependent replaced too keeps its
+                    # old object, which references this old one, until its own delete
+                    for old in old_objects(dependent):
+                        after(roles["delete"], old)
             else:
                 after(roles["create"], roles["delete"])
                 for dependent in dependents.get(address, ()):
@@ -1079,6 +1089,8 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
                 # earlier run): deleted after them, as R5 is (03 § Replace)
                 for dependent in dependents.get(address, ()):
                     after(action_id, ready_id(dependent))
+                    for old in old_objects(dependent):
+                        after(action_id, old)
                 for other in row_dependents.get(address, ()):
                     if other not in nodes:
                         after(action_id, by_node.get(other, {}).get("main"))

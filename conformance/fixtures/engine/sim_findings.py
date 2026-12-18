@@ -34,3 +34,6 @@ if case == "autonamed":  # F10: an autonamed natural-key type replaced after a r
 if case == "retained":  # F12: a retained object deleted outside, then removed from the program
     if v == 1:
         fake.Tagged("kept", name="sf-kept", size=1, opts=ResourceOptions(retain_on_delete=True))
+
+if case == "single":  # F15: a type without a list API (cached observations), an update whose answer is lost
+    fake.Single("single", name="sf-single", value=f"v{v}")

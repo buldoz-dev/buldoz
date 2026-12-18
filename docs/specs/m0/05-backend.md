@@ -331,7 +331,11 @@ Executor details (settled in step 8b):
   `OperationInProgress`, or an unknown outcome), and equal to what that
   attempt sent (compared like the post-apply check, normalizers applied), is
   ours. An object a first attempt meets (`AlreadyExists` with no lost
-  attempt before it) is always foreign.
+  attempt before it) is always foreign. **◆** (simulation findings F4, F14) The same holds for a
+  create-then-tag type (no `tag_on_create`) carrying no marker key at all,
+  equal to what the create step sent; for such a type an attempt failed
+  retryably counts as lost (its create call tags after creating: a
+  throttled tag call leaves the object for the retry to meet).
 - **Consistency pairs**: an error class listed in a property's
   `consistency.retry` is retried (same budget) only while the referenced
   resource of type `consistency.after` was created **in this run** less than

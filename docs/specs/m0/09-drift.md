@@ -78,6 +78,10 @@ default leans on bulk reads, which cost per type, not per resource.
 
 - `max_age` default **10 minutes**, overridable per stack and per type in the
   stack settings.
+- **◆** (simulation finding F15) A failed update clears its row's
+  `observed_at`: an attempt may have changed the object (its answer lost),
+  or it met a change (`PreconditionFailed`); the next plan reads the object
+  instead of planning from the stale cache and etag.
 - `events` (when a backend supports them, e.g. EventBridge/CloudTrail later)
   only invalidate cache entries; they never replace a read. A row is
   invalidated by an event on its pid at or after its `observed_at`; an

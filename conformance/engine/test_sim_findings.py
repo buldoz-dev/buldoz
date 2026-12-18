@@ -121,3 +121,34 @@ def test_f12_release_of_an_object_deleted_outside(engine, control):
     row = engine.state()["kept"]["data"]
     assert row["status"] == "gone" and row["tombstone"]["reason"] == "vanished"
     assert control.control("objects", type="fake:Tagged") == []
+
+
+def test_f14_create_whose_inner_tag_call_is_throttled(engine, control):
+    """F14 (seeds 3068, 3135, 3229, 3316): a create-then-tag composite's create
+    call tags after creating (05 § apply); that tag call throttled, the
+    create was retried (`Throttled`: nothing done, for a plain call) and met
+    `AlreadyExists` on its own unmarked object: failed, the object untracked
+    and its name taken, apply after apply. A failed attempt of such a create
+    may have left the object: the retry's `AlreadyExists` finds it ours when
+    it carries no marker and is exactly what the create step sent (F4)."""
+    control.control("fail", op="update", type="fake:Composite", error="Throttled", times=2)
+    first = engine.run(PROGRAM, case="composite")
+    assert first["status"] == "finished", first["outcomes"]
+    _converges(engine, case="composite")
+    [obj] = control.control("objects", type="fake:Composite")
+    assert engine.state()["comp"]["data"]["pid"] == obj["pid"]
+
+
+def test_f15_failed_update_of_a_cached_type_is_read_by_the_next_plan(engine, control):
+    """F15 (seed 5267): a type without a list API is planned from the row's
+    cached observation (09 § Freshness, `max_age` 10 min). An update whose
+    answer was lost changed the object, then failed (`PreconditionFailed`):
+    the next plans kept the stale observation and its etag, "changed during
+    apply" at every apply until `max_age`. A failed update makes the cache
+    stale: the next plan reads the object."""
+    _converges(engine, case="single", v="1")
+    control.control("lose_response", op="update", type="fake:Single", times=2)
+    assert engine.run(PROGRAM, case="single", v="2")["status"] == "failed"
+    _converges(engine, case="single", v="3")
+    [obj] = [o for o in control.control("objects", type="fake:Single") if o["properties"]["Name"] == "sf-single"]
+    assert obj["properties"]["Value"] == "v3"

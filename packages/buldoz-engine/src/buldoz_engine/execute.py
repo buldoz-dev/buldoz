@@ -646,6 +646,21 @@ class Executor:
         with self._lock:
             return self._rows.get(address)
 
+    def _observation_stale(self, address: str) -> None:
+        """◆ (simulation finding F15) A failed update may have changed the object
+        (an attempt whose answer was lost) or met a change (`PreconditionFailed`):
+        the row's cached observation no longer says what the object is. A type
+        observed from that cache (no bulk owner list, 09 § Freshness) would plan
+        from it — the same stale etag, "changed during apply" — until `max_age`:
+        its `observed_at` is cleared so the next plan reads the object."""
+        row = self._row(address)
+        if row is None or not row.data.get("observed_at"):
+            return
+        try:
+            self._put(address, {**row.data, "observed_at": None}, observation_only=True)
+        except Exception:  # noqa: BLE001, S110 - a hint only: the action's own error is what to report
+            pass
+
     def _put(self, address: str, data: dict[str, Any], *, observation_only: bool = False) -> Row:
         current = self._row(address)
         expected = current.row_version if current is not None else None
@@ -961,6 +976,12 @@ class Executor:
         tokens = [token]  # the client token of each send (a lost operation is sent again: 05 § poll)
         made: list[Any] = [None]  # the identifier a create's Pending gave
         resends: list[dict[str, Any]] = []  # journaled (03 § journal `resends`)
+        own = self._entry(type_name).get("ownership") or {}
+        # ◆ (simulation finding F14) a create-then-tag type's create call tags
+        # after creating (05 § apply): an attempt failed retryably (a throttled
+        # tag call) may have left the object, unmarked, for the retry to meet.
+        # (A definite error is not retried: `_created_before_failure` keeps it.)
+        tag_after = op == "create" and bool(own.get("tag_property")) and not own.get("tag_on_create")
 
         def send() -> Done | Pending:
             # the deadline goes with the call: the provider stops waiting at it,
@@ -970,7 +991,8 @@ class Executor:
                                     identifier=identifier, step=step, prior=prior, ownership_tags=markers,
                                     client_token=tokens[-1], deadline=self._wall(deadline))
             except ProviderError as exc:
-                if exc.outcome_unknown or (exc.error_class in _MAYBE_DONE and not exc.refresh_credentials):
+                if exc.outcome_unknown or (exc.error_class in _MAYBE_DONE and not exc.refresh_credentials) \
+                        or (tag_after and exc.error_class in _RETRIED):
                     lost[0] = True  # (expired credentials: refused, nothing done)
                 raise
 
@@ -1878,8 +1900,12 @@ class Executor:
         seq = self._journal(address, "update", "", {"inputs_hash": digest(applied), "inputs": applied,
                                                     "prior_row_version": row.row_version})
         self.faults.hit("C1")
-        done = self._call(action, outcome, seq, op="update", desired=send, identifier=row.data.get("identifier"),
-                          prior=prior)
+        try:
+            done = self._call(action, outcome, seq, op="update", desired=send,
+                              identifier=row.data.get("identifier"), prior=prior)
+        except ProviderError:
+            self._observation_stale(address)
+            raise
         props, stored = self._observed(done, observed_now, address=address, applied=applied)
         self.faults.hit("C4")
         self._set_result(address, props, {p[0] for p in done.sensitive_paths if p})

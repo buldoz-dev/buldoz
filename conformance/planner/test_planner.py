@@ -310,6 +310,21 @@ def test_dependent_of_a_dbr_replace_is_replaced_dbr_too():
     assert codes(lambda: plan(program("t2", create_before_destroy=True), rows)) == ["plan.replace_order"]
 
 
+def test_old_object_is_deleted_after_its_replaced_dependents_old_object():
+    """Simulation finding F16 (seed 5209): a Tagged replaced create-before-
+    destroy and a Parent whose create-only Description is its Arn, replaced
+    too. The old Tagged's delete waited for the new Parent only, not for the
+    old Parent's delete: the old Parent still referenced it, and a serial
+    executor (or a crash in between) deleted it under its dependent."""
+    def program(name):
+        return ir(node("t", "Tagged", {"Name": name}),
+                  node("p", "Parent", {"Name": "p1", "Description": ref("t", "Arn")}))
+
+    p = plan(program("t2"), baseline(program("t1")))
+    assert _acyclic(p)
+    assert _runs_before(p, ("replace.delete", "p"), ("replace.delete", "t"))
+
+
 def test_fe21_autonamed_natural_key_defaults_to_cbd_with_a_new_name():
     the_ir = ir(node("named", "Named", {"Name": autoname("role"), "Target": "x"}))
     rows = baseline(the_ir)

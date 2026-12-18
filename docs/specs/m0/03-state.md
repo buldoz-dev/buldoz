@@ -352,7 +352,7 @@ R2. backend.apply(create …)               ── C2/C3 as usual
 R3. row: pid := new, generation += 1, applied_* := new,
          deposed += {old pid, …, status: live}, replacing := null
 R4. journal.update(done)
-    … dependents updated …
+    … dependents updated (◆ F16: a dependent replaced too, its old object deleted) …
 R5. journal.append(delete, replace={cbd, old_pid}); deposed[old].status := deleting
 R6. backend.apply(delete old)
 R7. row: deposed -= old;  journal.update(done)
