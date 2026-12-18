@@ -68,7 +68,9 @@ engine's cross-checks `synth.lock_hash_mismatch`, `synth.stack_reads_mismatch`,
 
 `buldoz.lock`, JSON, committed with the program; on disk deterministic
 pretty JSON (sorted keys, 2-space indent, trailing newline) so diffs stay
-readable; hashes depend only on entry contents, never on file bytes. Shape:
+readable; hashes depend only on entry contents, never on file bytes;
+written atomically (a temporary file flushed to disk, then renamed over
+it: a crash never leaves it truncated). Shape:
 [lock.schema.json](lock.schema.json); full example:
 [examples/buldoz.lock.example.json](examples/buldoz.lock.example.json).
 

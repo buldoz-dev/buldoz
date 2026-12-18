@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from functools import cache
@@ -208,6 +209,36 @@ class LockFile:
             raise LockError("no path to save the lock file to")
         if not self.changed and path is None and target.exists():
             return False
-        target.write_text(self.dumps(), "utf-8")
+        _replace_atomically(target, self.dumps().encode("utf-8"))
         self.path, self.changed = target, False
         return True
+
+
+def _replace_atomically(target: Path, body: bytes) -> None:
+    """Write ``body`` to a temporary file beside ``target``, flush it to disk,
+    then rename it over ``target``: a crash leaves the old file or the new
+    one, never a truncated one. An existing file keeps its mode."""
+    tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+    try:
+        mode = target.stat().st_mode & 0o7777
+    except FileNotFoundError:
+        mode = None
+    try:
+        with open(tmp, "wb") as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    try:  # the rename itself, durable
+        fd = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass

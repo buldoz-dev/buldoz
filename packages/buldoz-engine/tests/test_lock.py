@@ -83,3 +83,19 @@ def test_credentials_in_backend_identity_refused(tmp_path):
     lock = LockFile.load(tmp_path / "buldoz.lock")
     with pytest.raises(LockError):
         lock.put("lookup:fake.x", {**FAKE, "secret_key": "AKIA"}, {}, 1)
+
+
+def test_save_never_leaves_a_truncated_lock_file(tmp_path, monkeypatch):
+    """A failure while writing (here: a value that cannot be encoded; a crash
+    or a full disk alike) leaves the previous file whole (write, fsync,
+    rename)."""
+    path = tmp_path / "buldoz.lock"
+    lock = LockFile.load(SPECS / "examples" / "buldoz.lock.example.json")
+    assert lock.save(path)
+    before = path.read_bytes()
+    lock.changed = True
+    monkeypatch.setattr(LockFile, "dumps", lambda self: '{"broken": "\ud800"}\n')
+    with pytest.raises(UnicodeEncodeError):
+        lock.save()
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["buldoz.lock"]  # no temporary file left
