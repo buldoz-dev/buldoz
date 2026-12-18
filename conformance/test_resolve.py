@@ -85,6 +85,30 @@ def test_ref_path_must_exist_on_target():
     assert _codes(ir) == ["ir.ref_path_invalid"]
 
 
+def test_ref_path_must_not_be_empty():
+    """◆ (review of 12-18, DX audit E6): an empty path named the whole
+    attribute map, which reached the provider as a dict. Refused in
+    properties (also inside an interp or a cel env), lifecycle and outputs."""
+    empty = {"$t": "ref", "address": "named", "path": []}
+    ir = _ir([
+        {"address": "named", "type": "fake:Named", "properties": {"Name": "n"}},
+        {"address": "user", "type": "fake:Opaque", "properties": {"Payload": empty}},
+        {"address": "other", "type": "fake:Tagged", "properties": {
+            "Mode": {"$t": "interp", "parts": ["x-", empty]}},
+         "lifecycle": {"replace_on": [empty]}},
+    ])
+    ir["outputs"] = {"whole": empty}
+    assert adapter.validate_ir(ir) == []  # the shape allows it (ir.schema.json is shared with the front-ends)
+    assert _codes(ir) == ["ir.ref_path_empty"]
+    from buldoz_core.registry import Bundle
+    from buldoz_engine.resolve import resolve
+
+    _, diags = resolve(ir, {"fake": Bundle.open(str(FAKE))})
+    assert sorted(tuple(map(str, d.path)) for d in diags if d.code == "ir.ref_path_empty") == [
+        ("outputs", "whole"), ("resources", "1", "lifecycle", "replace_on", "0"),
+        ("resources", "1", "properties", "Mode", "parts", "1"), ("resources", "2", "properties", "Payload")]
+
+
 def test_registry_root_must_match_and_namespace_must_exist():
     ir = _ir([{"address": "x", "type": "fake:Opaque", "properties": {}}], registries={"fake": "sha256:" + "1" * 64})
     assert _codes(ir) == ["ir.registry_root_mismatch"]

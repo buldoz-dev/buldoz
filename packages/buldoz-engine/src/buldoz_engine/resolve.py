@@ -25,6 +25,8 @@ ir.unknown_property        property not in the type's schema
 ir.read_only_property      a read-only attribute is set by the program
 ir.required_missing        a required property is absent (and not autonamed)
 ir.ref_path_invalid        ref path not a property/attribute of the target
+ir.ref_path_empty          a ref with ``path: []`` (◆ DX audit E6): it named the
+                           whole attribute map, never a value a property takes
 ir.property_path_invalid   lifecycle/sinks/sensitive path not a property
 ir.create_only_ignored     a create-only property is behind ignore_changes
 ir.cel_invalid             a ``cel`` value does not compile
@@ -110,6 +112,8 @@ def resolve(ir: Mapping[str, Any], registries: Mapping[str, Bundle]) -> tuple[di
     # 3. ref paths against their targets
     for i, node in enumerate(nodes):
         for path, ref in _refs(node.get("properties", {}), ("resources", i, "properties")):
+            if not ref["path"]:
+                continue  # ir.ref_path_empty, below
             target = entries.get(ref["address"])
             if target is None:
                 continue
@@ -122,6 +126,20 @@ def resolve(ir: Mapping[str, Any], registries: Mapping[str, Bundle]) -> tuple[di
                         node.get("origin"),
                     )
                 )
+
+    # 4. ◆ (review of 12-18, DX audit E6) no ref names a whole resource: the
+    # identifier is a ref to its primary identifier path (12 § A4)
+    scopes: list[tuple[Any, Path, Any]] = [(resolved.get("outputs") or {}, ("outputs",), None)]
+    for i, node in enumerate(nodes):
+        scopes.append((node.get("properties", {}), ("resources", i, "properties"), node.get("origin")))
+        scopes.append((node.get("lifecycle", {}), ("resources", i, "lifecycle"), node.get("origin")))
+    for value, at, origin in scopes:
+        for path, ref in _refs(value, at):
+            if not ref.get("path"):
+                diags.append(Diagnostic(
+                    "ir.ref_path_empty",
+                    f"ref to {ref['address']} has an empty path: name an attribute (the identifier is "
+                    "its primary identifier path)", path, origin))
     return resolved, diags
 
 
