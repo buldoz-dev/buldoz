@@ -26,7 +26,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from buldoz_core import digest
 from buldoz_store.api import NotFound, Store, covers
 
 from .backend import BackendClient, IdentityMismatch, binary_hash
@@ -35,7 +34,7 @@ from .crypto import EncryptionError, Redactor, SealedStore, harden_process
 from .execute import Executor, StalePlan, new_run_id
 from .knowledge import hmac_value
 from .migrate import MigratingStore
-from .observe import observe, observe_children
+from .observe import observation_hash, observe, observe_children
 from .planfile import EmbeddedRegistry, PlanFileError, check_plan_auth, load_plan
 from .recover import recover
 from .remote import RemoteSecrets
@@ -287,7 +286,7 @@ def _check_observations(executor: Executor, plan: Mapping[str, Any], *, clients,
         if before is None:
             continue
         obs = observations.get(action["address"])
-        now = digest({k: v for k, v in obs.items() if k in ("properties", "absent")}) if obs is not None else None
+        now = observation_hash(obs, rows.get(action["address"], {}).get("observed")) if obs is not None else None
         if now != before["hash"]:
             stops[action["id"]] = f"{action['address']} changed since plan (observed {before['at']})"
     return stops
