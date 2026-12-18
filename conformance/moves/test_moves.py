@@ -1,4 +1,4 @@
-"""MV-01, 04, 07–15, 17–21 (step 15): moves between stacks of one store.
+"""MV-01, 04, 07–15, 17–21, 23 (step 15): moves between stacks of one store.
 Crash points X1–X5 (MV-02/03/14) are in test_move_crash.py; MV-05/06 (locks,
 fencing) in test_move_locks.py."""
 
@@ -350,3 +350,35 @@ def test_mv21_rebuild_recreates_moved_tombstone_then_guard(moves):
     assert moves.row(SRC, "x")["tombstone"]["reason"] == "moved"
     with pytest.raises(Exception, match="plan.moved_away"):
         moves.plan(SRC, SOURCE)
+
+
+# --------------------------------------------------------------------------- MV-23
+
+
+def test_mv23_source_left_with_moved_out_only(moves):
+    """The source program keeps only ``moved_out`` (and drops y): it declares
+    no backend instance, its plan reaches the rows through the instance they
+    recorded (``backend_config``), like ``bdz destroy --from-state``."""
+    import adapter
+
+    source = setup_source(moves, {"keeper": False, "resources": [tagged("x"), tagged("y")]})
+    y_pid = moves.row(SRC, "y")["pid"]
+    assert moves.row(SRC, "x")["backend_config"]["kind"] == "fake"
+    waiting = {"keeper": False, "moved_out": [["x", DST]]}
+    assert kinds(moves.plan(SRC, waiting)) == {"x": "await_move", "y": "delete"}
+    first = moves.run(SRC, waiting)
+    assert_done(first)
+    assert moves.row(SRC, "x")["status"] == "live" and moves.row(SRC, "y")["status"] == "gone"
+    assert [o for o in moves.objects("fake:Tagged") if o["pid"] == source["pid"]]  # x not deleted
+    assert not [o for o in moves.objects("fake:Tagged") if o["pid"] == y_pid]
+    assert_done(moves.run(DST, DEST))
+    after = moves.plan(SRC, waiting)
+    assert after["actions"] == []
+    assert any("move complete" in w["message"] for w in after["summary"]["warnings"])
+
+    # a row written by an engine that did not record its backend instance: refused, naming it
+    assert_done(moves.run(SRC, {"keeper": False, "resources": [tagged("z")]}))
+    adapter.patch_row(moves.store_path, SRC, "z", {"backend_config": None})
+    with pytest.raises(Exception, match="did not record") as info:
+        moves.plan(SRC, waiting)
+    assert "z" in str(info.value)

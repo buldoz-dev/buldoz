@@ -74,6 +74,18 @@ first. Without `moved_out`, the source plan sees a resource removed from its
 program and plans a **delete** (shown in the plan, blocked by `protect`). With
 it, the apply order of the two stacks no longer matters.
 
+◆ **(clarification, MV-23)** A source program left with `moved_out` entries
+only (every resource moved, or the rest removed) declares no backend
+instance. Its plan still reaches its rows (the `await_move`s, the deletes of
+the removed ones) through the instance each row recorded (`backend_config`,
+[03](03-state.md#resources)), as `bdz destroy --from-state` does
+([13](13-cli-config.md#commands)): the program is not asked to keep a
+provider for resources it no longer declares. The same holds for any row
+whose backend the program stopped declaring. A backend the program declares
+wins over a row's record; a live row without a record (older engine), or two
+rows of one backend id recording different configurations, refuse the plan,
+naming the rows.
+
 ## Preconditions (refusals)
 
 The planner refuses the move (plan error on the destination node, naming the
