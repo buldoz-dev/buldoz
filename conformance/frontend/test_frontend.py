@@ -82,7 +82,7 @@ def test_fe04_tokens_refused_outside_values(fails, case, text):
 @pytest.mark.parametrize("case", ["bool", "eq", "len", "iter", "int"])
 def test_fe05_unknown_outputs_cannot_be_inspected(fails, case):
     message, origin = fails("failures.py", {"case": case})
-    assert "UnknownAtSynth" in message and "cel()" in message
+    assert "only known at apply" in message and "cel()" in message
     assert origin["file"] == "failures.py"
 
 

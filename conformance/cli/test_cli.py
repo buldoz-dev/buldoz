@@ -272,7 +272,7 @@ def test_commands_end_to_end(project):
     stubs = project.bdz("sdk", "stubs", "--json")
     assert stubs.code == 0
     stub = (project.root / "typings" / "buldoz" / "providers" / "fake" / "__init__.pyi").read_text()
-    assert "class Tagged(Resource):" in stub and "size: Any = ..." in stub
+    assert "class Tagged(_Resource):" in stub and "size: _Output[int]" in stub
 
     refused = project.bdz("state", "forget", "net/other", "--confirm", "net/othr")
     assert refused.code == 1
