@@ -150,6 +150,14 @@ implementation settled:
   managing: the next applied state no longer holds the path); with a
   default → `update` with class `reset`.
 - **Drift on a create-only path** → replace (reverting needs a new object).
+- ◆ **Replace order follows dependencies** (proposal, simulation finding F2,
+  12-18): a resource replaced in a plan where a resource it depends on is
+  replaced delete-before-replace is replaced delete-before-replace too. Its
+  dependency deletes its old object after this one's (dependents first) and
+  makes the new one before this one's, so a create-before-destroy here would
+  wait for its own delete: a cycle in which every action is blocked, plan
+  after plan. An explicit `create_before_destroy` there is
+  `plan.replace_order`.
 - **Lifecycle-only changes** **(proposal)**: when no property differs but the
   row's `lifecycle.protect`, `lifecycle.retain_on_delete`,
   `lifecycle.timeouts.delete` or `deps` (03: kept to plan and run the
@@ -174,7 +182,7 @@ implementation settled:
   not at all, so a plan served from the cache would otherwise never match
   the apply's read. Plan and apply leave them out alike.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
-  `plan.unresolvable`, `plan.protected`, `plan.cbd_natural_key`,
+  `plan.unresolvable`, `plan.protected`, `plan.cbd_natural_key`, `plan.replace_order`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
   `plan.adopt_missing`, `plan.strict_findings` (the artifact is attached for
   display, never written).

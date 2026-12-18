@@ -265,6 +265,51 @@ def test_fe21_cbd_with_literal_natural_key_is_an_error():
     assert codes(lambda: plan(changed, rows)) == ["plan.cbd_natural_key"]
 
 
+def _acyclic(p) -> bool:
+    edges = {a["id"]: set(a["after_actions"]) for a in p["actions"]}
+    done: set[str] = set()
+    while True:
+        ready = {i for i, deps in edges.items() if i not in done and deps <= done}
+        if not ready:
+            return len(done) == len(edges)
+        done |= ready
+
+
+def _runs_before(p, first, then) -> bool:
+    """``first`` (kind, address) is a transitive predecessor of ``then``."""
+    by_id = {a["id"]: a for a in p["actions"]}
+    ids = {(a["kind"], a["address"]): a["id"] for a in p["actions"]}
+    todo, seen = [ids[then]], set()
+    while todo:
+        for dep in by_id[todo.pop()]["after_actions"]:
+            if dep == ids[first]:
+                return True
+            if dep not in seen:
+                seen.add(dep)
+                todo.append(dep)
+    return False
+
+
+def test_dependent_of_a_dbr_replace_is_replaced_dbr_too():
+    """Simulation finding F2 (seed 8): a Tagged replaced delete-before-replace
+    and a Parent whose create-only Description is its Arn: the Parent's
+    replace, left create-before-destroy, waited for its own delete (a cycle,
+    every action blocked, plan after plan). It is delete-before-replace too:
+    delete Parent, delete Tagged, create Tagged, create Parent."""
+    def program(name, **lifecycle):
+        return ir(node("t", "Tagged", {"Name": name}, lifecycle={"create_before_destroy": False}),
+                  node("p", "Parent", {"Name": "p1", "Description": ref("t", "Arn")}, lifecycle=lifecycle))
+
+    rows = baseline(program("t1"))
+    p = plan(program("t2"), rows)
+    assert _acyclic(p), [(a["id"], a["kind"], a["address"], a["after_actions"]) for a in p["actions"]]
+    assert by_address(p, "p", "replace.create")[0]["replace"]["mode"] == "dbr"
+    order = [("replace.delete", "p"), ("replace.delete", "t"), ("replace.create", "t"), ("replace.create", "p")]
+    for first, then in zip(order, order[1:], strict=False):
+        assert _runs_before(p, first, then), (first, then)
+    assert codes(lambda: plan(program("t2", create_before_destroy=True), rows)) == ["plan.replace_order"]
+
+
 def test_fe21_autonamed_natural_key_defaults_to_cbd_with_a_new_name():
     the_ir = ir(node("named", "Named", {"Name": autoname("role"), "Target": "x"}))
     rows = baseline(the_ir)

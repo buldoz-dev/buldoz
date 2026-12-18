@@ -11,6 +11,8 @@ plan.unresolvable           a value cannot be resolved (bad ref, CEL error)
 plan.protected              delete, replace or possible replace of a protected
                             resource (PL-10)
 plan.cbd_natural_key        create_before_destroy with a literal natural key (FE-21)
+plan.replace_order          create_before_destroy on a resource whose dependency is replaced
+                            delete-before-replace in the same plan (simulation finding F2)
 plan.known_read_changed     a value an `apply` used is changed by this plan (FE-15)
 plan.move_conflict          a row at the address and a live alias source (14)
 plan.move_refused           a move fails a precondition of 14 (the message names it)
@@ -443,6 +445,7 @@ def plan(
     # ---- build actions
     actions: list[dict[str, Any]] = []
     by_node: dict[str, dict[str, str]] = {}  # address -> role -> action id
+    replace_modes: dict[str, str] = {}  # address -> cbd | dbr of the replaces planned so far (dependency order)
 
     def add(action: dict[str, Any], role: str) -> dict[str, Any]:
         action["id"] = f"a{len(actions) + 1}"
@@ -484,10 +487,26 @@ def plan(
                 raise PlanError.one("plan.protected", f"{address} is protected and this plan replaces it "
                                     f"({'; '.join(decision['reasons'])})", node.get("origin"))
             mode = _replace_mode(node, entry, knowledge)
+            reason = "; ".join(decision["reasons"])
+            first = sorted(d for d in _deps_of(node) if replace_modes.get(d) == "dbr")
+            if mode == "cbd" and first:
+                # ◆ (simulation finding F2) a dependency replaced delete-before-replace
+                # deletes its old object after this one's (its dependents go first) and
+                # makes its new object before this one's: created first, this replace
+                # would wait for its own delete (a cycle, every action blocked). It is
+                # delete-before-replace too, unless the program asks otherwise.
+                if (node.get("lifecycle") or {}).get("create_before_destroy") is True:
+                    raise PlanError.one(
+                        "plan.replace_order",
+                        f"{address}: create_before_destroy, but {first[0]} it depends on is replaced "
+                        "delete-before-replace in this plan (its old object goes after this one's)",
+                        node.get("origin"))
+                mode = "dbr"
+                reason += f"; delete before replace, like {first[0]}"
+            replace_modes[address] = mode
             generation = int(row.get("generation", 0)) + 1
             old_pid = row.get("pid") or f"unknown:{address}"
             replace = {"mode": mode, "generation": generation, "old_pid": old_pid}
-            reason = "; ".join(decision["reasons"])
             add({**base, "kind": "replace.create", "after": after, "replace": replace, "reason": reason}, "create")
             add({**base, "kind": "replace.delete", "replace": replace, "pid": old_pid, "reason": reason}, "delete")
         else:
