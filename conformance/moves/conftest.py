@@ -22,7 +22,7 @@ from conftest import FIXTURES
 
 PROGRAM = FIXTURES / "moves" / "stack.py"
 # A crashed engine's lease must expire before recover can take it over.
-CRASH_SETTINGS = {"lease_ttl": 0.6}
+CRASH_SETTINGS = {"lease_ttl": 1.5}  # renewals every TTL/3 must survive a busy 2-vCPU runner (crash job runs 4-wide)
 SRC, DST = "legacy", "net"
 
 
