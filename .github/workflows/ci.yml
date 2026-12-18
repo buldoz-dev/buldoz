@@ -67,6 +67,50 @@ jobs:
       # pytest-xdist: the runner's 4 vCPUs (tests share nothing but VersityGW, README)
       - run: uv run pytest -n 4 --dist loadgroup --ignore=conformance/crash --ignore=conformance/sim
 
+  # Plain-provider mode (step 17, 07 § Plain-provider mode): the suites that
+  # start a provider, against the fake with its extension off (tfplugin
+  # fallback); extension-only tests skip with their reason
+  # (conformance/plain_skips.py). On pull requests too: ~5 runner minutes, in
+  # parallel with `test` (the PR's checks end about a minute later). Left out:
+  # what never starts a provider (store, synth, frontend, planner: same in
+  # both modes) and the simulation (extension-only, plain_skips.py); no S3,
+  # no real providers.
+  plain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      BULDOZ_TEST_EXTENSION: "off"
+    defaults:
+      run:
+        working-directory: buldoz
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          path: buldoz
+
+      - name: Pinned buldoz-python commit
+        id: pin
+        run: echo "rev=$(tr -d '[:space:]' < BULDOZ_PYTHON_REV)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          repository: buldoz-dev/buldoz-python
+          ref: ${{ steps.pin.outputs.rev }}
+          path: buldoz-python
+
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: buldoz/uv.lock
+
+      - run: uv sync --locked
+      - run: >-
+          uv run pytest -n 4 --dist loadgroup conformance
+          --ignore=conformance/store --ignore=conformance/synth --ignore=conformance/frontend
+          --ignore=conformance/planner --ignore=conformance/sim
+
   # Crash safety (step 9): real SIGKILLs at every crash point, and the
   # simulation's fast tier (docs/plan/simulation.md: seeded programs, faults
   # and crashes); run in parallel with the main job, on the runner's 4 vCPUs.
