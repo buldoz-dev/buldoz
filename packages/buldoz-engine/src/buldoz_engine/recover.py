@@ -357,7 +357,12 @@ class _Recover:
         else:
             client, config, _ = self._client(backend_id)
             hint = (entry.get("outcome") or {}).get("identifier")
-            exclude = [replace["old_pid"]] if replace.get("old_pid") else []
+            # the objects that still exist next to the new one (a CBD's old one,
+            # deposed ones) carry the same markers: never what this create made.
+            # Not a DBR's old pid nor a recreate's: deleted, a derived identity
+            # gives the new object that same pid.
+            old = replace.get("old_pid") if replace.get("mode", "cbd") == "cbd" else None
+            exclude = sorted({p for p in [old, *(d.get("pid") for d in row.data.get("deposed") or [])] if p})
             # A type whose lists lag (registry observe.lag) may not show what the
             # create made yet: nothing found is asked again until that long after
             # the entry started (EN-44), never "abandoned" too early.

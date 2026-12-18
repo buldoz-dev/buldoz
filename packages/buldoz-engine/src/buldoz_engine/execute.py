@@ -83,6 +83,8 @@ _MAX_WORKERS = 256
 # Classes of a create attempt that may have created the object (its answer lost, or
 # the provider gave up waiting for it to settle): a later match may be that object.
 _MAYBE_DONE = frozenset({"Transient", "OperationInProgress"})
+# Error code of a create whose lookup found several candidates (outcome unknown).
+_AMBIGUOUS = "Ambiguous"
 
 
 def new_run_id(now: float | None = None) -> str:
@@ -1132,20 +1134,38 @@ class Executor:
         object the first attempt created yet: nothing found is asked again
         until that long has passed, before the create is sent again (a
         duplicate otherwise: M4 night of 12-16, EN-44). An object found but not
-        ours ends the search at once."""
+        ours ends the search at once.
+
+        The objects the address already tracks are excluded (a create-before-
+        destroy's old object carries the same markers). Several candidates
+        raise an ``Ambiguous`` error with an unknown outcome: the create is not
+        sent again and its entry stays open for recover."""
         backend_id = action["backend"]
         client, config = self._backend(backend_id)
         markers = self._markers(backend_id, action["address"])
+        # the objects this address already tracks (a replace's old object, deposed
+        # ones) carry the same markers: never the result of this create (03 § Replace)
+        exclude = self._tracked_pids(action)
         give_up = time.monotonic() + self._lag(action["type"])
         attempt = 0
         while True:
             self._check_lease()
             try:
                 found = client.identify(backend_id, config, type_name=action["type"], mode="recover",
-                                        desired=desired, client_token=token, ownership_tags=markers)
+                                        desired=desired, client_token=token, ownership_tags=markers,
+                                        exclude_pids=exclude)
             except ProviderError:
                 return None
+            if "ambiguous" in found:
+                # several candidates: never guessed, and never sent again (one of
+                # them may be what an attempt of this entry made)
+                raise ProviderError(
+                    "Fatal", f"{action['address']}: {len(found['ambiguous'])} objects match this create "
+                    f"({', '.join(c['pid'] for c in found['ambiguous'])}); resolve with `bdz state`",
+                    code=_AMBIGUOUS, outcome_unknown=True)
             obs = self._observe_one(action, found["found"]["identifier"]) if "found" in found else None
+            if obs is not None and obs.get("pid") in exclude:
+                obs = None  # a provider that ignores exclude_pids (plain): still not this create's
             if obs is not None:
                 if not (self._owned(action["type"], obs, markers)
                         or (lost and self._lost_tagless(action, obs, desired))):
@@ -1154,12 +1174,27 @@ class Executor:
                     self._stats["identified_existing"] += 1
                 return Done(obs["pid"], obs["identifier"], obs.get("properties") or {},
                             obs.get("sensitive_paths") or [], b"", obs.get("etag", ""))
-            if "ambiguous" in found or time.monotonic() >= give_up:
+            if time.monotonic() >= give_up:
                 return None
             attempt += 1
             with self._lock:
                 self._stats["lag_waits"] += 1
             time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
+
+    def _tracked_pids(self, action: Mapping[str, Any]) -> list[str]:
+        """The objects the row at ``action``'s address tracks that still exist
+        next to the one being created (a create-before-destroy's old object,
+        deposed ones): a create of that address never made them. Not the pid
+        of an object already deleted (DBR, a recreate after a delete outside):
+        a derived identity gives the new object that same pid."""
+        replace = action.get("replace") or {}
+        pids = {replace.get("old_pid")} if replace.get("mode") == "cbd" else set()
+        row = self._row(action["address"])
+        if row is not None:
+            if row.data.get("status") in _LIVE:  # a CBD's transitional row: the old object
+                pids.add(row.data.get("pid"))
+            pids |= {d.get("pid") for d in row.data.get("deposed") or []}
+        return sorted(p for p in pids if p)
 
     def _lost_tagless(self, action: Mapping[str, Any], obs: Mapping[str, Any],
                       desired: Mapping[str, Any] | None) -> bool:
@@ -1464,12 +1499,18 @@ class Executor:
             # apply): the object may exist, or still be in the making. Look for
             # it once; a definite error left nothing (05 § apply).
             maybe = exc.outcome_unknown or exc.error_class in _MAYBE_DONE
-            found = self._existing_create(action, send, token, lost=True) if maybe else None
+            found = None
+            if maybe and exc.code != _AMBIGUOUS:
+                try:
+                    found = self._existing_create(action, send, token, lost=True)
+                except ProviderError as ambiguous:
+                    exc = ambiguous
             if found is None:
                 # 05 § apply: a create-then-tag type may fail *after* the object was
                 # created (the tag call failed). Then the row keeps the object.
-                kept = self._created_before_failure(action, outcome, seq, exc, send=send, applied=applied,
-                                                    base=base, generation=generation, finalize=finalize)
+                kept = exc.code != _AMBIGUOUS and self._created_before_failure(
+                    action, outcome, seq, exc, send=send, applied=applied, base=base, generation=generation,
+                    finalize=finalize)
                 if not kept and (exc.outcome_unknown or (
                         exc.error_class in _RETRIED and self._idempotency(action["type"]) == "none")):
                     # Every attempt failed retryably (gave up, or the deadline) on a
@@ -1534,14 +1575,16 @@ class Executor:
         token = self._client_token(action["address"], "create")
         try:
             self._check_lease()
+            exclude = self._tracked_pids(action)
             found = client.identify(backend_id, config, type_name=action["type"], mode="recover", desired=send,
-                                    client_token=token, pid_expected=self._pid_expected(action, send))
+                                    client_token=token, pid_expected=self._pid_expected(action, send),
+                                    exclude_pids=exclude)
         except ProviderError:
             return False
         if "found" not in found:
             return False
         obs = self._observe_one(action, found["found"]["identifier"])
-        if obs is None:
+        if obs is None or obs.get("pid") in exclude:
             return False
         tags = _tag_map((obs.get("properties") or {}).get(ownership["tag_property"][0])) or {}
         markers = self._markers(backend_id, action["address"])

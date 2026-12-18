@@ -1,0 +1,75 @@
+"""Creates whose outcome is uncertain, and failures after a create succeeded
+(review of 12-18, 03 § Write protocol, 05 § apply): never a lost object, a
+duplicate, or an object deleted while the row tracks it."""
+
+from __future__ import annotations
+
+import pytest
+
+from engine.conftest import INSTANCE
+
+PROGRAM = "outcome.py"
+
+
+def by_address(result) -> dict[str, dict]:
+    return {o["address"]: o for o in result["outcomes"].values() if o["kind"] != "replace.delete"}
+
+
+def objects(control, type_name: str) -> list[dict]:
+    return control.control("objects", type=type_name)
+
+
+def creates(control, type_name: str) -> list[dict]:
+    return [c for c in control.control("calls") if c["op"] == "create" and c["type"] == type_name]
+
+
+def assert_done(result):
+    failed = {o["id"]: (o["address"], o["status"], o.get("error")) for o in result["outcomes"].values()
+              if o["status"] != "done"}
+    assert not failed, failed
+    assert result["status"] == "finished"
+
+
+# --------------------------------------------------------------------------- create-before-destroy
+
+
+def test_cbd_create_retried_after_a_transient_never_takes_the_old_object(engine, control):
+    """The retry's lookup (identify, a type with no client token) must not
+    return the old object, which carries the same address markers: it would
+    become the "new" object and be deleted as the old one (finding 1)."""
+    assert_done(engine.run(PROGRAM, case="cbd"))
+    [old] = objects(control, "fake:TaggedLate")
+    control.control("fail", op="create", type="fake:TaggedLate", error="Transient", times=1)
+    result = engine.run(PROGRAM, case="cbd", trig="b")
+    assert_done(result)
+    [new] = objects(control, "fake:TaggedLate")
+    assert new["pid"] != old["pid"]
+    row = engine.state()["late"]["data"]
+    assert (row["pid"], row["status"], row.get("deposed") or []) == (new["pid"], "live", [])
+    assert engine.plan(PROGRAM, case="cbd", trig="b")["actions"] == []
+
+
+def test_cbd_create_with_ambiguous_candidates_is_not_sent_again(engine, control):
+    """Two objects besides the old one carry the address's markers: the
+    lookup cannot tell which one the first attempt made. The create is not
+    sent again (a third candidate) and its entry stays open: recover reports
+    it ambiguous and the stack stays blocked."""
+    assert_done(engine.run(PROGRAM, case="cbd"))
+    [old] = objects(control, "fake:TaggedLate")
+    for _ in range(2):
+        control.control("create", instance=INSTANCE, type="fake:TaggedLate",
+                        properties={"Description": "late-1", "Tags": old["properties"]["Tags"]})
+    sent = len(creates(control, "fake:TaggedLate"))
+    control.control("fail", op="create", type="fake:TaggedLate", error="Transient", times=1)
+    result = engine.run(PROGRAM, case="cbd", trig="b")
+    [late] = [o for o in result["outcomes"].values() if o["kind"] == "replace.create"]
+    assert late["status"] == "failed" and "stays open" in late["error"]["message"], late
+    assert len(creates(control, "fake:TaggedLate")) == sent + 1  # the failed attempt only
+    assert len(objects(control, "fake:TaggedLate")) == 3
+    [entry] = engine.info()["open_journal"]
+    assert (entry["address"], entry["op"]) == ("late", "create")
+    row = engine.state()["late"]["data"]
+    assert row["pid"] == old["pid"] and row.get("replacing")
+    with pytest.raises(RuntimeError, match="recover is blocked"):
+        engine.run(PROGRAM, case="cbd", trig="b")
+    assert old["pid"] in {o["pid"] for o in objects(control, "fake:TaggedLate")}

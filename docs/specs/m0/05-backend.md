@@ -271,7 +271,12 @@ Executor details (settled in step 8b):
 - **Lost create responses on types without `client_token`**: before retrying
   a create of a `natural_key` / `none` type the executor calls
   `identify(recover)`; an object it owns (markers present) is the result, so
-  a retry never makes a duplicate. "Ours" requires the ownership markers,
+  a retry never makes a duplicate. **◆** (proposal, review of 12-18) The
+  lookup sends `exclude_pids`: the objects the address already tracks (a
+  create-before-destroy's old object, deposed ones) carry the same markers
+  and are never this create's result. Several candidates (`ambiguous`) →
+  the create is not sent again: its outcome is unknown, the entry stays
+  open for recover (which reports it ambiguous). "Ours" requires the ownership markers,
   with one exception **◆** (proposal, review of 12-17): a tagless
   `natural_key` type (`AWS::Lambda::Permission`) found on a retry of the
   **same journal entry**, after an attempt whose answer was lost (`Transient`,
