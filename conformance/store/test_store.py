@@ -224,6 +224,20 @@ def test_st05_moving_row_and_its_destination_are_not_corrupt(store):
     assert p.call("verify") == []
 
 
+def test_st05_open_entries_of_a_failed_run_are_not_corrupt(store):
+    """Simulation finding F1: an aborted run (store consistency error, lease
+    lost) or a create whose outcome is unknown ends ``failed`` with entries
+    left open for recover (03 § Write protocol) — not corruption. A run that
+    ended ``finished`` with an open entry still is."""
+    p = store()
+    for rid, status in (("01J0000000000000000000FAIL", "failed"), ("01J0000000000000000000DONE", "finished")):
+        p.call("begin_run", run=run(rid))
+        p.call("append_journal", entry=entry(rid, 1, f"res-{status}"), fence=0)
+        p.call("end_run", run_id=rid, status=status, summary={})
+    findings = p.call("verify")
+    assert [(f["code"], f["address"]) for f in findings] == [("open_entry_of_finished_run", "res-finished")]
+
+
 def test_tombstones_and_find_by_pid_include_gone(store):
     p = store()
     p.call("_test.raw_put_resource", stack="a", address="old", data=row(pid="fake/t", status="gone"))

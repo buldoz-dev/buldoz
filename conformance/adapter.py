@@ -423,6 +423,46 @@ def store_meta(store_path: str) -> dict[str, Any]:
         store.close()
 
 
+def init_store(store_path: str, store_id: str) -> None:
+    """``bdz state init --store-id`` of a SQLite store (a fixed id keeps a
+    simulation's autonames, and so its run, reproducible)."""
+    from buldoz_store.sqlite import SQLiteStore
+
+    SQLiteStore.init(store_path, {"store_id": store_id}).close()
+
+
+def expire_leases(store_path: str, stack: str) -> None:
+    """Time passes after a crash (simulation): the dead run's leases are past
+    their TTL. Done as the next holder would — an exclusive acquisition at a
+    later store time takes them over (and marks their run interrupted) — then
+    released at once."""
+    import os
+    import socket
+    import time
+
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path, clock=lambda: time.time() + 86400.0)
+    try:
+        lease = store.acquire(stack, "", "exclusive", {"run_id": "", "host": socket.gethostname(),
+                                                       "pid": os.getpid()}, 1.0)
+        store.release(lease)
+    finally:
+        store.close()
+
+
+def verify_store(store_path: str, stack: str) -> list[dict[str, Any]]:
+    """``bdz state verify`` findings of ``stack`` (duplicate pids, moving rows without their entry, open
+    entries of ended runs; 04 § Operations)."""
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(store_path)
+    try:
+        return store.verify(stack)
+    finally:
+        store.close()
+
+
 def hold_lease(store_path: str, stack: str, subtree: str = "", ttl: float = 120.0):
     """Take an exclusive lease as another run would (CL-04, exit 5); returns a
     callable releasing it."""

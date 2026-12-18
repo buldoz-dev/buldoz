@@ -115,7 +115,7 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `update` | In-place change, limited to the paths in `diff` (composites: to `steps`). |
 | `replace` | Expanded at plan time into two actions `replace.create` and `replace.delete`, ordered by `create_before_destroy`; dependents' updates sit between them. Both carry `replace: {mode, generation, old_pid}`; `replace.delete` also carries the `pid` it deletes. |
 | `delete` | Remove object (ordering from state `deps`). A delete of a deposed object carries its `pid` (the address alone does not identify it). |
-| `release` | `retain_on_delete`: remove markers, tombstone. |
+| `release` | `retain_on_delete`: remove markers, tombstone. **◆** (simulation finding F12) The object deleted outside (`NotFound`): nothing to release, tombstone `vanished`. |
 | `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. |
 | `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
 | `adopt` | Import + write markers. |
@@ -150,6 +150,14 @@ implementation settled:
   managing: the next applied state no longer holds the path); with a
   default → `update` with class `reset`.
 - **Drift on a create-only path** → replace (reverting needs a new object).
+- ◆ **Replace order follows dependencies** (proposal, simulation finding F2,
+  12-18): a resource replaced in a plan where a resource it depends on is
+  replaced delete-before-replace is replaced delete-before-replace too. Its
+  dependency deletes its old object after this one's (dependents first) and
+  makes the new one before this one's, so a create-before-destroy here would
+  wait for its own delete: a cycle in which every action is blocked, plan
+  after plan. An explicit `create_before_destroy` there is
+  `plan.replace_order`.
 - **Lifecycle-only changes** **(proposal)**: when no property differs but the
   row's `lifecycle.protect`, `lifecycle.retain_on_delete`,
   `lifecycle.timeouts.delete` or `deps` (03: kept to plan and run the
@@ -174,7 +182,7 @@ implementation settled:
   not at all, so a plan served from the cache would otherwise never match
   the apply's read. Plan and apply leave them out alike.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
-  `plan.unresolvable`, `plan.protected`, `plan.cbd_natural_key`,
+  `plan.unresolvable`, `plan.protected`, `plan.cbd_natural_key`, `plan.replace_order`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
   `plan.adopt_missing`, `plan.strict_findings` (the artifact is attached for
   display, never written).
@@ -334,7 +342,10 @@ rules are in [03 § Replace](03-state.md#replace); in the plan:
   (proposal, review of 12-18) Like `replace.delete`, it runs after the
   ready action of every dependent of the address (and after the delete of
   a removed row naming it in its `deps`): until they are updated, they may
-  still reference the old object.
+  still reference the old object. **◆** (simulation findings F16, F17) It, and
+  `replace.delete`, also run after the dependents' own old-object deletes
+  (a dependent replaced too still references this old object until then),
+  and the deletes of one address run one at a time (each rewrites the row).
 - Both objects carry the same address marker. With state, that is
   unambiguous; after a state loss, `rebuild` reports it as a conflict
   (RB-03) and never picks one.

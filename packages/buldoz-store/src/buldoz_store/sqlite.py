@@ -480,9 +480,12 @@ class SQLiteStore:
                             "address": a,
                         }
                     )
+            # Only a run that *finished* cannot have left an entry open: a failed one
+            # may on purpose (an aborted run, a create whose outcome is unknown: 03 §
+            # Write protocol), for the next recover.
             for run_id, seq, s, a in db.execute(
                 "SELECT j.run_id, j.seq, j.stack, j.address FROM journal j JOIN runs r ON r.run_id = j.run_id "
-                "WHERE j.status IN ('intent', 'pending') AND r.status IN ('finished', 'failed')"
+                "WHERE j.status IN ('intent', 'pending') AND r.status = 'finished'"
             ).fetchall():
                 if stack is None or s == stack:
                     findings.append(

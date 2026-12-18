@@ -94,6 +94,8 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `calls` | `since?=0` | call log `[{seq, op, type, step, client_token, args_digest, at, principal, phase, selector, error?}]` (`selector`: the `list` selector kind, `by_owner`, `by_ids`…; out-of-band and control calls are not logged) |
 | `objects` | `type?` | every object with hidden fields (`write_only`, `all_properties`) — inspection only |
 | `reset` | — | empty cloud, rules, log; held responses are abandoned |
+| `settle` | — | time passes (between two simulation steps, docs/plan/simulation.md): lagging reads and searches catch up, every operation in flight completes as its last poll would; the rules stay |
+| `calm` | — | the faults stop, the objects stay: `settle`, and the fail/lose/crash rules, `lag`/`list_lag`, throttles, latencies and `lro` lengths cleared (the simulation's final phase) |
 | `ping` | — | `{pid}` |
 
 Crash-point protocol (backend-side C2/C3, 07 § Fault hooks): the harness sets

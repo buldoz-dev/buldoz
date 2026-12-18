@@ -580,7 +580,7 @@ class S3Store:
                                  "message": "row is moving but its move journal entry is missing or closed"})
         for s in [stack] if stack else self.list_stacks():
             for run in self._runs_of(s):
-                if run.get("status") not in ("finished", "failed"):
+                if run.get("status") != "finished":  # a failed run may leave entries open on purpose (03)
                     continue
                 for entry in self._entries_of(run["run_id"]):
                     if entry.get("status") not in JOURNAL_TERMINAL and entry.get("stack") == s:

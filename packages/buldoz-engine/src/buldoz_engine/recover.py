@@ -46,7 +46,8 @@ from buldoz_store.api import JOURNAL_TERMINAL, Lease, NotFound, Row, Store, cove
 
 from .backend import BackendClient, Done, Pending, ProviderError
 from .crypto import enc_fields, is_enc, reencrypt
-from .execute import _iso, new_run_id, observe_lag
+from .execute import _iso, create_inputs, new_run_id, observe_lag
+from .execute import generated_secrets as _generated_secrets
 from .knowledge import hmac_value, mask_echoes
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, rewrite_tag_list
@@ -416,6 +417,8 @@ class _Recover:
         ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
         tag_prop = (ownership.get("tag_property") or [None])[0]
         sent = {k: v for k, v in ((entry.get("intent") or {}).get("inputs") or {}).items() if k != tag_prop}
+        # ◆ (simulation finding F4) a composite's create call carries its create step's properties only
+        sent = create_inputs(type_entry, sent)
         return not perpetual_diff_suspects(address=entry["address"], type_name=type_name,
                                            entry=type_entry, sent=sent, returned=obs.get("properties") or {},
                                            ctx=ctx, quiet=True)
@@ -572,8 +575,7 @@ class _Recover:
             self._close(entry, "abandoned", "no row")
             return
         type_name, backend_id = row.data["type"], row.data["backend"]
-        if entry.get("status") == "pending":
-            self._poll(entry, type_name, backend_id)
+        polled = self._poll(entry, type_name, backend_id) if entry.get("status") == "pending" else None
         obs = self._observe(type_name, backend_id, row.data.get("identifier"))
         if obs is None:
             self._close(entry, "abandoned", "object absent: the next plan sees it deleted outside")
@@ -587,6 +589,13 @@ class _Recover:
         covered = _covered(type_entry, step, inputs) if step else set(inputs)
         if not _matches(type_entry, inputs, obs.get("properties") or {}, covered):
             self._close(entry, "abandoned", "observed does not match the intent: the next plan redoes it")
+            return
+        if polled is None and _unseen_changes(type_entry, inputs, row.data.get("applied_inputs") or {}, covered):
+            # A secret or write-only value this update changes cannot be read
+            # back: nothing proves it was sent (a crash before the call looks
+            # the same). The next plan sends it again (updates are idempotent).
+            self._close(entry, "abandoned", "a write-only value it changes cannot be observed: the next plan "
+                                            "sends it again")
             return
         data = dict(row.data)
         data.update({"observed": self._stored(obs, row.data.get("observed"), row.data.get("applied_inputs")),
@@ -837,14 +846,6 @@ def _status_before_delete(data: Mapping[str, Any]) -> str:
     return "live"
 
 
-def _generated_secrets(type_entry: Mapping[str, Any]) -> set[str]:
-    """Read-only and sensitive: returned only by create (15 § Storage classes)."""
-    props = type_entry.get("properties") or {}
-    read_only = {p[0] if isinstance(p, list) else str(p).strip("/").split("/")[0]
-                 for p in type_entry.get("read_only") or []}
-    return {name for name in read_only if (props.get("/" + name) or {}).get("sensitive")}
-
-
 def _top(path: Any) -> str:
     return path[0] if isinstance(path, list) else str(path).strip("/").split("/")[0]
 
@@ -865,6 +866,24 @@ def _tags_of(type_entry: Mapping[str, Any], obs: Mapping[str, Any]) -> dict[str,
     if isinstance(raw, list):
         return {t["Key"]: t["Value"] for t in raw}
     return dict(raw or {})
+
+
+def _unseen_changes(type_entry: Mapping[str, Any], inputs: Mapping[str, Any], applied: Mapping[str, Any],
+                    covered: set[str]) -> bool:
+    """Does the intent change, on ``covered``, a value `_matches` cannot
+    compare (secret HMAC, write-only) from what was last applied?
+    Generated secrets (`enc`) are not re-sent by an update and are skipped."""
+    write_only = {_top(p) for p in type_entry.get("write_only") or []}
+    for name in covered:
+        if name not in inputs:
+            continue
+        want = inputs[name]
+        kind = want.get("$t") if isinstance(want, Mapping) else None
+        if kind == "enc":  # a generated secret, carried over (not re-sent by an update)
+            continue
+        if (name in write_only or kind == "hmac") and digest(want) != digest(applied.get(name)):
+            return True
+    return False
 
 
 def _matches(type_entry: Mapping[str, Any], inputs: Mapping[str, Any], observed: Mapping[str, Any],

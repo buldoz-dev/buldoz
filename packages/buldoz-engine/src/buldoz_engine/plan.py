@@ -11,6 +11,8 @@ plan.unresolvable           a value cannot be resolved (bad ref, CEL error)
 plan.protected              delete, replace or possible replace of a protected
                             resource (PL-10)
 plan.cbd_natural_key        create_before_destroy with a literal natural key (FE-21)
+plan.replace_order          create_before_destroy on a resource whose dependency is replaced
+                            delete-before-replace in the same plan (simulation finding F2)
 plan.known_read_changed     a value an `apply` used is changed by this plan (FE-15)
 plan.move_conflict          a row at the address and a live alias source (14)
 plan.move_refused           a move fails a precondition of 14 (the message names it)
@@ -376,6 +378,7 @@ def plan(
         elif obs is not None and obs.get("absent"):
             decisions[address] = {"kind": "create", "reason": "deleted outside", "drift": True}
             knowledge.replaced.add(address)
+            knowledge.recreated.add(address)
             strict_findings.append({"kind": "drift", "address": address, "message": f"{address} was deleted outside"})
         elif row.get("status") == "tainted":
             decisions[address] = {"kind": "replace", "reasons": ["tainted"]}
@@ -443,6 +446,7 @@ def plan(
     # ---- build actions
     actions: list[dict[str, Any]] = []
     by_node: dict[str, dict[str, str]] = {}  # address -> role -> action id
+    replace_modes: dict[str, str] = {}  # address -> cbd | dbr of the replaces planned so far (dependency order)
 
     def add(action: dict[str, Any], role: str) -> dict[str, Any]:
         action["id"] = f"a{len(actions) + 1}"
@@ -484,10 +488,26 @@ def plan(
                 raise PlanError.one("plan.protected", f"{address} is protected and this plan replaces it "
                                     f"({'; '.join(decision['reasons'])})", node.get("origin"))
             mode = _replace_mode(node, entry, knowledge)
+            reason = "; ".join(decision["reasons"])
+            first = sorted(d for d in _deps_of(node) if replace_modes.get(d) == "dbr")
+            if mode == "cbd" and first:
+                # ◆ (simulation finding F2) a dependency replaced delete-before-replace
+                # deletes its old object after this one's (its dependents go first) and
+                # makes its new object before this one's: created first, this replace
+                # would wait for its own delete (a cycle, every action blocked). It is
+                # delete-before-replace too, unless the program asks otherwise.
+                if (node.get("lifecycle") or {}).get("create_before_destroy") is True:
+                    raise PlanError.one(
+                        "plan.replace_order",
+                        f"{address}: create_before_destroy, but {first[0]} it depends on is replaced "
+                        "delete-before-replace in this plan (its old object goes after this one's)",
+                        node.get("origin"))
+                mode = "dbr"
+                reason += f"; delete before replace, like {first[0]}"
+            replace_modes[address] = mode
             generation = int(row.get("generation", 0)) + 1
             old_pid = row.get("pid") or f"unknown:{address}"
             replace = {"mode": mode, "generation": generation, "old_pid": old_pid}
-            reason = "; ".join(decision["reasons"])
             add({**base, "kind": "replace.create", "after": after, "replace": replace, "reason": reason}, "create")
             add({**base, "kind": "replace.delete", "replace": replace, "pid": old_pid, "reason": reason}, "delete")
         else:
@@ -1011,6 +1031,12 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
         roles = by_node.get(address, {})
         return roles.get("main") or roles.get("create") or roles.get("move")
 
+    def old_objects(address: str) -> list[str]:
+        """The actions deleting ``address``'s old objects (a replace's delete,
+        deposed ones): each may still reference what it referenced."""
+        return [action_id for role, action_id in by_node.get(address, {}).items()
+                if role == "delete" or role.startswith("deposed")]
+
     dependents: dict[str, set[str]] = {}
     for address, node in nodes.items():
         for dep in _deps_of(node):
@@ -1033,6 +1059,10 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
                 after(roles["delete"], roles["create"])
                 for dependent in dependents.get(address, ()):
                     after(roles["delete"], ready_id(dependent))
+                    # ◆ (simulation finding F16) a dependent replaced too keeps its
+                    # old object, which references this old one, until its own delete
+                    for old in old_objects(dependent):
+                        after(roles["delete"], old)
             else:
                 after(roles["create"], roles["delete"])
                 for dependent in dependents.get(address, ()):
@@ -1051,14 +1081,22 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
         for other in row_dependents.get(address, ()):
             after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
     for address, roles in by_node.items():
+        previous = roles.get("delete")
         for role, action_id in roles.items():
             if role.startswith("deposed"):
                 after(action_id, roles.get("create") or roles.get("main"))
+                # ◆ (simulation finding F17) one at a time with the replace's delete
+                # and each other: each rewrites the row (`deposed`), and two writes
+                # of one row in parallel conflict (StoreConflict aborts the run)
+                after(action_id, previous)
+                previous = action_id
                 # an old object may still be referenced until its dependents are
                 # updated to the new one (a CBD replace whose dependent failed in an
                 # earlier run): deleted after them, as R5 is (03 § Replace)
                 for dependent in dependents.get(address, ()):
                     after(action_id, ready_id(dependent))
+                    for old in old_objects(dependent):
+                        after(action_id, old)
                 for other in row_dependents.get(address, ()):
                     if other not in nodes:
                         after(action_id, by_node.get(other, {}).get("main"))

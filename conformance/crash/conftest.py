@@ -51,6 +51,7 @@ class Crash:
         (tmp / "prog").mkdir()
         shutil.copy(PROGRAM, self.program)
         self.jobs = 0
+        self.secrets = dict(SECRETS)  # a test may change a secret's value between runs
 
     # ------------------------------------------------------------------ runs
 
@@ -59,22 +60,22 @@ class Crash:
 
     def apply(self, plan_only: bool = False, settings: dict | None = None, **cfg: Any) -> dict[str, Any]:
         return adapter.run(self.program, stack=STACK, store_path=self.store_path, providers=self.providers,
-                           registries={"fake": str(self.registry)}, config=self._config(cfg), secrets=SECRETS,
-                           answers={"secrets": list(SECRETS)}, plan_only=plan_only, settings=settings)
+                           registries={"fake": str(self.registry)}, config=self._config(cfg), secrets=self.secrets,
+                           answers={"secrets": list(self.secrets)}, plan_only=plan_only, settings=settings)
 
     def plan(self, **cfg: Any) -> dict[str, Any]:
         return self.apply(plan_only=True, **cfg)
 
     def recover(self, **cfg: Any) -> dict[str, Any]:
         result = adapter.run(self.program, stack=STACK, store_path=self.store_path, providers=self.providers,
-                             registries={"fake": str(self.registry)}, config=self._config(cfg), secrets=SECRETS,
-                             answers={"secrets": list(SECRETS)}, recover_only=True)
+                             registries={"fake": str(self.registry)}, config=self._config(cfg), secrets=self.secrets,
+                             answers={"secrets": list(self.secrets)}, recover_only=True)
         return result["recovery"]
 
     def job(self, settings: dict | None = None, **cfg: Any) -> dict[str, Any]:
         return {"program": self.program, "stack": STACK, "store": f"sqlite:{self.store_path}",
                 "providers": self.providers, "registries": {"fake": str(self.registry)}, "config": self._config(cfg),
-                "secrets": SECRETS, "answers": {"secrets": list(SECRETS)},
+                "secrets": self.secrets, "answers": {"secrets": list(self.secrets)},
                 "settings": {**CRASH_SETTINGS, **(settings or {})}}
 
     def crash(self, fault: str, settings: dict | None = None, **cfg: Any) -> int:

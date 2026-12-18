@@ -604,6 +604,10 @@ class FakeCloud:
                 return {"pending": {"token": token, "polls_left": op.polls_left}}
             return {"pending": {"token": token, "identifier": dict(op.obj.identifier), "pid": op.obj.pid,
                                 "polls_left": op.polls_left}}
+        return self._complete(op)
+
+    def _complete(self, op: Operation) -> dict[str, Any]:
+        """The operation's outcome, made once (its last poll, or control.settle)."""
         if op.result is None:
             if op.op == "delete":
                 self.objects.pop(op.obj.pid, None)
@@ -1150,6 +1154,28 @@ class FakeCloud:
 
     def control_reset(self) -> dict[str, Any]:
         return self.reset()
+
+    def control_settle(self) -> dict[str, Any]:
+        """Time passes (the simulation between two steps, docs/plan/simulation.md):
+        lagging reads and searches catch up, and every operation in flight
+        completes as its last poll would (a real LRO runs on without being
+        polled). The rules stay."""
+        for obj in self.objects.values():
+            obj.lag_left, obj.lag_view, obj.list_lag_left = 0, None, 0
+        self.ghosts = {}
+        for op in self.operations.values():
+            op.polls_left = 0
+            self._complete(op)
+        return {}
+
+    def control_calm(self) -> dict[str, Any]:
+        """The faults stop, the objects stay (the simulation's final phase):
+        ``settle``, and the fail, lose and crash rules, read and list lags,
+        throttles, latencies and ``lro`` lengths are cleared."""
+        self.fail_rules, self.lose_rules, self.crash_rules = [], [], []
+        self.lag_reads, self.lag_results, self.list_lags, self.list_lag_lookups = {}, set(), {}, set()
+        self.throttles, self.lro_polls, self.latency = {}, {}, {}
+        return self.control_settle()
 
     def control_calls(self, since: int = 0) -> list[dict[str, Any]]:
         return [c for c in self.calls_log if c["seq"] > since]
