@@ -15,12 +15,13 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 from .credentials import PhaseAuth
-from .crypto import EncryptionError, Keys, SealedStore, enc_fields, is_enc, reencrypt
+from .crypto import EncryptionError, Keys, SealedStore, enc_fields, is_enc, new_passphrase_kek, reencrypt
 from .execute import new_run_id
 from .migrate import MigratingStore
 from .run import _clients, run_keys
 
-__all__ = ["delete_key", "keys_init", "keys_session", "rekey", "rotate_key", "state_list", "state_show"]
+__all__ = ["delete_key", "has_store_keys", "init_passphrase_keys", "keys_init", "keys_session", "rekey",
+           "rotate_key", "state_list", "state_show"]
 
 
 @contextlib.contextmanager
@@ -54,13 +55,48 @@ def keys_session(store: Any, *, settings: Mapping[str, Any] | None = None,
 
 def _require(keys: Keys | None) -> Keys:
     if keys is None:
-        raise EncryptionError("no_kek", "the store has no keys and no KEK is configured (settings encryption.kek)")
+        raise EncryptionError("no_kek", "the store has no keys and no KEK is configured (settings encryption.kek; "
+                                        "from the CLI: `bdz state init --kek passphrase`)")
     return keys
 
 
 def keys_init(keys: Keys | None, *, mode: str = "fields", stacks: list[str] | tuple[str, ...] = ()) -> None:
     """``bdz state keys init [--mode fields|full]``."""
     _require(keys).init(mode=mode, stacks=stacks)
+
+
+def has_store_keys(meta: Mapping[str, Any]) -> bool:
+    """The store has store keys (15 § Keys), or a KEK recorded for them."""
+    enc = meta.get("encryption") or {}
+    return bool(meta.get("hmac_keys") or enc.get("keys") or enc.get("kek"))
+
+
+def init_passphrase_keys(store: Any, *, settings: Mapping[str, Any] | None = None, mode: str = "fields",
+                         stacks: list[str] | tuple[str, ...] = (), passphrase: str | None = None) -> None:
+    """Store keys under a fresh passphrase KEK (15 § Prototype decisions):
+    ``bdz state init --kek passphrase`` on a new store or on one without
+    store keys yet, and the first plan of an empty local store that must seal
+    a value (◆ DX audit E2). The HMAC key and the data keys of ``stacks`` are
+    created now (a plan cannot create them); creating the HMAC key drops the
+    store's clear ``dev_hmac_key``."""
+    from .environment import passphrase as env_passphrase
+
+    if not (passphrase or env_passphrase()):
+        raise EncryptionError("denied", "a passphrase KEK needs the passphrase: set BULDOZ_PASSPHRASE "
+                                        "(or run from a terminal to type it)")
+    meta, _ = store.meta()
+    if has_store_keys(meta):
+        raise EncryptionError("corrupt", "the store already has store keys (`bdz state keys list`)")
+    open_entries = [st for st in store.list_stacks() if store.open_journal(st)]
+    if open_entries:
+        # the HMAC key changes: an interrupted operation is resolved under the key it was made with
+        raise EncryptionError("corrupt", f"open journal entries in {', '.join(open_entries)}: run `bdz recover` "
+                                         "first")
+    enc = {**dict((settings or {}).get("encryption") or {}), "kek": new_passphrase_kek(), "mode": mode}
+    if passphrase:
+        enc["passphrase"] = passphrase
+    with keys_session(store, settings={**dict(settings or {}), "encryption": enc}) as (keys, _view):
+        keys_init(keys, mode=mode, stacks=stacks)  # the HMAC key's creation drops dev_hmac_key (Keys.hmac_key)
 
 
 def rotate_key(keys: Keys | None, stack: str | None = None) -> str:

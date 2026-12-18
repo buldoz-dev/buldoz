@@ -231,6 +231,40 @@ What the Python prototype settled where this spec left room. Each is a
   are HMACed (kept only through a sink). Keys are created by
   `bdz state keys init` or by the first apply once a KEK is configured; a
   plan never creates them.
+- ◆ **Proposal — keys on first use (DX audit E2).** A plan file carries a
+  sensitive literal (a write-only property such as inline Lambda code, a
+  value the program marks sensitive) only sealed, which needs store keys
+  (`planfile.sensitive_literal`); a new project met that wall at its first
+  `bdz plan`, and the plain store that plan had just made refused `state
+  init --kek`. Now:
+  - `bdz state init --kek passphrase` on a store that exists **without
+    store keys** adds them (fresh passphrase KEK, the HMAC key, the
+    project's stack data key) instead of "already initialized"; refused
+    while a stack has open journal entries (`bdz recover` first: they were
+    made under the old HMAC key). A store that held state sees every
+    HMAC-compared value (given secrets, write-only and sensitive literals)
+    as changed once — the next apply sends it again, same value — as after
+    any HMAC key change. `--store-id` / `--shards` still need a new store.
+    `state init --kek passphrase` (new store or not) also creates the
+    project's stack data key, which a plan could not.
+  - `bdz plan` whose plan file must seal, on a **local (SQLite) store that
+    holds nothing** (no stack with rows, runs, journal, exports or
+    readers — the store this command made on first use) and has no store
+    keys: the CLI creates them as `state init --kek passphrase` does, with
+    `BULDOZ_PASSPHRASE`, else a passphrase typed twice on a terminal, says
+    so, and plans again (the HMACs must be under the new key). The planning
+    itself still writes nothing. Without a passphrase (`--json`, CI), on a
+    shared store or on one holding state, it fails with the command to run;
+    it never picks a passphrase or a KEK itself.
+  - The CLI asks for the passphrase on a terminal when a store's keys are
+    wrapped by a passphrase KEK and `BULDOZ_PASSPHRASE` is not set (once
+    per command).
+  - The store's `dev_hmac_key` is removed when its first wrapped HMAC key
+    is created ([03](03-state.md#meta--authoritative-one-row-per-store)).
+  Safer options taken: first-use creation only for an empty local store
+  (a shared store's KEK is a deliberate choice: KMS, `[store] keks`), only
+  with a passphrase the user gives, and the clear development key dropped
+  rather than kept beside the wrapped one.
 - **◆ Proposal — the development HMAC key is per store** (security review,
   2026-12-17). It was a public constant, so anyone holding a row, a
   journal entry or a plan file could test guesses of a secret offline.

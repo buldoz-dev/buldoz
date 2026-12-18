@@ -55,6 +55,7 @@ class Output:
     def __init__(self, as_json: bool, verbose: int = 0):
         self.json = as_json
         self.verbose = verbose
+        self.synth_shown = False  # the program's output, once per command (◆ DX audit E10)
         from .crypto import Redactor
 
         self.redactor: Callable[[str], str] = Redactor()
@@ -170,10 +171,45 @@ def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dic
     }
 
 
+def _ask_passphrase(out: Output, prompt: str, *, confirm: bool = False) -> str | None:
+    """A passphrase typed on the terminal (◆ DX audit E2); None without one
+    (``--json``, CI): the caller then says to set ``BULDOZ_PASSPHRASE``."""
+    if out.json or not sys.stdin.isatty():
+        return None
+    import getpass
+
+    first = getpass.getpass(prompt)
+    if not first:
+        raise CliError("empty passphrase: nothing done")
+    if confirm and getpass.getpass("Same passphrase again: ") != first:
+        raise CliError("the passphrases differ: nothing done")
+    return first
+
+
+def _passphrase(store: Store, args: argparse.Namespace, out: Output, settings: dict[str, Any]) -> None:
+    """A store whose keys are wrapped by a passphrase KEK (15) needs the
+    passphrase: ``BULDOZ_PASSPHRASE``, else typed on the terminal (asked
+    once per command) into ``settings.encryption.passphrase``."""
+    from .environment import passphrase
+
+    typed = getattr(args, "_passphrase", None)
+    if typed is None and passphrase() is None:
+        meta, _ = store.meta()
+        enc = meta.get("encryption") or {}
+        keks = [enc.get("kek"), *(k.get("kek") for k in [*(enc.get("keys") or []), *(meta.get("hmac_keys") or [])])]
+        if any(isinstance(k, str) and k.startswith("passphrase:") for k in keks):
+            typed = _ask_passphrase(out, "Passphrase of the store keys (or set BULDOZ_PASSPHRASE): ")
+            args._passphrase = typed
+    if typed:
+        settings["encryption"] = {**(settings.get("encryption") or {}), "passphrase": typed}
+
+
 def _run(project: Project, args: argparse.Namespace, out: Output, store: Store, **kwargs: Any) -> Any:
     from .run import run
 
     engine = _engine_args(project, args, out)
+    if not kwargs.get("no_secrets"):
+        _passphrase(store, args, out, engine["settings"])
     engine["settings"].update(kwargs.pop("settings_extra", None) or {})
     result = run(project.entry, store=store, **engine, **kwargs)
     out.use(result.redactor)
@@ -327,13 +363,73 @@ def _targets(args: argparse.Namespace) -> list[str] | None:
     return list(args.target) if getattr(args, "target", None) else None
 
 
+def _first_use_keys(project: Project, store: Store, args: argparse.Namespace, out: Output) -> bool:
+    """◆ DX audit E2: a plan file carries sensitive literals only sealed
+    (``planfile.sensitive_literal``), which needs store keys. On a local
+    store that holds nothing yet (made on first use by this very command),
+    create them with a passphrase KEK — ``BULDOZ_PASSPHRASE``, else typed
+    twice on the terminal — as ``bdz state init --kek passphrase`` would,
+    and say so. True when created (the plan is made again: its HMACs must be
+    under the new key). Never for a shared (S3) store, a store with rows,
+    runs or exports, or without a passphrase: the caller then names the
+    command to run."""
+    from .environment import passphrase
+    from .state_cmd import has_store_keys, init_passphrase_keys
+
+    if not project.store_url.startswith("sqlite:") or has_store_keys(store.meta()[0]) or store.list_stacks():
+        return False
+    why = ("This plan sends sensitive values, which a plan file carries only encrypted: the store needs its "
+           "keys.")
+    typed = None
+    if passphrase() is None:
+        if out.json or not sys.stdin.isatty():
+            return False
+        out.text(why + " They are wrapped by a passphrase (a passphrase KEK).")
+        typed = _ask_passphrase(out, "Passphrase for the new store keys: ", confirm=True)
+        args._passphrase = typed
+        why = ""
+    init_passphrase_keys(store, settings=project.settings(), stacks=[project.stack], passphrase=typed)
+    meta, _ = store.meta()
+    out.event("state_keys_created", store_id=meta["store_id"], url=project.store_url, kek="passphrase")
+    out.text(f"{why + ' ' if why else ''}Store keys created in {project.store_url} (passphrase KEK, as `bdz "
+             "state init --kek passphrase`): every command on this store now needs the same passphrase "
+             "(BULDOZ_PASSPHRASE).")
+    return True
+
+
+def _keys_needed(project: Project, exc: Exception) -> str:
+    """The exact commands when the store keys could not be made on first use."""
+    if project.store_url.startswith("s3://"):
+        how = "`bdz state init --kek passphrase` (or a kms: KEK for a shared store, 15 § Keys)"
+    else:
+        how = "`BULDOZ_PASSPHRASE=<passphrase> bdz state init --kek passphrase`"
+    return (f"the plan sends sensitive values ({getattr(exc, 'where', '') or '?'}): a plan file carries them only "
+            f"encrypted with the store keys, and this store has none. Create them with {how}, then plan again "
+            "(or `bdz apply` without a plan file, which carries nothing).")
+
+
 def cmd_plan(args: argparse.Namespace, out: Output) -> int:
+    from .planfile import PlanFileError
+    from .state_cmd import has_store_keys
+
     project = _project(args)
     store = _with_store(project)
     try:
-        result = _run(project, args, out, store, plan_only=True, strict=args.strict, refresh=args.refresh,
-                      no_secrets=args.no_secrets, plan_dir=args.out or project.plans_dir,
-                      targets=_targets(args), destroy=args.destroy)
+        def plan() -> Any:
+            return _run(project, args, out, store, plan_only=True, strict=args.strict, refresh=args.refresh,
+                        no_secrets=args.no_secrets, plan_dir=args.out or project.plans_dir,
+                        targets=_targets(args), destroy=args.destroy)
+
+        try:
+            result = plan()
+        except PlanFileError as exc:
+            if exc.code != "planfile.sensitive_literal" or args.no_secrets:
+                raise
+            if not _first_use_keys(project, store, args, out):
+                if has_store_keys(store.meta()[0]):
+                    raise
+                raise CliError(_keys_needed(project, exc)) from None
+            result = plan()
     finally:
         store.close()
     if result.status == "refused":
@@ -384,6 +480,7 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
             if args.target or args.destroy or args.strict:
                 raise CliError("--target, --destroy and --strict are fixed when the plan is made, not at apply")
             engine = _engine_args(project, args, out)
+            _passphrase(store, args, out, engine["settings"])
             result = apply_plan(args.plan, store=store, providers=engine["providers"], secrets=engine["secrets"],
                                 settings=engine["settings"], expect_hash=args.expect_hash)
             out.use(result.redactor)
@@ -483,10 +580,14 @@ def cmd_whoami(args: argparse.Namespace, out: Output) -> int:
 # ---- state
 
 
-def _keys_session(project: Project, store: Store, args: argparse.Namespace, secrets: bool = True):
+def _keys_session(project: Project, store: Store, args: argparse.Namespace, secrets: bool = True,
+                  out: Output | None = None):
     from .state_cmd import keys_session
 
-    return keys_session(store, settings=project.settings(), providers=project.providers(), secrets=secrets)
+    settings = project.settings()
+    if secrets and out is not None:
+        _passphrase(store, args, out, settings)
+    return keys_session(store, settings=settings, providers=project.providers(), secrets=secrets)
 
 
 def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: bool, render: Callable) -> int:
@@ -500,7 +601,7 @@ def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: 
         # `full` mode: the row itself is sealed, opening it needs the keys even
         # when its encrypted fields are only shown as (sensitive)
         full = (store.meta()[0].get("encryption") or {}).get("mode") == "full"
-        with _keys_session(project, store, args, secrets=reveal or full) as (keys, view):
+        with _keys_session(project, store, args, secrets=reveal or full, out=out) as (keys, view):
             try:
                 row = state_show(keys, view, project.stack, address, reveal=reveal)
             except NotFound:
@@ -518,7 +619,15 @@ def _state_show(args: argparse.Namespace, out: Output, address: str, *, reveal: 
 
 
 def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
+    """``bdz state init``: create the store's ``meta``; with ``--kek
+    passphrase``, its store keys too. ◆ DX audit E2: ``--kek`` on a store
+    that exists without store keys (the first ``bdz plan`` made a local
+    store on first use) adds them instead of refusing — the alternative was
+    deleting the store."""
     from buldoz_store.api import Conflict
+
+    from .crypto import EncryptionError
+    from .state_cmd import has_store_keys, init_passphrase_keys
 
     project = _project(args)
     options: dict[str, Any] = {}
@@ -532,7 +641,11 @@ def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
     if args.hmac_key:
         raise CliError("--hmac-key: an external HMAC key location is not supported yet; the store creates its own "
                        "HMAC key (15)")
+    if args.kek and args.kek != "passphrase":
+        raise CliError("--kek: only `passphrase` (BULDOZ_PASSPHRASE) from the CLI so far; a kms: KEK needs "
+                       "its backend instance (see docs/plan/step18-cli.md)")
     url = project.store_url
+    existed = False
     try:
         if url.startswith("s3://"):
             from buldoz_store.s3 import S3Store
@@ -549,22 +662,38 @@ def cmd_state_init(args: argparse.Namespace, out: Output) -> int:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             store = SQLiteStore.init(path, options)
     except Conflict as exc:
-        raise CliError(str(exc)) from None
+        if not args.kek or options:
+            raise CliError(f"{exc}" + ("" if options else " (`--kek passphrase` adds store keys to a store that "
+                                                          "has none)")) from None
+        store = open_store(url, create=False)
+        existed = True
     try:
         meta, _ = store.meta()
+        if existed and has_store_keys(meta):
+            raise CliError(f"store {url} is already initialized, with store keys (`bdz state keys list`)")
         if args.kek:
-            if args.kek != "passphrase":
-                raise CliError("--kek: only `passphrase` (BULDOZ_PASSPHRASE) from the CLI so far; a kms: KEK needs "
-                               "its backend instance (see docs/plan/step18-cli.md)")
-            from .crypto import new_passphrase_kek
-            from .state_cmd import keys_init, keys_session
+            typed = None
+            from .environment import passphrase
 
-            # a fresh salt per store: the KEK reference recorded in meta is passphrase:argon2id:<salt>
-            settings = {**project.settings(), "encryption": {"kek": new_passphrase_kek(), "mode": args.encryption}}
-            with keys_session(store, settings=settings) as (keys, _view):
-                keys_init(keys, mode=args.encryption)
-        out.event("state_init", store_id=meta["store_id"], url=url)
-        out.text(f"Store initialized: {url} (store id {meta['store_id']})")
+            if passphrase() is None:
+                typed = _ask_passphrase(out, "Passphrase for the new store keys: ", confirm=True)
+                if typed is None:
+                    raise CliError("--kek passphrase: set BULDOZ_PASSPHRASE (or run from a terminal to type it)")
+            try:
+                # a fresh salt per store: the KEK reference recorded in meta is passphrase:argon2id:<salt>;
+                # the project's stack gets its data key now, so a plan can seal (a plan creates no key)
+                init_passphrase_keys(store, settings=project.settings(), mode=args.encryption,
+                                     stacks=[project.stack], passphrase=typed)
+            except EncryptionError as exc:
+                raise CliError(str(exc)) from None
+        out.event("state_init", store_id=meta["store_id"], url=url, keys=bool(args.kek), existing=existed)
+        if existed:
+            out.text(f"Store keys added to {url} (store id {meta['store_id']}, passphrase KEK, mode "
+                     f"{args.encryption})."
+                     + (" Values compared through their HMAC (secrets, write-only and sensitive values) show as "
+                        "changed once: the next apply sends them again, same values." if store.list_stacks() else ""))
+        else:
+            out.text(f"Store initialized: {url} (store id {meta['store_id']})")
     finally:
         store.close()
     return EXIT_OK
@@ -601,7 +730,7 @@ def cmd_state_keys(args: argparse.Namespace, out: Output) -> int:
     project = _project(args)
     store = _with_store(project)
     try:
-        with _keys_session(project, store, args, secrets=args.keys_command != "list") as (keys, _view):
+        with _keys_session(project, store, args, secrets=args.keys_command != "list", out=out) as (keys, _view):
             if args.keys_command == "list":
                 meta, _ = store.meta()
                 enc = meta.get("encryption") or {}
@@ -635,7 +764,7 @@ def cmd_state_rekey(args: argparse.Namespace, out: Output) -> int:
     project = _project(args)
     store = _with_store(project)
     try:
-        with _keys_session(project, store, args) as (keys, view):
+        with _keys_session(project, store, args, out=out) as (keys, view):
             written = rekey(keys, view, project.stack)
     finally:
         store.close()
@@ -676,7 +805,7 @@ def cmd_output(args: argparse.Namespace, out: Output) -> int:
     store = _with_store(project)
     try:
         bundles = {ns: Bundle.open(path) for ns, path in project.registries.items()}
-        with _keys_session(project, store, args, secrets=args.reveal) as (keys, view):
+        with _keys_session(project, store, args, secrets=args.reveal, out=out) as (keys, view):
             meta, _ = store.meta()
             try:
                 values = output_values(view, project.stack, bundles=bundles, store_id=meta["store_id"], keys=keys,
@@ -701,6 +830,7 @@ def cmd_state_rebuild(args: argparse.Namespace, out: Output) -> int:
     project = _project(args)
     store = _with_store(project)
     engine = _engine_args(project, args, out)
+    _passphrase(store, args, out, engine["settings"])
     program = None if args.no_program or not project.entry.is_file() else project.entry
     try:
         report = rebuild(program, stack=project.stack, store=store, providers=engine["providers"],
@@ -776,7 +906,7 @@ def cmd_state_migrate(args: argparse.Namespace, out: Output) -> int:
         holder = {"run_id": new_run_id(), "host": socket.gethostname(), "pid": os.getpid()}
         # the engine's view: in `full` mode rows are upgraded decrypted, written sealed
         full = (store.meta()[0].get("encryption") or {}).get("mode") == "full"
-        with _keys_session(project, store, args, secrets=full) as (_keys, view):
+        with _keys_session(project, store, args, secrets=full, out=out) as (_keys, view):
             lease = store.acquire(project.stack, "", "exclusive", holder, 60.0)
             try:
                 written = migrate_all(view, project.stack, lease.fence)
@@ -832,7 +962,7 @@ def cmd_state_hmac_audit(args: argparse.Namespace, out: Output) -> int:
         retired = [k for k in meta.get("hmac_keys") or [] if k.get("status") != "active"]
         full = (meta.get("encryption") or {}).get("mode") == "full"
         # full mode: the HMACs are inside the sealed payloads, read them decrypted
-        with _keys_session(project, store, args, secrets=full and bool(retired)) as (keys, view):
+        with _keys_session(project, store, args, secrets=full and bool(retired), out=out) as (keys, view):
             for key in retired:
                 users = key_references(store, key["key_id"], view=view if full and keys is not None else None)
                 report.append({"key_id": key["key_id"], "status": key.get("status"), "references": users})
@@ -1195,13 +1325,12 @@ def synth_lines(logs: list[Mapping[str, Any]], stdout: str = "", stderr: str = "
 def _synth_output_once(out: Output) -> Callable[[Any], None]:
     """``settings["_on_synth"]`` (◆ DX audit E10): a synth that succeeded
     shows what the program logged and printed, as Pulumi's "Diagnostics" —
-    once per command (an apply that recovers first synthesizes twice)."""
-    shown: list[bool] = []
-
+    once per command (an apply that recovers first synthesizes twice, a
+    plan that made the store keys plans twice)."""
     def show(synth: Any) -> None:
-        if shown:
+        if out.synth_shown:
             return
-        shown.append(True)
+        out.synth_shown = True
         logs = [e for e in synth.logs if e.get("level") != "debug" or out.verbose]
         if not (logs or synth.stdout.strip() or synth.stderr.strip()):
             return

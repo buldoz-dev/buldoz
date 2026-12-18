@@ -200,13 +200,13 @@ errors (`LockMiss`, `InvalidIR`, `NoEmit`, `Timeout`, …) keep their code.
 |---|---|---|
 | `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |
 | `bdz synth [--out f]` | Run synth, print/write the IR. | 06, 12 |
-| `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode]` | Synth + observe + plan. Writes nothing to the store. | 08, 09, 10 |
+| `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode]` | Synth + observe + plan. Writes nothing to the store. ◆ **(DX audit E2)** Except, on an empty local store, the store keys a plan file needs to seal a sensitive literal (passphrase KEK, [15](15-secrets.md#prototype-decisions-step-14-proposals)). | 08, 09, 10 |
 | `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…] [--destroy]` | Apply a plan file, or plan+confirm+apply. `--destroy` plans as if the program declared nothing (all owned resources deleted, `protect` still applies). **◆** A plan file needs its `.auth` sidecar, or `--expect-hash` ([08 § Apply](08-plan.md#apply)). | 08 |
 | `bdz show <plan>` / `bdz show <address>` | Render a plan / a resource (state + last observation + origin). | 08 |
 | `bdz refresh [--target p…]` | Observe and update the cache rows; no changes in the cloud. | 09 |
 | `bdz recover` | Finish or roll back interrupted journal entries, including moves found from either stack. | 03, 14 |
 | `bdz whoami` | Principal per (backend, phase), checked against backend config. | 10 |
-| `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n] [--store-id id]` | Create the store's `meta`. **(proposal)** `--store-id` reuses the id of a lost store (the managed-by marker of any owned object), so `state rebuild` can find its objects. | 03, 04, 15 |
+| `bdz state init [--hmac-key ssm:/…] [--kek kms:…\|age:…\|passphrase] [--encryption fields\|full] [--shards n] [--store-id id]` | Create the store's `meta`. **(proposal)** `--store-id` reuses the id of a lost store (the managed-by marker of any owned object), so `state rebuild` can find its objects. ◆ **(DX audit E2)** `--kek passphrase` also creates the project's stack data key, and on a store that exists without store keys adds them instead of refusing ([15](15-secrets.md#prototype-decisions-step-14-proposals)). | 03, 04, 15 |
 | `bdz state list \| show <a> [--reveal] \| history <a>` | Inspect rows; `--reveal` decrypts sensitive fields (`secrets` phase). | 03, 15 |
 | `bdz state keys list \| rotate [--stack s] [--hmac] \| delete <key_id>` | Data and HMAC key management; deletion rules in 15. | 15 |
 | `bdz state rekey [-s stack]` | Re-encrypt fields under the active data key. | 15 |

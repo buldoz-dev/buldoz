@@ -527,3 +527,85 @@ def test_cl07_rebuild_reports_exports_the_next_apply_writes(project):
     applied = project.bdz("apply", "--yes", *new, "-c", "label=a")
     assert applied.code == 0 and "Exports written: base_id (added), label (added)." in applied.stdout
     assert set(adapter.exports(str(project.root / ".buldoz" / "rebuilt.db"), STACK)[0]) == {"base_id", "label"}
+
+
+# --------------------------------------------------------------------------- ◆ DX audit E2: keys on first use
+
+LITERAL_PROGRAM = """\
+from buldoz import Config
+from buldoz.providers import fake
+
+fake.Secretive("secret", owner="owner-1", password="literal-password-" + (Config().get("v") or "0042"))
+"""
+
+
+def _meta(project) -> dict:
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(project.store_path)
+    try:
+        return store.meta()[0]
+    finally:
+        store.close()
+
+
+def test_first_plan_makes_the_store_keys_it_needs(project):
+    """A write-only literal must travel sealed in the plan file: the first
+    plan of an empty local store creates the store keys (passphrase KEK)
+    instead of failing; without a passphrase it names the command to run."""
+    (project.root / "literal.py").write_text(LITERAL_PROGRAM, "utf-8")
+    project.write_toml(entry="literal.py")
+    refused = project.bdz("plan")
+    assert refused.code == 1
+    assert "secret Password" in refused.stderr and "bdz state init --kek passphrase" in refused.stderr
+    assert not (project.root / ".buldoz" / "plans").exists() or not list((project.root / ".buldoz" / "plans").iterdir())
+
+    env = {"BULDOZ_PASSPHRASE": "first-use-passphrase"}
+    plan = project.bdz("plan", "--json", env=env)
+    assert plan.code == 0, plan.stderr
+    assert plan.event("state_keys_created")["kek"] == "passphrase"
+    path = plan.event("plan")["plan_path"]
+    assert os.path.exists(path + ".auth")  # authenticated under the new HMAC key
+    raw = open(path).read()
+    assert "literal-password-0042" not in raw and '"sealed"' in raw
+    meta = _meta(project)
+    assert meta["encryption"]["kek"].startswith("passphrase:") and "dev_hmac_key" not in meta
+    assert [k["stack"] for k in meta["encryption"]["keys"]] == [STACK]
+
+    applied = project.bdz("apply", path, env=env)
+    assert applied.code == 0, applied.stderr
+    assert project.state()["secret"]["data"]["status"] == "live"
+    again = project.bdz("plan", "--detailed-exitcode", env=env)
+    assert again.code == 0 and "No changes." in again.stdout, again.stdout + again.stderr
+    assert "state_keys_created" not in [e["event"] for e in project.bdz("plan", "--json", env=env).events]
+    missing = project.bdz("plan")  # the keys are wrapped by the passphrase now
+    assert missing.code == 1 and "BULDOZ_PASSPHRASE" in missing.stderr
+
+
+def test_state_init_kek_adds_keys_to_a_store_without_them(project):
+    """A store used without keys (here applied once) gets them from `state
+    init --kek passphrase` instead of "already initialized"; its next plan
+    then sends the HMAC-compared values once more, and stops there."""
+    (project.root / "literal.py").write_text(LITERAL_PROGRAM, "utf-8")
+    project.write_toml(entry="literal.py")
+    assert project.bdz("apply", "--yes").code == 0
+    store_id = _meta(project)["store_id"]
+
+    # a store with state never gets keys behind the user's back, even with a passphrase at hand
+    held = project.bdz("plan", "-c", "v=2", env={"BULDOZ_PASSPHRASE": "not-used"})
+    assert held.code == 1 and "bdz state init --kek passphrase" in held.stderr, held.stdout + held.stderr
+    assert project.bdz("state", "init").code == 1
+    env = {"BULDOZ_PASSPHRASE": "upgrade-passphrase"}
+    init = project.bdz("state", "init", "--kek", "passphrase", env=env)
+    assert init.code == 0, init.stderr
+    assert "Store keys added" in init.stdout and "changed once" in init.stdout
+    meta = _meta(project)
+    assert meta["store_id"] == store_id and "dev_hmac_key" not in meta and meta["hmac_keys"]
+    twice = project.bdz("state", "init", "--kek", "passphrase", env=env)
+    assert twice.code == 1 and "with store keys" in twice.stderr
+
+    plan = project.bdz("plan", env=env)
+    assert plan.code == 0 and "Plan: 1 update." in plan.stdout, plan.stdout + plan.stderr
+    assert project.bdz("apply", "--yes", env=env).code == 0
+    again = project.bdz("plan", "--detailed-exitcode", env=env)
+    assert again.code == 0, again.stdout + again.stderr
