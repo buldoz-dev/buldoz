@@ -462,3 +462,21 @@ def test_deposed_objects_are_deleted_after_their_dependents_actions():
     [removed] = by_address(p, "consumer", "delete")
     [deposed] = [a for a in p["actions"] if a.get("reason") == "deposed"]
     assert removed["id"] in deposed["after_actions"]
+
+
+def test_deletes_of_one_address_run_one_at_a_time():
+    """Simulation finding F17 (seed 1): a tainted row (a replace) that also
+    keeps deposed objects: the replace's delete and the deposed deletes ran
+    in parallel, each rewriting the row (`deposed`): StoreConflict, the run
+    aborted. They are chained."""
+    the_ir = ir(node("t", "Tagged", {"Name": "t1"}))
+    rows = baseline(the_ir)
+    rows[0]["data"]["status"] = "tainted"
+    rows[0]["data"]["deposed"] = [{"pid": f"fake/t/old{i}", "identifier": {"Id": f"old{i}"}, "status": "live"}
+                                  for i in range(2)]
+    p = plan(the_ir, rows)
+    assert _acyclic(p)
+    deletes = {a["id"]: set(a["after_actions"]) for a in p["actions"] if a["kind"] in ("replace.delete", "delete")}
+    assert len(deletes) == 3
+    # a chain: every delete but the first waits for another one
+    assert sorted(len(after & deletes.keys()) for after in deletes.values()) == [0, 1, 1], deletes

@@ -1081,9 +1081,15 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
         for other in row_dependents.get(address, ()):
             after(main, by_node.get(other, {}).get("main") or by_node.get(other, {}).get("delete"))
     for address, roles in by_node.items():
+        previous = roles.get("delete")
         for role, action_id in roles.items():
             if role.startswith("deposed"):
                 after(action_id, roles.get("create") or roles.get("main"))
+                # ◆ (simulation finding F17) one at a time with the replace's delete
+                # and each other: each rewrites the row (`deposed`), and two writes
+                # of one row in parallel conflict (StoreConflict aborts the run)
+                after(action_id, previous)
+                previous = action_id
                 # an old object may still be referenced until its dependents are
                 # updated to the new one (a CBD replace whose dependent failed in an
                 # earlier run): deleted after them, as R5 is (03 § Replace)

@@ -342,7 +342,10 @@ rules are in [03 § Replace](03-state.md#replace); in the plan:
   (proposal, review of 12-18) Like `replace.delete`, it runs after the
   ready action of every dependent of the address (and after the delete of
   a removed row naming it in its `deps`): until they are updated, they may
-  still reference the old object.
+  still reference the old object. **◆** (simulation findings F16, F17) It, and
+  `replace.delete`, also run after the dependents' own old-object deletes
+  (a dependent replaced too still references this old object until then),
+  and the deletes of one address run one at a time (each rewrites the row).
 - Both objects carry the same address marker. With state, that is
   unambiguous; after a state loss, `rebuild` reports it as a conflict
   (RB-03) and never picks one.
