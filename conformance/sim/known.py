@@ -24,19 +24,8 @@ class Known:
     explains: set[str] = field(default_factory=set)
 
 
-KNOWN: dict[str, Known] = {
-    "F5": Known("create-then-tag `none` type (fake:TaggedLate): an object made by a create whose tag call "
-                "failed, or whose answer was lost before a retry, stays untagged, untracked and unreported",
-                lambda v: v.code == "orphan" and "fake:TaggedLate" in v.message and "address marker None" in v.message),
-    "F8": Known("a composite's `tags` step (put-style) replaces the whole tag set: tags another tool added "
-                "are removed",
-                lambda v: v.code == "foreign-tag-removed" and "fake:Composite" in v.message),
-    "F11": Known("a rename (alias move) of an object deleted outside: the move's marker rewrite fails "
-                 "NotFound at every apply, the stack never converges",
-                 lambda v: v.code == "final-apply-failed" and " move: NotFound" in v.message,
-                 {"no-convergence", "not-converged", "journal-open", "transitional-row", "stale-row",
-                  "final-plan-error", "final-apply-failed", "dangling-ref"}),
-}
+# None open: F5, F6, F8 and F11 are fixed (docs/plan/simulation.md § Findings).
+KNOWN: dict[str, Known] = {}
 
 
 def classify_all(violations: list[Violation]) -> dict[int, str | None]:

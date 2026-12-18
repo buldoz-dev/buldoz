@@ -322,10 +322,28 @@ def run_scenario(scenario: Scenario, socket: str, control: Any, *, verbose: bool
             shutil.rmtree(workdir, ignore_errors=True)
 
 
+def _refused_retained(result: dict[str, Any] | None) -> bool:
+    """A program the planner refuses because a retained child of a collection
+    would outlive its deleted parent (plan.retained_child, F6):
+    what a user does is keep the parent, so it never becomes the program."""
+    return "plan.retained_child" in ((result or {}).get("codes") or [])
+
+
 def _do_step(world: World, step: dict[str, Any]) -> str:
     do = step["do"]
+    previous = world.current_program
     if "program" in step and do != "protected":  # the protected step's program is refused, never the program
         world.note_program(step["program"])
+    try:
+        return _run_step(world, step)
+    finally:
+        crash = step.get("_crash") or {}
+        if _refused_retained(step.get("_result")) or "plan.retained_child" in (crash.get("stderr") or ""):
+            world.current_program = previous  # (a crash step's run dies of the PlanError: exit 1, stderr)
+
+
+def _run_step(world: World, step: dict[str, Any]) -> str:
+    do = step["do"]
     changes = " ".join(step.get("changes") or []) or "-"
     if do == "apply":
         world.arm(step.get("faults") or [])
@@ -375,8 +393,8 @@ def _do_step(world: World, step: dict[str, Any]) -> str:
         result = world.run(step["program"])
         world.note_report(result)
         step["_result"] = result
-        if not step["_expect_refusal"]:  # nothing protected to keep: applied, it is the program now
-            world.note_program(step["program"])
+        if not step["_expect_refusal"] and not _refused_retained(result):
+            world.note_program(step["program"])  # nothing protected to keep: applied, it is the program now
         return f"apply without protected {step['target']} -> {_summary(result)}"
     if do == "oob":
         return "oob " + _oob(world, step)
