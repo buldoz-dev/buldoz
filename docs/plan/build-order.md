@@ -47,6 +47,12 @@ app/
   docs/
 ```
 
+Since the split of 2026-12-17, `buldoz-core`, `buldoz-frontend` and
+`buldoz-plugin` (renamed `buldoz-provider`) live in
+[buldoz-dev/buldoz-python](https://github.com/buldoz-dev/buldoz-python);
+this repository keeps the engine, the store, the fake, the registry build
+tool (`buldoz-registry`) and the suite ([README](../../README.md)).
+
 Tooling: Python 3.13, uv, pytest, `jsonschema`, `hypothesis` (property
 tests for JCS, the diff table, the token codec), `cel-expr-python`.
 
@@ -57,43 +63,62 @@ tests for JCS, the diff table, the token codec), `cel-expr-python`.
 | 1 ✅ | JCS + hashing + IR shape/graph validation (done 2026-12-04: `packages/buldoz-core`, `conformance/`) | core | IR-01…10, IR-12, CF-01 (IR-11 needs the registry: step 5) |
 | 2 ✅ | Store interface + SQLite + store-rpc harness (done 2026-12-04: `packages/buldoz-store`, `conformance/store`) | store | ST-01…12, ST-14…17 (ST-12: meta version; row-level is MG-01) |
 | 3 ✅ | S3 store: create-only generations, lease record, fence floors (done 2026-12-04; VersityGW locally and in CI) | store | ST-01…17 on S3 |
-| 4 | Wire protocol: handshake, tfplugin6 client, extension proto; fake provider (both services) + control API + contract kit | plugin, fake | CF-02 on fake (both modes), WP-01, WP-08 |
+| 4 ✅ | Wire protocol: handshake, tfplugin6 client, extension proto; fake provider (both services) + control API + contract kit (done 2026-12-12: 4a/4b 12-05, 4c msgpack 12-12; plan: [step4-wire-protocol.md](step4-wire-protocol.md)) | plugin, fake | CF-02 on fake (both modes), WP-01, WP-08 |
 | 5 ✅ | Registry loader + hand-written fake bundle (done 2026-12-05: `buldoz_core.registry`; the fake daemon loads through it) | core, fake | RG-01 (compiled entries; layer merge is step 16), RG-03, RG-04 |
-| 6 | Front-end (contract + Pulumi-style Python binding) + synth subprocess + RPC (`known` answered from state in step 7) + lock file + sandbox | frontend, engine | FE-01…12, FE-17…20, SY-* (FE-13…16, FE-21 close in step 7, with the planner) |
+| 6 ✅ | Front-end (contract + Pulumi-style Python binding) + synth subprocess + RPC (`known` answered from state in step 7) + lock file + sandbox (done 2026-12-05; plan: [step6-frontend.md](step6-frontend.md)) | frontend, engine | FE-01…12, FE-17…20, SY-* (FE-13…16, FE-21 close in step 7, with the planner) |
 
 **M0 done** = steps 1–6 green: contracts frozen in code, fake and suite
-ready, engine still empty.
+ready, engine still empty. Reached 2026-12-12 (step 4c).
 
 | # | Step | Closes |
 |---|---|---|
 | 7 ✅ | Planner: resolve, normalizers, CEL, autonames, three-way diff, knowledge (`known` RPC), actions DAG, plan artifact (done 2026-12-05; plan: [step7-planner.md](step7-planner.md)) | EN-01 (plan half), EN-02…05, PL-07, PL-10, RG-05, RG-06, IR-11, FE-15, FE-16, FE-21 |
-| 8 | Executor + write protocol + journal, no crashes yet | EN-01, EN-06…13, EN-15, EN-16, EN-30…34 |
+| 8 ✅ | Executor + write protocol + journal, no crashes yet (done 2026-12-12: 8a 12-05, 8b errors and 8c adopt 12-12; plan: [step8-executor.md](step8-executor.md)) | EN-01, EN-06…13, EN-15, EN-16, EN-30…34 |
 | 9 ✅ | Fault hooks + crash injection + `recover`, replace protocol (done 2026-12-12; plan: [step9-recover.md](step9-recover.md)) | EN-20…29, EN-35, PL-11 |
-| 10 | Apply from artifact: preconditions, embedded registry, provider pins, observation/secret checks, envelope rule | PL-01…06, PL-08, PL-09, PL-12…15 |
+| 10 ✅ | Apply from artifact: preconditions, embedded registry, provider pins, observation/secret checks, envelope rule (done 2026-12-12; plan: [step10-planfile.md](step10-planfile.md)) | PL-01…06, PL-08, PL-09, PL-12…15 |
 | 11 ✅ | Refresh modes, drift, `--strict`, `bdz refresh`, event invalidation (done 2026-12-12; plan: [step11-drift.md](step11-drift.md)) | EN-40…42, DR-* |
 | 12 ✅ | Credentials per phase (fake identities), `whoami`, `--no-secrets`, read-only plans, `GetSecret`, provider-backed `inventory` (done 2026-12-13; plan: [step12-credentials.md](step12-credentials.md)) | CR-* |
 | 13 ✅ | `state rebuild` (with or without the program, `--dry-run` coverage, `--prune`, moved tombstones), `state init --store-id` (done 2026-12-13; plan: [step13-rebuild.md](step13-rebuild.md)) | RB-*, DR-07 (real rebuild) |
-| 14 | Secrets: sensitivity marks, HMAC, encrypted fields, per-stack keys, sinks, redaction, `full` mode; migrations — **done** ([plan](step14-secrets.md)) | SE-*, SC-*, MG-01, RB-09 |
+| 14 ✅ | Secrets: sensitivity marks, HMAC, encrypted fields, per-stack keys, sinks, redaction, `full` mode; migrations (done 2026-12-13; plan: [step14-secrets.md](step14-secrets.md)) | SE-*, SC-*, MG-01, RB-09 |
 | 14b ✅ | Exports, `StackReference` reads, `stack_reads`, readers, `bdz output` / `bdz state readers` functions (done 2026-12-13; plan: [step14b-remote.md](step14b-remote.md)) | RV-* |
-| 15 | Moves (within stack, then between stacks) | EN-14, MV-* |
+| 15 ✅ | Moves (within stack, then between stacks) (done 2026-12-13; plan: [step15-moves.md](step15-moves.md)) | EN-14, MV-* |
 | 16 ✅ | Registry build tool (layers, overrides, provenance, CloudFormation-generated layer), post-apply perpetual-diff check, registry pins + banner (done 2026-12-13: `packages/buldoz-registry`; plan: [step16-registry-build.md](step16-registry-build.md)) | RG-02, RG-07, RG-08 |
-| 17 ✅ | Plain-provider mode: fallback layer per operation, diagnostic pattern table, plain-provider overlay (done 2026-12-13: `buldoz_engine/plain.py`, [step17-plain.md](step17-plain.md); SC-12 waits for step 14) | WP-02…07, WP-09, whole suite with `extension(off)` |
-| 18 | CLI surface: precedence, environments, `--target`, exit codes, `[providers]` | CL-* |
+| 17 ✅ | Plain-provider mode: fallback layer per operation, diagnostic pattern table, plain-provider overlay (done 2026-12-13: `buldoz_engine/plain.py`, [step17-plain.md](step17-plain.md); SC-12 still skipped) | WP-02…07, WP-09, whole suite with `extension(off)` |
+| 18 ✅ | CLI surface: precedence, environments, `--target`, exit codes, `[providers]` (done 2026-12-14; plan: [step18-cli.md](step18-cli.md); `state history`, `state release` and `state init --hmac-key` not yet) | CL-* |
 
 **M1 done** = every test in 07 green on SQLite and S3, all three fake
 profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off
-(degraded tests per WP).
+(degraded tests per WP). Not reached yet: every step above is built, but
+some 07 tests are still skipped (SC-12, plain-provider mode with encrypted
+fields, among them).
 
 ## After M1
 
 - **M2 — native AWS provider on Floci** (VPC, Subnet, SecurityGroup,
   SecurityGroupIngress, IAM Role, S3 Bucket, SQS Queue); can start once
-  steps 8–10 are green (see the notes below).
+  steps 8–10 are green (see the notes below). ✅ First slice done
+  2026-12-13 (the 7 types end to end on Floci; `buldoz-dev/buldoz-aws`
+  `docs/plan/m2-aws.md`).
 - M3 (Cloud Control path + fault-injection proxy), M4 (nightly on real
   AWS), M5 (Lambda, plain-provider adapter for a real Terraform provider
   — hashicorp/aws, plan: [tf-aws.md](tf-aws.md), its steps 1 and 3 done
   2026-12-18 —, Azure, GCP) as in the
-  handoff plan.
+  handoff plan. In `buldoz-dev/buldoz-aws` (`docs/plan`): M3 first slice
+  done 2026-12-13 (`m3-cloudcontrol-faults.md`); M4 nightly running on
+  real AWS (`m4-real-aws.md`, findings per night); M5's Lambda (Function,
+  Permission, EventSourceMapping) done on Floci 2026-12-17
+  (`m2-lambda.md`).
+
+Follow-ups outside the numbered steps, all merged:
+
+- Developer-experience audit (buldoz-python `docs/dx-audit.md`), engine
+  side: E1, E6, E7 (review follow-ups of 2026-12-18), E2 (store keys on
+  first use), E3 (`bdz destroy`), E4, E5 (plan and apply output), E9, E10
+  (program errors and logs) (2026-12-18, buldoz#3). E8 (`bdz config set`,
+  optional) not done; E11 noted only.
+- Simulation ([simulation.md](simulation.md)): findings F1–F17 fixed, the
+  last ones (F5, F6, F8, F11) on 2026-12-18 (buldoz#7); seeds 0–3999 leave
+  no known finding.
 
 ### M6 — Reconciler (proposal)
 
@@ -117,6 +142,7 @@ Spec: [18-permissions.md](../specs/m0/18-permissions.md). Least-privilege
 requirements per phase (stack mode and plan mode), native documents, and a
 pre-apply identity check. Needs M1 step 18 (CLI) for M7.1; M7.1–M7.3 run
 entirely against the fake; M7.4–M7.5 are in `buldoz-dev/buldoz-aws`.
+Status: spec merged 2026-12-18 (buldoz#4, proposal); no step started.
 
 | # | Step | Repos | Closes |
 |---|---|---|---|
