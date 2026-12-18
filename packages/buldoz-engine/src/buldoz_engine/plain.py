@@ -1235,6 +1235,13 @@ class PlainBackend:
         ident = self._ident(type_name, identifier) if identifier is not None else None
         if op != "create":
             observed = _unscrubbed(dict(prior.get("observed") or {}))
+            if op == "update" and not observed and ident is not None:
+                # no prior state given (the retag of a create whose tag call
+                # failed): a whole-resource write starts from the object as it is
+                obs = self._read(inst, type_name, config, ident)
+                if obs is None:
+                    raise ProviderError("NotFound", f"{type_name} {ident} does not exist")
+                observed = dict(obs["properties"])
             prior_state = self._with_read_id(type_name, self._full(tf_type, {**observed, **(ident or {})}), ident)
         if op == "delete":
             config_v = proposed = None
@@ -1266,7 +1273,15 @@ class PlainBackend:
                                     f"{paths}; the registry should mark them create-only", code="RequiresReplace")
             resp = inst.tf.apply(tf_type, enc(prior_state), planned, enc(config_v),
                                  mutation_timeout(self._timeout, deadline))
-            self._raise(resp.diagnostics, inst)
+            try:
+                self._raise(resp.diagnostics, inst)
+            except ProviderError as exc:
+                if op == "create":
+                    # Terraform: a failed create answering a new state made the object
+                    # (kept in state, tainted), e.g. its tag call failed after the
+                    # create; the error names it, as 05 § apply has it (F5)
+                    exc.identifier = self._made(type_name, tf_type, t, resp)
+                raise
         except ProviderError as exc:
             if op == "delete" and exc.error_class == "NotFound" and ident is not None:
                 self._confirm_absent(inst, type_name, config, ident, exc)
@@ -1282,6 +1297,18 @@ class PlainBackend:
         if obs is None:
             raise ProviderError("Fatal", f"{type_name}: no identity in the applied state")
         return Done(obs["pid"], obs["identifier"], obs["properties"], obs["sensitive_paths"], resp.private, "")
+
+    def _made(self, type_name: str, tf_type: str, t: cty.ObjectType, resp: Any) -> dict[str, Any] | None:
+        """The identity of the object a failed ``ApplyResourceChange`` create
+        answered (its non-null new state), else None (nothing was made)."""
+        state = cty.decode_msgpack(resp.new_state.msgpack, t) if resp.new_state.msgpack else None
+        if not state:
+            return None
+        identity = self._decode_identity(tf_type, resp.new_identity.identity_data) if resp.HasField(
+            "new_identity") else None
+        if self._spec(type_name).get("identity") or not identity:  # as _observation picks it
+            identity = self._identity_of(type_name, _jsonable(dict(state))) or identity
+        return identity or None
 
     def _confirm_absent(self, inst: _Instance, type_name: str, config: Mapping[str, Any],
                         ident: Mapping[str, Any], exc: Exception) -> None:

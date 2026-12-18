@@ -135,6 +135,29 @@ def test_overlay_types_the_provider_lacks_are_refused_when_used(plain_cloud):
         client.close()
 
 
+def test_a_create_failing_after_making_its_object_names_it(plain_cloud, control):
+    """Terraform's rule: an ``ApplyResourceChange`` create answering an error
+    *and* a new state made the object (kept in state, tainted). Here the tag
+    call after the create fails: the error names the object (``identifier``,
+    05 § apply), so the executor keeps it instead of creating another (F5)."""
+    control.control("fail", op="tag", type="fake:TaggedLate", error="Forbidden", times=1)
+    client = start(plain_cloud)
+    try:
+        with pytest.raises(ProviderError) as caught:
+            client.apply(BACKEND, INSTANCE, op="create", type_name="fake:TaggedLate",
+                         desired={"Description": "late-1"}, ownership_tags=MARKERS)
+        [obj] = control.control("objects", type="fake:TaggedLate")
+        assert caught.value.error_class == "Forbidden" and caught.value.identifier == obj["identifier"]
+        # a create that made nothing names nothing
+        control.control("fail", op="create", type="fake:TaggedLate", error="Invalid", times=1)
+        with pytest.raises(ProviderError) as caught:
+            client.apply(BACKEND, INSTANCE, op="create", type_name="fake:TaggedLate",
+                         desired={"Description": "late-2"}, ownership_tags=MARKERS)
+        assert caught.value.error_class == "Invalid" and caught.value.identifier is None
+    finally:
+        client.close()
+
+
 # --------------------------------------------------------------------------- WP-10 lists
 
 
