@@ -99,6 +99,33 @@ Enrollment record (store, `reconcile/<stack>/enrollment`, written only by
 - `trust_domain`: stacks sharing committers and credentials; see
   [§ Isolation and credentials](#isolation-and-credentials).
 
+**◆ Proposal (M6.1)** — enrollment details:
+
+- `env` (optional): the `[env.<name>]` of `buldoz.toml` the stack is
+  reconciled with (`bdz reconcile enroll -e prod …`); absent: top level.
+  The program's configuration comes only from the revision and the
+  enrollment: the worker's `BULDOZ_*` variables (stack, store, config
+  values, environment) do not apply to a reconciled stack. `env:` secret
+  refs are still read from the worker's environment (local runs).
+- `enrolled_by` of a local `enroll` is `local:<user>@<host>` until the
+  `reconcile_admin` phase gives a principal (M6.2).
+- `watch` defaults to `<path>/**` (`**` for the repository root).
+- Re-enrolling an enrolled stack replaces its record (compare-and-set on
+  the version read); `unenroll` deletes the enrollment and the status
+  record, never the stack's state.
+- Until their milestone, enrollment refuses `lock: managed` (M6.5), and an
+  iteration refuses `source.credentials` (secret refs, M6.6: a local
+  reconciler uses the machine's git credentials).
+- Source fetch: one bare mirror per repository URL in the worker's cache
+  (`~/.cache/buldoz/reconcile`, `--cache-dir`), the ref fetched at each
+  iteration, the tree of each revision exported once and only read after.
+
+**◆ Proposal (M6.1)** — a policy M6.1 cannot enforce is refused, not
+ignored: until holds and gates exist (M6.2), an iteration whose `[reconcile]`
+(or floor) sets `sync = "manual"`, `prune = false`, `self_heal = false` or a
+`gate` ends in `Error` ("needs holds and gates (M6.2)") and applies nothing.
+Unknown keys of `[reconcile]` are an `Error` too.
+
 ## Triggers
 
 Every trigger becomes a queue message for one stack:
@@ -115,11 +142,21 @@ Every trigger becomes a queue message for one stack:
 | `config` | EventBridge rule on SSM Parameter Store / AppConfig changes, matched through the watch index | `keys` (parameter names, AppConfig profile ids) | `managed` lock: re-resolve the lock entries reading those keys; `repo` lock: recorded, no effect (the lock pins values) |
 | `stack_changed` | outbox of a producer stack's run ([§ Fan-out](#fan-out-between-stacks)) | producer, targets | plain re-synth: `remote()` reads are live ([16](16-remote-values.md#b-reading-consumer-side)) |
 | `drift_hint` | EventBridge rule on CloudTrail management events, mapped to stacks through the pid index | `pids` | those pids are stale for this iteration, exactly like an `events()` hit ([05 § events](05-backend.md#eventscursor--event-cursor), [09 § Freshness](09-drift.md#freshness)) |
-| `resync` / `full_resync` | scheduler, per stack | — | iteration with `refresh=auto` / `refresh=full` |
+| `resync` / `full_resync` | scheduler, per stack | — | iteration with `refresh=auto` / `refresh=full` (◆ M6.1: see below) |
 | `approved` | `bdz approve` | `plan_hash` | apply that stored plan ([§ Approvals](#approvals)) |
 | `resume` | scheduler, after a yield | `run_id` | continue that run ([§ Yield and continuation](#yield-and-continuation)) |
 | `settled` | outbox of any iteration end | producer | wakes consumers waiting on it ([§ Ordering](#ordering-producer-before-consumer)) |
 | `manual` | `bdz reconcile -s app` | — | iterate now |
+
+**◆ Proposal (M6.1)** — one schedule per stack, named `resync/<stack>`,
+re-armed by every iteration end (R8) at `now + resync` (`next_resync` in
+the status): a stack that iterates often is not also resynced. No separate
+`full_resync` schedule: an iteration refreshes `full` when its folded
+trigger holds a `full_resync` or the status' `last_full_refresh` is older
+than `full_resync` (or absent: the first iteration is a full one).
+`approved` (M6.2) and `resume` (M6.3) triggers are accepted before their
+milestone and recorded as `not_acted` in the run's `trigger` and the status;
+`config` keys and `drift_hint` pids are recorded, acted on in M6.5.
 
 ### Queue and coalescing
 
@@ -141,6 +178,20 @@ Every trigger becomes a queue message for one stack:
   `extend_visibility`) and a **scheduler interface** (`at(time, message)`);
   SQS and EventBridge Scheduler implement them in AWS, an in-memory/SQLite
   implementation with a fake clock in the conformance suite.
+- **◆ Proposal (M6.1)** — the interfaces, as built:
+  - `send(message)` → message id, or none when deduplicated (the window
+    counts from the first send, whether or not that message was deleted
+    since, as SQS does); `receive_group(max ≤ 10, visibility_timeout)` →
+    the messages of **one** group in order, never a group that has a
+    message in flight; `ack(receipts)` ignores a receipt superseded by a
+    redelivery; `extend_visibility(receipts, seconds)` (0: visible at once).
+  - `at(time, message, name?)`: a **named** entry replaces the pending
+    entry of that name (EventBridge Scheduler's named schedules).
+    `fire_due` sends what is due (what EventBridge does by itself).
+  - Local implementation: one SQLite database (`sqlite:<path>`, shared by
+    several workers, or in memory) holding both, with an injectable clock.
+  - A `busy` iteration makes its messages visible again after
+    `PT30S × 2^(deliveries − 1)`, at most `PT15M`.
 
 ### Configuration triggers (SSM, AppConfig)
 
@@ -229,6 +280,29 @@ iteration continues every unfinished run of its stack** (`yielded`, or
 `interrupted` with a `plan_hash`). If the continuation is stale (a foreign
 change since the plan), it ends `stale` and the same iteration plans
 afresh.
+
+**◆ Proposal (M6.1)** — how the iteration maps onto the engine:
+
+- R2's lease is held **from R2 to R8**. R3–R6 are `bdz apply`'s code
+  (recover, synth, plan, apply) with the program taken from the source at
+  the revision; their own exclusive acquisitions in the stack are served by
+  the iteration's lease (renewed first, released only at R8), so no other
+  run of the stack slips in between the plan and its apply. The lease's
+  holder `run_id` is the iteration's run.
+- Every iteration past R2 leaves **one run of kind `reconcile`**: the
+  executor's run when the plan has actions; otherwise one the iteration
+  writes at R8 (`finished` for an empty plan, `failed` with
+  `summary.error` for an `Error`), whose plan hash is in
+  `summary.plan_hash`, not in `runs.plan_hash` (nothing was applied). R3's
+  recover keeps its own run (kind `recover`).
+- `busy` (lock timeout) and "not enrolled" leave no run and no status
+  change; a dry run (`--dry-run`) takes no lease and writes nothing.
+- An `Error` (source fetch, configuration, synth, a refused run) and a
+  failed apply both count in `failures`; an `Error` sets `sync: Error`, a
+  failed apply `OutOfSync` (backoff and suspension: M6.5).
+- Crash points `K1`, `K2`, `K7` (run record written, before the status)
+  and `K8` (status written, before the lease release) exist from M6.1;
+  the others come with continuation (M6.3).
 
 ## Policy
 
@@ -416,6 +490,14 @@ observations; written at R1, R5 and R8):
 | `Error` | synth, lock or plan failed; the message and origin are in `last_iteration` |
 | `Suspended` | failure budget exhausted, or `bdz reconcile suspend` |
 
+**◆ Proposal (M6.1)** — the record exists once a stack has iterated
+(`bdz reconcile status` shows an enrolled stack without one as "no
+iteration yet"); `health` is `Unknown` until M6.5; `last_iteration.outcome`
+is `running` (written at R5 when the plan has actions), `finished`,
+`failed` or `error`, with `message` and `origin` when there is one, and
+`not_acted` (above); `last_full_refresh` (time of the last iteration that
+refreshed `full`) is added.
+
 **Health** is computed from observations, per resource, through new
 registry metadata ([02 § Type entry](02-registry.md#type-entry), added to
 `registry-entry.schema.json` in M6):
@@ -516,8 +598,21 @@ All other tables of [03 § Tables](03-state.md#tables) are unchanged.
 | `reconcile/<stack>/enrollment` (new, authoritative) | [§ Enrollment](#enrollment-and-configuration) |
 | `reconcile/<stack>/lock` (new, authoritative for `lock: managed`) | lock document generations |
 | `reconcile/<stack>/status`, `reconcile/watch-index` (new, cache) | [§ Status](#status-and-health), [§ Configuration triggers](#configuration-triggers-ssm-appconfig) |
+| `runs.ir_hash`, `runs.lock_hash` | ◆ (M6.1) written by apply runs made from a synth (`bdz apply` without a plan file, the reconciler), as [03 § runs](03-state.md#runs--authoritative-audit) always listed them |
 | journal | no new `op`; a yield leaves `pending` entries with their `lro_token` |
 | leases | unchanged; the reconciler takes whole-stack exclusive leases like `bdz apply` |
+
+**◆ Proposal (M6.1)** — `reconcile/…` records are **store documents**, a
+small addition to [04 § Operations](04-state-store.md#operations):
+`get_doc`, `put_doc` (compare-and-set like `meta`, unfenced), `delete_doc`,
+`list_docs(prefix)`; SQLite table `docs`, S3 chains `docs/<key>/<gen>.json`
+(a deletion is a `null` generation). Documents are not sealed in `full`
+mode (the enrollment holds a URL and secret refs, the status revisions and
+messages). `runs.trigger` is `{kinds, revision, keys, pids, refresh,
+messages, not_acted?}`: the folded trigger, `refresh` being the one used.
+`plans` and `outbox` (M6.2, M6.4) are not built yet; `plans/<stack>/…` would
+collide with the S3 plan-hash index `plans/<plan_hash>/<run_id>`
+([04 § S3 layout](04-state-store.md#s3-layout)): to settle in M6.2.
 
 Stored plans hold no secrets beyond what a plan file already holds
 (HMACs, `enc` fields under the plan nonce, [08 § Artifact](08-plan.md#artifact),
@@ -535,6 +630,18 @@ Stored plans hold no secrets beyond what a plan file already holds
 | `bdz reconcile gc` | Remove unreferenced plan artifacts and delivered outbox records. |
 | `bdz approve <plan-hash>` / `bdz reject <plan-hash>` | [§ Approvals](#approvals). |
 | `bdz apply` | unchanged; additionally writes outbox records (any stack with readers). |
+
+**◆ Proposal (M6.1)** — what exists after M6.1: `bdz reconcile -s stack
+--once [--trigger json] [--dry-run] [--queue sqlite:path]` (the queue's
+scheduler re-arms `resync`), `bdz reconcile --once --trigger-from-queue
+--queue sqlite:path` (fires what the scheduler has due, takes one group
+batch: the Fargate/CodeBuild entrypoint's shape), `--lock-timeout` (default
+`PT30S`), `--cache-dir`, `bdz reconcile status|enroll|unenroll`. `--once`
+is required (a long-running reconciler is the managed runtime, M6.6);
+`--deadline` comes with yield (M6.3), `history` with a runs listing in the
+store, the rest with their milestone. Exit codes: `0` finished (or dry
+run, or an empty queue), `1` `Error` or not enrolled, `4` stale, `5` busy,
+`6` some actions failed.
 
 New exit code (added to [13 § Exit codes](13-cli-config.md#exit-codes-all-commands)):
 `7` = the iteration ended with a plan **awaiting approval** or with
