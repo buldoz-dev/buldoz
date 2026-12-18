@@ -456,6 +456,12 @@ Details settled by the prototype (step 13, **(proposal)**,
 - Rows not found are confirmed by a read by identifier before being reported
   `vanished`; found that way, they are kept (their markers are missing: the
   next plan reverts them).
+- ◆ **(proposal, correctness review 2026-12-18)** The rows are read and the
+  cloud searched without a lease (a long search must not block applies);
+  the writes, under the exclusive lease, are compare-and-sets on the row
+  versions read before the search (absent: a create). A row an apply wrote
+  in between is left as the apply wrote it and reported as a conflict
+  (`reason: changed during rebuild`); a rerun decides again from it.
 
 **◆ Proposal** — the owner sweep (step 1's bulk observe by marker) at the
 scale of a cloud provider (~1,700 types for AWS; finding of the buldoz-aws
