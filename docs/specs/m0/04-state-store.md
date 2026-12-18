@@ -45,6 +45,7 @@ every implementation.
 | `begin_run(run)` / `end_run(run_id, status, summary)` / `find_run(plan_hash)` | | |
 | `put_exports(stack, exports, fence, version?)` / `get_exports(stack)` | Replace the stack's whole export set (one object, CAS). **(proposal)** `version`, creates only: the created set's version instead of 1 (`bdz state copy`; on S3 the copy creates generation `version` directly). | `Conflict`, `LeaseLost` |
 | `put_readers(producer_stack, consumer_stack, entries)` / `list_readers(producer_stack)` | Replace one consumer's entries for one producer (one object per pair; no lease needed: only that consumer writes it). | `Conflict` |
+| `get_doc(key)` / `put_doc(key, doc, expected_version)` / `delete_doc(key, expected_version)` / `list_docs(prefix)` | **◆ Proposal (M6.1)** Small JSON documents by key — the reconciler's records ([17 § State additions](17-reconciler.md#state-additions)): keys are `/`-separated segments of `[A-Za-z0-9._:-]` (`reconcile/app/status`), compare-and-set like `meta`, **unfenced** (not stack rows), `list_docs` segment-wise. A deleted document is absent (`NotFound`) and can be created again. Reading documents never writes (RC-21). | `NotFound`, `Conflict` |
 
 Errors are a closed set: `NotFound`, `Conflict`, `LeaseLost`, `Locked`,
 `IllegalTransition`, `Unavailable` (retryable), `VersionTooNew`, `Corrupt`,
@@ -139,6 +140,9 @@ All leases of a stack live in **one lease record** per stack:
   updated in the same transaction as the writes they guard.
 - File path default: `.buldoz/state.db` next to the program; MUST be
   git-ignored by `bdz init`.
+- ◆ (M6.1) Documents: table `docs (key, version, data)`, created by the
+  first `put_doc`/`delete_doc` (a store made before documents is not
+  written by reading them).
 - Errors stay in the closed set: a busy timeout, a full disk or an I/O
   error is `Unavailable` (the run aborts, its entries stay open for
   recover), any other SQLite error `Corrupt`.
@@ -182,6 +186,7 @@ s3://<bucket>/<prefix>/
     run-index/<run_id>                     runs with entries in this stack (empty, create-only)
     exports/<gen>.json                     export definitions (16)
     readers/<consumer>/<ver>.json          what that consumer read here (16)
+  docs/<key>/<gen>.json                    ◆ (M6.1) documents: a chain per key, a deletion is a `null` generation
 ```
 
 `<gen>`, `<seq>` and `<ver>` are zero-padded to 12 digits, so key order is

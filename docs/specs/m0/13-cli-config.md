@@ -58,6 +58,9 @@ timeout = "PT2M"
 [credentials.default]             # see 10
 source = "ambient"
 
+[reconcile]                       # (proposal, M6) read by the reconciler at the reconciled revision, 17
+resync = "PT1H"
+
 # Environments: overlays on everything above, selected with -e / BULDOZ_ENV
 [env.prod]
 config = { stage = "prod" }
@@ -250,6 +253,7 @@ errors (`LockMiss`, `InvalidIR`, `NoEmit`, `Timeout`, …) keep their code.
 | `bdz lock refresh [--kind k] \| prune \| verify` | Lock file maintenance. | 06 |
 | `bdz registry upgrade <ns> [version]` | Move a registry pin. | 11 |
 | `bdz sdk stubs` | Generate `.pyi` stubs for the pinned registries. | 12 |
+| `bdz reconcile …` | **(proposal, M6)** One reconcile iteration (`--once`), status, enrollment: [17 § CLI additions](17-reconciler.md#cli-additions) (◆ what M6.1 built is listed there). | 17 |
 
 Adoption and moves have no command: they are declared in the program
 (`adopt=`, `aliases=`, `moved_out`), so they are reviewed in a plan like any

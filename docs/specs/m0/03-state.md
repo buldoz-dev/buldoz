@@ -244,7 +244,11 @@ they write (the whole stack unless `--target`).
 **(proposal, M6)** The reconciler adds run kind `reconcile`, status
 `yielded`, columns `trigger`, `source_revision`, `continues`,
 `continuation`, and the `plans` and `outbox` tables
-([17 § State additions](17-reconciler.md#state-additions)).
+([17 § State additions](17-reconciler.md#state-additions)). ◆ Built in
+M6.1: kind `reconcile`, `trigger`, `source_revision`; an apply run made
+from a synth (`bdz apply` without a plan file, the reconciler) now records
+`ir_hash` and `lock_hash` (listed above, not written before; a plan-file
+apply does not have them yet).
 
 ### `exports` — authoritative
 

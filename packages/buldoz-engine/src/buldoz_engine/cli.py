@@ -1372,6 +1372,10 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     sc.required = True
     p = add("stubs", cmd_sdk_stubs, "generate .pyi stubs for the pinned registries", sc)
     p.add_argument("--out", metavar="DIR", help="default: typings/")
+
+    from .reconcile.commands import add_commands as reconcile_commands  # 17 (M6): argparse only
+
+    reconcile_commands(commands, add)
     return parser
 
 

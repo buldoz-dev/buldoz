@@ -103,7 +103,7 @@ in-memory queue/scheduler and a local git repository.
 
 | # | Step | Closes |
 |---|---|---|
-| M6.1 | Queue and scheduler interfaces (in-memory + SQLite, fake clock); enrollment; `bdz reconcile --once` iteration R1–R8 without policy; `runs` additions, status record | RC-01, RC-02, RC-21 |
+| M6.1 ✅ | Queue and scheduler interfaces (in-memory + SQLite, fake clock); enrollment; `bdz reconcile --once` iteration R1–R8 without policy; `runs` additions, status record (done 2026-12-18; plan: [m6-reconciler.md](m6-reconciler.md); store documents, ST-22) | RC-01, RC-02, RC-21 |
 | M6.2 | Policy: holds (`self_heal`, `prune`), gate in CEL, stored plans, `bdz approve`/`reject`, supersede and expiry, policy floor, `approve`/`reconcile_admin` phases | RC-05…10, RC-17, RC-20 |
 | M6.3 | Deadline-aware executor, yield, continuation of yielded and interrupted runs, K1–K8 fault hooks | RC-03, RC-04 |
 | M6.4 | Outbox (reconciler and CLI applies), `stack_changed` from export value changes, `settled`, parking and ordering | RC-13…15 |

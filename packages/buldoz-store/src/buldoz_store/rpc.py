@@ -94,7 +94,9 @@ class Server:
             return {"entry": result[0], "version": result[1]}
         if method == "get_exports":
             return {"exports": result[0], "version": result[1]}
-        if method in ("put_meta", "append_journal", "update_journal", "put_exports"):
+        if method == "get_doc":
+            return {"doc": result[0], "version": result[1]}
+        if method in ("put_meta", "append_journal", "update_journal", "put_exports", "put_doc"):
             return {"version": result}
         return result
 

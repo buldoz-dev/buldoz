@@ -48,7 +48,9 @@ __all__ = [
     "StoreError",
     "Unavailable",
     "VersionTooNew",
+    "check_doc_key",
     "covers",
+    "doc_under",
     "new_dev_hmac_key",
     "overlaps",
     "RPC_METHODS",
@@ -296,6 +298,21 @@ class Store(Protocol):
     def put_readers(self, producer: str, consumer: str, entries: list[dict[str, Any]]) -> None: ...
     def list_readers(self, producer: str) -> dict[str, list[dict[str, Any]]]: ...
 
+    # documents (◆ proposal, M6: the reconciler's records, 17 § State additions)
+    def get_doc(self, key: str) -> tuple[dict[str, Any], int]:
+        """A document and its version; ``NotFound`` if absent (or deleted)."""
+        ...
+
+    def put_doc(self, key: str, doc: dict[str, Any], expected_version: int | None) -> int:
+        """CAS write of one document (``None``: must not exist); returns its
+        new version. Unfenced: documents are not stack rows."""
+        ...
+
+    def delete_doc(self, key: str, expected_version: int) -> None: ...
+    def list_docs(self, prefix: str) -> list[str]:
+        """Keys of the documents under ``prefix`` (segment-wise), sorted."""
+        ...
+
     def close(self) -> None: ...
 
 
@@ -328,14 +345,39 @@ RPC_METHODS: tuple[str, ...] = (
     "put_exports",
     "put_readers",
     "list_readers",
+    "get_doc",
+    "put_doc",
+    "delete_doc",
+    "list_docs",
 )
+
+
+_DOC_SEGMENT = r"[A-Za-z0-9][A-Za-z0-9._:-]*"
+
+
+def check_doc_key(key: str, *, prefix: bool = False) -> str:
+    """A document key: ``/``-separated segments of ``[A-Za-z0-9._:-]``, each
+    starting with a letter or digit (``reconcile/app/status``). A prefix may
+    be empty (every document)."""
+    import re
+
+    if prefix and key == "":
+        return key
+    if not isinstance(key, str) or not re.fullmatch(rf"{_DOC_SEGMENT}(/{_DOC_SEGMENT})*", key):
+        raise ValueError(f"document key {key!r}: segments of [A-Za-z0-9._:-] separated by '/'")
+    return key
+
+
+def doc_under(prefix: str, key: str) -> bool:
+    """Segment-wise prefix of document keys (``covers`` for documents)."""
+    return covers(prefix, key)
 
 
 # --------------------------------------------------------------------------- read-only access
 
 _WRITES = frozenset({
     "put_meta", "put_resource", "delete_resource", "append_journal", "update_journal", "acquire", "renew",
-    "release", "begin_run", "end_run", "put_exports", "put_readers",
+    "release", "begin_run", "end_run", "put_exports", "put_readers", "put_doc", "delete_doc",
 })
 
 

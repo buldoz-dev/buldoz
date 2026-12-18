@@ -44,6 +44,7 @@ from .api import (
     Row,
     Unavailable,
     VersionTooNew,
+    check_doc_key,
     covers,
     new_dev_hmac_key,
     overlaps,
@@ -845,6 +846,52 @@ class S3Store:
             _, entries, _ = self._latest(f"stacks/{producer}/readers/{consumer}")
             if entries:
                 out[consumer] = entries
+        return out
+
+    # ------------------------------------------------------------------ documents (◆ proposal, M6)
+    # One generation chain per document under docs/<key>/; a deletion is a
+    # generation holding null (a tombstone), so a writer that read an older
+    # generation still loses its compare-and-set.
+
+    def get_doc(self, key: str) -> tuple[dict[str, Any], int]:
+        gen, doc, _ = self._latest(f"docs/{check_doc_key(key)}")
+        if doc is None:
+            raise NotFound(f"no document {key}")
+        return doc, gen
+
+    def _put_doc(self, key: str, doc: dict[str, Any] | None, expected_version: int | None) -> int:
+        prefix = f"docs/{check_doc_key(key)}"
+        listed_at = _clock()
+        gen, current, keys, token = self._read(prefix)
+        version = gen if current is not None else None
+        if version != expected_version:
+            raise Conflict(f"document {key} is at version {version}", current_version=version)
+        if not self._put_gen(prefix, gen + 1, doc, token, listed_at):
+            raise Conflict(f"document {key} changed", current_version=self._latest(prefix)[0])
+        self._collect(keys, gen + 1)
+        return gen + 1
+
+    def put_doc(self, key: str, doc: dict[str, Any], expected_version: int | None) -> int:
+        if not isinstance(doc, dict):
+            raise ValueError("a document is a JSON object")
+        return self._put_doc(key, doc, expected_version)
+
+    def delete_doc(self, key: str, expected_version: int) -> None:
+        self._put_doc(key, None, expected_version)
+
+    def list_docs(self, prefix: str) -> list[str]:
+        check_doc_key(prefix, prefix=True)
+        root = self._key("docs") + "/"
+        keys, _ = self._list(f"docs/{prefix}" if prefix else "docs")
+        chains = sorted({k[len(root):].rsplit("/", 1)[0] for k in keys
+                         if k.startswith(root) and k.endswith(".json") and "/" in k[len(root):]})
+        out = []
+        for chain in chains:
+            try:
+                self.get_doc(chain)
+            except (NotFound, ValueError):
+                continue
+            out.append(chain)
         return out
 
     # ------------------------------------------------------------------ test support
