@@ -61,6 +61,30 @@ concurrency:                      # the executor's per-backend limits
 The executor owns rate limiting and concurrency; backends report `Throttled`
 and never sleep-retry internally.
 
+**◆ Proposal** (2026-12-18) — `types[t].registry` (`TypeInfo.registry_entry_hash`)
+is the entry hash ([11](11-registry-format.md#build-output-bundle)) of the
+registry entry the provider builds its calls for `t` from. The engine
+compares it, for every type the run uses (a run: the types of the program's
+resources and of the rows it may act on; an apply of a plan file: the
+entries embedded in the plan; a rebuild: every type of its bundles), with the
+entry hash it plans or applies with, and refuses the run before any call
+for those types when they differ ("provider `<kind>` serves registry entry
+`<h1>` for `<type>`, the plan uses `<h2>`"): the provider loaded another
+package or bundle than the engine (a stale install, another import path),
+and would build its calls from another entry — e.g. drop a property its
+entry calls read-only that the plan sends. So that a provider uses the
+engine's entries — a project layer ([11 § Layers](11-registry-format.md#layers))
+included — the engine starts it with `BULDOZ_<KIND>_REGISTRY` (the backend
+kind upper-cased, other characters than `A-Z0-9` → `_`) naming the bundle
+directory it uses for that namespace: in a run and a rebuild the opened
+bundle, at the apply of a plan file a bundle written from the entries the
+plan embeds (temporary, removed after the apply). A Buldoz provider loads
+its entries from that bundle when the variable is set (`buldoz/aws`:
+`BULDOZ_AWS_REGISTRY`). A value the provider's `[providers]` `env` (or
+`pass_env`) sets wins, and is checked like any other. Types the provider
+does not list, or lists without a hash (a plain Terraform provider: the
+engine builds those entries itself), are not compared.
+
 ### `identify(type, desired, backend_config, mode) → Identity`
 
 `mode`:

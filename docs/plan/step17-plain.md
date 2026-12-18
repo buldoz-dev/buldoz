@@ -207,6 +207,7 @@ Source of truth: `conformance/plain_skips.py`.
 | EN-26 | a plain provider waits inside its call (internal polling): the engine cannot stop it at the lease deadline |
 | EN-39 | a plain provider polls a long-running delete inside its call: the engine's delete deadline cannot stop it (the provider's own LRO limit does) |
 | EN-29 (both) | secret sinks need a Buldoz provider |
+| EN-54 (refusals, plan file too) | a plain provider reports no registry entry hash (the engine builds its entries): nothing to compare |
 
 ## Decisions (proposals, for review)
 

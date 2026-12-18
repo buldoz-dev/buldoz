@@ -89,3 +89,43 @@ def test_providers_pass_env_and_aws_default(engine_env, tmp_path):
 def test_providers_env_settings_are_checked(tmp_path, entry):
     with pytest.raises(ConfigError):
         _project(tmp_path, entry)
+
+
+def test_buldoz_source_imports_the_package_the_engine_found(engine_env, tmp_path, monkeypatch):
+    """13 § Provider environment 4: ``PYTHONPATH`` = the ``sys.path`` entry
+    the engine found ``buldoz_<name>`` under (its own PYTHONPATH is not passed)."""
+    extra = tmp_path / "extra"
+    (extra / "buldoz_zzz").mkdir(parents=True)
+    (extra / "buldoz_zzz" / "__init__.py").write_text("")
+    (extra / "buldoz_zzz" / "provider.py").write_text("")
+    monkeypatch.syspath_prepend(str(extra))
+    monkeypatch.setenv("PYTHONPATH", "/somewhere/else")
+    root = tmp_path / "project"
+    root.mkdir()
+    specs = _project(root, 'zzz = { source = "buldoz/zzz" }\n'
+                           'yyy = { source = "buldoz/zzz", env = { PYTHONPATH = "/mine" } }').providers()
+    assert specs["zzz"]["command"][1:] == ["-m", "buldoz_zzz.provider"]
+    assert specs["zzz"]["env"] == {"PYTHONPATH": str(extra.resolve())}
+    assert specs["yyy"]["env"] == {"PYTHONPATH": "/mine"}  # the entry's own setting wins
+    child = environment.provider_env(specs["zzz"]["env"])
+    assert child["PYTHONPATH"] == str(extra.resolve())
+
+
+def test_import_root_leaves_site_directories_out():
+    """A package installed in a site directory: the process finds it there
+    anyway, and site-packages on PYTHONPATH would come before the stdlib."""
+    import importlib.util
+
+    from buldoz_engine.config import _import_root
+
+    assert _import_root(importlib.util.find_spec("grpc")) is None
+
+
+def test_registry_env_names_the_engine_bundle_unless_set():
+    """05 § describe: each provider gets the bundle the engine uses for its
+    namespace; an explicit value in its env wins."""
+    assert environment.registry_var("aws") == "BULDOZ_AWS_REGISTRY"
+    assert environment.registry_var("tf-random") == "BULDOZ_TF_RANDOM_REGISTRY"
+    assert environment.registry_env("fake", "/b", {"A": "1"}) == {"BULDOZ_FAKE_REGISTRY": "/b", "A": "1"}
+    assert environment.registry_env("fake", "/b", {"BULDOZ_FAKE_REGISTRY": "/mine"}) == {
+        "BULDOZ_FAKE_REGISTRY": "/mine"}

@@ -9,7 +9,9 @@ artifact. In 08's order:
    (``check_plan_auth``) unless ``--expect-hash`` vouches for it;
 2. refuse a plan a run already applied (exit 4);
 3. check each provider binary against the plan's pin **before starting it**;
-   ``whoami``; recover the stack;
+   start each with the plan's embedded entries of its namespace as its
+   bundle (``BULDOZ_<KIND>_REGISTRY``) and check the registry entry hash it
+   reports for each of them (05 § describe); ``whoami``; recover the stack;
 4. under the executor's leases, the **row check**: every row of the planned
    subtrees, every foreign row and export set the plan read, must still have
    the planned version → otherwise abort before any cloud call (exit 4);
@@ -22,13 +24,15 @@ artifact. In 08's order:
 
 from __future__ import annotations
 
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from buldoz_core.registry import write_bundle
 from buldoz_store.api import NotFound, Store, covers
 
-from .backend import BackendClient, IdentityMismatch, binary_hash
+from .backend import BackendClient, IdentityMismatch, RegistryMismatch, binary_hash, check_registry_entries
 from .credentials import CredentialError, PhaseAuth, SecretValues, secret_refs
 from .crypto import EncryptionError, Redactor, SealedStore, harden_process
 from .execute import Executor, StalePlan, new_run_id
@@ -78,11 +82,28 @@ def _uses_secret(value: Any, ref: str) -> bool:
     return False
 
 
-def _apply_plan(
+def _embedded_bundle(registry: EmbeddedRegistry, out: Path) -> str:
+    """One namespace's entries embedded in the plan, written as a bundle
+    directory (11 § Build output) for its provider (``BULDOZ_<KIND>_REGISTRY``,
+    05 § describe): it builds its calls from the entries the plan was made
+    with, a project layer included, without the bundle on disk."""
+    write_bundle(out, ns=registry.ns, version="plan", entries=[registry.entry(t) for t in registry.index])
+    return str(out)
+
+
+def _apply_plan(path: str | Path, **kwargs: Any) -> RunResult:
+    """Apply the plan file at ``path`` — see ``_apply_plan_in``; the bundles
+    written for the providers live as long as the apply."""
+    with tempfile.TemporaryDirectory(prefix="bdz-plan-registry-") as bundle_root:
+        return _apply_plan_in(path, bundle_root=Path(bundle_root), **kwargs)
+
+
+def _apply_plan_in(
     path: str | Path,
     *,
     store: Store,
     providers: Mapping[str, Any],
+    bundle_root: Path,
     secrets: Mapping[str, Any] | None = None,
     settings: Mapping[str, Any] | None = None,
     expect_hash: str | None = None,
@@ -90,7 +111,8 @@ def _apply_plan(
     """Apply the plan file at ``path``. Raises ``PlanFileError`` when the file
     is refused (nothing started, nothing called). Returns a ``RunResult``
     whose status is ``finished``, ``failed`` (some action not done: exit 6),
-    ``stale`` (aborted before any call: exit 4) or ``already_applied`` (exit 4)."""
+    ``stale`` (aborted before any call: exit 4) or ``already_applied`` (exit 4).
+    ``bundle_root``: where the plan's entries are written for the providers."""
     settings = dict(settings or {})
     artifact, plan_hash = load_plan(path, expect_hash=expect_hash)
     meta, _ = store.meta()
@@ -119,7 +141,15 @@ def _apply_plan(
     harden_process(dumpable=False)
     redactor = settings.setdefault("_redactor", Redactor())
 
-    clients, started = _clients({k: v for k, v in providers.items() if k in kinds})
+    # each provider gets the entries the plan embeds for its namespace (05 § describe)
+    bundles = {ns: _embedded_bundle(reg, bundle_root / ns) for ns, reg in registries.items()}
+    clients, started = _clients({k: v for k, v in providers.items() if k in kinds}, bundles)
+    try:  # 05 § describe: the providers implement the entries embedded in the plan
+        check_registry_entries(clients, {t: h for reg in registries.values() for t, h in reg.index.items()})
+    except RegistryMismatch as exc:
+        for client in started:
+            client.close()
+        return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=str(exc))
     # 10: credentials per phase, from this job's configuration — never from the
     # plan, so a deploy job applies with other identities than the PR job (CR-07).
     auth = PhaseAuth(settings.get("credentials"), clients, backends)

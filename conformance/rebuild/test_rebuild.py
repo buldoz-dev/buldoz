@@ -378,3 +378,21 @@ def test_rebuild_command_exit_codes(rb, tmp_path):
     code, out, err = adapter.engine_command("rebuild", {**job, "program": None, "dry_run": False},
                                             str(tmp_path / "rebuild2.job.json"))
     assert code == 1 and out["status"] == "refused", (out, err)
+
+
+# --------------------------------------------------------------------------- EN-54
+
+
+def test_en54_rebuild_refuses_a_provider_serving_other_entries(rb, tmp_path):
+    """A rebuild may read every type of its bundles: one the provider serves
+    from another entry (05 § describe; this harness sets the fake's bundle
+    explicitly, which wins over the engine's) refuses it before any call."""
+    from engine.conftest import project_registry, timeouts_overlay
+
+    assert_done(rb.run("all_types.py"))
+    lost = rb.lose_state()
+    since = len(rb.control.control("calls"))
+    rb.registry = project_registry(tmp_path, "en54-rebuild", [timeouts_overlay("fake:Slow")])
+    report = rb.rebuild(None, backends=rb.backends(lost))
+    assert report["status"] == "refused" and "for fake:Slow" in report["message"], report
+    assert len(rb.control.control("calls")) == since

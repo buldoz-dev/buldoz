@@ -139,12 +139,26 @@ inherit the engine's environment. It gets:
    source's name is `aws` (`buldoz/aws`, `<host>/hashicorp/aws`) passes
    `AWS_*` by default: its credential chain for `source = "ambient"`
    ([10](10-credentials.md));
-3. the values of its entry's `env` table.
+3. the values of its entry's `env` table;
+4. **◆ proposal** (2026-12-18) for a Buldoz provider run as a Python package
+   (`source = "buldoz/<name>"`): `PYTHONPATH` = the `sys.path` entry the
+   engine found the package under, unless it is a site directory or 2–3 set
+   it. The process imports the package, and the bundle it ships, that the
+   engine resolved — also when the engine found it through its own
+   `PYTHONPATH`, which is not passed. The registry entries it implements
+   are checked ([05 § describe](05-backend.md#describe--description));
+5. **◆ proposal** (2026-12-18) for every provider whose namespace has a
+   registry bundle: `BULDOZ_<KIND>_REGISTRY` = the bundle the engine uses
+   (a project layer included; at the apply of a plan file, the entries the
+   plan embeds), unless 2–3 set it
+   ([05 § describe](05-backend.md#describe--description)). A layered
+   project needs no provider setting.
 
 `BULDOZ_PASSPHRASE` is never passed: the engine reads it once at start and
 removes it from its own environment. Other `BULDOZ_*` variables are not
-passed unless listed. The synth program gets `LANG`, `LC_*`, `PATH` only;
-the data-source worker those plus the proxy and CA variables
+passed unless listed (or set by the engine, 5). The synth program gets
+`LANG`, `LC_*`, `PATH` only; the data-source worker those plus the proxy and
+CA variables
 ([06](06-synth-rpc.md#user-data-sources)).
 
 ```toml

@@ -8,7 +8,8 @@ import shutil
 from pathlib import Path
 
 import pytest
-from engine.conftest import SECRETS
+from backend.conftest import REGISTRY
+from engine.conftest import SECRETS, project_registry, timeouts_overlay
 
 from buldoz_core import canonicalize, digest
 from buldoz_engine.planfile import write_plan
@@ -271,6 +272,30 @@ def test_pl14_provider_binary_replaced_is_refused_before_it_starts(pf):
     code, out, _ = pf.apply_file(path)
     assert (code, out["code"]) == (1, "planfile.provider_changed")
     assert pf.control.control("calls", since=since) == []
+
+
+# --------------------------------------------------------------------------- EN-54
+
+
+def test_en54_plan_file_of_a_project_layer_applies_with_its_entries(pf, tmp_path):
+    """The plan embeds the project-layered fake:Tagged entry; the apply hands
+    the provider the plan's entries (no bundle on disk, no provider setting):
+    it applies. A provider set to another bundle (an explicit
+    ``BULDOZ_FAKE_REGISTRY`` wins) is refused before any call (05 § describe)."""
+    pf.registry = project_registry(tmp_path, "en54-plan", [timeouts_overlay("fake:Tagged")])
+    assert pf.apply()["status"] == "finished"
+    path, _ = pf.plan_file(size=2)
+    own = pf.providers
+    pf.providers = {"fake": {**own["fake"], "env": {**own["fake"]["env"], "BULDOZ_FAKE_REGISTRY": str(REGISTRY)}}}
+    since = pf.last_call()
+    code, out, _ = pf.apply_file(path)
+    assert (code, out["status"]) == (1, "refused"), out
+    assert "provider fake serves registry entry" in out["message"] and "for fake:Tagged" in out["message"]
+    assert pf.control.control("calls", since=since) == []
+    pf.providers = own
+    code, out, _ = pf.apply_file(path)
+    assert code == 0, out
+    assert pf.state()["a"]["data"]["applied_inputs"]["Size"] == 2
 
 
 # --------------------------------------------------------------------------- PL-08, PL-09

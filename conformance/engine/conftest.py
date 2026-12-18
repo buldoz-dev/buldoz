@@ -37,7 +37,7 @@ class Engine:
         self.cloud_socket = cloud_socket
         self.providers = {"fake": {
             "command": [sys.executable, "-m", "buldoz_fake.provider"],
-            "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket, "BULDOZ_FAKE_REGISTRY": str(REGISTRY)},
+            "env": {**os.environ, "BULDOZ_FAKE_SOCKET": cloud_socket},  # the engine hands it its bundle
         }}
 
     def other(self, store_path: Path | None = None, stack: str = STACK) -> Engine:
@@ -79,10 +79,18 @@ def observe_lag_overlay(type_name: str, lag: str, reason: str) -> dict[str, Any]
             "overrides": {"observe": {"base": digest(observe), "reason": reason}}}
 
 
+def timeouts_overlay(type_name: str) -> dict[str, Any]:
+    """A project overlay changing nothing but ``timeouts``: another entry hash
+    for the type (EN-54)."""
+    timeouts = fake_entry(type_name)["timeouts"]
+    return {"type": type_name, "timeouts": {**timeouts, "create": "PT2M"},
+            "overrides": {"timeouts": {"base": digest(timeouts), "reason": "EN-54: another entry"}}}
+
+
 def project_registry(tmp: Path, name: str, overlays: list[dict[str, Any]]) -> Path:
     """The fake bundle with a ``project`` layer of ``overlays`` on top, built
-    with the registry build tool (11 § Layers). The fake provider keeps its own
-    registry: only what the engine reads changes."""
+    with the registry build tool (11 § Layers). The engine hands the fake
+    provider the bundle it runs with (``BULDOZ_FAKE_REGISTRY``, 05 § describe)."""
     root = tmp / f"registry-{name}"
     curated = root / "curated"
     shutil.copytree(REGISTRY / "types", curated)

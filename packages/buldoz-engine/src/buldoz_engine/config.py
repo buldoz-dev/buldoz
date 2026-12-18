@@ -22,6 +22,7 @@ import importlib.util
 import json
 import os
 import re
+import site
 import sys
 import tomllib
 from collections.abc import Mapping
@@ -148,7 +149,10 @@ class Project:
           development providers and tests.
         - ``source = "buldoz/<name>"``: a Buldoz provider distributed as the
           Python package ``buldoz_<name>`` (``python -m buldoz_<name>.provider``)
-          **(proposal)** until binaries are published.
+          **(proposal)** until binaries are published. Its ``PYTHONPATH`` is
+          the ``sys.path`` entry the engine found the package under, unless
+          a site directory or set by ``env``/``pass_env`` (``_import_root``):
+          the process runs the package, and the bundle, the engine resolved.
         - ``source = "<registry host>/<ns>/<name>"`` + exact ``version``: a plain
           Terraform provider, installed on first use and verified
           (``buldoz_provider.install``: archive hash, signed SHA256SUMS
@@ -174,9 +178,13 @@ class Project:
             source = str(spec["source"])
             if source.startswith("buldoz/"):
                 module = f"buldoz_{source.split('/', 1)[1].replace('-', '_')}.provider"
-                if importlib.util.find_spec(module.split(".")[0]) is None:
+                found = importlib.util.find_spec(module.split(".")[0])
+                if found is None or not found.submodule_search_locations:
                     raise ConfigError(f"[providers] {kind}: {source} is not installed (no Python package "
                                       f"{module.split('.')[0]})")
+                entry = _import_root(found)
+                if entry is not None:
+                    env.setdefault("PYTHONPATH", entry)
                 out[kind] = {"command": [sys.executable, "-m", module], "env": env}
                 continue
             if lock is None:
@@ -217,6 +225,21 @@ class Project:
                 merged["executables"] = {**(pin.get("executables") or {}), **(installed.get("executables") or {})}
             lock.pin_provider(kind, merged)
         return Path(path), str((installed.get("hashes") or {}).get(platform_key) or "")
+
+
+def _import_root(spec: Any) -> str | None:
+    """The ``sys.path`` entry a package was found under, for the
+    ``PYTHONPATH`` of its provider process (13 § Provider environment): the
+    engine may have found it through its own ``PYTHONPATH`` (not passed) or
+    another ``sys.path`` entry, and the process must import the same copy
+    (05 § describe: the registry entries it implements are checked). None
+    for the interpreter's site directories, which the process searches
+    anyway (on ``PYTHONPATH`` they would come before the standard library)."""
+    root = Path(list(spec.submodule_search_locations)[0]).resolve().parent
+    sites = [*site.getsitepackages(), site.getusersitepackages()]
+    if any(root == Path(s).resolve() for s in sites):
+        return None
+    return str(root)
 
 
 def _load_lock(path: Path) -> Any:
