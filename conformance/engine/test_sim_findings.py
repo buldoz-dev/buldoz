@@ -139,6 +139,43 @@ def test_f14_create_whose_inner_tag_call_is_throttled(engine, control):
     assert engine.state()["comp"]["data"]["pid"] == obj["pid"]
 
 
+def test_create_then_tag_whose_tag_call_fails_once_is_owned_in_the_same_run(engine, control):
+    """buldoz-aws Floci `test_cut_between_create_and_tag_transient`: a
+    create-then-tag composite created, its tag call failed retryably once.
+    Before sending the create again, the lookup met the object, unmarked, and
+    took it as it was (F4's rule): the run finished without the markers,
+    restored by the next run only (as drift). The create is sent again
+    instead: a provider whose create of an existing identical natural-key
+    object answers it (SQS `CreateQueue`) then tags it — owned in this run."""
+    control.control("returns_existing", type="fake:Composite")
+    control.control("fail", op="update", step="tags", type="fake:Composite", error="Transient", times=1)
+    first = engine.run(PROGRAM, case="composite")
+    assert first["status"] == "finished", first["outcomes"]
+    [obj] = control.control("objects", type="fake:Composite")
+    tags = {t["Key"]: t["Value"] for t in obj["properties"].get("Tags") or []}
+    assert tags.get("buldoz:address") == "comp" and tags.get("team") == "core"
+    assert engine.state()["comp"]["data"]["pid"] == obj["pid"]
+    assert engine.plan(PROGRAM, case="composite")["actions"] == []
+    assert engine.info()["open_journal"] == []
+
+
+def test_create_then_tag_whose_operation_is_lost_is_owned_in_the_same_run(engine, control):
+    """As above, the create a long-running operation the provider lost (every
+    poll answers `Transient`) after it made the object, before its tag call:
+    the object found unmarked is not taken as it is; the create sent again
+    answers it and tags it."""
+    control.control("returns_existing", type="fake:Composite")
+    control.control("lro", type="fake:Composite", polls=1, ops=["create"])
+    control.control("lose_operation", op="create", type="fake:Composite", anonymous=True, times=1)
+    first = engine.run(PROGRAM, case="composite")
+    assert first["status"] == "finished", first["outcomes"]
+    [obj] = control.control("objects", type="fake:Composite")
+    tags = {t["Key"]: t["Value"] for t in obj["properties"].get("Tags") or []}
+    assert tags.get("buldoz:address") == "comp" and tags.get("team") == "core"
+    assert engine.plan(PROGRAM, case="composite")["actions"] == []
+    assert engine.info()["open_journal"] == []
+
+
 def test_f15_failed_update_of_a_cached_type_is_read_by_the_next_plan(engine, control):
     """F15 (seed 5267): a type without a list API is planned from the row's
     cached observation (09 § Freshness, `max_age` 10 min). An update whose

@@ -156,6 +156,9 @@ class FakeCloud:
         self.extension: bool = os.environ.get("BULDOZ_FAKE_EXTENSION", "on") != "off"
         self.extension_by_instance: dict[Instance, bool] = {}
         self.stable_computed: set[str] = set()  # types whose provider-computed values ignore writes
+        # types whose natural-key create of an existing, identical object answers
+        # it instead of AlreadyExists (control.returns_existing: SQS CreateQueue)
+        self.returns_existing: set[str] = set()
         # (type, property) -> spelling the provider returns (control.respell, RG-07)
         self.respellings: dict[tuple[str, str], str] = {}
         # Change feed (05 § events): out-of-band changes only, like a CloudTrail
@@ -526,7 +529,15 @@ class FakeCloud:
         writable = {k: v for k, v in props.items() if k not in spec.write_only}
         full = {**spec.defaults, **writable}
         self._validate(spec, {**full, **{k: v for k, v in props.items() if k in spec.write_only}})
-        if self._natural_key_taken(spec, inst, full):
+        taken = self._natural_key_taken(spec, inst, full)
+        if taken is not None and not out_of_band and type in self.returns_existing \
+                and all(taken.props.get(k) == v for k, v in full.items() if k != spec.tag_property):
+            # control.returns_existing: the object this create would make exists
+            # with the same attributes; answered as made (SQS CreateQueue)
+            result = {"done": {**self._view(taken), "generated": {}}}
+            self._lose("create", type, self._address_of(tags))
+            return result
+        if taken is not None:
             raise FakeError("AlreadyExists", f"{spec.short}.AlreadyExists",
                             f"{type} with {dict((k, full.get(k)) for k in spec.natural_key)} exists")
         self._check_parent(spec, inst, full)
@@ -1134,6 +1145,18 @@ class FakeCloud:
         """Provider-computed attributes of ``type`` keep their value across
         writes (PL-08: a may-change value that does not)."""
         (self.stable_computed.add if on else self.stable_computed.discard)(type)
+        return {}
+
+    def control_returns_existing(self, type: str, on: bool = True) -> dict[str, Any]:
+        """A create of ``type`` (a natural key) whose object exists with the
+        same attributes (tags aside) answers that object instead of
+        ``AlreadyExists`` (SQS ``CreateQueue``: same name and attributes → the
+        existing queue's URL); different attributes still answer
+        ``AlreadyExists``."""
+        spec = self._spec(type)
+        if not spec.natural_key:
+            raise FakeError("Invalid", "BadRule", f"{type} has no natural key")
+        (self.returns_existing.add if on else self.returns_existing.discard)(type)
         return {}
 
     def control_respell(self, type: str, property: str, how: str | None = None) -> dict[str, Any]:

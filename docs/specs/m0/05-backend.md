@@ -335,7 +335,12 @@ Executor details (settled in step 8b):
   create-then-tag type (no `tag_on_create`) carrying no marker key at all,
   equal to what the create step sent; for such a type an attempt failed
   retryably counts as lost (its create call tags after creating: a
-  throttled tag call leaves the object for the retry to meet).
+  throttled tag call leaves the object for the retry to meet). **◆** Such an
+  object is taken only from the re-sent create's `AlreadyExists`: the lookup
+  before a re-send (a retry, a lost operation) does not take it, so the
+  create is sent again — a provider whose create of an existing identical
+  natural-key object answers it (SQS `CreateQueue`) then tags it in this run
+  instead of leaving its markers to the next run's drift.
 - **Consistency pairs**: an error class listed in a property's
   `consistency.retry` is retried (same budget) only while the referenced
   resource of type `consistency.after` was created **in this run** less than
