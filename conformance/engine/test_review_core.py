@@ -4,6 +4,8 @@ deletes that fail, objects recreated over their row."""
 
 from __future__ import annotations
 
+import adapter
+
 PROGRAM = "review.py"
 
 
@@ -66,3 +68,17 @@ def test_a_partial_composite_with_a_path_converged_outside_resumes_its_steps(eng
     assert row["status"] == "live" and row["substeps"]["versioning"]["status"] == "done"
     assert {"Key": "team", "Value": "ops"} in row["applied_inputs"]["Tags"]
     assert engine.plan(PROGRAM, case="composite", team="ops", strict=True)["actions"] == []
+
+
+def test_a_failed_delete_keeps_the_rows_status(engine, control):
+    """Finding 7: a delete that fails put the row back to `live`, losing
+    `tainted`: re-adding the resource then kept the object instead of
+    replacing it."""
+    assert_done(engine.run(PROGRAM))
+    adapter.patch_row(engine.store_path, engine.stack, "tagged", {"status": "tainted"})
+    control.control("fail", op="delete", type="fake:Tagged", error="Invalid", times=1)
+    result = engine.run(PROGRAM, case="none")
+    assert by_address(result)["tagged"]["status"] == "failed"
+    assert engine.state()["tagged"]["data"]["status"] == "tainted"
+    plan = engine.plan(PROGRAM)
+    assert {a["kind"] for a in plan["actions"]} == {"replace.create", "replace.delete"}

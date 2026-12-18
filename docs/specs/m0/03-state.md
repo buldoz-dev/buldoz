@@ -380,7 +380,7 @@ processes journal entries not in a terminal status, oldest first:
 |---|---|
 | `intent`, op `create` | Find the resource: by `pid_expected` (derived identity), by journaled `identifier`, by ownership tags (`tags` strategy), by `client_token` (backend `identify`), by natural key. Found → treat as done, observe, write row — except when the type has a **generated secret** that cannot be read back and no sink holds it: then the row is `tainted` (replace needed). Not found → `abandoned`, row deleted (`delete_resource`). Replace entries: [§ Replace](#replace). |
 | `intent`, op `update`/`step` | Observe; if observed matches the intent's inputs on the covered paths → done; else `abandoned` (the next plan redoes it — steps are idempotent). |
-| `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live`. |
+| `intent`, op `delete` | Observe; absent → done (tombstone); present → `abandoned`, row back to `live` — **◆** to its status before the delete, journaled as `prior_status` in the intent (`tainted`, `partial` are kept; proposal, review of 12-18); a failed delete call does the same. |
 | `pending` | `poll(lro_token)` and continue the normal protocol; if the token is rejected, fall back to the `intent` rules using the journaled `identifier`. |
 | op `sink` | Read the sink's tags (`Extension.SecretMeta`, never the value): same pid and generation → done; older or absent → the value is lost: row `tainted`. |
 | Transitional row, no open entry | `creating` (DBR after D3/D4: the old object deleted, the new one not created) → row removed, the next plan creates; `replacing` set → cleared; `deleting` or a `deposed` object `deleting` → observed: absent → gone, present → `live`. |

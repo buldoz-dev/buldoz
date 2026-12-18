@@ -596,8 +596,8 @@ class _Recover:
             elif data.get("pid") == old_pid or data.get("status") == "creating":
                 # D2/D3: old object gone, the new one not created yet: no object, no row.
                 self._drop(address)
-        elif present:
-            data["status"] = "live"
+        elif present:  # back to its status before the delete (tainted, partial kept)
+            data["status"] = intent.get("prior_status") or _status_before_delete(data)
             self._put(address, data)
         elif data.get("status") != "gone":
             data["status"] = "gone"
@@ -759,9 +759,9 @@ class _Recover:
                 self._put(row.address, {**data, "status": "gone",
                                         "tombstone": {"at": _iso(), "run": self.run_id, "reason": "deleted"}})
             else:
-                self._put(row.address, {**data, "status": "live"})
+                self._put(row.address, {**data, "status": _status_before_delete(data)})
             self.report.rows.append({"address": row.address, "was": "deleting",
-                                     "now": "gone" if obs is None else "live"})
+                                     "now": "gone" if obs is None else self._rows[row.address].data["status"]})
         elif any(d.get("status") == "deleting" for d in data.get("deposed") or []):
             deposed = []
             for d in data.get("deposed") or []:
@@ -781,6 +781,14 @@ def _epoch(iso: str | None) -> float:
     if not iso:
         return 0.0
     return _dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def _status_before_delete(data: Mapping[str, Any]) -> str:
+    """A ``deleting`` row whose object is still there, its journaled
+    ``prior_status`` unknown: ``partial`` while a composite step is unfinished."""
+    if any(s.get("status") != "done" for s in (data.get("substeps") or {}).values()):
+        return "partial"
+    return "live"
 
 
 def _generated_secrets(type_entry: Mapping[str, Any]) -> set[str]:

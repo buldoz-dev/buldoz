@@ -1877,15 +1877,18 @@ class Executor:
             self.faults.hit("C5")
             self._journal_update(address, seq, {"status": "done"})
             return
+        prior_status = row.data.get("status") or "live"
         seq = self._journal(address, "delete", "", {"pid_expected": row.data.get("pid"),
                                                      "identifier": row.data.get("identifier"),
-                                                     "prior_row_version": row.row_version})
+                                                     "prior_row_version": row.row_version,
+                                                     "prior_status": prior_status})
         self._put(address, {**row.data, "status": "deleting"})
         self.faults.hit("C1")
         try:
             self._delete_object(action, outcome, seq, row.data.get("identifier"))
         except ProviderError:
-            self._put(address, {**self._row(address).data, "status": "live"})
+            # the object stays: so does what the row knew of it (tainted, partial)
+            self._put(address, {**self._row(address).data, "status": prior_status})
             raise
         self.faults.hit("C4")
         self._tombstone(address, "deleted")
