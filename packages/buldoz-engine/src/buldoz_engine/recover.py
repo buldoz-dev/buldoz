@@ -395,7 +395,7 @@ class _Recover:
                           type_name: str, backend_id: str) -> None:
         address = entry["address"]
         if row.data.get("status") == "creating":
-            self._drop(address)
+            self._undo_creating(row)
         else:  # CBD: the row still tracks the old object
             self._put(address, {k: v for k, v in row.data.items() if k != "replacing"})
         ownership = type_entry.get("ownership") or {}
@@ -407,6 +407,23 @@ class _Recover:
         for sink in self._sinks_of(entry):
             if sink["status"] not in JOURNAL_TERMINAL:
                 self._close(sink, "abandoned", "create abandoned")
+
+    def _undo_creating(self, row: Row) -> str:
+        """A ``creating`` row whose object was not made. A recreate (the row
+        keeps the pid of the object deleted outside) goes back to ``live``: the
+        next plan sees it deleted outside again. A row with deposed objects
+        still to delete becomes a tombstone that keeps them (the next plan
+        deletes them). Otherwise the row is removed. Returns the new status."""
+        data = {k: v for k, v in row.data.items() if k != "replacing"}
+        if data.get("pid"):
+            self._put(row.address, {**data, "status": "live"})
+            return "live"
+        if data.get("deposed"):
+            self._put(row.address, {**data, "status": "gone",
+                                    "tombstone": {"at": _iso(), "run": self.run_id, "reason": "deleted"}})
+            return "gone"
+        self._drop(row.address)
+        return "absent"
 
     def _orphans(self, entry: Mapping[str, Any], type_name: str, backend_id: str) -> None:
         """03 § Recover: unowned objects of the type created in the entry's
@@ -748,8 +765,8 @@ class _Recover:
         if status == "moving":
             self._moving_row(row)
         elif status == "creating":
-            self._drop(row.address)
-            self.report.rows.append({"address": row.address, "was": "creating", "now": "absent"})
+            now = self._undo_creating(row)
+            self.report.rows.append({"address": row.address, "was": "creating", "now": now})
         elif data.get("replacing"):
             self._put(row.address, {k: v for k, v in data.items() if k != "replacing"})
             self.report.rows.append({"address": row.address, "was": "replacing", "now": status})

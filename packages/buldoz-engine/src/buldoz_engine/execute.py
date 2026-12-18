@@ -1706,19 +1706,31 @@ class Executor:
         # apply from a file re-observes before calling, 08 step 5).
         generation = int(existing.data.get("generation", 0)) if existing is not None and recreate else 0
 
+        # What the row knows of the address, not of the object: kept by the
+        # transitional row and the new one (deposed objects still to delete,
+        # aliases); a recreate keeps the deleted object's pid until the new
+        # one is confirmed (recover then puts the row back as it was).
+        kept = {k: existing.data[k] for k in ("aliases", "deposed") if existing is not None and existing.data.get(k)}
+        if recreate:
+            kept.update({k: existing.data[k] for k in ("pid", "identifier") if existing.data.get(k)})
+
         def transitional(seq: int, extra: dict[str, Any]) -> None:
             self._put(address, {"type": action["type"], "backend": action["backend"], "status": "creating",
-                                "origin": dict(action.get("origin") or {}), "generation": generation,
-                                **({"aliases": existing.data.get("aliases", [])} if existing else {})})
+                                "origin": dict(action.get("origin") or {}), "generation": generation, **kept})
 
         def undo() -> None:
             row = self._row(address)
-            if row is not None and row.data.get("status") == "creating":
-                self.store.delete_resource(self.stack, address, row.row_version, self._fence(address))
-                with self._lock:
-                    self._rows.pop(address, None)
+            if row is None or row.data.get("status") != "creating":
+                return
+            if existing is not None and existing.data.get("status") != "creating":
+                self._put(address, dict(existing.data))  # nothing was made: the row as before
+                return
+            self.store.delete_resource(self.stack, address, row.row_version, self._fence(address))
+            with self._lock:
+                self._rows.pop(address, None)
 
-        self._create(action, outcome, base=None, generation=generation, transitional=transitional, undo=undo)
+        self._create(action, outcome, base={k: v for k, v in kept.items() if k in ("aliases", "deposed")} or None,
+                     generation=generation, transitional=transitional, undo=undo)
 
     def _update(self, action: Mapping[str, Any], outcome: ActionOutcome, op_name: str) -> None:
         address = action["address"]

@@ -14,7 +14,8 @@ def by_address(result) -> dict[str, dict]:
 
 
 def assert_done(result):
-    failed = {a: (o["status"], o.get("error")) for a, o in by_address(result).items() if o["status"] != "done"}
+    failed = {o["id"]: (o["address"], o["status"], o.get("error")) for o in result["outcomes"].values()
+              if o["status"] != "done"}
     assert not failed, failed
     assert result["status"] == "finished"
 
@@ -82,3 +83,26 @@ def test_a_failed_delete_keeps_the_rows_status(engine, control):
     assert engine.state()["tagged"]["data"]["status"] == "tainted"
     plan = engine.plan(PROGRAM)
     assert {a["kind"] for a in plan["actions"]} == {"replace.create", "replace.delete"}
+
+
+def test_a_resource_deleted_outside_is_recreated_over_its_row_keeping_deposed_objects(engine, control):
+    """Finding 8: the recreate of an object deleted outside rewrote its row
+    from scratch, dropping `deposed` (a CBD replace's old object whose delete
+    failed): the deposed delete found nothing to do and the old object was
+    orphaned."""
+    program = "outcome.py"
+    assert_done(engine.run(program, case="cbd"))
+    [old] = control.control("objects", type="fake:TaggedLate")
+    control.control("fail", op="delete", type="fake:TaggedLate", error="Invalid", times=1)
+    assert engine.run(program, case="cbd", trig="b")["status"] == "failed"  # replace.delete failed
+    row = engine.state()["late"]["data"]
+    assert [d["pid"] for d in row["deposed"]] == [old["pid"]]
+    control.control("delete", pid=row["pid"])  # the new object, deleted outside
+    plan = engine.plan(program, case="cbd", trig="b")
+    assert sorted((a["kind"], a["reason"]) for a in plan["actions"]) == [
+        ("create", "deleted outside"), ("delete", "deposed")]
+    assert_done(engine.run(program, case="cbd", trig="b"))
+    [now] = control.control("objects", type="fake:TaggedLate")
+    assert now["pid"] not in (old["pid"], row["pid"])
+    row = engine.state()["late"]["data"]
+    assert (row["pid"], row.get("deposed") or []) == (now["pid"], [])
