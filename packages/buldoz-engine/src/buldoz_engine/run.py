@@ -374,7 +374,7 @@ def _run(
     if secret_values is not None:
         secret_values.remote = remote
     synth_readers: list[StackReader] = []
-    last_synth: list[Any] = []
+    last_synth: list[Any] = settings.get("_last_synth", [])  # shared with run(): RunResult.synth
 
     def do_synth() -> tuple[list[Any], dict[str, Any], dict[str, Any]]:
         """synth (06): `known` answered from the current rows, `stack_read`
@@ -544,7 +544,9 @@ def _run(
                 auth.ensure(backend_id, "apply")
         except (IdentityMismatch, CredentialError) as exc:
             return RunResult("refused", artifact, digest_, ir, observations, message=str(exc))
-        run_id = new_run_id()
+        run_id = settings.get("_run_id") or new_run_id()  # the reconciler's iteration names its run (17)
+        synth_inputs = {"ir_hash": last_synth[0].ir_hash, "lock_hash": last_synth[0].lock_hash}  # 03 § runs
+        settings["_run_fields"] = {**synth_inputs, **(settings.get("_run_fields") or {})}
         executor = Executor(
             store=store, clients=clients, backends=all_backends, ir=resolved, registries=bundles,
             store_id=store_id, stack=stack, secrets=secret_values, settings=settings, run_id=run_id,
@@ -646,7 +648,10 @@ def run(program: str | Path, **kwargs: Any) -> RunResult:
     Redaction: printers apply it to everything they output)."""
     settings = dict(kwargs.pop("settings", None) or {})
     redactor = settings.setdefault("_redactor", Redactor())
+    synth = settings["_last_synth"] = []
     result = _run(program, settings=settings, **kwargs)
+    if result.synth is None and synth:
+        result.synth = synth[-1]
     result.message = redactor(result.message)
     result.redactor = redactor
     return result

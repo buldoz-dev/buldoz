@@ -40,7 +40,8 @@ CONFIG_FILE = "buldoz.toml"
 DEFAULT_STORE = "sqlite:.buldoz/state.db"
 _KIND = re.compile(r"^[a-z][a-z0-9]*$")
 _TEMPLATE = re.compile(r"\{([^{}]+)\}")
-_SECTIONS = {"project", "config", "store", "registries", "providers", "refresh", "synth", "credentials", "env"}
+_SECTIONS = {"project", "config", "store", "registries", "providers", "refresh", "synth", "credentials", "env",
+             "reconcile"}  # [reconcile]: read by the reconciler (17)
 
 
 class ConfigError(ValueError):

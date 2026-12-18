@@ -276,6 +276,7 @@ class Executor:
         self.redactor: Redactor = settings.get("_redactor") or Redactor()
         self.codecs: Mapping[str, Mapping[str, Any]] = settings.get("ownership_codecs") or {}
         self.run_id = run_id or new_run_id()
+        self.run_fields: dict[str, Any] = dict(settings.get("_run_fields") or {})
         self.lease_ttl = lease_ttl
         # 14 § Locking: retry the ordered acquisition until this many seconds.
         self.lock_timeout = float(settings.get("lock_timeout", 300.0))
@@ -362,6 +363,8 @@ class Executor:
             "plan_hash": plan_hash or digest(plan), "subtrees": list(plan.get("subtrees") or [""]),
             "started_at": _iso(),
             "actor": self._actor(),
+            # 03 § runs: the run's inputs; the reconciler's kind and columns (17 § State additions)
+            **self.run_fields,
         })
         result = ExecutionResult(self.run_id, "finished")
         started = False  # past the leases and the stale check: the plan's actions may run
