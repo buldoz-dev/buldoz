@@ -24,3 +24,6 @@ if case == "opaque":  # a client-token type without markers (state_only)
 
 if case == "tagged":  # a client-token type
     fake.Tagged("tagged", name="tagged-1")
+
+if case == "parent":  # a tag-on-create type without client token
+    fake.Parent("parent", name="parent-1")

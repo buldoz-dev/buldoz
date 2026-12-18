@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import pytest
 
+from conftest import EXTENSION_OFF
 from engine.conftest import INSTANCE
 
 PROGRAM = "outcome.py"
@@ -175,3 +176,58 @@ def test_an_object_carrying_the_address_markers_without_a_row_is_adopted_not_dup
     row = engine.state()["tagged"]["data"]
     assert (row["pid"], row["status"]) == (made["pid"], "live")
     assert engine.plan(PROGRAM, case="tagged")["actions"] == []
+
+
+# --------------------------------------------------------------------------- an error naming the object made
+
+
+def _create_fails_after_making_its_object(monkeypatch, control, type_name: str, error: str) -> None:
+    """The next create of ``type_name`` makes its object, then answers
+    ``error`` naming it (``Error.identifier``, 05 § apply). Plain mode: the
+    provider's read-back after the create fails, so ``ApplyResourceChange``
+    answers the error with the new state (identifier only; simulation, plain
+    mode, seed 40: a lagging read-back). The extension has no such path on a
+    tag-on-create type (only a create-then-tag type's tag call names its
+    object): the engine's client turns the create's answer into the error."""
+    if EXTENSION_OFF:
+        control.control("fail", op="read", type=type_name, error=error, times=1)
+        return
+    from buldoz_engine.backend import BackendClient, ProviderError
+
+    apply, left = BackendClient.apply, [1]
+
+    def failing(self, *args, **kwargs):
+        done = apply(self, *args, **kwargs)
+        if kwargs.get("op") == "create" and kwargs.get("type_name") == type_name and left[0]:
+            left[0] -= 1
+            raise ProviderError(error, f"injected {error} after the create", code=f"Injected{error}",
+                                identifier=done.identifier)
+        return done
+
+    monkeypatch.setattr(BackendClient, "apply", failing)
+
+
+@pytest.mark.parametrize("error", ["NotFound", "Transient"])
+def test_a_create_error_naming_its_object_keeps_it_on_a_tag_on_create_type(engine, control, monkeypatch, error):
+    """Simulation, plain mode, seed 40: the create of a tag-on-create type
+    made its object, then failed naming it (05 § apply, ``identifier``). The
+    error's identifier counts for every type, not only a create-then-tag one:
+    the row keeps the object (it was dropped, the object orphaned). A
+    definite error fails the action with the row ``live``; a retryable one
+    has the next attempt update the named object, in the same run. Never
+    created again."""
+    _create_fails_after_making_its_object(monkeypatch, control, "fake:Parent", error)
+    result = engine.run(PROGRAM, case="parent")
+    [obj] = objects(control, "fake:Parent")
+    row = engine.state()["parent"]["data"]
+    assert (row["pid"], row["status"]) == (obj["pid"], "live")
+    assert engine.info()["open_journal"] == []
+    if error == "NotFound":
+        [parent] = by_address(result).values()
+        assert parent["status"] == "failed" and parent["error"]["class"] == "NotFound", parent
+        assert_done(engine.run(PROGRAM, case="parent"))
+    else:
+        assert_done(result)
+    assert [o["pid"] for o in objects(control, "fake:Parent")] == [obj["pid"]]
+    assert len(creates(control, "fake:Parent")) == 1
+    assert engine.plan(PROGRAM, case="parent")["actions"] == []

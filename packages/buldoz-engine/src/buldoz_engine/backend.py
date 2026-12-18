@@ -114,7 +114,8 @@ class ProviderError(Exception):
         # answer was lost (RPC deadline, provider gone, an LRO past its deadline).
         self.outcome_unknown = outcome_unknown
         # A create that made its object, then failed (the tag call of a
-        # create-then-tag type): the object's identifier (05 § apply, F5).
+        # create-then-tag type, a plain provider's read-back after the create):
+        # the object's identifier, whatever the type's tagging (05 § apply, F5).
         self.identifier = identifier
 
     def to_dict(self) -> dict[str, Any]:

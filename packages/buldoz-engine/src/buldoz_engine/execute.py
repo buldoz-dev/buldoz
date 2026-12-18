@@ -1800,8 +1800,9 @@ class Executor:
                 except ProviderError as ambiguous:
                     exc = ambiguous
             if found is None:
-                # 05 § apply: a create-then-tag type may fail *after* the object was
-                # created (the tag call failed). Then the row keeps the object.
+                # 05 § apply: a create may fail *after* the object was created (a
+                # create-then-tag type's tag call; any type whose error names the
+                # object it made). Then the row keeps the object.
                 kept = exc.code != _AMBIGUOUS and self._created_before_failure(
                     action, outcome, seq, exc, send=send, applied=applied, base=base, generation=generation,
                     finalize=finalize)
@@ -1874,23 +1875,28 @@ class Executor:
                                 exc: ProviderError, *, send: Mapping[str, Any], applied: Mapping[str, Any],
                                 base: Mapping[str, Any] | None, generation: int,
                                 finalize: Callable[[dict[str, Any]], dict[str, Any]] | None) -> bool:
-        """The create call failed: for a type exposed to the create-then-tag gap
-        (no ``tag_on_create``), find the object the call may have created. ◆
+        """The create call failed: find the object the call may have created. ◆
         (simulation finding F5) The provider names it in the error
-        (``identifier``: its tag call failed after the create): it is this
-        create's. Otherwise look it up (client token, natural key, derived
-        identity: markers cannot help, the tag call is what failed); found and
-        carrying no other owner's markers → it is ours. The row records it with
-        the tags not applied (composite: ``partial``, step ``tags`` failed, the
-        next apply resumes it; otherwise ``live`` and the next plan reverts the
-        missing markers as drift). ``AlreadyExists`` means the object predates
-        the call: never claimed. Returns whether the object is kept (an object
-        named but not seen: the entry stays open with its identifier)."""
+        (``identifier``): it is this create's, whatever the type's tagging —
+        a create-then-tag type's tag call failed after the create, or a create
+        made its object and then failed (a plain provider's read-back after
+        the create, answering an error with the new state: simulation, plain
+        mode, seed 40, a ``tag_on_create`` type). Otherwise, only for a type
+        exposed to the create-then-tag gap (no ``tag_on_create``), look it up
+        (client token, natural key, derived identity: markers cannot help, the
+        tag call is what failed); found and carrying no other owner's markers
+        → it is ours. The row records it with the tags maybe not applied
+        (composite: ``partial``, step ``tags`` failed, the next apply resumes
+        it; otherwise ``live`` and the next plan reverts missing markers as
+        drift). ``AlreadyExists`` means the object predates the call: never
+        claimed. Returns whether the object is kept (an object named but not
+        seen: the entry stays open with its identifier)."""
         entry = self._entry(action["type"])
         ownership = entry.get("ownership") or {}
-        if ownership.get("tag_on_create") or not ownership.get("tag_property") or \
-                exc.error_class == "AlreadyExists":
+        if exc.error_class == "AlreadyExists":
             return False
+        if exc.identifier is None and (ownership.get("tag_on_create") or not ownership.get("tag_property")):
+            return False  # unnamed, and no tag call after the create could have failed (05 § apply)
         backend_id = action["backend"]
         if exc.identifier is not None:
             try:
@@ -1929,10 +1935,15 @@ class Executor:
         substeps = None
         if self._stepwise(action, entry):
             steps = self._composite_steps(entry, send)
-            substeps = {"create": {"status": "done", "at": _iso()}, "tags": {"status": "failed", "at": _iso()},
+            # a create-then-tag type: its tag call is what failed (a tag-on-create
+            # type's create carried the tags: only the other steps are left)
+            tag_after = bool(ownership.get("tag_property")) and not ownership.get("tag_on_create")
+            substeps = {"create": {"status": "done", "at": _iso()},
+                        **({"tags": {"status": "failed", "at": _iso()}} if tag_after else {}),
                         **{name: {"status": "pending", "at": _iso()} for name in steps}}
-        # the tags are missing on purpose (the call that writes them failed): no
-        # sent-vs-returned comparison, which would report them as a normalizer gap
+        # the call failed after the create (the tags may be missing on purpose:
+        # the call that writes them failed): no sent-vs-returned comparison,
+        # which would report them as a normalizer gap
         data = self._row_data(action, done=dataclasses.replace(done, properties=None), applied=applied,
                               stored_observed=stored, base=base, generation=generation, substeps=substeps)
         if substeps is not None:

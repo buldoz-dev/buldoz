@@ -34,9 +34,8 @@ READ_BY_IDENTITY = ("the overlay's identity of the type is its natural key: a pl
 READ_BACK = ("a plain provider reads the object back after its update (as Terraform providers do): the lagging "
              "update result (`lag results`) never reaches the engine")
 SIM = ("every seed draws extension-only features (secret sinks of fake:Secretive, LRO polls and C3 crashes of "
-       "fake:Slow, composite steps, client tokens), judged by the extension's invariants; also, buldoz-python's "
-       "plain surface answers a null state when the read-back after a create fails (seeds 23, 40: the object made "
-       "is lost to the engine). Plain mode: WP-* and the engine suites")
+       "fake:Slow, composite steps, client tokens), judged by the extension's invariants. Plain mode: WP-* and "
+       "the engine suites")
 ENTRY_HASH = ("a plain provider reports no registry entry hash (the engine builds its entries): nothing to "
               "compare (05 § describe)")
 

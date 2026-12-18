@@ -221,7 +221,13 @@ deadline: …                    # from lifecycle.timeouts
 - **Definite errors ◆** (proposal, review of 12-17). A create answering an
   error of any class but `Transient` and `OperationInProgress` has left no
   object — unless the error names it (`identifier`: its tag call failed,
-  above): a provider that made the object and then saw it fail while
+  above). **◆** (simulation, plain mode, seed 40) An `identifier` in a
+  create's error means the object exists **whatever the type's tagging**:
+  a `tag_on_create` type's create that made its object and then failed (a
+  plain provider's read-back after the create, § Errors in fallback) is
+  kept in the row like a create-then-tag one, never created again; only
+  the lookup of an object the error does not name is for create-then-tag
+  types. Otherwise a provider that made the object and then saw it fail while
   waiting for it (AWS: a Lambda function reaching `State: Failed`) deletes it
   before answering. `OperationInProgress` on a create means the object may
   exist, not yet settled (the provider stopped waiting at the deadline):
@@ -521,6 +527,13 @@ table** (curated overlay: regexes over summary/detail → class); unmatched →
 `Fatal`. Plain providers retry internally (SDK retries), so `Throttled` and
 `Transient` are rarely seen; the executor only limits concurrency for them,
 it cannot drive rates (no AIMD).
+
+**◆** (simulation finding F5; plain mode, seeds 23 and 40) A create's
+`ApplyResourceChange` answering error diagnostics **and** a non-null new
+state made the object (Terraform keeps it in state, tainted): the error
+names it (`identifier`, from the new state's identity), as § apply has it,
+for every type. A provider SDK answers at least the identifier when the
+read-back after its create fails (buldoz-python), never a null state.
 
 **◆** (proposal, review of 12-18) A pattern match is no proof: a delete
 whose diagnostic is classified `NotFound` (which the executor takes as
