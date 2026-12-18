@@ -494,6 +494,7 @@ class FakeCloud:
             "extension": self.extension_by_instance.get(inst, self.extension) if inst else self.extension,
             "profile": self.profiles.get(inst, "aws") if inst else "aws",
             "owned_types": self.owned_types_on,
+            "update_applied": True,  # update takes `applied` (PROTOCOL.md)
         }
 
     def create(self, instance: dict[str, Any], type: str, properties: dict[str, Any],
@@ -653,7 +654,14 @@ class FakeCloud:
         return None
 
     def update(self, instance: dict[str, Any], type: str, identifier: dict[str, Any],
-               properties: dict[str, Any], step: str | None = None, etag: str | None = None) -> dict[str, Any]:
+               properties: dict[str, Any], step: str | None = None, etag: str | None = None,
+               applied: dict[str, Any] | None = None) -> dict[str, Any]:
+        """``applied``: the engine's last applied inputs (``Prior.applied``, 05 §
+        apply, Nested members), which a cloud that keeps nested members it is
+        not sent needs to tell one the program removed from one it never named
+        (``config``'s ``update_applied``). Ignored here: each property given
+        replaces the stored one whole, so a nested member left out is removed."""
+        del applied
         spec, inst = self._spec(type), _instance(instance)
         obj = self._find(spec, inst, identifier)
         self._log("update", {"type": type, "identifier": identifier, "properties": properties, "step": step})

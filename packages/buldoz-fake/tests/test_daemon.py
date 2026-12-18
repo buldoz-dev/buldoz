@@ -128,6 +128,16 @@ def test_create_only_and_provider_computed(c):
     assert after["properties"]["Endpoint"] != done["properties"]["Endpoint"]  # provider-computed changes on update
 
 
+def test_update_takes_the_applied_inputs_and_replaces_each_property_whole(c):
+    """``applied`` (05 § apply, Nested members): the prior applied inputs a
+    provider passes on; the fake needs none of it — a nested member the update
+    leaves out is removed, whatever ``applied`` holds."""
+    ident = create(c, "fake:Named", {"Name": "role", "Target": "t", "Policy": {"a": 1, "b": 2}})["done"]["identifier"]
+    after = c.cloud("update", instance=PARIS, type="fake:Named", identifier=ident, properties={"Policy": {"a": 1}},
+                    applied={"Name": "role", "Target": "t", "Policy": {"a": 1, "b": {"$t": "hmac", "k": "k1", "v": "0"}}})
+    assert after["done"]["properties"]["Policy"] == {"a": 1}
+
+
 def test_etag_precondition(c):
     ident = create(c, "fake:Tagged", {"Name": "web"})["done"]["identifier"]
     err = error_of(c.cloud, "update", instance=PARIS, type="fake:Tagged", identifier=ident,
@@ -427,7 +437,8 @@ def test_whoami_config_secrets_reset(c):
     me = c.cloud("whoami", credentials={"account": "222222222222", "principal": "fake:role/apply"})
     assert me == {"principal": "fake:role/apply", "identity": {"partition": "fake", "account": "222222222222"}}
     assert error_of(c.cloud, "whoami", credentials={}).error_class == "Forbidden"
-    assert c.cloud("config", instance=PARIS) == {"extension": True, "profile": "aws", "owned_types": True}
+    assert c.cloud("config", instance=PARIS) == {"extension": True, "profile": "aws", "owned_types": True,
+                                                 "update_applied": True}
     c.control("extension", on=False, instance=PARIS)
     assert c.cloud("config", instance=PARIS)["extension"] is False
     assert c.cloud("config", instance=OHIO)["extension"] is True

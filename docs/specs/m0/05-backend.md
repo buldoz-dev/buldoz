@@ -183,6 +183,16 @@ deadline: …                    # from lifecycle.timeouts
   cloud whose write merges instead keeps the dropped keys, which the
   provider removes after it. An engine that does not send `owned_tags`:
   the keys of `prior.applied`'s tag property stand for them.
+- **Nested members ◆** (O-20 of buldoz-aws, 12-18). `prior.applied` is the
+  row's `applied_inputs` (sensitive values as their HMAC markers; empty after
+  a rebuild or an import: `applied_unknown`). A provider whose change
+  detection keeps the observed members of an object the program does not
+  name (03 § three-way diff: `D=· A=·` is another's) tells them from the
+  members the program removed (`D=· A≠·`) by their presence in
+  `prior.applied`: a removed member is sent removed (or at its default), one
+  never applied keeps its observed value. Only presence counts, never a
+  value (an HMAC stands for a secret). Without `prior.applied` the provider
+  keeps every observed member, as before.
 - **Preconditions.** If `prior.etag` is set and the API supports it, the
   backend sends it; a mismatch is `PreconditionFailed`.
 - **Deadline ◆** (proposal, review of 12-17). `deadline` is the action's:
