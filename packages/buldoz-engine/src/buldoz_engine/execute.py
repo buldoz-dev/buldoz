@@ -1510,7 +1510,11 @@ class Executor:
         backend_id = action["backend"]
         client, config = self._backend(backend_id)
         self._check_lease()
-        [slot] = client.observe(backend_id, config, [{"type": action["type"], "by_ids": [identifier]}])
+        # 05 § observe ◆: a retried read pauses no later than the lease allows (04 § Time)
+        deadline = (time.monotonic() + self._lease_deadline - self.lease_margin - boottime()
+                    if self._leases else None)
+        [slot] = client.observe(backend_id, config, [{"type": action["type"], "by_ids": [identifier]}],
+                                deadline=deadline)
         return slot["observations"][0] if slot["observations"] else None
 
     def _reobserve(self, action: Mapping[str, Any], identifier: Any) -> dict[str, Any] | None:

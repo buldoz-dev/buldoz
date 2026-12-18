@@ -23,10 +23,13 @@ from __future__ import annotations
 import datetime as _dt
 import hashlib
 import json
+import logging
 import os
+import random
 import shutil
 import tempfile
 import threading
+import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -51,10 +54,14 @@ __all__ = [
     "ProviderError",
     "Pending",
     "Done",
+    "ReadRetry",
     "RegistryMismatch",
     "binary_hash",
     "check_registry_entries",
+    "describe_errors",
 ]
+
+log = logging.getLogger("buldoz.engine.backend")
 
 ERROR_CLASSES = {
     pb.Error.TRANSIENT: "Transient",
@@ -257,6 +264,90 @@ def _operation(result: pb.OperationResult) -> Done | Pending:
     raise ProviderError("Fatal", "empty OperationResult")
 
 
+# --------------------------------------------------------------------------- read retries
+
+# 05 § observe ◆: the classes an incomplete read is retried for.
+_READ_RETRIED = frozenset({"Transient", "Throttled"})
+
+
+@dataclass(frozen=True)
+class ReadRetry:
+    """05 § observe ◆ (proposal, real AWS 12-18): how a read answered
+    ``Partial`` with a retryable class is read again. The executor's settings
+    (05 § Executor details): ``max_attempts`` reads at most, pauses of
+    ``retry_after`` when the provider gives one, else jittered exponential
+    backoff (``retry_base`` · 2^attempt, capped by ``retry_cap``)."""
+
+    max_attempts: int = 8
+    base: float = 0.05
+    cap: float = 2.0
+
+    @classmethod
+    def from_settings(cls, settings: Mapping[str, Any]) -> ReadRetry:
+        return cls(max(1, int(settings.get("max_attempts", 8))), float(settings.get("retry_base", 0.05)),
+                   float(settings.get("retry_cap", 2.0)))
+
+    def pause(self, attempt: int, retry_after: float) -> float:
+        """Seconds to wait after the ``attempt``-th read failed."""
+        if retry_after > 0:
+            return retry_after
+        return random.uniform(0.0, min(self.cap, self.base * (2 ** attempt)))
+
+
+def _key(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def _retryable(slot: Mapping[str, Any]) -> bool:
+    """Incomplete only for retryable reasons: a credential refresh was already
+    tried once (10 § Expiry), any other class would answer the same again."""
+    return bool(slot["partial"]) and all(e.get("class") in _READ_RETRIED and not e.get("refresh_credentials")
+                                         for e in slot["partial"])
+
+
+def _reread(request: Mapping[str, Any], slot: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+    """``(request to send again, keep the answers already given)``. A ``by_ids``
+    read sends again only the identifiers left without an answer (neither
+    observed nor absent) or named by an error (``identifier``: the provider
+    says which item failed); any other selector, or a ``by_ids`` read whose
+    every identifier was answered, is read again whole (a partial listing
+    proves nothing about what it did not return)."""
+    if "by_ids" not in request:
+        return dict(request), False
+    answered = {_key(o.get("identifier")) for o in slot["observations"]} | {_key(a) for a in slot["absent"]}
+    failed = {_key(e["identifier"]) for e in slot["partial"] if e.get("identifier") is not None}
+    left = [i for i in request["by_ids"] if _key(i) not in answered or _key(i) in failed]
+    if not left:
+        return dict(request), False
+    return {**request, "by_ids": left}, True
+
+
+def _merged(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, Any]:
+    """The answers of a ``by_ids`` read completed by the re-read of its failed
+    identifiers: the new answer wins for an object read twice (same pid)."""
+    pids = {o.get("pid") for o in after["observations"]}
+    absent = {_key(a) for a in after["absent"]}
+    return {"observations": [o for o in before["observations"] if o.get("pid") not in pids] + after["observations"],
+            "absent": [a for a in before["absent"] if _key(a) not in absent] + after["absent"],
+            "partial": list(after["partial"]), "done": after["done"]}
+
+
+def _describe_read(request: Mapping[str, Any], whole: Mapping[str, Any]) -> str:
+    selector = next((k for k in request if k != "type"), "?")
+    if selector == "by_ids" and len(request["by_ids"]) != len(whole.get("by_ids") or ()):
+        return f"{request['type']} by_ids ({len(request['by_ids'])} of {len(whole['by_ids'])})"
+    return f"{request['type']} {selector}"
+
+
+def describe_errors(errors: Sequence[Mapping[str, Any]]) -> str:
+    """``"Throttled ThrottlingException, Transient"``: the distinct reasons of observe errors."""
+    seen: dict[str, None] = {}
+    for e in errors:
+        code = (e.get("raw") or {}).get("code") or ""
+        seen.setdefault(f"{e.get('class')}{' ' + code if code else ''}", None)
+    return ", ".join(seen)
+
+
 # --------------------------------------------------------------------------- client
 
 
@@ -324,6 +415,9 @@ class BackendClient:
         # identify, events, secrets): ``refresher(backend_id, phase)`` hands the
         # phase fresh credentials; the call is retried once (step 12).
         self.refresher: Any = None
+        # 05 § observe ◆: incomplete reads of a retryable class are read again
+        # (the run sets it from its settings, ReadRetry.from_settings).
+        self.read_retry = ReadRetry()
 
     @property
     def binary_hash(self) -> str:
@@ -520,10 +614,57 @@ class BackendClient:
     # ------------------------------------------------------------------ observe
 
     def observe(self, backend_id: str, config: Mapping[str, Any], requests: Sequence[Mapping[str, Any]],
-                phase: str = "observe") -> list[dict[str, Any]]:
+                phase: str = "observe", *, attempts: int | None = None,
+                deadline: float | None = None) -> list[dict[str, Any]]:
         """``requests``: ``{type, by_ids: [...] | by_owner: {store, stack} | children_of: {...} |
         by_natural_key: [...] | unowned_since: {since: epoch seconds}}``.
-        Returns one ``{observations, absent, partial: [errors], done}`` per request, in order."""
+        Returns one ``{observations, absent, partial: [errors], done}`` per request, in order.
+
+        05 § observe ◆: a request answered ``Partial`` only with ``Transient``
+        / ``Throttled`` errors is read again (``by_ids``: its unanswered
+        identifiers only, ``_reread``), with the pauses of ``read_retry``, up
+        to ``attempts`` reads (default ``read_retry.max_attempts``; 1: no
+        retry) and never pausing past ``deadline`` (``time.monotonic()``).
+        Errors still there after retries carry ``attempts``."""
+        requests = list(requests)
+        out = self._observe_once(backend_id, config, requests, phase)
+        policy = self.read_retry
+        limit = max(1, policy.max_attempts if attempts is None else attempts)
+        tries = [1] * len(requests)
+        attempt = 1
+        while attempt < limit:
+            again = {i: _reread(req, slot) for i, (req, slot) in enumerate(zip(requests, out, strict=True))
+                     if _retryable(slot)}
+            if not again:
+                break
+            errors = [e for i in again for e in out[i]["partial"]]
+            pause = policy.pause(attempt, max(float(e.get("retry_after") or 0.0) for e in errors))
+            if deadline is not None and time.monotonic() + pause > deadline:
+                log.info("observe %s on %s: %s; not read again (deadline)", backend_id, self.kind,
+                         describe_errors(errors))
+                break
+            for i, (req, _) in sorted(again.items()):
+                log.info("observe %s %s: %s; read again in %.2f s (attempt %d of %d)", backend_id,
+                         _describe_read(req, requests[i]), describe_errors(out[i]["partial"]), pause,
+                         attempt + 1, limit)
+            time.sleep(pause)
+            attempt += 1
+            order = sorted(again)
+            answers = self._observe_once(backend_id, config, [again[i][0] for i in order], phase)
+            for i, answer in zip(order, answers, strict=True):
+                tries[i] += 1
+                out[i] = _merged(out[i], answer) if again[i][1] else answer
+        for i, slot in enumerate(out):
+            if tries[i] > 1 and slot["partial"]:
+                for error in slot["partial"]:
+                    error["attempts"] = tries[i]
+                log.info("observe %s %s: still %s after %d attempts: incomplete", backend_id,
+                         _describe_read(requests[i], requests[i]), describe_errors(slot["partial"]), tries[i])
+        return out
+
+    def _observe_once(self, backend_id: str, config: Mapping[str, Any], requests: list[Mapping[str, Any]],
+                      phase: str) -> list[dict[str, Any]]:
+        """One read of ``requests`` (and one more after a credential refresh, 10 § Expiry)."""
         if self._plain is not None:
             plain = self._plain
             out = plain.observe(backend_id, config, requests, phase)
