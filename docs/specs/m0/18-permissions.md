@@ -1372,7 +1372,7 @@ Where the doc left a choice (◆):
   `aws:TagKeys` (others: warning `unguarded`); managed-by and stack keys
   only; in the phase's first document:
 
-```json
+```jsonc
 {"Sid": "ApplyGuardMarkersBuldozStack", "Effect": "Deny", "Resource": "*",
  "Action": ["sqs:TagQueue"],
  "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": ["buldoz:stack"]},
