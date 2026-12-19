@@ -86,6 +86,14 @@ service Extension {
   // Groups Tagging API) instead of one by-owner listing per type. Optional:
   // served only when Capabilities.owned_types is true; `observe` phase.
   rpc OwnedTypes(OwnedTypesRequest) returns (OwnedTypesResponse);
+
+  // 18 § Backend contract (proposal, M7). Served only when
+  // Capabilities.permissions says so. Permissions and
+  // RenderPermissionDocuments are pure (no cloud call, no credentials: phase
+  // UNSPECIFIED); CheckPermissions calls the cloud under `phase`.
+  rpc Permissions(PermissionsRequest) returns (PermissionsResponse);
+  rpc RenderPermissionDocuments(RenderPermissionDocumentsRequest) returns (RenderPermissionDocumentsResponse);
+  rpc CheckPermissions(CheckPermissionsRequest) returns (CheckPermissionsResponse);
 }
 
 // ───────────────────────────── common ─────────────────────────────
@@ -203,6 +211,16 @@ message Capabilities {
   // 05 § owned_types (◆ proposal): OwnedTypes is served. False (or an old
   // provider): the engine searches every by-owner type one by one.
   bool owned_types = 7;
+  // 18 (proposal, M7). Absent: no permissions data from this provider (the
+  // engine falls back to the registry's api_calls).
+  PermissionsCapability permissions = 8;
+}
+
+message PermissionsCapability {
+  bool requirements = 1;                 // Permissions served
+  repeated string render_formats = 2;    // e.g. "aws-iam-policy", "gcp-custom-role", "azure-role-definition"
+  bool check = 3;                        // CheckPermissions served
+  repeated ConditionKind condition_kinds = 4;
 }
 
 message OwnershipCodec {
@@ -551,4 +569,125 @@ message OwnedTypesResponse {
   // owner as without the capability.
   repeated string complete_for = 2;
   Error error = 3;                 // set iff the index could not be read: the engine lists every type
+}
+
+// ───────────────────────────── Permissions (18) ─────────────────────────────
+
+enum ConditionKind {
+  CONDITION_KIND_UNSPECIFIED = 0;
+  REQUEST_TAG = 1;
+  RESOURCE_TAG = 2;
+  REQUEST_TAG_KEYS = 3;
+  NATIVE = 4;
+}
+
+message PermissionCondition {
+  ConditionKind kind = 1;
+  string key = 2;                 // encoded tag key (tag kinds) or native condition key; empty for REQUEST_TAG_KEYS
+  repeated string values = 3;     // ORed; REQUEST_TAG_KEYS: the tag keys
+  string operator = 4;            // tag kinds: "equals" | "absent" | "subset" | "disjoint"; NATIVE: provider operator
+}
+
+message ResourceSelector {
+  oneof selector {
+    string exact = 1;
+    string pattern = 2;           // neutral grammar: `*` = any run of characters
+    bool any = 3;
+  }
+}
+
+message PermissionRequirement {
+  Phase phase = 1;
+  string action = 2;              // provider-native, opaque to the engine
+  ResourceSelector resource = 3;
+  repeated PermissionCondition conditions = 4;   // ANDed
+  enum Certainty { CERTAINTY_UNSPECIFIED = 0; ALWAYS = 1; CONDITIONAL = 2; POSSIBLE = 3; }
+  Certainty certainty = 5;
+  bool contingent = 6;
+  repeated string labels = 7;     // "list" | "read" | "write" | "tagging" | "permission_management"
+  string note = 8;                // why, in the provider's words ("CreateQueue sends tags")
+}
+
+message PermissionQuery {
+  uint32 query_id = 1;            // echoed; unique within the request
+  Phase phase = 2;                // the phase the operation runs under (18 § Operations and phases)
+  string type = 3;                // registry type; empty for non-type operations
+  string operation = 4;           // "create" | "update:<step>" | "observe:by_owner" | "get_secret" | …
+  string action_kind = 5;         // plan mode: 08 action kind ("create", "move"…); empty in stack mode
+  JsonValue desired = 6;          // plan values (unknown markers, HMACs for secrets), or IR values
+  JsonValue identifier = 7;       // when known
+  map<string, string> ownership_tags = 8;        // encoded markers of the stack (move: the destination's)
+  map<string, string> source_ownership_tags = 9; // move: the source stack's markers
+  string uri = 10;                // get_secret / put_secret / secret_meta / wrap_key / unwrap_key
+  map<string, string> context = 11;              // wrap_key / unwrap_key encryption context
+  string lookup = 12;             // lookup:<fn>: the function; args in `desired`
+}
+
+message PermissionsRequest {
+  BackendConfig backend = 1;
+  repeated PermissionQuery queries = 2;
+}
+
+message PermissionsResponse {
+  message Answer {
+    uint32 query_id = 1;
+    repeated PermissionRequirement requirements = 2;
+    bool unsupported = 3;         // no data for this (type, operation): the engine falls back (18 § Where requirements come from)
+    Error error = 4;
+  }
+  repeated Answer answers = 1;
+}
+
+message RenderPermissionDocumentsRequest {
+  BackendConfig backend = 1;
+  repeated PermissionRequirement requirements = 2;  // aggregated by the engine (18 § Aggregation)
+  string format = 3;              // one of PermissionsCapability.render_formats
+  string name_prefix = 4;
+  bool scope_tags = 5;
+  bool guard_markers = 6;
+  bool compact = 7;
+  uint32 max_document_size = 8;   // 0 = the cloud's limit
+  map<string, string> options = 9;               // provider-specific (documented by the provider)
+}
+
+message PermissionDocument {
+  string name = 1;                // e.g. "buldoz-prod-apply-1"
+  string media_type = 2;          // e.g. "application/vnd.aws.iam-policy+json"
+  bytes content = 3;
+  repeated uint32 requirement_indexes = 4;       // indexes into the request's requirements
+}
+
+message RenderPermissionDocumentsResponse {
+  repeated PermissionDocument documents = 1;
+  message NotRendered { uint32 requirement_index = 1; string reason = 2; }
+  repeated NotRendered not_rendered = 2;
+  message Warning { string code = 1; string message = 2; repeated uint32 requirement_indexes = 3; }
+  repeated Warning warnings = 3;  // "widened" | "split" | "compacted"
+  Error error = 4;
+}
+
+message CheckPermissionsRequest {
+  Phase phase = 1;                // credentials that RUN the check (default PHASE_OBSERVE)
+  BackendConfig backend = 2;
+  string principal = 3;           // identity evaluated, provider-native (WhoAmI principal or configured)
+  repeated PermissionRequirement requirements = 4;
+}
+
+message CheckPermissionsResponse {
+  message Result {
+    uint32 requirement_index = 1;
+    enum Decision { DECISION_UNSPECIFIED = 0; ALLOWED = 1; DENIED = 2; UNKNOWN = 3; }
+    Decision decision = 2;
+    enum DeniedBy {
+      DENIED_BY_UNSPECIFIED = 0; NOT_GRANTED = 1; EXPLICIT_DENY = 2; BOUNDARY = 3;
+      ORGANIZATION = 4; RESOURCE_POLICY = 5;
+    }
+    DeniedBy denied_by = 3;
+    string reason = 4;
+    string matched = 5;           // native statement id / role / binding, when known
+    repeated string missing_context = 6;
+  }
+  string evaluated_principal = 1; // what the provider actually evaluated (a session ARN mapped to its role)
+  repeated Result results = 2;
+  Error error = 3;                // the check could not run at all: every requirement is UNKNOWN
 }
