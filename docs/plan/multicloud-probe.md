@@ -730,7 +730,7 @@ Nightly, from the existing CodeBuild runner (AWS test account, eu-north-1):
    - org-level types need org admin;
    - separate rate limits;
    - cleanup is "delete everything older than X".
-2. Create a GitHub App `buldoz-sandbox-tests`, owned by that org and
+2. GitHub App `buldoz-sandbox-tests` (App ID 6296947, created 12-19), owned by that org and
    installable **only on this account** (the guard that keeps it off
    buldoz-dev), installed on all its repositories, webhook inactive.
    - **Permissions: broad on the App, narrow on the token** (Antoine, 12-19).
