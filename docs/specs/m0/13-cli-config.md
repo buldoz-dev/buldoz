@@ -24,8 +24,8 @@ the project.
 ```toml
 [project]
 name = "demo"                     # get_project()
-runtime = "python"                # python (M0); deno later (12 § A1)
-entry = "main.py"
+runtime = "python"                # python or deno (TypeScript/JavaScript, 12 § A1)
+entry = "main.py"                 # default main.py (python), main.ts (deno); suffix must fit the runtime
 stack = "demo-{stage}"            # formatted with config values; must be a valid stack name (01)
 previous_stacks = []              # stack rename: e.g. ["demo-old-{stage}"], see 14
 python = ">=3.12"
@@ -190,9 +190,11 @@ inherit the engine's environment. It gets:
 `BULDOZ_PASSPHRASE` is never passed: the engine reads it once at start and
 removes it from its own environment. Other `BULDOZ_*` variables are not
 passed unless listed (or set by the engine, 5). The synth program gets
-`LANG`, `LC_*`, `PATH` only; the data-source worker those plus the proxy and
-CA variables
-([06](06-synth-rpc.md#user-data-sources)).
+`LANG`, `LC_*`, `PATH` only (a Deno program also `DENO_DIR` and Deno's own
+switches, [06 § Process model, Deno](06-synth-rpc.md#process-model-deno));
+the data-source worker those plus the proxy and CA variables
+([06](06-synth-rpc.md#user-data-sources)). `BULDOZ_DENO` (engine side, not
+passed) names the `deno` executable when it is not on `PATH`.
 
 ```toml
 [providers]
@@ -244,9 +246,11 @@ reader needs it (human output; `--json` only gains fields):
   registry's `names` (the front-end mapping of [02](02-registry.md), embedded
   in the plan's `registry`) turn `VisibilityTimeout` into
   `visibility_timeout` and `Tags.owner` into `tags.owner`; map keys stay as
-  written. The `python` runtime (the only one) spells properties that way
+  written. The `python` runtime spells properties that way
   ([12 § B2](12-frontend.md#b2-modules-and-classes)); the JSON keeps the
-  registry names.
+  registry names. ◆ A `deno` program spells them in camelCase
+  ([12 § C2](12-frontend.md#c2-names)); the display still uses the snake
+  spelling for now (a follow-up: pick the spelling from `[project] runtime`).
 - **A create lists its inputs**, one leaf a line (`redrive_policy.max_receive_count: 5`),
   without the engine's ownership markers (`buldoz:…` tags, `buldoz-…`
   labels), sensitive values as `(sensitive)`; folded past 12 lines, all

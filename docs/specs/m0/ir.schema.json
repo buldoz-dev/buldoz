@@ -25,8 +25,7 @@
       "required": [
         "entry",
         "sources_hash",
-        "buldoz",
-        "python"
+        "buldoz"
       ],
       "properties": {
         "entry": {
@@ -39,6 +38,9 @@
           "type": "string"
         },
         "python": {
+          "type": "string"
+        },
+        "runtime": {
           "type": "string"
         }
       }

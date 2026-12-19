@@ -41,6 +41,9 @@ CONFIG_FILE = "buldoz.toml"
 DEFAULT_STORE = "sqlite:.buldoz/state.db"
 _KIND = re.compile(r"^[a-z][a-z0-9]*$")
 _TEMPLATE = re.compile(r"\{([^{}]+)\}")
+# [project] runtime -> the entry suffixes it runs (12 § A1; synth.runtime_of) and its default entry
+_ENTRY_SUFFIXES = {"python": (".py",), "deno": (".ts", ".mts", ".js", ".mjs")}
+_DEFAULT_ENTRY = {"python": "main.py", "deno": "main.ts"}
 _SECTIONS = {"project", "config", "store", "registries", "providers", "refresh", "synth", "credentials", "env",
              "reconcile",  # [reconcile]: read by the reconciler (17)
              "permissions"}  # [permissions]: the pre-apply check, documents (18, M7.3)
@@ -358,9 +361,12 @@ def load_project(
         locked = environ.get("BULDOZ_LOCKED", "") not in ("", "0", "false", "no")
 
     runtime = str(proj.get("runtime", "python"))
-    if runtime != "python":
-        raise ConfigError(f"project.runtime {runtime!r}: only python is supported (12 § A1)")
-    entry = base / str(proj.get("entry", "main.py"))
+    if runtime not in _ENTRY_SUFFIXES:
+        raise ConfigError(f"project.runtime {runtime!r}: use python or deno (12 § A1)")
+    entry = base / str(proj.get("entry", _DEFAULT_ENTRY[runtime]))
+    if not entry.name.endswith(_ENTRY_SUFFIXES[runtime]):  # the synth host picks the runtime by suffix
+        raise ConfigError(f"project.entry {entry.name!r}: a {runtime} entry ends in "
+                          f"{' / '.join(_ENTRY_SUFFIXES[runtime])} (13)")
 
     registries, versions = _registries(merged.get("registries") or {}, base)
     providers = _providers(merged.get("providers") or {})

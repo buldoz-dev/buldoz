@@ -19,7 +19,7 @@ reopen these documents.
 | [09-drift.md](09-drift.md) | Drift reverted by default, `--strict` fails on drift; refresh modes and freshness (open question 3) | planner, CI |
 | [10-credentials.md](10-credentials.md) | One identity per phase, kept out of the IR; `whoami` account check; expiry (open question 4) | engine, backends, CI |
 | [11-registry-format.md](11-registry-format.md) | Layers and overlays, content-hashed bundles loaded per type, pinning, normalizer catalog (open question 2) | registry build, engine |
-| [12-frontend.md](12-frontend.md) | Front-end: language-neutral contract (addresses, tokens, `apply`, autonaming, options) + Pulumi-style Python binding | users, front-ends |
+| [12-frontend.md](12-frontend.md) | Front-end: language-neutral contract (addresses, tokens, `apply`, autonaming, options, error codes, the cases every front-end passes) + Pulumi-style Python binding + TypeScript binding (Deno) | users, front-ends |
 | [13-cli-config.md](13-cli-config.md) | `buldoz.toml`, environments, precedence, `bdz` commands, `--target`, exit codes | users, CI |
 | [14-stack-moves.md](14-stack-moves.md) | Moves between stacks: destination-driven aliases, `moved_out`, ordered leases, journaled move protocol and recover (open question 5) | planner, executor, recover |
 | [15-secrets.md](15-secrets.md) | Sensitivity marks, HMAC / encrypted fields / sinks, per-stack keys, `full` mode, redaction | engine, stores |
@@ -139,6 +139,12 @@ These fill gaps the design conversation left open. Each is marked
     `why`; providers contribute through an optional capability (requirements,
     native documents, identity checks) and fall back to the registry's
     `api_calls` ([18](18-permissions.md)).
+18. Front-ends are checked against language-neutral cases kept here
+    (`conformance/fixtures/frontend-cases`, expected IR or error code;
+    errors carry codes, not language exception classes); the TypeScript
+    front-end runs under Deno with the engine's permission flags, its
+    channel two inherited pipes ([12 § A7, A8, Part C](12-frontend.md),
+    [06 § Process model, Deno](06-synth-rpc.md#process-model-deno)).
 
 ## Open questions from the handoff
 
