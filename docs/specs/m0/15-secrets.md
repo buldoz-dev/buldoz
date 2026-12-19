@@ -157,7 +157,7 @@ hmac_keys: […]            # unchanged, store-wide (03)
 
 | Artifact | Rule |
 |---|---|
-| Plan artifact ([08](08-plan.md)) | sensitive values as HMAC, at any depth, also in a diff's `before`/`observed` (◆ review of 12-18, DX audit E1); ◆ plain providers' planned and prior states are not in it (step 5 of [tf-aws](../../plan/tf-aws.md#build-order): the planner keeps "unchanged or not" for their sensitive attributes and the apply plans with the provider again), so no `enc` field either. `bdz show` prints `(sensitive)`, inside maps and lists too. |
+| Plan artifact ([08](08-plan.md)) | ◆ (M7.3) its `permissions` field names secret refs (the URI a `get_secret` reads, the ref in `why.note`), sink URIs and KEK key URIs with their encryption context — never a value; sensitive values as HMAC, at any depth, also in a diff's `before`/`observed` (◆ review of 12-18, DX audit E1); ◆ plain providers' planned and prior states are not in it (step 5 of [tf-aws](../../plan/tf-aws.md#build-order): the planner keeps "unchanged or not" for their sensitive attributes and the apply plans with the provider again), so no `enc` field either. `bdz show` prints `(sensitive)`, inside maps and lists too. |
 | Journal | `call_digest` already HMACs; `outcome.raw` and every diagnostic are **redacted** (below) before writing. |
 | Lock file ([06](06-synth-rpc.md#lock-file)) | never a sensitive value: a lookup or data source returning one is refused unless it returns a `secret` ref. |
 | Logs, `--json` events | redacted; sensitive values render as `(sensitive)`. |

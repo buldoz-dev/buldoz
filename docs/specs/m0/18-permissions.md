@@ -11,7 +11,11 @@ store's requirements and `bdz permissions show`; what it decided where this
 doc left a choice: [§ M7.1 as built](#m71-as-built). M7.2 built — the
 `buldoz.v1` additions, the provider SDK surface and contract-kit check
 (buldoz-python), the fake's capability and enforcement, the engine at
-level 3: [§ M7.2 as built](#m72-as-built). M7.3–M7.5 not started.
+level 3: [§ M7.2 as built](#m72-as-built). M7.3 built — the plan
+artifact's `permissions`, `plan --check-permissions`, the pre-apply check
+(08 step 4b), runtime `Forbidden` enrichment, `bdz permissions policy` /
+`check`, the `[permissions]` section: [§ M7.3 as built](#m73-as-built).
+M7.4–M7.5 not started.
 
 Terraform's pain point: nothing tells you which permissions a plan needs, so
 people run it as administrator. Buldoz already knows most of the answer —
@@ -158,6 +162,8 @@ waits, `returns_existing` reads, a hook's lookups) are the `apply` phase's.
 | `apply` create / update step / delete / delete step | `apply` | `create`, `update:<step>`, `delete`, `delete:<step>`, plus the reads inside them |
 | tag rewrite (move, adopt, release, a `tags` step) | `apply` | `tag`, `untag` (or `update:tags` for composites) |
 | `poll` | `apply` | `poll` |
+| change feed (`refresh auto`, [05 § events](05-backend.md)) | `observe` | `events` (M7.3) |
+| the pre-apply check (§ Pre-apply check) | `check_with` (default `observe`) | `check_permissions` (M7.3) |
 | `import` (adopt) | `apply` | `import` |
 | `put_secret` (sinks) | `apply` | `put_secret` |
 | `GetSecret`, `WrapKey`, `UnwrapKey` | `secrets` | `get_secret`, `wrap_key`, `unwrap_key` (with the encryption context) |
@@ -198,6 +204,12 @@ in), `import` when a node declares `adopt`, `identify:recover` and
 Queries carry the desired values the IR knows (refs unresolved:
 `unknown`), so a provider still answers conditional actions it can decide
 (a Lambda function with no `Layers` needs no `lambda:GetLayerVersion`).
+Plus, per backend instance (M7.3, level 3 only: no registry entry
+describes them): `events` where the provider serves a change feed (a
+plan's `refresh auto` reads it), `check_permissions` where it serves
+`check` and `permissions.check` is not `off`, `get_secret` per store ref
+of the IR, `put_secret` per sink, and the store keys' `unwrap_key` (and
+`wrap_key` when the stack has no data key yet) under a `kms:` KEK.
 
 **Plan mode** (`--plan FILE`): what applying this artifact needs, from its
 actions only ([08 § Actions](08-plan.md#actions)):
@@ -212,8 +224,10 @@ actions only ([08 § Actions](08-plan.md#actions)):
 | `move` | `tag` and `untag` on the object, with the source stack's markers on the resource and the destination's in the request |
 | `release` | `untag` of the marker keys |
 | `record`, `await_move` | none |
-| every action | `observe:by_ids` for its type (observe phase: step 5 re-observation) |
-| plan with `preconditions.secrets` | `get_secret` per ref, `unwrap_key` for the stack's keys (secrets phase) |
+| every type the artifact embeds (its actions' types, its rows' types, collection children) | the apply's step 5 re-observation (observe phase): `observe:by_owner` (where the type's refresh lists by owner) and `observe:by_ids`, plus `observe:children_of` for collection children; a type no action names is asked of every backend of its kind (M7.2) |
+| plan with `preconditions.secrets` | `get_secret` per ref the run reads (secrets phase); `unwrap_key` for the store's HMAC key and the stack's data keys under a `kms:` KEK, `wrap_key` when the stack has no data key yet (secrets phase, M7.3) |
+| `create` / `replace.create` of a node with sinks | `put_secret` per sink (apply phase, M7.3) |
+| a backend whose provider serves `check`, with `permissions.check` not `off` | `check_permissions` (the pre-apply check itself, `check_with` phase, M7.3) |
 
 Plus the store's `state_read`/`state_write` requirements for the stack's
 prefix. Values: the action's `after` (plan values; secrets as HMACs, never
@@ -564,7 +578,8 @@ Additive within `buldoz.v1` (the file's rule). Not applied yet: the
 
 A plan made with a provider serving `Permissions` carries a top-level
 `permissions` field ([08 § Artifact](08-plan.md#artifact); additive within
-`plan_version` 1, the schema grows with M7.3):
+`plan_version` 1, optional in [plan.schema.json](plan.schema.json) since
+M7.3):
 
 ```jsonc
 "permissions": {
@@ -900,6 +915,10 @@ document for that role: `render` returns two documents with different
   `ForAnyValue:StringEquals aws:TagKeys` on the marker keys, except when
   `aws:ResourceTag/<stack key>` is the stack and the requirement came from
   `release` or `move`. ◆ Exact statement shape to settle in M7.4.
+- **The guard protects the managed-by and stack marker keys only**, never
+  the address key (owner default, 12-19, from M7.2): the address marker is
+  no ownership boundary, and a move within the stack rewrites only it with
+  an ordinary tag call. A guard on it would refuse that move.
 
 ### Checking (`CheckPermissions`)
 
@@ -1050,7 +1069,7 @@ Milestone **M7** ([build-order.md](../../plan/build-order.md#m7--permissions-pro
 |---|---|---|---|
 | M7.1 ✅ | Neutral model + `permissions.schema.json`, aggregation, stack and plan mode from registry `api_calls` and plain overlays, engine requirements (S3 store), `bdz permissions show` | buldoz | PM-01, PM-02 (registry level), PM-11, PM-12, PM-18, PM-20 |
 | M7.2 ✅ | Proto additions; provider SDK surface (`permissions`, `render`, `check` handlers, contract-kit checks: phase rules, pure RPCs make no call); fake capability + `enforce_permissions` | buldoz (proto, fake), buldoz-python (SDK copies, kit) | PM-03, PM-04, PM-06, PM-07, PM-16, PM-19, CF-01/CF-02 additions |
-| M7.3 | `bdz permissions policy` / `check`, plan artifact field, `plan --check-permissions`, apply step 4b, `Forbidden` enrichment, config keys | buldoz | PM-05, PM-08…10, PM-13…15, PM-17 |
+| M7.3 ✅ | `bdz permissions policy` / `check`, plan artifact field, `plan --check-permissions`, apply step 4b, `Forbidden` enrichment, config keys | buldoz (buldoz-python: schema copies) | PM-05, PM-08…10, PM-13…15, PM-17, PM-11's `check`, PM-18's `policy` |
 | M7.4 | AWS: service-reference snapshot + sync script, derivation from mappings, `x-permissions` (classification, extras, ARN bindings), hook declarations, CloudFormation cross-check, Cloud Control types, `aws-iam-policy` render with splitting and guards, `SimulatePrincipalPolicy` check | buldoz-aws | provider tests above |
 | M7.5 | test-infra: generated runner allows next to the hand-written ones (diff test), nightly under the generated documents, then the hand-written allows removed | buldoz-aws | nightly green under generated documents |
 | later | GCP and Azure providers' capability; recorded-calls mode on Floci | providers | |
@@ -1173,7 +1192,8 @@ permissions check. Where the doc left a choice (◆):
   Stack mode and plan mode was not enough (PM-03 found it). Plan mode asks
   for `observe:by_owner` + `observe:by_ids` (+ `observe:children_of` for
   collection children) per embedded type; a type no action names is asked
-  of every backend of its kind.
+  of every backend of its kind. (M7.3: the normative table of § Stack mode
+  and plan mode now says so.)
 - **Tag rewrites**: a move is one tag call (the markers' values change,
   never their keys), no untag; adopt and release write markers only on
   tagged types; a non-composite's tag diff asks `tag` when a key is added
@@ -1215,7 +1235,112 @@ permissions check. Where the doc left a choice (◆):
   (`render_documents` refuses a render that drops a requirement silently;
   `check_requirements` answers `unknown` for each requirement of a provider
   without the check, never `allowed`); the tests reach them through the
-  adapter. The CLI's `policy` / `check` remain M7.3.
+  adapter. The CLI's `policy` / `check` came with M7.3.
+
+## M7.3 as built
+
+**(2026-12-19)** Schema: `plan.schema.json`'s optional `permissions`
+(`{requirements, coverage}`, items of
+[permissions.schema.json](permissions.schema.json); buldoz-python's copies
+and SDK op `check_permissions`). Engine: `permissions.py` (`plan_field`,
+`check`, `pre_apply_check` / `gate`, `refusal_message`, the secrets / keys /
+sinks / feed / check requirements), `run.py` (the field before `plan_hash`,
+`plan --check-permissions`), `apply.py` / `execute.py` (step 4b, `Forbidden`
+enrichment, `summary.aborted: permissions`), `recover.py` (a refused
+identification names `identify:recover`), `config.py` (`[permissions]`),
+`cli.py` (`permissions policy` / `check`, `plan --check-permissions`, `apply
+--permissions-check`). Tests PM-05, PM-08…10, PM-11's `check`, PM-13…15,
+PM-17, PM-18's `policy` (`conformance/permissions/test_checks.py`). Where
+the doc left a choice (◆):
+
+- **The field is always there when a provider serves `Permissions`**
+  (open question 2 as proposed), absent otherwise (plain providers, the
+  capability off): plan mode, aggregated, every phase, the engine's `store`
+  requirements included, coverage per backend with `codec: instance` (the
+  run's `WhoAmI` codecs). Computed after the plan, before `plan_hash`; a
+  provider error stops the plan (`permissions.provider_error`). It depends
+  on the plan's inputs and on `permissions.check` (the check's own
+  `check_permissions` is listed unless `off`), never on an identity:
+  changing principals or credentials keeps the hash (PM-13).
+- **Requirements no type gives** (level 3 only, else `missing`):
+  `get_secret` per store ref the run reads (`ssm:` / `secretsmanager:`,
+  resource the URI without its `backend@`; `env:` refs need nothing; ◆
+  another stack's `buldoz:` handles are not listed yet — the producer's key
+  is read through the store, a gap for M7.4); `put_secret` per sink of a
+  created node; `unwrap_key` of the store's HMAC key (context stack `*`)
+  and the stack's data keys under a `kms:` KEK, `wrap_key` when an apply
+  makes the stack's first data key, the context `{store, stack, purpose}`
+  without the key id (◆ a rotation changes no document; SC-10's per-stack
+  grant is the stack); `events` (stack mode: a plan's `refresh auto` reads
+  the feed — ◆ found by PM-14: a read-only document from `policy --phase
+  observe` refused `bdz plan`; plan mode lists none, applying a file reads
+  no feed); `check_permissions` under `check_with`.
+- **`plan --check-permissions`**: principals as § above (`--principal` is
+  `permissions check`'s), the check under `check_with` credentials, one
+  `CheckPermissions` per (backend, phase). Under `--strict` a denial is a
+  `permission_denied` strict finding: status `strict`, exit 3, no plan file
+  written (as the other strict findings); without it a warning, the usual
+  exit code. The result goes to the `permissions.check` event and the
+  "Permissions" section, never into the artifact.
+- **Step 4b** runs only where the artifact has the field and a provider of
+  the plan serves `check`; nothing else makes a call. Principals: this
+  run's `WhoAmI` per phase (`permissions.principals` is for plan time and
+  `permissions check`: at apply the identities are known); a phase whose
+  credentials this run cannot get answers `unknown`. `bdz apply` without a
+  file checks the field its own plan step just computed. A refusal: run
+  status `failed`, `summary.aborted: permissions`, `summary.permissions_check`
+  (counts and principals), `apply.permissions_denied` message (exit 1); the
+  same file applies once fixed. Warnings (`warn`, contingent denials,
+  unknowns) are run warnings `{kind: permissions}`; the refusal's own items
+  are not repeated as warnings.
+- **Cost of the default `warn`** (open question 1 as proposed): on the
+  fake at N=1,000 the pre-apply check takes 27 ms of a 2.8 s first apply
+  (5 ms for a one-change apply), 0 with `off`; the field 0.32 s of the plan
+  (7 ms for a no-op plan). Measured with no `[permissions]` section.
+  Building it, the aggregation's subsumption pass was quadratic (1.3 s at
+  N=1,000): exact selectors are now indexed and equality keys are
+  sorted-key JSON (the output order stays JCS's).
+- **`Forbidden` enrichment** comes from the artifact's apply-phase
+  requirements of the action (`why.action_id`): the message gains `(needed:
+  <action> on <resource> — <address> <operations>; …)` and the error a
+  `needed` list. Without the field (capability off) the cloud's message
+  only (PM-09).
+- **PM-05 uses `fake:Named`, not `fake:TaggedLate`**: TaggedLate's recover
+  lists by owner, which every refresh needs (non-contingent), so a document
+  without contingent requirements still recovers it. Named's recover reads
+  the expected identity (`fake:GetNamed` on the object, contingent): refused
+  under such a document, with `identify:recover` named; recovered with it.
+- **`permissions policy`**: `--format native` renders through each
+  backend's provider (the format `[permissions.render.<kind>] format`, else
+  the provider's first); a backend whose provider renders nothing gets the
+  neutral list per phase (said on stderr); `--format json` is the neutral
+  list per (backend, phase). The engine's `store` requirements render
+  through a backend of their kind (the S3 store's through an `aws`
+  backend), else neutral. Files `<backend>.<phase>.<n>.json` in document
+  order; `index.json` = `{requirements, coverage, documents (file, name,
+  phase, format, requirement indexes), not_rendered, warnings}`. Render
+  options: `name_prefix` (default `buldoz-<stack>`), `max_document_size`,
+  `compact`, `format`; the rest of the table goes to the provider as
+  strings. `--merge-phases` folds the phases asked into the broadest of
+  them (apply > secrets > observe > resolve) and re-aggregates: one
+  document set. `show`, `policy` and `check` share the requirement options
+  (`--ir`, `--target`, `--exclude-contingent` too); `include_contingent =
+  false` is `--exclude-contingent`'s default.
+- **`permissions check`**: default phases observe, secrets, apply;
+  principal per (backend, phase): `--principal B=ID`, then
+  `permissions.principals`, an `assume_role` source's role, the phase's
+  `WhoAmI`; exit 0, 3 (a non-contingent denial, or an unknown with
+  `--fail-on-unknown`), 1. Text: `Permissions (apply as …; observe as …,
+  checked with the observe role)`.
+- **The fake's check honours the marker guard**: `simulate` treats a
+  statement's `request_tag_keys disjoint` on marker keys as met by a
+  requirement that writes no `request_tag` on them (the engine's
+  requirements name every marker their calls write); without it a rendered
+  document's own tag statements read as denied. Its check needs
+  `fake:SimulatePrincipalPolicy` under enforcement, like the real API.
+- **`[permissions]` is validated** at load: `check` off|warn|enforce,
+  `unknown` warn|fail, `check_with` a provider phase, booleans,
+  `principals.<backend>.<phase>` non-empty strings, `render.<kind>` tables.
 
 ## ◆ Open questions for the owner
 
