@@ -589,7 +589,7 @@ class BackendClient:
             return {"principal": resp.principal, "identity": dict(resp.identity),
                     "ownership_codec": _codec(resp.ownership_codec) if resp.HasField("ownership_codec") else None}
 
-        got = self._refreshing(backend_id, phase, ask)
+        got = self._whoami_retried(lambda: self._refreshing(backend_id, phase, ask))
         identity = got["identity"]
         mismatch = {k: (v, config.get(k)) for k, v in identity.items() if k in config and str(config[k]) != v}
         if mismatch:
@@ -620,6 +620,20 @@ class BackendClient:
         """Drop the cached ``WhoAmI`` of (backend, phase): new credentials, new check."""
         with self._lock:
             self._identities.pop((backend_id, phase), None)
+
+    def _whoami_retried(self, call: Any) -> Any:
+        """``call()`` sent again on ``Transient`` / ``Throttled``, with the pauses
+        of ``read_retry`` (05 § observe ◆): WhoAmI is a read, and real AWS 12-19
+        answered one with a connect timeout to STS that failed a whole run."""
+        policy = self.read_retry
+        for attempt in range(policy.max_attempts):
+            try:
+                return call()
+            except ProviderError as exc:
+                if exc.error_class not in _READ_RETRIED or attempt + 1 >= policy.max_attempts:
+                    raise
+                time.sleep(policy.pause(attempt, exc.retry_after or 0.0))
+        raise AssertionError("unreachable")
 
     def _refreshing(self, backend_id: str, phase: str, call: Any) -> Any:
         """``call()`` with one credential refresh on an expired-credentials error."""
