@@ -93,6 +93,13 @@ default leans on bulk reads, which cost per type, not per resource.
   `bdz refresh` advances it (after writing every row it observed), an apply
   only initialises a missing one: an apply does not rewrite the rows it only
   read, so advancing there could hide an invalidation from the next plan.
+- **◆** (step 6 of [tf-aws](../../plan/tf-aws.md#build-order)) A plain
+  Terraform provider's object is read from its row's last provider state
+  ([05 § observe](05-backend.md#observerequests--stream-of-observation)):
+  an attribute only the provider's state holds (`force_destroy`) is not
+  drift, everything the provider reads still is. A listed object lacking a
+  value the row applied and holds is read again by identifier (one read
+  per such object in `auto` and `full`).
 - **(proposal)** Exclusive collections are read per owned parent
   (`children_of`) in `auto` and `full`, not in `none`.
 - **(proposal)** An incomplete observation (a page failed, 05 `Partial`)

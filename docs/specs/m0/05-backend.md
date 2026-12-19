@@ -137,6 +137,32 @@ Plus `Absent(identifier)` for requested ids that do not exist,
 has been read completely: the engine concludes absence only from selectors
 that reached `Done` without `Partial`.
 
+**◆ Reads from the last provider state** (proposal, step 6 of
+[tf-aws](../../plan/tf-aws.md#build-order), hashicorp/aws on Floci,
+12-19). A plain Terraform provider's `ReadResource` starts from the state it
+is sent: an SDKv2 resource keeps from it what no API returns (config-only
+attributes such as `force_destroy` on `aws_s3_bucket`, `timeouts`) and the
+spelling of an equivalent value (IAM's policy JSON). Terraform sends the
+prior state; so does the engine for a **refresh of a row's object** — the
+planner's reads (`by_ids`, and the read of each listed object of a type
+whose list objects are incomplete), `bdz refresh`, a plan file's
+observation check (08 § Apply step 5, so both reads compare) and the
+executor's re-read of an object it just wrote: `current_state` is the row's
+last provider state (its `observed`, as the last apply or read returned it,
+with the row's identity), `private` the row's `private`. Stored secrets as
+SC-12 does for plans, with one rule at plan and at apply: an `enc` field
+decrypted when the run holds the store keys (else null), an HMAC null (what
+the identity-only read sends; an `enc` path is outside the observation hash
+anyway). A prior the current schema cannot encode (a provider upgrade) is
+dropped. Every other read — rebuild, import, `identify`, adopt targets —
+sends a state built from the identity alone. A **listed** object starts
+from no state (`ListResource`): one that lacks a value the row applied and
+its last state holds is read again by identifier, from that state (one
+read per such object; an object lacking nothing costs nothing more). The
+prior travels inside the engine only (the plain layer is engine code):
+nothing of it is on the buldoz.v1 wire, and Buldoz providers' reads are
+unchanged. (WP-15)
+
 **◆ Read retries** (proposal, real AWS 12-18). A request answered `Partial`
 whose every error is `Transient` or `Throttled` (and none asks for a
 credential refresh, which gets its one refresh-and-read of 10 § Expiry) is
@@ -570,7 +596,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 | `whoami` | `WhoAmI` | `ReadDataSource` of a curated identity data source (`aws_caller_identity`, `google_client_config`…) | none if the overlay names one; else refused |
 | `update_credentials` | `UpdateCredentials` | one provider instance per (backend, phase), `ConfigureProvider` with that phase's credentials ([10](10-credentials.md#backend-contract-impact)) | in-place refresh: the instance is restarted on refresh |
 | `validate` | `ValidateResourceConfig` (tfplugin6) | same | — |
-| `observe` | `ObserveBatch` (by owner tag, ids, children, natural keys; streamed) | `by_owner` / `inventory`: `ListResource` when the provider implements it for the type (owner markers / no owner marker); `by_ids`, and `by_natural_key` when the key holds the identity: parallel `ReadResource`; `children_of`, `unowned_since`: none (the engine asks `BackendClient.supports` first) | bulk by-owner discovery for types without `ListResource` → `rebuild` limited to state rows (`coverage.not_discoverable`); exclusive collections not listed through the parent; refresh cost per resource |
+| `observe` | `ObserveBatch` (by owner tag, ids, children, natural keys; streamed) | `by_owner` / `inventory`: `ListResource` when the provider implements it for the type (owner markers / no owner marker); `by_ids`, and `by_natural_key` when the key holds the identity: parallel `ReadResource` (a row's object from its last provider state and `private`, [§ observe](#observerequests--stream-of-observation): tf-aws step 6); `children_of`, `unowned_since`: none (the engine asks `BackendClient.supports` first) | bulk by-owner discovery for types without `ListResource` → `rebuild` limited to state rows (`coverage.not_discoverable`); exclusive collections not listed through the parent; refresh cost per resource |
 | `identify` | `Identify` | plan: identity attributes present in the desired values; recover: `ListResource` filtered by the owner markers if available, else `ReadResource` by identity | client-token recovery |
 | `plan_resource` | not needed (engine plans with the registry) | `PlanResourceChange` at plan time for the creates and updates the engine's diff plans: requires-replace, planned values, no-change suppression ([§ plan_resource](#plan_resourcetype-prior_applied-prior_private-observed-desired--planned); **step 5 of [tf-aws](../../plan/tf-aws.md#build-order)**) | — |
 | `apply` | `Apply` (`step`, `client_token`, returns `Done` or `Pending{lro_token}`) | `PlanResourceChange` + `ApplyResourceChange` (blocks until done; provider waits internally), whole resource; on update, attributes Buldoz never applied keep their observed value and tags others added stay **(proposal, step 17)**; the prior state carries the row's `private` and its sensitive values decrypted (SC-12); an update whose `PlanResourceChange` answers `requires_replace` is not sent (`RequiresReplace` → the action is `exceeded`, 08 § Envelope rule); `Done.planned` (the planned state) spares the post-apply check a suspect where the provider returned what it planned **(step 5 of tf-aws)** | LRO resume after a crash (recover falls back to identify); per-step journaling of composites (the engine treats the resource as one step: capability `steps` false); `client_token` (a lost create is found by its markers instead: capability `client_token` false); etag preconditions; stopping a call at the lease deadline |

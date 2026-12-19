@@ -49,7 +49,7 @@ from .diff import tags_to_map
 from .knowledge import first_unknown
 from .sensitive import MISSING, carry_enc, get_at, is_marker, marker_paths, registry_sensitive, set_at
 
-__all__ = ["Answer", "Deferred", "ProviderPlans", "Request", "filter_diff"]
+__all__ = ["Answer", "Deferred", "ProviderPlans", "Request", "filter_diff", "refresh_prior"]
 
 
 class Deferred(Exception):
@@ -156,6 +156,32 @@ def filter_diff(entries: list[dict[str, Any]], answer: Answer, entry: Mapping[st
     return kept, dropped
 
 
+def refresh_prior(row: Mapping[str, Any], decrypt: Callable[[Sequence[Any], Mapping[str, Any]], Any] | None = None
+                  ) -> dict[str, Any] | None:
+    """05 § observe (tf-aws step 6): what a refresh of ``row``'s object sends
+    a plain provider's ``ReadResource`` — its last provider state (the row's
+    observation, as the last apply or read returned it) and ``private`` — or
+    None without one. SC-12 for stored secrets: an ``enc`` field decrypted by
+    ``decrypt(path, field)`` (None, or None returned: null); an HMAC null —
+    the plaintext of a value the engine sent is not held before the plan
+    hashes it, and a null prior is what the identity-only read sends. One
+    rule at plan and at apply, so a plan file's observations compare
+    (an ``enc`` path is outside the observation hash either way)."""
+    stored = row.get("observed")
+    if not stored:
+        return None
+    paths = marker_paths(stored)
+    observed = copy.deepcopy(dict(stored)) if paths else dict(stored)
+    for path in sorted(paths, key=len):
+        item = get_at(observed, path)
+        if not path or not is_marker(item):
+            continue
+        value = decrypt(("observed", *path), item) if decrypt is not None and is_marker(item, ("enc",)) else None
+        set_at(observed, path, value)
+    private = row.get("private")
+    return {"observed": observed, "private": base64.b64decode(private) if private else b""}
+
+
 class ProviderPlans:
     """The planner's oracle for plain providers' plans.
 
@@ -207,6 +233,17 @@ class ProviderPlans:
             raise Deferred(f"an encrypted prior value cannot be decrypted ({exc})") from None
         self._remember(value)
         return value
+
+    def read_prior(self, address: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        """``refresh_prior`` of ``address``'s row at plan time (``observe``'s
+        ``priors``): an ``enc`` field this plan cannot decrypt is sent null."""
+        def decrypt(path: Sequence[Any], item: Mapping[str, Any]) -> Any:
+            try:
+                return self._decrypt(address, path, item)
+            except Deferred:
+                return None
+
+        return refresh_prior(row, decrypt)
 
     def _sendable(self, value: Any, plain: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]]) -> Any:
         """A plan value as the apply will send it: HMACs by their plaintext,

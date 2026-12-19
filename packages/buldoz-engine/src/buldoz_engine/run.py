@@ -537,12 +537,17 @@ def _run(
                 if cursors:
                     _save_cursors(store, stack, cursors)
         report: dict[str, Any] = {}
+        # tf-aws step 5: plain providers plan their types' creates and updates
+        # too; step 6: their reads start from the rows' last provider states
+        provider_plans = ProviderPlans(clients, all_backends, keys=keys, store_id=store_id, stack=stack,
+                                       redactor=redactor) if any(c.plain for c in clients.values()) else None
         with perf.phase("observe"):
             observations = observe(
                 nodes=nodes, rows=row_data, backends=all_backends, clients=clients, registries=bundles,
                 codecs=settings["ownership_codecs"], store_id=store_id, stack=stack, hmac_key=hmac_key,
                 refresh=refresh, max_age=_max_age(settings), invalidated=invalidated, stale_backends=stale_backends,
                 report=report, progress=progress,
+                priors=provider_plans.read_prior if provider_plans is not None else None,
             )
         if strict and report["partial"]:
             incomplete = "; ".join(sorted({_incomplete_read(p) for p in report["partial"]}))
@@ -556,9 +561,6 @@ def _run(
         reader = synth_readers[0]
         synth_reads = {s: [r.to_wire() for r in used.values()] for s, used in reader.rows_used.items()}
         progress.phase("planning")
-        # tf-aws step 5: plain providers plan their types' creates and updates too
-        provider_plans = ProviderPlans(clients, all_backends, keys=keys, store_id=store_id, stack=stack,
-                                       redactor=redactor) if any(c.plain for c in clients.values()) else None
         try:
             with perf.phase("plan"):
                 artifact = make_plan(
@@ -941,10 +943,14 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
                                                   initialise=True, advance=True)
         live = {a: d for a, d in rows.items() if d.get("status") == "live"
                 and any(covers(s, a) for s in subtrees)}
+        # plain providers read from the rows' last provider states (05 § observe)
+        priors = ProviderPlans(clients, backends, keys=keys, store_id=store_id, stack=stack,
+                               redactor=settings.get("_redactor")).read_prior \
+            if any(getattr(c, "plain", False) for c in clients.values()) else None
         with perf.phase("observe"):
             observations = observe(nodes={}, rows=live, backends=backends, clients=clients, registries=registries,
                                    codecs=codecs, store_id=store_id, stack=stack, hmac_key=hmac_key, refresh="full",
-                                   progress=progress_of(settings))
+                                   progress=progress_of(settings), priors=priors)
         progress_of(settings).phase("writing observations")
         written = 0
         for address in sorted(live):

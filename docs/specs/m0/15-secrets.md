@@ -205,7 +205,11 @@ rule of [08](08-plan.md#envelope-rule-the-answer-to-q1) (step 5 of
 [tf-aws](../../plan/tf-aws.md#build-order), SC-12). With the `secrets`
 phase, the plan-time `PlanResourceChange` gets the prior state's sensitive
 values decrypted ([05 § plan_resource](05-backend.md#plan_resourcetype-prior_applied-prior_private-observed-desired--planned)); the plaintext stays in the run's memory
-(redactor), never in the plan.
+(redactor), never in the plan. ◆ A refresh's `ReadResource` of a plain
+provider's object sends the row's last provider state the same way (step 6
+of tf-aws, [05 § observe](05-backend.md#observerequests--stream-of-observation)):
+`enc` fields decrypted when the run holds the store keys, else null; HMACs
+null (one rule at plan and at apply, so a plan file's observations compare).
 
 ## Prototype decisions (step 14, proposals)
 

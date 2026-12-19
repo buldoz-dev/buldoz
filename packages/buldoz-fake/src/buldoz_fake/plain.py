@@ -31,6 +31,11 @@ adds its names (``fake_<type>``, ``fake_caller_identity``) and test knobs:
     planned (and so stored) value is the lower-cased configuration, and a
     configuration that lower-cases to the prior value plans no change
     (tf-aws step 5).
+  - ``config_only:<Attr>``: an SDKv2 attribute no API holds
+    (``force_destroy`` on ``aws_s3_bucket``, docs/plan/tf-aws.md § Step 6
+    findings): ``ReadResource`` answers it from the ``current_state`` it is
+    sent (null in a state built from the identity alone), ``ListResource``
+    answers it null; an apply answers it as planned.
 
 - ``BULDOZ_FAKE_PLAIN_SCHEMA_REQUIRED=1``: the provider does not announce
   ``get_provider_schema_optional`` and refuses ``ConfigureProvider`` on a
@@ -58,8 +63,9 @@ __all__ = ["IDENTITY_DATA_SOURCE", "QUIRKS", "QUIRKS_ENV", "SCHEMA_REQUIRED_ENV"
 IDENTITY_DATA_SOURCE = "fake_caller_identity"
 QUIRKS_ENV = "BULDOZ_FAKE_PLAIN_QUIRKS"
 SCHEMA_REQUIRED_ENV = "BULDOZ_FAKE_PLAIN_SCHEMA_REQUIRED"
-QUIRKS = frozenset({"read_by_id", "blocks", "list_untagged", "list_no_tag_filter", "force_new", "state_func"})
-_ARG_QUIRKS = frozenset({"force_new", "state_func"})  # "<quirk>:<attribute>"
+QUIRKS = frozenset({"read_by_id", "blocks", "list_untagged", "list_no_tag_filter", "force_new", "state_func",
+                    "config_only"})
+_ARG_QUIRKS = frozenset({"force_new", "state_func", "config_only"})  # "<quirk>:<attribute>"
 _BLOCKS = {"rule": tf.Schema.NestedBlock.LIST, "grant": tf.Schema.NestedBlock.SET}
 
 
@@ -213,7 +219,11 @@ class Provider(_RegistryProvider):
         forwarded.CopyFrom(request)
         forwarded.current_state.CopyFrom(_dv(current, base))
         response = super().ReadResource(forwarded, context)
-        response.new_state.CopyFrom(_dv(self._join(name, _dec(response.new_state, base), extras), ext))
+        state = self._join(name, _dec(response.new_state, base), extras)
+        if isinstance(state, dict):
+            for attr in self._attrs(name, "config_only"):  # no API holds it: the state sent is all there is
+                state[attr] = (current or {}).get(attr)
+        response.new_state.CopyFrom(_dv(state, ext))
         return response
 
     def PlanResourceChange(self, request, context):  # noqa: N802
@@ -307,5 +317,8 @@ class Provider(_RegistryProvider):
                 state = self._join(name, _dec(event.resource_object, base))
                 if "list_untagged" in quirks and isinstance(state, dict) and spec.tag_property:
                     state[spec.tag_property] = []  # the list API returns no tags
+                if isinstance(state, dict):
+                    for attr in self._attrs(name, "config_only"):  # a listed object starts from no state
+                        state[attr] = None
                 event.resource_object.CopyFrom(_dv(state, ext))
             yield event
