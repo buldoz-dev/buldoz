@@ -13,7 +13,8 @@ without it. Three parts, kept apart:
 - ``StatusLine``: the TTY driver, a daemon thread drawing frames; other
   output (``sys.stdout`` / ``sys.stderr`` while it runs) erases the line
   first, prompts pause it, and it is always erased and the cursor shown
-  again at the end (also ``atexit``).
+  again at the end (also ``atexit``, and on ``SIGTERM`` / ``SIGHUP``, which
+  then end the process as they would have).
 
 The picture: a dozer ``Bdz(`` (the blade ``(`` amber) on a track whose end
 is implied by the counter column. **Progress mode**: its position is the
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import math
 import os
+import signal
 import sys
 import threading
 import time
@@ -618,6 +620,7 @@ class StatusLine:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._saved: tuple[Any, Any] | None = None
+        self._handlers: dict[int, Any] = {}  # signal -> the handler ours replaced (_on_signal)
 
     # ---- lifecycle
 
@@ -626,6 +629,7 @@ class StatusLine:
 
         self._guard()
         atexit.register(self.stop)
+        self._trap()
         self._thread = threading.Thread(target=self._loop, name="buldoz-status-line", daemon=True)
         self._thread.start()
         return self
@@ -642,6 +646,7 @@ class StatusLine:
                 self._raw(SHOW_CURSOR)
                 self._hidden_cursor = False
             self._unguard()
+        self._untrap()
         try:
             import atexit
 
@@ -667,6 +672,63 @@ class StatusLine:
         if isinstance(sys.stderr, _Guarded) and sys.stderr._line is self:
             sys.stderr = self._saved[1]
         self._saved = None
+
+    # ---- signals
+
+    def _trap(self) -> None:
+        """``SIGTERM`` and ``SIGHUP`` kill the process without ``atexit``: the
+        cursor would stay hidden. While the line runs, a handler erases it,
+        shows the cursor and hands the signal back to the handler it replaced
+        (``_on_signal``). Only from the main thread (where Python installs
+        handlers), and never over a signal ignored (``nohup``) or one whose
+        handler Python did not install (it could not be put back)."""
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for signum in (signal.SIGTERM, getattr(signal, "SIGHUP", None)):
+            if signum is None or signum in self._handlers:
+                continue
+            try:
+                previous = signal.getsignal(signum)
+                if previous is None or previous == signal.SIG_IGN:
+                    continue
+                signal.signal(signum, self._on_signal)
+            except (OSError, ValueError):
+                continue
+            self._handlers[signum] = previous
+
+    def _untrap(self) -> None:
+        """The replaced handlers back, where ours is still installed (someone
+        may have replaced it since: theirs stays)."""
+        if threading.current_thread() is not threading.main_thread():
+            return  # signal.signal refuses; _on_signal hands the signal back then
+        for signum, previous in list(self._handlers.items()):
+            try:
+                if signal.getsignal(signum) == self._on_signal:
+                    signal.signal(signum, previous)
+            except (OSError, ValueError):
+                pass
+            self._handlers.pop(signum, None)
+
+    def _on_signal(self, signum: int, frame: Any) -> None:
+        """Erase the line, show the cursor, put the replaced handler back and
+        send the signal again: with the default one the process ends killed
+        by it, as without the line (the shell's exit status 128 + signum);
+        nothing else of the run changes (no cleanup the engine would not have
+        had: its journal and leases are what ``recover`` reads). The drawing
+        thread is not joined: it may wait for the lock this thread holds."""
+        self._stop.set()
+        with self._lock:
+            self._erase()
+            if self._hidden_cursor:
+                self._raw(SHOW_CURSOR)
+                self._hidden_cursor = False
+            self._unguard()
+        previous = self._handlers.pop(signum, signal.SIG_DFL)
+        self._untrap()  # the other signal's handler back too: the line is over
+        signal.signal(signum, previous)
+        os.kill(os.getpid(), signum)  # a Python handler replaced runs once this one returns
+        if previous == signal.SIG_DFL:  # pragma: no cover - the signal ended the process
+            os._exit(128 + signum)
 
     def paused(self) -> _Paused:
         """``with line.paused():`` around a prompt: the line is erased, the
