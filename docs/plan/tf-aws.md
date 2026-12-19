@@ -5,9 +5,10 @@ layer", build-order § After M1, M5). Provider chosen by Antoine:
 **hashicorp/aws** from `registry.opentofu.org`. Role (decision of 12-14):
 a user escape hatch beside the native `aws` provider, not a tier of it.
 
-Status: **plan, measured; build-order steps 1–4 done** (2026-12-18,
+Status: **plan, measured; build-order steps 1–5 done** (2026-12-18,
 § [Steps 1 and 3](#steps-1-and-3-done-2026-12-18); 2026-12-19,
-§ [Step 2](#step-2-done-2026-12-19), § [Step 4](#step-4-done-2026-12-19)). Every number below was
+§ [Step 2](#step-2-done-2026-12-19), § [Step 4](#step-4-done-2026-12-19),
+§ [Step 5](#step-5-done-2026-12-19)). Every number below was
 measured on this machine (AMD Ryzen AI MAX+ 395, 32 threads, 121 GB,
 NVMe, Debian trixie, kernel 7.3) against hashicorp/aws **6.75.0**
 linux_amd64 and Floci 2.6.0 (`buldoz-floci`, region eu-west-1), driven
@@ -431,7 +432,98 @@ tests RG-11, RG-12, RG-13 ([07](../specs/m0/07-conformance.md)) in
 Not done (later steps): set attributes are arrays with `uniqueItems` but
 get no `set@1` binding (needs vectors): an order-only difference shows as a
 diff until step 5's no-change suppression, or a curated binding; create-only
-paths come from step 5's provider plan.
+paths come from step 5's provider plan. (Both done by step 5: the engine
+diff still sees them, the provider's plan replaces or suppresses; one
+provider call per plan for an order-only difference the observation keeps.)
+
+## Step 5 (done 2026-12-19)
+
+The engine (`buldoz_engine`: `provider_plan.py` new, `plan.py`,
+`knowledge.py`, `plain.py`, `backend.py`, `execute.py`, `run.py`). Spec:
+[05 § plan_resource](../specs/m0/05-backend.md#plan_resourcetype-prior_applied-prior_private-observed-desired--planned),
+[08 § Planner rules](../specs/m0/08-plan.md#planner-rules) (plain
+providers, `plan.provider`) and § Envelope rule, [15 § Plan without
+secrets](../specs/m0/15-secrets.md#plan-without-secrets); tests WP-13 and
+SC-12 ([07](../specs/m0/07-conformance.md)) in
+`conformance/plain/test_provider_plan.py`,
+`conformance/planner/test_provider_plan.py` (stub oracle) and
+`conformance/sensitive/test_secrets.py`.
+
+- **`plan_resource`** on the plain backend: `PlanResourceChange` on the
+  `observe` instance, built by the apply's own request builder (`_change`),
+  desired unknowns as cty unknowns; returns planned/prior as JSON (planned
+  unknowns kept, cty sets in one order), `requires_replace` paths.
+- **Planner**: pass 2 a dependency level at a time; per level the creates
+  and the updates its three-way diff plans of plain types are asked
+  together (`ProviderPlans.plan_many`: thread pool, each backend kind
+  within `max_inflight`), nothing for no-ops, records, lifecycle-only,
+  registry replaces, moves. `requires_replace` → replace; paths the
+  provider plans as they are drop out (an update left with none: `record`
+  "the provider plans no change", or nothing for drift); planned values
+  feed dependents (`Knowledge.provider_planned`). Sensitive attributes are
+  compared then dropped: the plan holds no planned/prior state, and the
+  plan file format is unchanged (`plan.schema.json` is copied in
+  buldoz-python).
+- **SC-12**: the prior state goes out with its stored secrets decrypted
+  (plan time: `ProviderPlans._prior`; apply: `Executor._plain_prior`) and
+  the row's `private`.
+- **Apply**: an update's `PlanResourceChange` answering `requires_replace`
+  → `exceeded`, journal entry `abandoned`, nothing sent; the envelope
+  re-diff of an action with unknowns asks the provider too; a returned
+  value equal to the provider's planned one is no perpetual-diff suspect
+  (`Done.planned`).
+- **Fake** (`buldoz_fake/plain.py`): quirks `force_new:<Attr>` (SDKv2
+  ForceNew) and `state_func:<Attr>` (lower-casing StateFunc).
+
+Plan time on the fake, plain mode (in-process `adapter.run`, `fake:Single`
+× N, one update = one changed value, median of 3 × 2 interleaved runs,
+main 3956f85 → this step, seconds):
+
+| N | plan, all creates | plan, no-op | plan, 1 update | plan, N updates | first apply |
+|---|---|---|---|---|---|
+| 200 | 0.25 → 0.38 | 0.27 → 0.27 | 0.25 → 0.27 | 0.24 → 0.44 | 0.85 → 1.06 |
+| 1,000 | 0.25 → 0.72 | 0.29 → 0.29 | 0.29 → 0.30 | 0.35 → 0.96 | 2.2 → 3.0 |
+
+≈ 0.47 ms per planned create and 0.6 ms per planned update (the fake is a
+Python provider, its RPCs serialized by its GIL; a Go provider answers in
+parallel), nothing for an unchanged object. Target ≤ 5 ms: met.
+
+◆ Decided (safer defaults):
+
+- Asked: every plain create and every update the engine's diff plans; a
+  replace the registry forces is not asked (the provider would agree), a
+  move neither (14).
+- A provider plan error refuses the plan (`plan.provider`), as the apply
+  would fail.
+- Deferred to the apply (engine diff + warning) when a request needs a
+  value the plan does not have (`--no-secrets`, no store keys): the
+  apply-time plan decides under the envelope rule.
+- Never suppressed: write-only paths (the provider cannot see them), paths
+  whose desired value is unknown (known at apply only).
+- `requires_replace` on an uncertain unknown, or on a path whose prior was
+  sent null (an HMAC without plaintext) → possible replace (envelope), not
+  a certain replace.
+- A path the provider leaves as it is but the program changed → `record`
+  (A := D, so the next plan does not ask again); drift only → nothing, no
+  `--strict` finding.
+- No new plan-file field (suppressed paths, planned states): the apply
+  re-derives them with its own `PlanResourceChange` (the schema is copied
+  in buldoz-python).
+- A provider-replaced object's attributes stay unknown for dependents (no
+  plan of the new object).
+- cty sets compared as sets (one canonical order) in the provider's answer.
+
+Owner questions:
+
+- A StateFunc-like value (provider stores another spelling) or an
+  order-only set difference the observation keeps costs one provider call
+  on every plan of that object (the engine's diff sees drift each time). A
+  memo in the row ("provider said equal for this D/O pair") would save it —
+  worth a row field (03), or leave it to curated normalizers?
+- The plan-time request uses the `observe` instance (observe credentials).
+  A provider whose `PlanResourceChange` calls the cloud with permissions an
+  observe role lacks would refuse the plan; none seen (hashicorp/aws plans
+  offline).
 
 ## Design
 
@@ -605,9 +697,10 @@ envelope (08 envelope rule), as for `--no-secrets`.
 ### 8. Sensitive and write-only
 
 - `sensitive` attributes → registry `sensitive`; prior values persisted as
-  `enc` fields (15), and **sent back decrypted**: today `_unscrubbed` turns
-  `hmac`/`enc` into `null`, so the provider would see a sensitive attribute
-  removed (SC-12, still open from step 17).
+  `enc` fields (15), and **sent back decrypted** (step 5, SC-12: plan-time
+  and apply-time `PlanResourceChange`, and the apply; an observed HMAC of
+  the row's stored secret is that secret, an HMAC the run holds plaintext
+  for is it; only what the engine cannot give is `null`).
 - `write_only` (protocol 5 carries it; 16 types) → registry `write_only`:
   HMAC only, sent in `config` of plan/apply, always null in state, never
   compared with observations.
@@ -668,7 +761,7 @@ depends on tfaws**.
 | Engine schema handling | 1.0 s (all types) | ≤ 20 ms + 0.5 ms per type used — 44 ms measured under load (inflate + parse of the cached 6.7 MB) + per type used |
 | Provider pin check per plan/apply | 0.64 s hash | ≤ 5 ms (install manifest) — **done**: 0.07 ms median for a cached `install()` (stamp check, no hash; § Step 2) |
 | Memory per tfaws backend (plan / apply) | describe process with schema + 2 instances ≈ 0.8–1 GB RSS | ≤ 0.25 GB / ≤ 0.5 GB |
-| Plan-time provider plan | n/a | ≤ 5 ms per planned resource (measured 1–4 ms) |
+| Plan-time provider plan | n/a | ≤ 5 ms per planned resource (measured 1–4 ms) — **done**: 0 calls for an unchanged object; on the fake (Python, plain mode) +0.47 ms per create, +0.6 ms per update at 1,000 resources (§ Step 5) |
 | Per-resource refresh | 35 ms S3 on Floci | bounded by the provider's API calls; ≤ 8 in parallel per backend (raise via overlay `max_inflight`) |
 
 ## Open questions
@@ -691,6 +784,9 @@ depends on tfaws**.
    must agree), no `h1:`.
 5. ◆ **Provider plan at plan time** (§ 3) as the source of create-only,
    defaults and diff suppression, instead of hand normalizers per type.
+   **Decided** (step 5): yes, for every plain create and every update the
+   engine's diff plans; normalizers stay where a curated type wants to
+   save the call.
 6. ◆ **Identity**: pid on `id` (simple, stable within a provider version) or
    on a natural identity with the engine filling `id` (proposed: overlay
    `read_id`). Step 4: the generated layer uses `id`; a curated type moves
@@ -723,7 +819,7 @@ follow them there.
 | 2 ✅ | **Acquisition**: lock `providers` section written (resolve/strict, all platforms from `packages`), signature against pinned fingerprints, install manifest + plan pin from the lock (no per-run executable hash), cache prune | buldoz (installer → buldoz-python after the split) | PL pins, offline tests on recorded registry answers |
 | 3 ✅ | **Schema cache + lean start**: cache keyed by zip sha256, plain marker (no `Describe` probe), no describe process, lazy cty types; `get_provider_schema_optional` respected | buldoz | start ≤ 0.3 s per (backend, phase) on the fake; WP-01 still green with `hashicorp/random` |
 | 4 ✅ | **Generated layer from tfplugin schemas**: `bdz-registry` importer (schema, read-only, provider-computed, sensitive, write-only, identity, list, tags, implied cty type), overlay generated from the bundle | buldoz (registry tool) | RG tests on the fake's schema + a recorded small provider schema |
-| 5 | **Provider plan at plan time** for plain types: `plan_resource` → `requires_replace` (replace), planned unknowns, no-change suppression; sensitive prior values sent decrypted (SC-12) | buldoz | WP tests with a fake ForceNew-only attribute and a StateFunc-like one; SC-12 |
+| 5 ✅ | **Provider plan at plan time** for plain types: `plan_resource` → `requires_replace` (replace), planned unknowns, no-change suppression; sensitive prior values sent decrypted (SC-12) | buldoz | WP tests with a fake ForceNew-only attribute and a StateFunc-like one; SC-12 |
 | 6 | **tfaws content + Floci CI**: curated layer and overlay for the M2 type set, MPL generated bundle pinned to 6.75.0, diagnostics table, `conformance/tfaws` (contract kit, lifecycle, drift, rebuild) per push | buldoz-aws ◆ | CF-02 on a real Terraform provider (07, M5) |
 | 7 | **Real AWS**: tfaws cases in the eu-north-1 nightly, runner policy additions, side-by-side report (timings, API calls, perpetual-diff suspects) native vs tfaws | buldoz-aws | the side-by-side table, measured |
 | 8 | **Spec sync**: 05 (overlay keys, schema cache), 11 (tfplugin generated layer), 13/06 (lock `providers` hashes), build-order status | buldoz | CF-01 |

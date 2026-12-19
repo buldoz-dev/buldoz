@@ -283,10 +283,6 @@ def test_wp09_no_change_events(client):
     assert client.events(BACKEND, INSTANCE) is None
 
 
-def test_sc12_plain_mode_sensitive_prior_state():
-    pytest.skip("SC-12 needs step 14 (encrypted fields, `enc`), not on main yet: lands with step 14")
-
-
 def test_wp06_a_not_found_phrase_on_delete_is_success_only_once_the_object_is_gone(client, control):
     """Review of 12-18, finding 11: the default table classifies any
     diagnostic saying "not found" / "does not exist" as `NotFound`, which a

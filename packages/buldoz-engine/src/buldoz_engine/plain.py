@@ -21,8 +21,12 @@ observe            ``by_owner``: ``ListResource`` (types the provider lists);
                    ``by_ids``: parallel ``ReadResource``; nothing else
 identify           plan: identity attributes present in the desired state;
                    recover: ``ListResource`` filtered by the owner markers
+plan_resource      ``PlanResourceChange`` on the ``observe`` instance, the
+                   apply's request planned only (tf-aws step 5)
 apply              ``PlanResourceChange`` + ``ApplyResourceChange``, always
-                   ``Done`` (the provider waits internally), whole resource
+                   ``Done`` (the provider waits internally), whole resource;
+                   ``requires_replace`` on an update → ``RequiresReplace``,
+                   nothing sent
 import             ``ImportResourceState`` + ``ReadResource``
 events, poll,      none
 secrets
@@ -364,9 +368,63 @@ def _jsonable(value: Any) -> Any:
     return value
 
 
+def planned_json(value: Any) -> Any:
+    """A decoded cty value as JSON, a planned unknown kept as ``{"$t":
+    "unknown"}`` (``_jsonable`` turns it into null, which a comparison would
+    take for a known null)."""
+    if isinstance(value, cty.Unknown):
+        return {"$t": "unknown"}
+    value = cty.plain(value)
+    if isinstance(value, cty.Unknown):
+        return {"$t": "unknown"}
+    if isinstance(value, Decimal):
+        return int(value) if value == value.to_integral_value() else float(value)
+    if isinstance(value, dict):
+        return {k: planned_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [planned_json(v) for v in value]
+    return value
+
+
+def sets_sorted(value: Any, t: Any) -> Any:
+    """A ``planned_json`` value with the elements of its cty sets in one order
+    (canonical JSON): a set decodes as a list in wire order, and a provider
+    may plan a set in another order than its prior state — equal sets must
+    compare equal (step 5's no-change suppression of order-only diffs).
+    Dynamic values are left as they are (their type travels on the wire)."""
+    if value is None or (isinstance(value, dict) and value.get("$t") == "unknown"):
+        return value
+    if isinstance(t, cty.SetType) and isinstance(value, list):
+        items = [sets_sorted(v, t.element) for v in value]
+        return sorted(items, key=lambda v: json.dumps(v, sort_keys=True, default=str))
+    if isinstance(t, cty.ListType) and isinstance(value, list):
+        return [sets_sorted(v, t.element) for v in value]
+    if isinstance(t, cty.MapType) and isinstance(value, dict):
+        return {k: sets_sorted(v, t.element) for k, v in value.items()}
+    if isinstance(t, cty.ObjectType) and isinstance(value, dict):
+        attrs = t.attrs
+        return {k: sets_sorted(v, attrs[k]) if k in attrs else v for k, v in value.items()}
+    if isinstance(t, cty.TupleType) and isinstance(value, list) and len(value) == len(t.elements):
+        return [sets_sorted(v, et) for v, et in zip(value, t.elements, strict=True)]
+    return value
+
+
+def _has_unknown(value: Any) -> bool:
+    if isinstance(value, cty.Unknown):
+        return True
+    if isinstance(value, dict):
+        return any(_has_unknown(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_unknown(v) for v in value)
+    return False
+
+
 def _unscrubbed(value: Any) -> Any:
     """Stored observations hold HMAC/encrypted markers for sensitive values; a
-    provider must never receive those: they become null (unknown to us)."""
+    provider must never receive those: they become null (unknown to us). The
+    engine resolves the ones it can first (SC-12: an encrypted prior value
+    decrypted, an HMAC whose plaintext the run holds), so only what it
+    cannot give is left here."""
     if isinstance(value, Mapping):
         if value.get("$t") in ("hmac", "enc"):
             return None
@@ -374,6 +432,18 @@ def _unscrubbed(value: Any) -> Any:
     if isinstance(value, list):
         return [_unscrubbed(v) for v in value]
     return value
+
+
+def _replace_paths(planned: Any) -> list[list[Any]]:
+    """``requires_replace`` as engine paths (attribute names, element keys)."""
+    out = []
+    for path in planned.requires_replace:
+        steps: list[Any] = []
+        for step in path.steps:
+            which = step.WhichOneof("selector")
+            steps.append(getattr(step, which) if which else "")
+        out.append(steps)
+    return out
 
 
 # --------------------------------------------------------------------------- schemas and their cache
@@ -554,6 +624,7 @@ class _Facts:
     sensitive: set[str]
     computed_only: set[str]
     optional_computed: set[str]
+    write_only: set[str] = field(default_factory=set)
 
 
 # Schema.NestedBlock.NestingMode values (identical in tfplugin5 and 6)
@@ -672,7 +743,8 @@ class PlainBackend:
             facts = _Facts(cty.block_type(block), block,
                            {a.name for a in block.attributes if a.sensitive},
                            {a.name for a in block.attributes if a.computed and not a.optional},
-                           {a.name for a in block.attributes if a.computed and a.optional})
+                           {a.name for a in block.attributes if a.computed and a.optional},
+                           {a.name for a in block.attributes if getattr(a, "write_only", False)})
             with self._lock:
                 facts = self._facts_cache.setdefault(tf_type, facts)
         return facts
@@ -978,7 +1050,7 @@ class PlainBackend:
     def _with_markers(self, type_name: str, values: dict[str, Any], markers: Mapping[str, str] | None) -> None:
         spec = self._spec(type_name)
         attr = spec.get("tag_attribute")
-        if not attr or not markers:
+        if not attr or not markers or _has_unknown(values.get(attr)):  # tags known at apply only: as they are
             return
         if spec.get("tag_format") == "map":
             values[attr] = {**(values.get(attr) or {}), **markers}
@@ -1002,7 +1074,7 @@ class PlainBackend:
                 continue
             if values.get(name) is None and applied.get(name) is None and observed.get(name) is not None:
                 values[name] = observed[name]
-        if not tag_attr:
+        if not tag_attr or _has_unknown(values.get(tag_attr)):  # a plan-time request: tags known at apply
             return
         mine = self._tag_map(applied.get(tag_attr))
         wanted = self._tag_map(values.get(tag_attr))
@@ -1223,23 +1295,21 @@ class PlainBackend:
 
     # ------------------------------------------------------------------ mutate
 
-    def apply(self, backend_id: str, config: Mapping[str, Any], *, op: str, type_name: str,
-              desired: Mapping[str, Any] | None = None, identifier: Any = None,
-              prior: Mapping[str, Any] | None = None, ownership_tags: Mapping[str, str] | None = None,
-              deadline: Any = None, **_: Any) -> Any:
-        """Whole resource, always ``Done`` (05: the provider waits internally,
-        so the call may last until the action's ``deadline``; composite steps
-        and client tokens do not exist here)."""
-        from .backend import Done, ProviderError, mutation_timeout
+    def _change(self, inst: _Instance, type_name: str, config: Mapping[str, Any], *, op: str,
+                desired: Mapping[str, Any] | None, ident: Mapping[str, Any] | None,
+                prior: Mapping[str, Any], ownership_tags: Mapping[str, str] | None) -> tuple[Any, Any, Any]:
+        """``(prior_state, proposed_new_state, config)`` of a create, update or
+        delete, as Terraform builds them — one function for the plan-time
+        ``plan_resource`` and the apply, so the provider plans the same request
+        twice. Desired values may hold ``cty.UNKNOWN`` (a plan-time request:
+        values known at apply only)."""
+        from .backend import ProviderError
 
         spec = self._spec(type_name)
         tf_type = spec["tf_type"]
         facts = self._facts(tf_type)
-        t = facts.type
-        inst = self._instance(backend_id, config, "apply")
-        prior = dict(prior or {})
         prior_state = None
-        ident = self._ident(type_name, identifier) if identifier is not None else None
+        observed: dict[str, Any] = {}
         if op != "create":
             observed = _unscrubbed(dict(prior.get("observed") or {}))
             if op == "update" and not observed and ident is not None:
@@ -1251,33 +1321,87 @@ class PlainBackend:
                 observed = dict(obs["properties"])
             prior_state = self._with_read_id(type_name, self._full(tf_type, {**observed, **(ident or {})}), ident)
         if op == "delete":
-            config_v = proposed = None
-        else:
-            values = _unscrubbed(dict(desired or {}))
-            if op == "update":
-                self._keep_foreign(type_name, values, _unscrubbed(dict(prior.get("applied") or {})), observed)
-            self._with_markers(type_name, values, ownership_tags)
-            provider_set = self._provider_set(type_name)
-            for name in provider_set:
-                values.pop(name, None)
-            config_v = self._full(tf_type, values)
-            proposed = dict(config_v)
-            if prior_state is not None:  # ProposedNew: computed values carry over
-                for name in provider_set | facts.optional_computed:
-                    if proposed.get(name) is None:
-                        proposed[name] = prior_state.get(name)
+            return prior_state, None, None
+        values = _unscrubbed(dict(desired or {}))
+        if op == "update":
+            # presence only (05 § apply ◆ nested members): an applied HMAC is applied
+            self._keep_foreign(type_name, values, dict(prior.get("applied") or {}), observed)
+        self._with_markers(type_name, values, ownership_tags)
+        provider_set = self._provider_set(type_name)
+        for name in provider_set:
+            values.pop(name, None)
+        config_v = self._full(tf_type, values)
+        proposed = dict(config_v)
+        if prior_state is not None:  # ProposedNew: computed values carry over
+            for name in provider_set | facts.optional_computed:
+                if proposed.get(name) is None:
+                    proposed[name] = prior_state.get(name)
+        return prior_state, proposed, config_v
+
+    def plan_resource(self, backend_id: str, config: Mapping[str, Any], *, type_name: str,
+                      desired: Mapping[str, Any], identifier: Any = None, prior: Mapping[str, Any] | None = None,
+                      ownership_tags: Mapping[str, str] | None = None) -> dict[str, Any]:
+        """05 § ``plan_resource`` (tf-aws step 5): ``PlanResourceChange`` at
+        plan time, on the ``observe`` instance (a plan holds observe
+        credentials only), for a create (``identifier`` None) or an update of
+        the object ``identifier`` names. The request is the apply's
+        (``_change``). Returns ``{planned, prior, requires_replace,
+        sensitive, write_only}``: ``planned``/``prior`` as JSON with planned
+        unknowns ``{"$t": "unknown"}`` — **plaintext** for sensitive
+        attributes (the caller keeps them out of the plan) —,
+        ``requires_replace`` as paths. An error diagnostic → ``ProviderError``."""
+        spec = self._spec(type_name)
+        tf_type = spec["tf_type"]
+        facts = self._facts(tf_type)
+        t = facts.type
+        inst = self._instance(backend_id, config, "observe")
+        prior = dict(prior or {})
+        ident = self._ident(type_name, identifier) if identifier is not None else None
+        op = "create" if ident is None else "update"
+        prior_state, proposed, config_v = self._change(inst, type_name, config, op=op, desired=desired, ident=ident,
+                                                       prior=prior, ownership_tags=ownership_tags)
+        resp = inst.tf.plan(tf_type, cty.encode_msgpack(prior_state, t), cty.encode_msgpack(proposed, t),
+                            cty.encode_msgpack(config_v, t), prior.get("private") or b"", self._timeout,
+                            self._identity_bytes(tf_type, ident))
+        self._raise(resp.diagnostics, inst)
+        planned = cty.decode_msgpack(resp.planned_state.msgpack, t) if resp.planned_state.msgpack else None
+        return {"planned": sets_sorted(planned_json(planned), t) or {},
+                "prior": sets_sorted(planned_json(prior_state), t),
+                "requires_replace": _replace_paths(resp), "sensitive": sorted(facts.sensitive),
+                "write_only": sorted(facts.write_only)}
+
+    def apply(self, backend_id: str, config: Mapping[str, Any], *, op: str, type_name: str,
+              desired: Mapping[str, Any] | None = None, identifier: Any = None,
+              prior: Mapping[str, Any] | None = None, ownership_tags: Mapping[str, str] | None = None,
+              deadline: Any = None, **_: Any) -> Any:
+        """Whole resource, always ``Done`` (05: the provider waits internally,
+        so the call may last until the action's ``deadline``; composite steps
+        and client tokens do not exist here). ``Done.planned``: the
+        provider's planned state (the post-apply check compares with it)."""
+        from .backend import Done, ProviderError, mutation_timeout
+
+        spec = self._spec(type_name)
+        tf_type = spec["tf_type"]
+        t = self._facts(tf_type).type
+        inst = self._instance(backend_id, config, "apply")
+        prior = dict(prior or {})
+        ident = self._ident(type_name, identifier) if identifier is not None else None
 
         def enc(value: Any) -> bytes:
             return cty.encode_msgpack(value, t)
 
         try:
+            prior_state, proposed, config_v = self._change(inst, type_name, config, op=op, desired=desired,
+                                                           ident=ident, prior=prior, ownership_tags=ownership_tags)
             planned = inst.tf.plan(tf_type, enc(prior_state), enc(proposed), enc(config_v),
                                    prior.get("private") or b"", self._timeout, self._identity_bytes(tf_type, ident))
             self._raise(planned.diagnostics, inst)
             if op == "update" and len(planned.requires_replace):
-                paths = [[s.attribute_name for s in p.steps] for p in planned.requires_replace]
+                # nothing sent: the plan showed an in-place change (planned without
+                # the provider, or the object changed since): 08 § Envelope rule
                 raise ProviderError("Invalid", f"{type_name}: the provider requires replacing the resource for "
-                                    f"{paths}; the registry should mark them create-only", code="RequiresReplace")
+                                    f"{_replace_paths(planned)}, which the plan does not show",
+                                    code="RequiresReplace")
             resp = inst.tf.apply(tf_type, enc(prior_state), planned, enc(config_v),
                                  mutation_timeout(self._timeout, deadline))
             try:
@@ -1303,7 +1427,10 @@ class PlainBackend:
         obs = self._observation(type_name, config, state, identity, "read")
         if obs is None:
             raise ProviderError("Fatal", f"{type_name}: no identity in the applied state")
-        return Done(obs["pid"], obs["identifier"], obs["properties"], obs["sensitive_paths"], resp.private, "")
+        planned_state = cty.decode_msgpack(planned.planned_state.msgpack, t) if planned.planned_state.msgpack \
+            else None
+        return Done(obs["pid"], obs["identifier"], obs["properties"], obs["sensitive_paths"], resp.private, "",
+                    planned=planned_json(planned_state) if isinstance(planned_state, dict) else None)
 
     def _made(self, type_name: str, tf_type: str, t: cty.ObjectType, resp: Any) -> dict[str, Any] | None:
         """The identity of the object a failed ``ApplyResourceChange`` create

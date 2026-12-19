@@ -1,5 +1,5 @@
-"""SC-01…SC-11, SC-13 and MG-01 (07 § D, step 14). SC-12 is plain-provider
-mode (step 17)."""
+"""SC-01…SC-13 and MG-01 (07 § D, step 14; SC-12: plain-provider mode, tf-aws
+step 5)."""
 
 from __future__ import annotations
 
@@ -366,9 +366,75 @@ def test_sc11_move_reencrypts(sec):
     assert sec.run(plan_only=True, s_name="s2")["actions"] == []
 
 
-@pytest.mark.skip(reason="SC-12: plain-provider mode is build-order step 17")
-def test_sc12_plain_provider_mode():
-    pass
+@pytest.fixture
+def plain_sec(tmp_path, fake_cloud, control) -> Secrets:  # noqa: F811 - fixtures
+    """The secrets program against the fake as a plain Terraform provider."""
+    import buldoz_fake
+
+    control.control("extension", on=False)
+    return Secrets(tmp_path, fake_cloud, control, passphrase_settings(),
+                   plain_overlay=Path(buldoz_fake.__file__).parent / "overlays" / "fake.json")
+
+
+def test_sc12_plain_provider_mode(plain_sec, monkeypatch):
+    """A plain provider plans an update from its prior state as it stored it:
+    the generated secret, stored ``enc``, goes back decrypted to
+    ``PlanResourceChange`` — at plan time (tf-aws step 5) and at apply —
+    and nowhere else (plan, store)."""
+    from buldoz_engine import plain as plain_mod
+
+    sec = plain_sec
+    cfg = {"with_lit": "0", "with_cel": "0"}
+    assert sec.run(**cfg)["status"] == "finished"
+    generated = sec.generated()
+    assert _is(sec.state()["s"]["data"]["observed"]["Secret"], "enc")
+
+    priors: list[tuple[str, object]] = []
+    real = plain_mod.PlainBackend._change
+
+    def spy(self, inst, type_name, config, **kwargs):
+        import sys
+
+        out = real(self, inst, type_name, config, **kwargs)
+        if type_name == "fake:Secretive" and kwargs["op"] == "update":  # caller: plan_resource or apply
+            priors.append((sys._getframe(1).f_code.co_name, (out[0] or {}).get("Secret")))
+        return out
+
+    monkeypatch.setattr(plain_mod.PlainBackend, "_change", spy)
+    rotated = {"env:DB_PASSWORD": "rotated-password-0123456789"}
+    plan = sec.run(plan_only=True, secrets=rotated, **cfg)
+    assert "s" in {a["address"] for a in plan["actions"]}
+    assert not any("provider's own plan" in w["message"] for w in plan["summary"]["warnings"])
+    assert priors == [("plan_resource", generated)]  # the plan-time provider plan
+    assert not leaks(json.dumps(plan), [generated])
+    priors.clear()
+    assert sec.run(secrets=rotated, **cfg)["status"] == "finished"
+    assert ("apply", generated) in priors
+    assert not leaks(sec.store_bytes(), [generated, rotated["env:DB_PASSWORD"]])
+    assert sec.run(plan_only=True, secrets=rotated, **cfg)["actions"] == []
+
+
+def test_sc12_no_secrets_plans_without_the_provider_and_the_apply_replans(plain_sec):
+    """``--no-secrets``: no data key, no secret values — the provider cannot be
+    given the prior secret nor the desired one: those resources are planned
+    by the engine (envelope, SC-03) with a warning, and the apply (secrets
+    phase) plans them with the provider before sending anything."""
+    sec = plain_sec
+    cfg = {"with_lit": "0", "with_cel": "0"}
+    assert sec.run(**cfg)["status"] == "finished"
+    code, out, err = sec.command("plan", sec.job(no_secrets=True, **cfg))
+    assert code == 0, (out, err[-1500:])
+    assert {a["address"] for a in out["actions"]} == {"s", "conn"}
+    [warning] = [w["message"] for w in out["summary"]["warnings"] if "provider's own plan" in w["message"]]
+    assert "s" in warning.split(": ", 1)[1]
+    before = len(_mutations(sec))
+    job = {"store": f"sqlite:{sec.store_path}", "providers": sec.providers, "secrets": SECRETS,
+           "settings": sec.settings}
+    code, applied, err = sec.command("apply", job, "--plan", out["plan_path"], "--expect-hash", out["plan_hash"])
+    assert code == 0 and applied["status"] == "finished", (applied, err[-1500:])
+    assert {o["status"] for o in applied["outcomes"].values()} <= {"narrowed", "done", "skipped"}, applied
+    assert len(_mutations(sec)) == before, _mutations(sec)[before:]
+    assert sec.run(plan_only=True, **cfg)["actions"] == []
 
 
 # ---------------------------------------------------------------------- SC-13

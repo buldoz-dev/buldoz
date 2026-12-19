@@ -994,6 +994,36 @@ class Executor:
         self.redactor.add(value)
         return value
 
+    def _plain_prior(self, address: str, prior: Mapping[str, Any]) -> dict[str, Any]:
+        """SC-12 (tf-aws step 5): a plain provider plans an update from the
+        prior state as it stored it — its sensitive values in plaintext — and
+        its ``private`` blob. Stored markers resolved: an ``enc`` field
+        decrypted, an HMAC of the row's stored secret (a read gives its HMAC)
+        by that secret, an HMAC whose plaintext the run holds by it. What is
+        left (no store keys, a plaintext nobody holds) the backend sends null."""
+        out = dict(prior)
+        row = self._row(address)
+        stored = (row.data.get("observed") if row is not None else None) or {}
+        observed = copy.deepcopy(carry_enc(dict(prior.get("observed") or {}), stored))
+        for path in sorted(marker_paths(observed), key=len):
+            item = get_at(observed, path)
+            if not path or not is_marker(item):
+                continue
+            kept = get_at(stored, path)
+            if is_marker(item, ("enc",)) and self.keys is not None:
+                value = self._decrypt_field(address, ["observed", *path], item)
+            elif is_marker(kept, ("enc",)) and kept.get("h") == item.get("v") and self.keys is not None:
+                value = self._decrypt_field(address, ["observed", *path], kept)
+            elif item.get("v") in self._plain:
+                value = self._plain[item["v"]]
+            else:
+                continue
+            set_at(observed, path, value)
+        out["observed"] = observed
+        if row is not None and row.data.get("private") and not out.get("private"):
+            out["private"] = base64.b64decode(row.data["private"])
+        return out
+
     def _prepare(self, action: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         """(what is sent, what is stored as applied_inputs)."""
         after = action.get("after") or {}
@@ -1044,6 +1074,8 @@ class Executor:
         token = self._client_token(address, op, step)
         deadline = self._deadline(address, op)
         prior = dict(prior or {})
+        if getattr(client, "plain", False) and op == "update":
+            prior = self._plain_prior(address, prior)  # SC-12 (a delete needs no prior secret)
         markers = self._markers(backend_id, address) if ownership else None
         precondition_retried = False
         lost = [False]  # an attempt of this entry may have created the object (its answer was lost)
@@ -1662,6 +1694,11 @@ class Executor:
         ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
         found = perpetual_diff_suspects(address=action["address"], type_name=action["type"], entry=entry,
                                         sent=applied, returned=done.properties, ctx=ctx, quiet=True)
+        if found and done.planned is not None:
+            # a plain provider planned what it returned (a StateFunc, a default):
+            # its own spelling, which its next plan takes as no change (tf-aws step 5)
+            found = [s for s in found if len(s["path"]) != 1 or s["path"][0] not in done.planned
+                     or digest(done.planned[s["path"][0]]) != digest(s["returned"])]
         settle = getattr(self._local, "settle", None)  # set by _run_action
         if found and settle is not None and self._lag(action["type"]) and \
                 any(_maybe_stale(s, applied, before) for s in found):
@@ -2080,7 +2117,7 @@ class Executor:
             raise ExecutionError(f"{op_name} of {address}, which has no row")
         entry = self._entry(action["type"])
         send, applied = self._prepare(action)
-        if not self._within_envelope(action, row, applied, outcome):
+        if not self._within_envelope(action, row, applied, outcome, send=send):
             return
         if self._stepwise(action, entry):
             steps = list(action.get("steps") or [])
@@ -2103,7 +2140,12 @@ class Executor:
         try:
             done = self._call(action, outcome, seq, op="update", desired=send,
                               identifier=row.data.get("identifier"), prior=prior)
-        except ProviderError:
+        except ProviderError as exc:
+            if exc.code == "RequiresReplace":
+                # a plain provider's apply-time plan wants a new object, the plan
+                # shows an in-place change: nothing sent (08 § Envelope rule)
+                self._journal_update(address, seq, {"status": "abandoned", "error": self.redactor(exc.to_dict())})
+                raise Exceeded(f"{address}: {exc.message}") from None
             self._observation_stale(address)
             raise
         props, stored = self._observed(done, observed_now, address=address, applied=applied,
@@ -2117,7 +2159,7 @@ class Executor:
         self._journal_update(address, seq, {"status": "done"})
 
     def _within_envelope(self, action: Mapping[str, Any], row: Row, applied: Mapping[str, Any],
-                         outcome: ActionOutcome) -> bool:
+                         outcome: ActionOutcome, *, send: Mapping[str, Any] | None = None) -> bool:
         """08 § Envelope rule, for an action whose inputs had unknowns: re-diff
         the resource with the concrete values. Larger than planned (a replace,
         or a path the plan does not show) → ``Exceeded``, nothing sent. Smaller
@@ -2137,6 +2179,11 @@ class Executor:
             previous = row.data.get("replace_on_hash")
             if previous is not None and previous != digest(self._fill(node["replace_on"], address, for_send=False)):
                 result.replace_reasons.append("replace_on value changed")
+        client, _ = self._backend(action["backend"])
+        if getattr(client, "plain", False) and not result.replace and result.entries and send is not None:
+            # the plan dropped the paths the provider leaves as they are (tf-aws
+            # step 5): so does the re-diff; a replace it requires is one
+            result = self._provider_rediff(action, row, result, send, config)
         if result.replace:
             why = "; ".join(result.replace_reasons)
             if action.get("envelope") == "replace":
@@ -2157,6 +2204,34 @@ class Executor:
             outcome.status = "narrowed"
             outcome.note = "fewer paths: " + ", ".join("/".join(map(str, p)) for p in concrete)
         return True
+
+    def _provider_rediff(self, action: Mapping[str, Any], row: Row, result: Any, send: Mapping[str, Any],
+                         config: Mapping[str, Any]) -> Any:
+        """The envelope re-diff of a plain-provider object with its provider's
+        plan of the concrete values (the planner's ``_provider_diff``)."""
+        from .provider_plan import ProviderPlans, Request, filter_diff
+
+        address = action["address"]
+        client, _ = self._backend(action["backend"])
+        entry = self._entry(action["type"])
+        prior = self._plain_prior(address, {"applied": row.data.get("applied_inputs") or {},
+                                            "observed": self._now(row)[0]})
+        change = client.plan_resource(action["backend"], config, type_name=action["type"], desired=dict(send),
+                                      identifier=row.data.get("identifier"), prior=prior)
+        req = Request(address=address, type=action["type"], backend=action["backend"], desired=dict(send),
+                      entry=entry, existing=True, identifier=row.data.get("identifier"), applied=prior["applied"],
+                      observed=self._now(row)[0], stored=row.data.get("observed") or {})
+        answer = ProviderPlans._answer(req, change, set())
+        if answer.requires_replace:
+            result.replace_reasons += [f"the provider requires a new object for {'/'.join(map(str, p))}"
+                                       for p in answer.requires_replace]
+            return result
+        kept, dropped = filter_diff(result.entries, answer, entry)
+        if dropped:
+            gone = {tuple(e["path"]) for e in dropped}
+            result.entries = kept
+            result.record = [p for p in result.record if tuple(p) not in gone]
+        return result
 
     def _do_update(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
         self._update(action, outcome, "update")

@@ -172,6 +172,43 @@ Optional. Returns `planned_properties` (with unknowns), `requires_replace:
 uses this to learn provider computations it cannot derive (Terraform's
 `PlanResourceChange`).
 
+**Plain providers (step 5 of [tf-aws](../../plan/tf-aws.md#build-order)).**
+A tfplugin schema does not say which attributes force a new object
+(SDKv2 `ForceNew`, framework `RequiresReplace`), which defaults the
+provider fills, or which spellings it takes as equal (`StateFunc`,
+`DiffSuppressFunc`, order-insensitive sets); `PlanResourceChange` does. The
+planner asks it — on the backend's `observe` instance (a plan holds observe
+credentials only), with the request the apply will send (same builder) —
+for every **create** and every **update its own diff plans** of a plain
+type, and for nothing else: no call for an engine no-op, a `record`, a
+lifecycle-only change, a replace the registry already forces, or a move
+(08 § Plain providers). Requests of one dependency level go out together,
+in parallel, each backend kind within its `max_inflight`. The answer:
+
+- `requires_replace` on an update → the action is a replace (a possible
+  replace, envelope `replace`, when the path's desired value is an
+  uncertain unknown or its prior value could not be given);
+- paths the engine sees changing that the provider plans as they are drop
+  out of the diff (an update left with none is a `record` of D, or nothing
+  when only drift was left) — write-only paths and paths whose desired
+  value is unknown never drop out;
+- the planned values (unknowns included) are what dependents see of the
+  object: a default the provider fills is known, an attribute it replans
+  is unknown. Sensitive and write-only attributes are compared and dropped
+  before anything reaches the plan (only "unchanged or not" is kept).
+
+An error diagnostic refuses the plan (`plan.provider`, 08): the apply would
+have failed the same way. The prior state is sent with its sensitive values
+as the provider stored them (SC-12): an `enc` field decrypted with the
+stack's data key, an observed HMAC of the row's stored secret by that
+secret, an HMAC whose plaintext the run holds by it, anything else null (the
+path is then never a certain replace). A request needing a value the plan
+cannot have (`--no-secrets`: no data key, no secret values) is **deferred**:
+planned by the engine's diff alone, with a warning; the apply plans it with
+the provider before sending anything (08 § Envelope rule). Nothing new goes
+into the plan file: the apply's own `PlanResourceChange` re-derives what was
+suppressed.
+
 ### `apply(request) → Done | Pending | Error`
 
 ```yaml
@@ -529,8 +566,8 @@ engine ──go-plugin handshake, gRPC──► provider process
 | `validate` | `ValidateResourceConfig` (tfplugin6) | same | — |
 | `observe` | `ObserveBatch` (by owner tag, ids, children, natural keys; streamed) | `by_owner` / `inventory`: `ListResource` when the provider implements it for the type (owner markers / no owner marker); `by_ids`, and `by_natural_key` when the key holds the identity: parallel `ReadResource`; `children_of`, `unowned_since`: none (the engine asks `BackendClient.supports` first) | bulk by-owner discovery for types without `ListResource` → `rebuild` limited to state rows (`coverage.not_discoverable`); exclusive collections not listed through the parent; refresh cost per resource |
 | `identify` | `Identify` | plan: identity attributes present in the desired values; recover: `ListResource` filtered by the owner markers if available, else `ReadResource` by identity | client-token recovery |
-| `plan_resource` | not needed (engine plans with the registry) | `PlanResourceChange` (requires-replace, computed values) | — |
-| `apply` | `Apply` (`step`, `client_token`, returns `Done` or `Pending{lro_token}`) | `PlanResourceChange` + `ApplyResourceChange` (blocks until done; provider waits internally), whole resource; on update, attributes Buldoz never applied keep their observed value and tags others added stay **(proposal, step 17)** | LRO resume after a crash (recover falls back to identify); per-step journaling of composites (the engine treats the resource as one step: capability `steps` false); `client_token` (a lost create is found by its markers instead: capability `client_token` false); etag preconditions; stopping a call at the lease deadline |
+| `plan_resource` | not needed (engine plans with the registry) | `PlanResourceChange` at plan time for the creates and updates the engine's diff plans: requires-replace, planned values, no-change suppression ([§ plan_resource](#plan_resourcetype-prior_applied-prior_private-observed-desired--planned); **step 5 of [tf-aws](../../plan/tf-aws.md#build-order)**) | — |
+| `apply` | `Apply` (`step`, `client_token`, returns `Done` or `Pending{lro_token}`) | `PlanResourceChange` + `ApplyResourceChange` (blocks until done; provider waits internally), whole resource; on update, attributes Buldoz never applied keep their observed value and tags others added stay **(proposal, step 17)**; the prior state carries the row's `private` and its sensitive values decrypted (SC-12); an update whose `PlanResourceChange` answers `requires_replace` is not sent (`RequiresReplace` → the action is `exceeded`, 08 § Envelope rule); `Done.planned` (the planned state) spares the post-apply check a suspect where the provider returned what it planned **(step 5 of tf-aws)** | LRO resume after a crash (recover falls back to identify); per-step journaling of composites (the engine treats the resource as one step: capability `steps` false); `client_token` (a lost create is found by its markers instead: capability `client_token` false); etag preconditions; stopping a call at the lease deadline |
 | `poll` | `Poll` | never needed (apply is always `Done`) | — |
 | `import` | `Import` | `ImportResourceState` + `ReadResource` | — |
 | `events` | `Events` | none | event-driven freshness |
