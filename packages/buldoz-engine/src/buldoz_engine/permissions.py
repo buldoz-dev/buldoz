@@ -43,7 +43,7 @@ from buldoz_core import canonicalize
 __all__ = [
     "CHECK_MODES", "PHASES", "KindSource", "PermissionsError", "aggregate", "check", "check_requirements",
     "check_summary", "check_text", "document", "findings", "gate", "open_sources", "permissions_preflight", "plan_field",
-    "plan_objects", "pre_apply_check",
+    "plan_objects", "pre_apply_check", "check_mode", "field_wanted",
     "plan_requirements", "provider_sources", "refusal_message", "render_documents", "render_text",
     "selector_covers", "settings_of", "source_of", "stack_requirements", "store_requirements", "warnings_of",
 ]
@@ -1215,22 +1215,39 @@ CHECK_PHASES = ("observe", "secrets", "apply")  # what an apply run's identities
 
 
 def settings_of(settings: Mapping[str, Any] | None) -> dict[str, Any]:
-    """``[permissions]`` (13, 18 § CLI) with its defaults: ``check`` (◆ warn),
-    ``unknown``, ``check_with``, ``scope_tags``, ``guard_markers``,
+    """``[permissions]`` (13, 18 § CLI) with its defaults: ``check`` (owner
+    default 12-19: ``off``, no check call unless asked), ``unknown``,
+    ``check_with``, ``record`` (the plan artifact carries ``permissions``
+    without a check), ``scope_tags``, ``guard_markers``,
     ``include_contingent``, ``principals``, ``render``."""
     conf = dict((settings or {}).get("permissions") or {})
-    return {"check": str(conf.get("check", "warn")), "unknown": str(conf.get("unknown", "warn")),
+    return {"check": str(conf.get("check", "off")), "unknown": str(conf.get("unknown", "warn")),
+            "record": bool(conf.get("record", False)),
             "check_with": str(conf.get("check_with", "observe")), "scope_tags": bool(conf.get("scope_tags", True)),
             "guard_markers": bool(conf.get("guard_markers", True)),
             "include_contingent": bool(conf.get("include_contingent", True)),
             "principals": dict(conf.get("principals") or {}), "render": dict(conf.get("render") or {})}
 
 
+def check_mode(settings: Mapping[str, Any] | None) -> str:
+    """The pre-apply check's mode for this run: ``--permissions-check``
+    (``settings["_permissions_check"]``), else ``permissions.check``."""
+    return str((settings or {}).get("_permissions_check") or settings_of(settings)["check"])
+
+
 def check_requirement_phase(settings: Mapping[str, Any] | None) -> str | None:
     """The phase the pre-apply check's own requirement belongs to (its
     ``check_with``), None when the check is off."""
-    conf = settings_of(settings)
-    return None if conf["check"] == "off" else conf["check_with"]
+    return None if check_mode(settings) == "off" else settings_of(settings)["check_with"]
+
+
+def field_wanted(settings: Mapping[str, Any] | None) -> bool:
+    """Owner default 12-19 (speed first): a plan computes its ``permissions``
+    field only when asked — a pre-apply check on (``permissions.check`` or
+    ``--permissions-check`` not ``off``), ``permissions.record = true``, or
+    ``plan --check-permissions``. A plain plan pays nothing."""
+    return bool(check_mode(settings) != "off" or settings_of(settings)["record"]
+                or (settings or {}).get("_check_permissions"))
 
 
 def configured_principal(settings: Mapping[str, Any] | None, backend: str, phase: str) -> str | None:
@@ -1314,7 +1331,7 @@ def pre_apply_check(artifact: Mapping[str, Any], *, clients: Mapping[str, Any], 
     ``permissions.unknown = "fail"``). Nothing to check (no field, no
     provider serving a check, ``off``): (None, []) without any call."""
     conf = settings_of(settings)
-    mode = str((settings or {}).get("_permissions_check") or conf["check"])
+    mode = check_mode(settings)
     field_ = artifact.get("permissions") or {}
     if mode == "off" or not field_.get("requirements"):
         return None, []
@@ -1353,6 +1370,10 @@ def gate(executor: Any, plan: Mapping[str, Any], *, clients: Mapping[str, Any], 
 
     with perf.phase("permissions.check"):
         result, blocking = pre_apply_check(plan, clients=clients, auth=auth, settings=settings)
+    if check_mode(settings) != "off" and "permissions" not in plan:  # asked for, nothing to check
+        executor.permissions_notes.append(
+            "permissions: no pre-apply check — the plan file carries no `permissions` field (plan it with "
+            "`[permissions]` configured or `--check-permissions`)")
     executor.permissions_check = result
     executor.permissions_blocking = blocking  # in the refusal: not repeated as warnings
     if blocking:

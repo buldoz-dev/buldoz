@@ -95,6 +95,7 @@ from .permissions import check as permissions_check
 from .permissions import (
     check_requirement_phase,
     configured_principal,
+    field_wanted,
     permissions_preflight,
     plan_field,
     plan_objects,
@@ -587,10 +588,11 @@ def _run(
             artifact["summary"]["warnings"].append({
                 "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}"
                            f"{_errors_of(item)}): no absence concluded, cached observations used"})
-        with perf.phase("permissions"):  # 18 § In the plan artifact (M7.3): covered by plan_hash
-            field_ = _plan_permissions(artifact, clients, rows, foreign_rows, settings, keys, meta)
-        if field_ is not None:
-            artifact["permissions"] = field_
+        if field_wanted(settings):  # 18 § In the plan artifact (M7.3): opt-in, covered by plan_hash
+            with perf.phase("permissions"):
+                field_ = _plan_permissions(artifact, clients, rows, foreign_rows, settings, keys, meta)
+            if field_ is not None:
+                artifact["permissions"] = field_
         if plan_only and plan_dir is not None and keys is not None and not no_secrets:
             _seal_literals(artifact, settings["_plain"], keys, store_id, stack)
         with perf.phase("plan.hash"):

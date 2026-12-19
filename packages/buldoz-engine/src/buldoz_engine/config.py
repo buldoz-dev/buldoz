@@ -389,7 +389,7 @@ def load_project(
 
 _PERMISSION_CHOICES = {"check": ("off", "warn", "enforce"), "unknown": ("warn", "fail"),
                        "check_with": ("resolve", "observe", "secrets", "apply")}
-_PERMISSION_FLAGS = ("scope_tags", "guard_markers", "include_contingent")
+_PERMISSION_FLAGS = ("record", "scope_tags", "guard_markers", "include_contingent")
 
 
 def _permissions(table: Mapping[str, Any]) -> dict[str, Any]:

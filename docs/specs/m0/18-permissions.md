@@ -576,8 +576,11 @@ Additive within `buldoz.v1` (the file's rule). Not applied yet: the
 
 ### In the plan artifact
 
-A plan made with a provider serving `Permissions` carries a top-level
-`permissions` field ([08 § Artifact](08-plan.md#artifact); additive within
+A plan made with a provider serving `Permissions` **and asked for it**
+(owner default 12-19, speed first: `permissions.check` not `off`,
+`permissions.record = true`, `--permissions-check warn|enforce` on `bdz
+apply`, or `plan --check-permissions`; a plain plan computes nothing)
+carries a top-level `permissions` field ([08 § Artifact](08-plan.md#artifact); additive within
 `plan_version` 1, optional in [plan.schema.json](plan.schema.json) since
 M7.3):
 
@@ -619,8 +622,9 @@ is a warning.
 **◆ Inserted between steps 4 and 5 of [08 § Apply](08-plan.md#apply)**
 (after the row check: cheapest failures first; before any cloud mutation):
 
-4b. With `permissions.check` = `warn` or `enforce` and a provider serving
-`check`: check the artifact's requirements (recomputed by the engine for
+4b. With `permissions.check` = `warn` or `enforce` (owner default 12-19:
+`off` when nothing is configured — a plain `bdz apply` makes no check
+call) and a provider serving `check`: check the artifact's requirements (recomputed by the engine for
 `bdz apply` without a file) against the principals of this run's phases
 (their `WhoAmI` principals, already known from step 3's identity check).
 
@@ -645,8 +649,8 @@ error[apply.permissions_denied]: the apply identity lacks 1 permission this plan
 
 - Checking APIs simulate; they can be wrong both ways (§ AWS: session
   policies, resource-control policies). `enforce` is therefore opt-in
-  (◆ default `warn`, open question 1), and `--permissions-check off|warn|enforce`
-  overrides the setting for one run.
+  (owner default 12-19: `off` unless configured, open question 1), and
+  `--permissions-check off|warn|enforce` overrides the setting for one run.
 - **Runtime `Forbidden` enrichment**: whether or not a check ran, a
   `Forbidden` error ([05 § Error taxonomy](05-backend.md#error-taxonomy))
   on an action whose plan has requirements is reported with the
@@ -671,7 +675,8 @@ Configuration (`buldoz.toml`, environment overlays as usual,
 
 ```toml
 [permissions]
-check = "warn"                 # off | warn | enforce — the apply pre-check (◆ default)
+check = "off"                  # off (default) | warn | enforce — the apply pre-check
+record = false                 # true: plans carry `permissions` without a check
 unknown = "warn"               # warn | fail
 check_with = "observe"         # phase whose credentials run checks
 scope_tags = true              # ownership conditions in documents
@@ -945,7 +950,8 @@ document for that role: `render` returns two documents with different
   (`ResourcePolicy` is "not supported for IAM roles"). So: a session
   policy on the apply session can deny what the simulator allows, and a
   key or bucket policy can allow what it denies (cross-account KMS keys) —
-  hence `warn` by default.
+  hence never `enforce` by default (the engine's default is `off`, owner
+  default 12-19; `warn` is the cautious choice when a check is wanted).
 - Pattern resources: the simulator matches resource strings literally; the
   provider substitutes a synthetic name for each `*` segment
   (`orders-buldozcheck`) so `arn:…:orders-*` statements match. ◆ Verify on
@@ -1253,20 +1259,25 @@ identification names `identify:recover`), `config.py` (`[permissions]`),
 PM-17, PM-18's `policy` (`conformance/permissions/test_checks.py`). Where
 the doc left a choice (◆):
 
-- **The field is always there when a provider serves `Permissions`**
-  (open question 2 as proposed), absent otherwise (plain providers, the
-  capability off): plan mode, aggregated, every phase, the engine's `store`
-  requirements included, coverage per backend with `codec: instance` (the
-  run's `WhoAmI` codecs). Computed after the plan, before `plan_hash`; a
-  provider error stops the plan (`permissions.provider_error`). It depends
-  on the plan's inputs and on `permissions.check` (the check's own
-  `check_permissions` is listed unless `off`), never on an identity:
-  changing principals or credentials keeps the hash (PM-13).
+- **The field is opt-in** (owner default 12-19, speed first; supersedes
+  open question 2's "always"): computed only when the run asks for it —
+  `permissions.check` (or `--permissions-check`) not `off`,
+  `permissions.record = true` (the field without any check: a reviewer
+  sees the permissions in the plan), or `plan --check-permissions`; and
+  only when a provider of the plan serves `Permissions` (never with plain
+  providers or the capability off). Plan mode, aggregated, every phase, the
+  engine's `store` requirements included, coverage per backend with
+  `codec: instance` (the run's `WhoAmI` codecs). Computed after the plan,
+  before `plan_hash`; a provider error stops the plan
+  (`permissions.provider_error`). It depends on the plan's inputs and on
+  that configuration (the check's own `check_permissions` is listed only
+  with a check on), never on an identity: changing principals or
+  credentials keeps the hash (PM-13).
 - **Requirements no type gives** (level 3 only, else `missing`):
   `get_secret` per store ref the run reads (`ssm:` / `secretsmanager:`,
-  resource the URI without its `backend@`; `env:` refs need nothing; ◆
-  another stack's `buldoz:` handles are not listed yet — the producer's key
-  is read through the store, a gap for M7.4); `put_secret` per sink of a
+  resource the URI without its `backend@`; `env:` refs need nothing;
+  another stack's `buldoz:` handles are not listed — the producer's key is
+  read through the store — **left for M7.4**, owner default 12-19); `put_secret` per sink of a
   created node; `unwrap_key` of the store's HMAC key (context stack `*`)
   and the stack's data keys under a `kms:` KEK, `wrap_key` when an apply
   makes the stack's first data key, the context `{store, stack, purpose}`
@@ -1282,8 +1293,10 @@ the doc left a choice (◆):
   written (as the other strict findings); without it a warning, the usual
   exit code. The result goes to the `permissions.check` event and the
   "Permissions" section, never into the artifact.
-- **Step 4b** runs only where the artifact has the field and a provider of
-  the plan serves `check`; nothing else makes a call. Principals: this
+- **Step 4b** runs only with a check on (default `off`: no call at all),
+  where the artifact has the field and a provider of the plan serves
+  `check`. A check asked for (`--permissions-check warn`) on a plan file
+  without the field is a run warning, not a call. Principals: this
   run's `WhoAmI` per phase (`permissions.principals` is for plan time and
   `permissions check`: at apply the identities are known); a phase whose
   credentials this run cannot get answers `unknown`. `bdz apply` without a
@@ -1293,13 +1306,15 @@ the doc left a choice (◆):
   same file applies once fixed. Warnings (`warn`, contingent denials,
   unknowns) are run warnings `{kind: permissions}`; the refusal's own items
   are not repeated as warnings.
-- **Cost of the default `warn`** (open question 1 as proposed): on the
-  fake at N=1,000 the pre-apply check takes 27 ms of a 2.8 s first apply
-  (5 ms for a one-change apply), 0 with `off`; the field 0.32 s of the plan
-  (7 ms for a no-op plan). Measured with no `[permissions]` section.
-  Building it, the aggregation's subsumption pass was quadratic (1.3 s at
-  N=1,000): exact selectors are now indexed and equality keys are
-  sorted-key JSON (the output order stays JCS's).
+- **Defaults cost nothing** (owner default 12-19: `check = "off"`, field
+  opt-in). On the fake at N=1,000 (min of 3, bench lifecycle): with no
+  `[permissions]` section, first plan 0.60 s and first apply 2.38 s
+  against 0.58 s and 2.35 s before M7.3 (noise; field and check phases
+  0); with `check = "warn"`, the field adds 0.32 s to the plan (7 ms for a
+  no-op plan) and the check 26 ms to the apply (5 ms for a one-change
+  apply). Building it, the aggregation's subsumption pass was quadratic
+  (1.3 s at N=1,000): exact selectors are now indexed and equality keys
+  are sorted-key JSON (the output order stays JCS's).
 - **`Forbidden` enrichment** comes from the artifact's apply-phase
   requirements of the action (`why.action_id`): the message gains `(needed:
   <action> on <resource> — <address> <operations>; …)` and the error a
@@ -1339,14 +1354,16 @@ the doc left a choice (◆):
   document's own tag statements read as denied. Its check needs
   `fake:SimulatePrincipalPolicy` under enforcement, like the real API.
 - **`[permissions]` is validated** at load: `check` off|warn|enforce,
-  `unknown` warn|fail, `check_with` a provider phase, booleans,
+  `unknown` warn|fail, `check_with` a provider phase, booleans (`record`,
+  `scope_tags`, `guard_markers`, `include_contingent`),
   `principals.<backend>.<phase>` non-empty strings, `render.<kind>` tables.
 
 ## ◆ Open questions for the owner
 
-1. **Default of `permissions.check`**: `warn` (proposed: simulators can be
+1. ✅ *Owner default 12-19: `off` unless configured; the plan field is
+   opt-in too (question 2).* **Default of `permissions.check`**: `warn` (proposed: simulators can be
    wrong both ways) or `enforce` when the provider serves `check`?
-2. **Plan artifact**: always carry `permissions` when the provider serves
+2. ✅ *Owner default 12-19: opt-in (§ M7.3 as built).* **Plan artifact**: always carry `permissions` when the provider serves
    it (proposed), or only with `--check-permissions`? Always means a
    provider upgrade that refines its derivation changes plan hashes (it
    already changes `inputs.providers`).

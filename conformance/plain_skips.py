@@ -94,6 +94,7 @@ SKIPS: dict[str, str] = {
     "conformance/engine/test_registry_match.py::test_en54_provider_serving_another_entry": ENTRY_HASH,
     "conformance/permissions/test_provider_level.py::": PERMISSIONS,
     "conformance/permissions/test_checks.py::test_pm13_plan_artifact_permissions_under_plan_hash": PERMISSIONS,
+    "conformance/permissions/test_checks.py::test_defaults_no_field_no_check_call": PERMISSIONS,
     "conformance/permissions/test_checks.py::test_pm08_": PERMISSIONS,
     "conformance/permissions/test_checks.py::test_pm09_": PERMISSIONS,
     "conformance/permissions/test_checks.py::test_pm10_": PERMISSIONS,

@@ -370,7 +370,7 @@
     },
     "permissions": {
       "type": "object",
-      "description": "(proposal, M7.3) What applying this plan needs, per backend and phase (18 § In the plan artifact): plan mode, aggregated, every phase the apply run uses. Present when a provider of the plan serves the permissions capability. Covered by plan_hash; never a check result (those depend on the identity).",
+      "description": "(proposal, M7.3) What applying this plan needs, per backend and phase (18 § In the plan artifact): plan mode, aggregated, every phase the apply run uses. Opt-in: present when the run asked for it ([permissions] check on or record = true, --permissions-check, plan --check-permissions) and a provider of the plan serves the permissions capability. Covered by plan_hash; never a check result (those depend on the identity).",
       "required": ["requirements", "coverage"],
       "additionalProperties": false,
       "properties": {

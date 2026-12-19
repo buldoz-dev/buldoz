@@ -26,14 +26,31 @@ MUTATING = {"create", "update", "delete", "tag", "untag", "put_secret"}
 NAMED = f"fake:{ACCOUNT}:Named/"
 
 
+WARN = '[permissions]\ncheck = "warn"\n'
+
+
 @pytest.fixture
-def perms(project, control, tmp_path) -> Perms:
+def bare(project, control, tmp_path) -> Perms:
+    """No `[permissions]` section: the defaults (no field, no check)."""
     return Perms(project, control, tmp_path)
+
+
+@pytest.fixture
+def perms(bare) -> Perms:
+    """`[permissions] check = "warn"`: plans carry the field, applies check."""
+    _append_toml(bare, WARN)
+    return bare
 
 
 def _append_toml(perms: Perms, text: str) -> None:
     path = perms.project.root / "buldoz.toml"
     path.write_text(path.read_text("utf-8") + "\n" + text, "utf-8")
+
+
+def _set_permissions(perms: Perms, text: str) -> None:
+    """Replace the fixture's `[permissions]` body."""
+    path = perms.project.root / "buldoz.toml"
+    path.write_text(path.read_text("utf-8").replace(WARN, f"[permissions]\n{text}"), "utf-8")
 
 
 def _stack_documents(perms: Perms, *config: str, drop: str | None = None) -> dict[str, list[dict[str, Any]]]:
@@ -98,6 +115,34 @@ def test_pm13_plan_artifact_permissions_under_plan_hash(perms):
     assert applied.event("apply")["plan_hash"] == event["plan_hash"]
 
 
+def test_defaults_no_field_no_check_call(bare):
+    """Owner default 12-19 (speed first): without `[permissions]` a plan
+    computes no field and an apply makes no check call; `record = true`
+    gives the field alone; `--permissions-check` on a plan file without the
+    field is a warning, not a call."""
+    bare.apply("v=1")
+    event = bare.plan("v=1", "size=5")
+    assert "permissions" not in adapter.plan_artifact(event["plan_path"])
+    since = bare.mark()
+    applied = bare.bdz("apply", "--yes", "--json", "--permissions-check", "warn", event["plan_path"])
+    assert applied.code == 0, applied.stderr + applied.stdout
+    assert [c for c in bare.calls(since) if c["op"] == "simulate"] == []
+    assert any(w.get("kind") == "permissions" and "no `permissions` field" in w["message"]
+               for w in applied.event("apply")["warnings"])
+    assert [e for e in applied.events if e.get("event") == "permissions.check"] == []
+    since = bare.mark()
+    assert bare.bdz("apply", "--yes", "-c", "v=1", "-c", "size=6").code == 0
+    assert [c for c in bare.calls(since) if c["op"] == "simulate"] == []
+    _append_toml(bare, "[permissions]\nrecord = true\n")
+    recorded = bare.plan("v=1", "size=7")
+    field = adapter.plan_artifact(recorded["plan_path"])["permissions"]
+    assert field["requirements"]  # without the check's own requirement: no check is on
+    assert "fake:SimulatePrincipalPolicy" not in {r["action"] for r in field["requirements"]}
+    since = bare.mark()
+    assert bare.bdz("apply", "--yes", recorded["plan_path"]).code == 0
+    assert [c for c in bare.calls(since) if c["op"] == "simulate"] == []
+
+
 def test_pm13_no_field_without_the_capability(perms):
     perms.apply("v=1")
     perms.control.control("permissions", mode="off")
@@ -147,7 +192,7 @@ def test_pm08_enforce_without_a_plan_file_and_from_config(perms):
     check = "enforce"`; a bad `[permissions]` value is a config error."""
     perms.apply("v=1")
     perms.enforce(_stack_documents(perms, "v=1", "auto=yes", "size=5", drop="fake:CreateNamed"))
-    _append_toml(perms, '[permissions]\ncheck = "enforce"\n')
+    _set_permissions(perms, 'check = "enforce"\n')
     since = perms.mark()
     result = perms.bdz("apply", "--yes", "--json", "-c", "v=1", "-c", "auto=yes", "-c", "size=5")
     assert result.code == 1, result.stderr + result.stdout
@@ -207,7 +252,7 @@ def test_pm10_unknown_decisions(perms):
         assert any("unknown" in w["message"] for w in result.event("apply")["warnings"])
         perms.apply("v=1")  # back: the next plan has the same actions
     # permissions.unknown = "fail": an abort under enforce, before any mutating call
-    _append_toml(perms, '[permissions]\nunknown = "fail"\n')
+    _set_permissions(perms, 'check = "warn"\nunknown = "fail"\n')
     plan = perms.plan("v=1", "auto=yes", "size=5")
     since = perms.mark()
     result = perms.bdz("apply", "--yes", "--json", "--permissions-check", "enforce", plan["plan_path"])
@@ -367,8 +412,10 @@ def kms(tmp_path, fake_cloud, control):
             self.providers = {"fake": {"command": [sys.executable, "-m", "buldoz_fake.provider"],
                                        "env": {"BULDOZ_FAKE_SOCKET": fake_cloud,
                                                "BULDOZ_FAKE_REGISTRY": str(REGISTRY)}}}
-            self.settings = {"encryption": {"kek": f"kms:{BACKEND}@key/primary", "mode": "fields",
-                                            "backends": {BACKEND: {"kind": "fake", "config": dict(INSTANCE)}}}}
+            self.settings = {"permissions": {"record": True},
+                             "encryption": {"kek": f"kms:{BACKEND}@key/primary", "mode": "fields",
+                                            "backends": {BACKEND: {"kind": "fake",
+                                                                   "config": dict(INSTANCE)}}}}
             control.cloud("put_secret", uri="ssm:/pm/db", value="pm-db-password-0123456789")
 
         def run(self, plan_only: bool = False, **cfg: str) -> dict[str, Any]:
@@ -418,7 +465,7 @@ def crash(tmp_path, fake_cloud, control) -> Crash:
 
 
 def test_pm05_contingent_identify_recover(crash):
-    planned = crash.plan(kind="named")
+    planned = crash.apply(plan_only=True, settings={"permissions": {"record": True}}, kind="named")
     reqs = planned["permissions"]["requirements"]
     contingent = [r for r in reqs if r["contingent"]]
     assert {w["operation"] for r in contingent for w in r["why"]} == {"identify:recover"}

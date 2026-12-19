@@ -334,6 +334,7 @@ class Executor:
         # 08 step 4b (M7.3): set by the preflight; the plan's requirements per action (Forbidden enrichment)
         self.permissions_check: dict[str, Any] | None = None
         self.permissions_blocking: list[dict[str, Any]] = []  # what the refusal names (08 step 4b)
+        self.permissions_notes: list[str] = []  # a check asked for with nothing to check
         self._needs: dict[str, list[Mapping[str, Any]]] = {}
         self.limits = RateLimits()
         self._inflight: dict[str, _Inflight] = {}
@@ -461,6 +462,8 @@ class Executor:
     def _permission_warnings(self, result: ExecutionResult) -> None:
         """08 step 4b ``warn`` (and what never blocks: contingent denials,
         unknowns): one run warning per requirement the check did not allow."""
+        for note in self.permissions_notes:
+            result.warnings.append({"kind": "permissions", "message": note})
         if self.permissions_check is None:
             return
         from .permissions import warnings_of
