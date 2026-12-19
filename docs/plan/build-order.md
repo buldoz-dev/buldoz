@@ -154,6 +154,10 @@ M7.2 done 2026-12-19 ([18 § M7.2 as built](../specs/m0/18-permissions.md#m72-as
 | M7.4 | AWS: Service Authorization Reference snapshot, derivation from mappings (`x-permissions`), hook call declarations, CloudFormation cross-check, Cloud Control types, IAM policy render with splitting, `SimulatePrincipalPolicy` check | buldoz-aws | provider tests (18 § Conformance) |
 | M7.5 | test-infra runner allows generated (diffed against the hand-written ones, then replacing them); nightly under the generated documents | buldoz-aws | nightly green |
 
+### Utility providers (proposal)
+
+What replaces hashicorp/random, null, time, local, external, template, tls, archive, http and cloudinit (derived values, generators, the plan's clock, pinned lookups, assets), with its own build order: [utilities.md](utilities.md).
+
 ## Notes on order
 
 - Step 1 established the test conventions every later step follows:
