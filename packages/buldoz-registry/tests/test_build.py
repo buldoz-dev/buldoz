@@ -73,6 +73,10 @@ def test_schema_paths_follow_refs_and_list_items_and_stop_on_recursion():
     (lambda e: e["fake:Tagged"]["names"].update({"/Labels": "mode"}), "registry.build.name_collision"),
     (lambda e: e["fake:Tagged"]["names"].update({"/Ghost": "ghost"}), "registry.build.unknown_path"),
     (lambda e: e["fake:Tagged"].update(identity={"primary": []}), "registry.entry_invalid"),
+    (lambda e: e["fake:Composite"]["methods"].update({"/Versioning": "versioning"}), "registry.build.unknown_method"),
+    (lambda e: e["fake:Composite"]["methods"].update({"/Tags": "tag"}), "registry.build.unknown_method"),
+    (lambda e: e["fake:Composite"]["methods"].update({"/CorsRules": "lifecycle_rule"}),
+     "registry.build.method_collision"),
 ])
 def test_each_semantic_rule_is_enforced(mutate, code):
     entries = _fake()
@@ -106,6 +110,48 @@ def test_names_are_derived_and_layers_only_list_exceptions():
     result = build([layer], ns="fake", version="0")
     names = result.entries["fake:Composite"]["names"]
     assert names["/Encryption/KeyId"] == "kms_key" and names["/Tags/*/Value"] == "value"
+
+
+def test_methods_are_derived_and_layers_only_list_exceptions():
+    """12 § A9: set_ for top-level objects, add_ for lists (top level or one
+    level down in such an object); read-only paths and tags get none."""
+    entries = _fake()
+    entries["fake:Composite"]["methods"] = {"/LifecycleConfiguration/Rules": "lifecycle_rule", "/Encryption": None}
+    for e in entries.values():
+        if e["type"] != "fake:Composite":
+            e.pop("methods", None)
+    layer = layer_from_docs("curated", [(e, f"{t}.json") for t, e in entries.items()], VECTORS)
+    result = build([layer], ns="fake", version="0")
+    assert result.entries["fake:Composite"]["methods"] == {
+        "/CorsRules": "cors_rule", "/LifecycleConfiguration": "lifecycle_configuration",
+        "/LifecycleConfiguration/Rules": "lifecycle_rule",
+        "/PublicAccessBlockConfiguration": "public_access_block_configuration"}
+    assert result.entries["fake:Tagged"]["methods"] == {"/Labels": "label"}  # Tags: the ownership tag property
+    assert "methods" not in result.entries["fake:Opaque"]
+
+
+def test_derived_methods_that_collide_are_left_out():
+    entries = {"fake:Single": _fake()["fake:Single"]}
+    schema = entries["fake:Single"]["schema"]["properties"]
+    schema["AB"] = {"type": "object", "properties": {"Items": {"type": "array", "items": {"type": "string"}}}}
+    schema["ABItems"] = {"type": "array", "items": {"type": "string"}}
+    schema["Rules"] = {"type": "array", "items": {"type": "string"}}
+    schema["AddRule"] = {"type": "string"}
+    layer = layer_from_docs("curated", [(entries["fake:Single"], "s.json")], VECTORS)
+    methods = build([layer], ns="fake", version="0").entries["fake:Single"].get("methods", {})
+    # a_b_item twice, and add_rule is the property name of AddRule: left out
+    assert methods == {"/AB": "ab"}
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("rules", "rule"), ("policies", "policy"), ("addresses", "address"), ("statuses", "status"),
+    ("ingress", "ingress"), ("status", "status"), ("analysis", "analysis"), ("cors_rules", "cors_rule"),
+    ("matches", "match"), ("boxes", "box"),
+])
+def test_singular(name, expected):
+    from buldoz_registry.methods import singular
+
+    assert singular(name) == expected
 
 
 def test_cfn_overlay_maps_identity_tagging_defaults_and_handlers():

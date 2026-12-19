@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FE-24"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Composite `store`: name `store-1`; enc = set_encryption(algorithm KMS, key_id k1); rule = add_lifecycle_rule(id r0, status Enabled); rule2 = add_lifecycle_rule(id r1, status Disabled).",
+    "fake:Parent `key`: description = <enc.key_id>.",
+    "fake:Parent `rule-id`: description = <rule2.id> (the rule's Id, index 1).",
+    "fake:Parent `lowered`: description = apply(<enc.algorithm>, lowercase) (a literal the program set: known, no known_reads).",
+    "fake:Named `whole`: name `whole`, policy {encryption: <enc> (the handle itself), first_rule: <rule>}."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "set_/add_ return handles: their values are refs into the parent's property path, known when set literally."
+}

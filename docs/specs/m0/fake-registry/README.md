@@ -23,13 +23,17 @@ provenance.json          side table: every entry is layer "curated", hand-writte
 | `fake:Tagged` | tags on create, provider-assigned `Id`, autonamed create-only `Name`, set-typed `Labels` (`set_key: []`), `case_insensitive@1` on `Mode`, **provider-computed** `Endpoint` (changes on every write; the daemon's `stable_computed` control keeps it, PL-08) | EN-01/02/04, EN-15/16, MV-01/02, FE-16, PL-08, PL-09 (as the source), WP-08 |
 | `fake:TaggedLate` | create then tag, **idempotency none** (non-idempotent create), `unowned_since` | EN-21, EN-20 (tag-after-create row) |
 | `fake:Named` | natural key + **derived identity** (`derive` Arn), autonamed `Name`, **create-only `Target`** to wire to `fake:Tagged.Endpoint`, `json_semantic@1` on `Policy` | EN-03, EN-12/13, PL-07, PL-09, FE-21 |
-| `fake:Composite` | 4 steps (create, tags, versioning, encryption with `reset`), delete steps with optional `empty`, tags not accepted by create | EN-22, EN-23, WP-04 |
+| `fake:Composite` | 5 steps (create, tags, versioning, encryption with `reset`, config), delete steps with optional `empty`, tags not accepted by create; compound properties of 12 § A9 (`Encryption`, `PublicAccessBlockConfiguration`, `LifecycleConfiguration` with a required `Rules` list, `CorsRules`) and a `methods` naming overlay (`set_lifecycle`, `add_lifecycle_rule`, `set_public_access_block`) | EN-22, EN-23, WP-04, FE-24 |
 | `fake:Parent` + `fake:Rule` | **exclusive** collection; tagless `parent_exclusive` child with natural key; `cidr@1` on `Cidr`; consistency pair on `ParentId` (after `fake:Parent`, retry `Invalid`/`NotFound` for `PT1M`) | EN-10, EN-32, RB-06, MV-12, MV-19, RG-05, RG-07 |
 | `fake:Additive` + `fake:Member` | **additive** collection; tagless natural-key member | EN-11 |
 | `fake:Opaque` | **state_only**, client-token idempotency (the client-token row of EN-20) | EN-20, MV-02, RB-01 |
 | `fake:Slow` | **LRO** create and delete | EN-24, EN-25, WP-03 |
 | `fake:Single` | **no bulk observe** (per-resource reads), natural key | EN-41, DR-05, WP-05, WP-09 |
 | `fake:Secretive` | **generated sensitive** read-only `Secret`, **write-only sensitive** `Password` | SC-01…04, SC-11, EN-02 (write-only row), EN-29, SE-01…04 |
+
+`methods` (front-end `set_`/`add_` methods, [11 § Front-end methods](../11-registry-format.md#front-end-methods))
+is derived by the build; only `fake:Composite`'s three exceptions are
+hand-written.
 
 Every type except `fake:Rule`, `fake:Member` and `fake:Opaque` carries the
 ownership markers in `Tags` (`list_kv`, `set@1` with `set_key: ["Key"]`).

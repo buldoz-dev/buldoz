@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FE-24"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.already_set",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Composite `a`: name `a-1`, cors_rules [{allowed_methods: [GET], allowed_origins: ['*']}].",
+    "fake:Composite `b`: name `b-1`, cors_rules = <a.cors_rules>; then b.add_cors_rule(allowed_methods [PUT], allowed_origins ['*'])."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "add_<item> into a list given whole as a value known only at apply is refused."
+}

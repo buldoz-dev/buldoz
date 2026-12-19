@@ -207,6 +207,9 @@ expect these codes:
 | `fe.sensitive_literal` | put a sensitive literal where it would be stored in clear (export, replacement trigger) |
 | `fe.config_missing`, `fe.config_type` | read a missing configuration key, or one of the wrong type |
 | `fe.no_registry`, `fe.invalid_data_source`, `fe.invalid_move`, `fe.not_in_synth` | used a namespace without a bundle, a malformed data source, a malformed `moved_out`, or the API outside synth |
+| `fe.already_set` | configured a compound property twice ([A9](#a9-compound-properties)): `set_<prop>` on a property that already has a value (constructor argument, an earlier `set_`, items an `add_` put in it), or `add_<item>` into a list given whole as a value known only at apply |
+| `fe.not_a_resource` | gave a property handle ([A9](#a9-compound-properties)) where a resource is expected (`depends_on`, `parent`, `provider`, an address), or asked one for its address or identifier |
+| `fe.changed_after_read` | changed a property with `set_`/`add_` after an `apply` (or a `known` question to the engine) read it or a value inside it ([A9](#a9-compound-properties)) |
 | `fe.error` | anything else a front-end diagnoses |
 
 Errors the engine answers ([06](06-synth-rpc.md#methods-synth--engine): `LockMiss`,
@@ -248,6 +251,118 @@ known non-string value inside a string (01 fixes it, but JavaScript's own
 helper's output is not compared), the integer/float distinction of
 JavaScript numbers (`1.0` is `1`), error messages, origins, and the
 `program` block.
+
+## A9. Compound properties
+
+**Decided (12-19).** A type like an S3 bucket carries several compound
+settings: versioning, encryption, a public access block (single nested
+objects), lifecycle rules, CORS rules (lists). A program configures them in
+one of two ways, and both give the same IR:
+
+1. **Nested constructor arguments**, the primary form (Pulumi aws-native,
+   CDK L1 props): `s3.Bucket("b", versioning_configuration={"status": "Enabled"})`.
+2. **Generated methods on the resource**, from the type's registry entry:
+   - `set_<prop>(…)` for each **single nested object** property:
+     `b.set_versioning(status="Enabled")`, `b.set_encryption(…)`,
+     `b.set_public_access_block(…)`. Callable **once**: a second call, or a
+     call for a property the constructor was given, is `fe.already_set`.
+   - `add_<item>(…)` for each **list** property: `b.add_lifecycle_rule(…)`,
+     `b.add_cors_rule(…)`. Callable any number of times, from anywhere in
+     the program (a function, a component given the bucket), until synth
+     ends. Items go **after** the ones the constructor or `set_` gave, in
+     call order; the list (and, one level down, the object holding it) is
+     created when absent.
+
+No method chaining: a method never returns the resource to configure it
+further.
+
+**Which methods.** The entry's `methods` field
+([02](02-registry.md#type-entry), [11](11-registry-format.md#front-end-methods))
+lists them, keyed by JSON Pointer, alongside `names`:
+
+- a top-level object property with declared properties → `set_<stem>`;
+- a list property at the top level, or inside such an object (one level
+  down: `LifecycleConfiguration.Rules`) → `add_<stem>`;
+- read-only properties and the ownership tag property (tags have their own
+  map form, [B6](#b6-providers)) get none; deeper paths are set through the
+  value given to the method.
+
+The registry build derives every stem: a `set_` stem is the property's name
+(`encryption`), an `add_` stem the singular of the path's names joined by
+`_` (`/CorsRules` → `cors_rule`). Where that reads badly, the **naming
+overlay** names it: an exception in a registry layer's `methods`, keyed like
+`names` (`/VersioningConfiguration: versioning`,
+`/LifecycleConfiguration/Rules: lifecycle_rule`; `null` removes a method).
+It lives in the curated layer next to the type's other hand-written facts
+(buldoz-aws: `registry/curated`), and the bundle carries the merged result,
+so every front-end reads the same list and none derives names itself.
+Method names never collide with each other or with a property name (a
+registry build error, rule 10). Stems are in the Python spelling of `names`;
+JavaScript writes `setVersioning`, `addLifecycleRule` ([C2](#c2-names)).
+
+**Arguments and checks.** `set_` takes the object (a mapping, or keyword
+fields in the program's spelling); `add_` takes the item (a mapping or
+keyword fields for an object item, the value itself for a list of scalars).
+The value is checked at the call, with the call's origin, exactly like the
+same value given to the constructor: names, types, enums, patterns, bounds,
+read-only, required keys inside it, sensitivity (a secret given to a method
+marks its path in `sensitive_paths`, list index included). One exception: a
+**required list that has an `add_` method** may still be empty when its
+object is given (`set_lifecycle(transition_default_minimum_object_size=…)`
+before any `add_lifecycle_rule`); it is checked when synth ends
+(`fe.missing_required`, origin: the resource).
+
+**Return value: a handle.** `set_` and `add_` return a handle on the
+property they filled (`b.versioning`, `b.lifecycle_configuration.rules[2]`):
+
+- not a resource: no address, no identifier, no IR node of its own. Given
+  where a resource is expected (`depends_on`, `parent`, `provider`, an
+  address-taking API), or asked for its address or `id` (names its value
+  does not have: a lifecycle rule's `id` is the rule's `Id`), it is
+  `fe.not_a_resource`.
+- its values are referenced like outputs: `v.status` is a `ref` into the
+  parent's property path (`{"$t": "ref", "address": "b", "path":
+  ["VersioningConfiguration", "Status"]}`); the handle itself as a value is
+  a ref to the whole object or item. A part the program set to a literal is
+  known without asking the engine ([A4](#a4-deferred-functions-apply)). An
+  unknown name is `fe.unknown_property`.
+- diagnostics name it by the parent's address and the property path in the
+  program's spelling (`b.versioning`, `site.lifecycle_configuration.rules[2]`);
+  a plan shows the parent's one node, its property paths as usual
+  ([13](13-cli-config.md)).
+
+**One owner, one node.** Every form folds into the parent's single IR node:
+one owner per cloud object, so the plan, the diff and the state see one
+resource, applied by its composite steps ([02](02-registry.md#composites)).
+Synth emits the IR when the program ends, so a change before then is safe —
+with one guard: an `apply` that read a property (or a value inside it), or a
+`known` question the engine answered about it, must not see it change
+afterwards; a `set_`/`add_` touching such a path is `fe.changed_after_read`
+(the function would have run on a stale value).
+
+**Only on resources the program declares.** A handle needs the resource
+object. Objects the program reads but does not own (`Resource.get`,
+`StackReference.resource`) have no methods (`fe.unsupported`): configuring
+a sub-setting of an object another stack, or nobody, manages is a future
+partial-ownership design, out of scope here.
+
+**Terraform conversion.** The split S3 resources of Terraform's AWS provider
+(`aws_s3_bucket_versioning`, `aws_s3_bucket_server_side_encryption_configuration`,
+`aws_s3_bucket_public_access_block`, `aws_s3_bucket_lifecycle_configuration`,
+`aws_s3_bucket_cors_configuration`…) configure one setting of the bucket's
+cloud object. Principle for a converter (none exists yet): such a resource
+becomes a method call on the parent declared in the same program
+(`b.set_versioning(…)`, `b.set_encryption(…)`, one `b.add_lifecycle_rule(…)`
+per `rule` block, or `set_lifecycle(rules=[…])`); its `bucket = aws_s3_bucket.b.id`
+argument is what names the parent. Where CloudFormation has a type of its
+own for it (`aws_s3_bucket_policy` → `AWS::S3::BucketPolicy`), it stays a
+resource. A sub-resource whose parent the program does not declare is the
+partial-ownership case above.
+
+**Speed.** Methods are built once per class from `methods`, when the class
+is built (only the types a program uses); a resource that calls none pays
+nothing, and a call costs what converting the same constructor argument
+costs.
 
 
 ---
@@ -467,6 +582,7 @@ shipped with the SDK.
 | stack outputs stored with values | exports are pointers, read live (16) |
 | `transformations` / `transforms`, `hooks`, dynamic providers, Automation API, `deleted_with`, `version=` | not supported: error with hint |
 | `Output` in f-strings is an error | works (token → `interp`) |
+| compound settings only as nested arguments (aws-native), or split resources (`pulumi_aws` `BucketVersioningV2`) | nested arguments, or `set_<prop>` / `add_<item>` on the resource, folded into its one node (A9, B11) |
 
 ## B10. Determinism and testing
 
@@ -480,6 +596,28 @@ shipped with the SDK.
   `RpcError("LockMiss")`), `known` values and other stacks' values supplied
   by the test, `autoname` left unresolved; the IR is validated (01) and
   returned for the user's unit tests.
+
+## B11. Compound properties
+
+[A9](#a9-compound-properties) in Python:
+
+```python
+site = aws.s3.Bucket("site", versioning_configuration={"status": "Enabled"})   # constructor form
+enc = site.set_encryption(server_side_encryption_configuration=[...])          # once
+site.set_public_access_block(block_public_acls=True, restrict_public_buckets=True)
+
+def expire_logs(bucket, days):                    # anywhere, until the program returns
+    return bucket.add_lifecycle_rule(id="logs", status="Enabled", expiration_in_days=days)
+
+rule = expire_logs(site, 30)                      # handle: site.lifecycle_configuration.rules[0]
+aws.ssm.Parameter("rule-id", type="String", value=rule.id)   # ref into site's properties
+```
+
+- Methods are plain methods of the generated class (`set_<stem>(args=None,
+  /, **fields)`, `add_<stem>(item=None, /, **fields)`), so IDEs and `bdz sdk
+  stubs` see them; the handle is a `buldoz.PropertyHandle`, an `Output` on
+  the parent's property path (`.apply`, f-strings, lifting all work).
+- `None` fields are left out, as in the constructor.
 
 ---
 
@@ -529,6 +667,12 @@ program that declares nothing is `NoEmit`.
   stubs` for Python, are the next step.
 - `addressOf(resource)` gives the address (01); `resource.id` is the primary
   identifier, as in Python.
+- Compound properties ([A9](#a9-compound-properties)): `set` / `add` and
+  the camelCase stem (`b.setVersioning({status: "Enabled"})`,
+  `b.addLifecycleRule({id: "logs", status: "Enabled"})`, `b.addLabel("x")`
+  for a list of scalars); the handle is an `Output` on the parent's path
+  (`rule.id`, `${rule.status}`), and `addressOf(handle)` is
+  `fe.not_a_resource`.
 - Options ([A6](#a6-resource-options--ir)) in camelCase: `protect`,
   `retainOnDelete`, `ignoreChanges`, `replaceOnChanges`,
   `replacementTrigger`, `deleteBeforeReplace`, `dependsOn`,

@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FE-24"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Composite `site`: name `site-1`, lifecycle_configuration {rules: [{id: r0, status: Enabled}]}, cors_rules [{allowed_methods: [GET], allowed_origins: ['*']}].",
+    "site.add_lifecycle_rule(id r1, status Enabled, expiration_in_days 30) (the overlay names /LifecycleConfiguration/Rules `lifecycle_rule`).",
+    "A function expire(bucket, id, days) calling bucket.add_lifecycle_rule(id, status Disabled, expiration_in_days days); called as expire(site, 'r2', 90).",
+    "Component 'acme:index:Cors'(name, bucket): bucket.add_cors_rule(allowed_methods [PUT, POST], allowed_origins ['https://example.com'], max_age 600); declares fake:Tagged `<name>-log` (name `<name>-log`, parent = the component), then on it add_label('b') and add_label('a'). Instantiated as Cors('cors', site).",
+    "site.add_lifecycle_rule({id: r3, status: Enabled}) (the item as a mapping)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "add_<item> appends after the constructor's items in call order, from the program, a function and a component; derived names add_cors_rule, add_label."
+}

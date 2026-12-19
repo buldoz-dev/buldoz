@@ -40,7 +40,7 @@ from .conftest import BACKEND, INSTANCE, MARKERS, OVERLAY, REGISTRY, provider_en
 ROOT = Path(__file__).resolve().parents[2]
 RANDOM = ROOT / "registry" / "upstream" / "tfplugin" / "hashicorp-random-3.6.3.json"
 # The bundle of the recording alone: any change of the importer's mapping shows here.
-RANDOM_ROOT = "sha256:63669c3e269122c09e34cc149e29798f611ac0b72d9eeff27505b99a8630514d"
+RANDOM_ROOT = "sha256:c8537f125ae14b882f403658d4d925f7a8f0303b6cafc57b97b23cd2a184d3d1"
 FAKE_JSON = json.loads(OVERLAY.read_text("utf-8"))
 
 
@@ -212,6 +212,7 @@ def test_rg12_recorded_random_schema_builds_offline(tmp_path):
     assert password["names"]["/number"] == "number"
     shuffle = bundle.entry("tfrandom:random_shuffle")["schema"]["properties"]
     assert shuffle["input"]["type"] == "array" and shuffle["input"]["items"] == {"type": "string"}
+    assert bundle.entry("tfrandom:random_shuffle")["methods"] == {"/input": "input"}  # add_input (12 § A9)
 
     # MPL content keeps its notice: the bundle's NOTICE.md, the manifest's layer source, provenance
     notice = (tmp_path / "a" / "NOTICE.md").read_text("utf-8")

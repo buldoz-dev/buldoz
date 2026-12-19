@@ -21,6 +21,7 @@ revision per namespace.
 | `type` | Pinned type ref, e.g. `aws:AWS::S3::Bucket`. |
 | `schema` | Property schema (JSON Schema subset): types, enums, required. A `default` found in an upstream schema is moved by the build to `properties.<path>.default`. |
 | `names` | JSON Pointer → snake_case name for every property and attribute (front-end mapping, [12 § B2](12-frontend.md#b2-modules-and-classes)). |
+| `methods` | JSON Pointer → method stem: the front-end's `set_<stem>` of a top-level object property and `add_<stem>` of a list property (top level or in such an object), [12 § A9](12-frontend.md#a9-compound-properties). Derived by the build; layers name the exceptions ([11 § Front-end methods](11-registry-format.md#front-end-methods)). |
 | `create_only` | Paths whose change forces **replace**. |
 | `read_only` | Attributes the provider assigns (`Arn`, `QueueUrl`). Valid ref targets, never sent. |
 | `write_only` | Paths never returned by reads (passwords, policy bodies on some APIs). Diffed through `applied` only; secrets HMACed. |
