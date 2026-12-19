@@ -8,7 +8,10 @@ Replaces the "Later" note of [10](10-credentials.md#later).
 ([permissions.schema.json](permissions.schema.json)), aggregation, stack and
 plan mode at levels 0–2 (registry `api_calls`, plain overlays), the S3
 store's requirements and `bdz permissions show`; what it decided where this
-doc left a choice: [§ M7.1 as built](#m71-as-built). M7.2–M7.5 not started.
+doc left a choice: [§ M7.1 as built](#m71-as-built). M7.2 built — the
+`buldoz.v1` additions, the provider SDK surface and contract-kit check
+(buldoz-python), the fake's capability and enforcement, the engine at
+level 3: [§ M7.2 as built](#m72-as-built). M7.3–M7.5 not started.
 
 Terraform's pain point: nothing tells you which permissions a plan needs, so
 people run it as administrator. Buldoz already knows most of the answer —
@@ -642,7 +645,7 @@ reconciler gates, [09](09-drift.md), [17](17-reconciler.md#policy)):
 
 | Command | Does |
 |---|---|
-| `bdz permissions show [--plan FILE] [--phase P[,P…]] [--backend B…] [--target p…] [--scope-tags\|--no-scope-tags] [--exclude-contingent] [--format text\|json]` | The neutral requirement list (stack mode, or plan mode with `--plan`), aggregated, with coverage per backend. No credentials, no cloud call (stack mode reads the store: `state_read`). |
+| `bdz permissions show [--plan FILE \| --ir FILE] [--phase P[,P…]] [--backend B…] [--target p…] [--scope-tags\|--no-scope-tags] [--exclude-contingent] [--format text\|json]` | The neutral requirement list (stack mode, or plan mode with `--plan`), aggregated, with coverage per backend. `--ir FILE`: stack mode from a synthesized IR (`bdz synth --out`), the program not run. No credentials, no cloud call (the store is read when it exists: `state_read`; one that does not exist yet means no rows, M7.2). |
 | `bdz permissions policy [--plan FILE] [--phase …] [--backend B…] [--format native\|json] [--out DIR] [--scope-tags\|--no-scope-tags] [--no-guard-markers] [--compact] [--merge-phases]` | Provider-native document(s) per (backend, phase): `native` through the provider's render, `json` = the neutral list. Backends without render: neutral JSON, said on stderr. `--out DIR` writes one file per document (`<backend>.<phase>.<n>.json`) plus `index.json` (requirement → document). |
 | `bdz permissions check [--plan FILE] [--phase …] [--principal B=ID…] [--format text\|json] [--fail-on-unknown]` | Check requirements against principals (defaults as in § `plan --check-permissions`). Exit 0 nothing denied, 3 something denied (a finding, as `--strict`), 1 error; `--fail-on-unknown` makes `unknown` a finding. |
 | `bdz plan … --check-permissions` | § above. |
@@ -1046,7 +1049,7 @@ Milestone **M7** ([build-order.md](../../plan/build-order.md#m7--permissions-pro
 | # | Step | Repos | Closes |
 |---|---|---|---|
 | M7.1 ✅ | Neutral model + `permissions.schema.json`, aggregation, stack and plan mode from registry `api_calls` and plain overlays, engine requirements (S3 store), `bdz permissions show` | buldoz | PM-01, PM-02 (registry level), PM-11, PM-12, PM-18, PM-20 |
-| M7.2 | Proto additions; provider SDK surface (`permissions`, `render`, `check` handlers, contract-kit checks: phase rules, pure RPCs make no call); fake capability + `enforce_permissions` | buldoz (proto, fake), buldoz-python (SDK copies, kit) | PM-03, PM-04, PM-06, PM-07, PM-16, PM-19, CF-01/CF-02 additions |
+| M7.2 ✅ | Proto additions; provider SDK surface (`permissions`, `render`, `check` handlers, contract-kit checks: phase rules, pure RPCs make no call); fake capability + `enforce_permissions` | buldoz (proto, fake), buldoz-python (SDK copies, kit) | PM-03, PM-04, PM-06, PM-07, PM-16, PM-19, CF-01/CF-02 additions |
 | M7.3 | `bdz permissions policy` / `check`, plan artifact field, `plan --check-permissions`, apply step 4b, `Forbidden` enrichment, config keys | buldoz | PM-05, PM-08…10, PM-13…15, PM-17 |
 | M7.4 | AWS: service-reference snapshot + sync script, derivation from mappings, `x-permissions` (classification, extras, ARN bindings), hook declarations, CloudFormation cross-check, Cloud Control types, `aws-iam-policy` render with splitting and guards, `SimulatePrincipalPolicy` check | buldoz-aws | provider tests above |
 | M7.5 | test-infra: generated runner allows next to the hand-written ones (diff test), nightly under the generated documents, then the hand-written allows removed | buldoz-aws | nightly green under generated documents |
@@ -1124,6 +1127,95 @@ tests PM-01, PM-02, PM-11, PM-12, PM-18, PM-20
   store is made on first use as `bdz synth` does, an S3 store must exist
   (`bdz state init`). Plan mode reads the plan file only (no store, no
   status line). Exit 0, unknown types included.
+
+## M7.2 as built
+
+**(2026-12-19)** Proto: the diff above, verbatim (`REQUEST_TAG_KEYS`
+carries its keys in `values`, `key` empty). buldoz-python: the contract
+copies, `buldoz_provider.permissions` (wire conversions, `calls_for`,
+`marker_conditions`, the evaluation helpers `allows` / `selector_covers`),
+the `Extension` hooks and RPCs, the contract kit's `check_permissions`
+(CF-02). buldoz: the fake's capability (`buldoz_fake/permissions.py`,
+controls `enforce_permissions`, `permissions`, `check_answer`, cloud op
+`simulate`), the engine at level 3 (`permissions.py`: `open_sources`,
+`render_documents`, `check_requirements`), `bdz permissions show` asking the
+provider; tests PM-03, PM-04, PM-06, PM-07, PM-16, PM-19 and PM-01/PM-02 at
+provider level (`conformance/permissions/test_provider_level.py`), CF-02's
+permissions check. Where the doc left a choice (◆):
+
+- **SDK: requirements from the calls the SDK makes.** `calls_for(spec,
+  query)` names the cloud operations the SDK's `Extension` makes for an
+  engine operation (a create then its tags step or tag call, an update's
+  read of the current tags, a delete's steps, a list's reads…), each with
+  its target (the object, a new one, the type, a URI) and what ownership
+  it can be scoped by; a provider maps each call to native actions
+  (`call_requirements`, the fake: `api_calls`) or overrides the whole
+  answer (`permission_requirements`). `None` = `unsupported`: the engine
+  takes that query from the registry / overlay. Certainty is `conditional`
+  when the call depends on a value the query does not tell (a composite
+  step's reset action while its covered values are unknown), else
+  `always`. A test pins `calls_for` to the calls `Extension` really makes.
+- **One `Permissions` call per backend and command**, all queries
+  batched, the markers encoded with `Describe`'s default codec (coverage
+  says `codec: default`), the store id only when the store exists (else the
+  stack marker alone). A provider error or a missing answer stops the
+  command (`permissions.provider_error`): never a silent fall back to a
+  wider level. A type the provider does not serve stays at levels 0–2.
+- **Plan mode reads the store's rows** (when the store exists, is the
+  plan's and is not `full`-encrypted): the identifier of the object an
+  update, delete, tag call or replace's old half acts on (a move: the
+  source row; by pid for deposed objects), so they narrow to the object
+  (PM-16). Without the store: patterns, as in M7.1.
+- **The apply's re-observation is the whole stack.** Applying a plan file
+  re-observes every type the artifact embeds (actions, rows, collection
+  children: plan.py `_embed_registry`), through `by_owner` where its
+  refresh lists by owner — the "every action: `observe:by_ids`" row of §
+  Stack mode and plan mode was not enough (PM-03 found it). Plan mode asks
+  for `observe:by_owner` + `observe:by_ids` (+ `observe:children_of` for
+  collection children) per embedded type; a type no action names is asked
+  of every backend of its kind.
+- **Tag rewrites**: a move is one tag call (the markers' values change,
+  never their keys), no untag; adopt and release write markers only on
+  tagged types; a non-composite's tag diff asks `tag` when a key is added
+  or changed, `untag` when one is removed, both when the diff cannot tell.
+- **`--no-scope-tags`** drops every tag condition (`request_tag`,
+  `resource_tag`, `request_tag_keys`) before aggregating, and renders
+  with `scope_tags: false`.
+- **The fake's documents only allow.** Its marker guard (`guard_markers`,
+  with `scope_tags`) turns a tagging statement with nothing on the request
+  side (an ordinary tag diff) into two allows: the request's keys disjoint
+  from the managed-by and stack keys, or the request carrying the object's
+  own values for them (a put-style tags step re-sends them). The address
+  marker is no ownership boundary and stays unguarded (a move within the
+  stack rewrites only it). Without the guard a stack's own document could
+  rewrite its objects' stack marker to another stack (PM-19 found it).
+- **The fake's actions** are its registry's `api_calls`; an update the
+  entry lists no `update:<key>` for (`fake:Parent`, `fake:Additive`) needs
+  `fake:Update<Type>`, which the provider level reports and the registry
+  level cannot. Untyped operations: `fake:GetResources` (owned_types),
+  `fake:ListEvents`, `fake:GetSecretValue`, `fake:PutSecretValue`,
+  `fake:DescribeSecret`, `fake:Encrypt` / `fake:Decrypt` with `native`
+  conditions `fake:EncryptionContext/<key>`. Enforcement evaluates the
+  object's tags as they are; a missing object has none to test, so
+  `resource_tag` conditions are skipped there (the call then fails
+  `NotFound` as it would). `CheckPermissions` is the cloud's `simulate`
+  (no document: allowed; `check_answer` forces a decision).
+- **`bdz permissions show` is read-only** (owner default, 12-19): a store
+  that does not exist yet (before `bdz state init` or the first apply, a
+  local SQLite file included) means no rows and no store id, with a
+  warning, and is not created; synth then runs against a scratch store.
+  `--ir FILE` (stack mode) takes a synthesized IR instead of running the
+  program; every lock entry counts as consumed (synth did not say which it
+  read); `--ir` with `--plan` is refused. Supersedes M7.1's "a local SQLite
+  store is made on first use".
+- **Unchanged (owner defaults, 12-19)**: the S3 store's requirements stay
+  store-wide; `identify:recover` / `observe:unowned_since` stay
+  non-contingent at registry level when merged with a refresh's list.
+- **Render and check in the engine** are library functions for M7.3
+  (`render_documents` refuses a render that drops a requirement silently;
+  `check_requirements` answers `unknown` for each requirement of a provider
+  without the check, never `allowed`); the tests reach them through the
+  adapter. The CLI's `policy` / `check` remain M7.3.
 
 ## ◆ Open questions for the owner
 

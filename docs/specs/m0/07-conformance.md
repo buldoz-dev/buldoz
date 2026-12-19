@@ -442,33 +442,36 @@ processes with a `--deadline`. Crash points `K1`…`K8` are fault-hook names
 
 Spec and full test text: [18 § Conformance](18-permissions.md#conformance-pm-)
 (proposal). The fake's capability and its controls (`enforce_permissions`,
-`permissions(on|off|render_off|check_off)`, `check_answer`) come with M7.2;
-until then the suite runs against the registry's `api_calls` and, with the
+`permissions(on|off|render_off|check_off)`, `check_answer`) came with M7.2
+(also: a cloud op `simulate` behind `CheckPermissions`, ◆ an `inject`
+argument of `permissions` adding a requirement to every answer of one
+phase); `permissions(off)` gives the registry's `api_calls` and, with the
 extension off, the fake's overlay `permissions` section (generated from the
 same `api_calls`, resources `fake:<account>:<Type>/<identity>`).
-Tests: `conformance/permissions/`.
+Tests: `conformance/permissions/` (provider level:
+`test_provider_level.py`, skipped in plain mode).
 
 | ID | Test (short; 18 has the text) | Status |
 |---|---|---|
 | PM-01 | Stack mode over every fake type: one set per (backend, phase), every registry operation in a `why`, no write in `observe`/`resolve`, schema-valid, byte-identical twice | ✅ M7.1 (both modes; ◆ the optional `delete:empty` is exempt: no node can opt in) |
-| PM-02 | Plan mode: create `fake:Tagged`, update `fake:Composite` versioning only, delete `fake:Opaque` → exactly those operations, each `why` with its action id | ✅ M7.1 at registry and overlay level; provider level with M7.2 |
-| PM-03 | Sufficiency under enforced rendered documents | M7.2 |
-| PM-04 | Tightness: every non-contingent requirement used | M7.2 |
+| PM-02 | Plan mode: create `fake:Tagged`, update `fake:Composite` versioning only, delete `fake:Opaque` → exactly those operations, each `why` with its action id | ✅ M7.1 at registry and overlay level; ✅ M7.2 at provider level (the objects acted on narrowed from the store's rows, ownership conditions; ◆ plus `observe:by_owner`, the apply's re-observation) |
+| PM-03 | Sufficiency under enforced rendered documents | ✅ M7.2 (every listed action kind in one plan; one principal per phase through file credentials; resolve and secrets get empty documents) |
+| PM-04 | Tightness: every non-contingent requirement used | ✅ M7.2 (on PM-03's run: each call logs the action and resource it needed; contingent ones are `identify:recover` only) |
 | PM-05 | Contingent `identify:recover` after a C2 crash | M7.3 |
-| PM-06 | Ownership scoping (`scope_tags`) | M7.2 |
-| PM-07 | Lists never tag-scoped; a write for `observe` → `permissions.phase_violation` | M7.2 (◆ the engine's refusal is in M7.1's aggregation, PM-12) |
+| PM-06 | Ownership scoping (`scope_tags`) | ✅ M7.2 (cloud calls under the rendered stack-mode document; with `--no-scope-tags` the foreign objects are not refused) |
+| PM-07 | Lists never tag-scoped; a write for `observe` → `permissions.phase_violation` | ✅ M7.2 (`plan --refresh full` under the scoped `observe` document with foreign objects present; the write comes from `permissions(inject=…)`; CF-02 refuses it too) |
 | PM-08 | Pre-apply `enforce` aborts before any mutating call | M7.3 |
 | PM-09 | `warn` + runtime `Forbidden` enrichment | M7.3 |
 | PM-10 | `unknown` decisions | M7.3 |
-| PM-11 | Fallbacks: `api_calls` (`any`, coverage `registry`); entry without `api_calls` → unknown, `none`, exit 0; plain mode → overlay `permissions`, else unknown; `check` → unknown | ✅ M7.1 but the `check` clause (M7.3); ◆ the capability is not served yet, so "`permissions(off)`" is the fake as it is, and plain mode is forced with `extension(off)` |
+| PM-11 | Fallbacks: `api_calls` (`any`, coverage `registry`); entry without `api_calls` → unknown, `none`, exit 0; plain mode → overlay `permissions`, else unknown; `check` → unknown | ✅ M7.1 but the `check` clause (M7.3); since M7.2 with `permissions(off)`; plain mode is forced with `extension(off)` |
 | PM-12 | Aggregation: dedup with two `why`s, subsumption by a pattern with a condition subset, never by a broader selector with more conditions, deterministic order | ✅ M7.1 (also: condition values in any order, no cross-phase/backend merge, `exclude_contingent`, the phase-violation refusal) |
 | PM-13 | Plan artifact `permissions` under `plan_hash` | M7.3 |
 | PM-14 | `plan --check-permissions --strict` → exit 3 | M7.3 |
 | PM-15 | Render splitting | M7.3 |
-| PM-16 | Narrowing: exact / pattern per identity kind and mode | M7.2 |
+| PM-16 | Narrowing: exact / pattern per identity kind and mode | ✅ M7.2 |
 | PM-17 | Secrets and keys requirements | M7.3 |
 | PM-18 | `show` and `policy` need no credentials: no cloud call, no credential material in the output | ✅ M7.1 for `show` (stack and plan mode, text and JSON); `policy` with M7.3 |
-| PM-19 | Move between stacks: source and destination tag conditions | M7.2 |
+| PM-19 | Move between stacks: source and destination tag conditions | ✅ M7.2 (◆ "the destination's document alone": each stack's own stack-mode document refuses the rewrite, the source's through the marker guard; the move plan's document, both stacks in one statement, applies it) |
 | PM-20 | Engine requirements: S3 store `state_read`/`state_write` on its prefix, SQLite none | ✅ M7.1 (plan mode with `--store s3://…`: the requirements come from the URL, no store call) |
 
 ## E. Rebuild (`RB-`)
@@ -506,7 +509,7 @@ Tests: `conformance/permissions/`.
 | ID | Test |
 |---|---|
 | CF-01 | Every ```` ```json ```` block in these docs parses as JSON (illustrative fragments with `…` elisions are ```` ```jsonc ````); and: the IR example validates against `ir.schema.json`; `examples/buldoz.lock.example.json` validates against `lock.schema.json` and every entry key equals `sha256(JCS([kind, backend, args, source_hash]))`; `examples/plan.example.json` validates against `plan.schema.json` (resolving the IR and registry-entry schemas) and every embedded `entry_hash` matches; every `examples/registry-entry.*.json` and every `fake-registry/types/*` entry validates against `registry-entry.schema.json`; the fake bundle's entry hashes and root hash recompute from JCS and every referenced normalizer has vectors; `proto/buldoz/v1/extension.proto` compiles. The registry build enforces the semantic rules listed in `registry-entry.schema.json`'s description. |
-| CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now (both modes), AWS in M2, a real Terraform provider in M5. A driver whose provider's lists lag a create declares `lag_s`: the checks searching for an object just created (by owner tags, `ListResource`) ask again for that long; the fake with `list_lag` passes with it and fails without it. ◆ Proposal: the kit calls the provider as the engine does: a `Throttled` answer (a `THROTTLED` error or `Partial` page; in plain mode a throttling diagnostic) is asked again after its `retry_after`, else a growing pause, for up to a minute (SQS answered `RequestThrottled` to a recover by `pid_expected` and to `ListResource`, M4 night of 12-17); a plain `ApplyResourceChange` is never asked again (no client token), and the error-class checks see injected classes as they come. The fake with `fail(… Throttled, times=2)` on reads and searches passes; answers taken as they come, it fails. ◆ Proposal: every check deletes what it created, pass or fail (a failed delete there is a `KitCleanupWarning`: the object keeps its markers, a sweep finds it), and each check's stacks are its own (fixed stacks such as `kit-import`, reused night after night on a real account, grew into conflicts no rebuild resolves, buldoz-aws night of 12-17); against the fake, no object is left after any check, nor after a plain lifecycle failing on a lagging list. |
+| CF-02 | Backend contract: a backend passes the "contract kit" (identify/observe/apply/poll/import shape checks, error class mapping for a set of canned provider errors). Run against fake now (both modes), AWS in M2, a real Terraform provider in M5. A driver whose provider's lists lag a create declares `lag_s`: the checks searching for an object just created (by owner tags, `ListResource`) ask again for that long; the fake with `list_lag` passes with it and fails without it. ◆ Proposal: the kit calls the provider as the engine does: a `Throttled` answer (a `THROTTLED` error or `Partial` page; in plain mode a throttling diagnostic) is asked again after its `retry_after`, else a growing pause, for up to a minute (SQS answered `RequestThrottled` to a recover by `pid_expected` and to `ListResource`, M4 night of 12-17); a plain `ApplyResourceChange` is never asked again (no client token), and the error-class checks see injected classes as they come. The fake with `fail(… Throttled, times=2)` on reads and searches passes; answers taken as they come, it fails. ◆ Proposal: every check deletes what it created, pass or fail (a failed delete there is a `KitCleanupWarning`: the object keeps its markers, a sweep finds it), and each check's stacks are its own (fixed stacks such as `kit-import`, reused night after night on a real account, grew into conflicts no rebuild resolves, buldoz-aws night of 12-17); against the fake, no object is left after any check, nor after a plain lifecycle failing on a lagging list. (18, M7.2) `check_permissions`, for a provider advertising `Capabilities.permissions` (a provider without it passes): one answer per query over every operation of every sample type, each requirement well formed, of the query's phase, with advertised condition kinds and no `write`/`tagging`/`permission_management` label for `resolve`/`observe`; every render covers every requirement (a document or `not_rendered`) under distinct names; `Permissions` and `RenderPermissionDocuments` make no cloud call (when the driver counts them, `call_count`); a check answers each requirement once. The fake passes; with `permissions(inject=<a write for observe>)` it fails. CF-01 compiles the new messages with the rest of `extension.proto`. |
 
 ## WP. Wire protocol
 

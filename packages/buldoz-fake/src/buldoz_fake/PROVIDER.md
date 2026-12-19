@@ -76,6 +76,14 @@ behaviour as the fake shows it.
   daemon's tag index (`cloud.owned_types`) with the instance profile's marker
   keys; a daemon error is returned in `OwnedTypesResponse.error`. The
   capability follows `cloud.config`'s `owned_types` flag at `Describe` time.
+- **Permissions** (`capabilities.permissions`, proposal, 18, M7.2): requirements
+  through the SDK (`calls_for`: the calls `Extension` makes; actions from the
+  registry's `api_calls`, resources `fake:<account>:<Type>/<ids>`, ownership
+  conditions on tagged types), `RenderPermissionDocuments` in `fake-document`
+  (statements per phase, bin-packed under `max_document_size`; the marker
+  guard: see 18 § M7.2 as built), `CheckPermissions` through `cloud.simulate`.
+  What it serves follows `cloud.config`'s `permissions` at `Describe` time;
+  `Permissions` and the render make no logged cloud call.
 - **PutSecret**: the secret is tagged with `buldoz:pid` and
   `buldoz:generation` so recover can tell fresh from stale (03 § Recover).
 - **tfplugin6 schema**: one attribute per registry property; `string` →
