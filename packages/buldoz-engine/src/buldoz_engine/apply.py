@@ -15,6 +15,10 @@ artifact. In 08's order:
 4. under the executor's leases, the **row check**: every row of the planned
    subtrees, every foreign row and export set the plan read, must still have
    the planned version → otherwise abort before any cloud call (exit 4);
+4b. the **permissions pre-check** (18, M7.3): ``permissions.check`` ``warn``
+   or ``enforce``, the artifact's ``permissions`` against this run's
+   principals → ``enforce`` refuses a denied requirement (exit 1, the run
+   does not count as applied);
 5. the **observation check**: re-observe the acted resources (bulk, per
    type); an action whose observation hash changed is ``stale``;
 6. the **secrets check**: an action using a secret whose HMAC changed is
@@ -46,6 +50,7 @@ from .execute import Executor, StalePlan, new_run_id
 from .knowledge import hmac_value
 from .migrate import MigratingStore
 from .observe import observation_hash, observe, observe_children
+from .permissions import gate as permissions_gate
 from .planfile import EmbeddedRegistry, PlanFileError, check_plan_auth, load_plan
 from .progress import progress_of
 from .recover import recover
@@ -136,8 +141,10 @@ def _apply_plan_in(
                             f"the plan is for store {artifact['store_id']}, this store is {store_id}")
     stack = artifact["stack"]
     previous = store.find_run(plan_hash)
-    # a run stopped before its first action (stale, or never got its leases) did not apply it
-    if previous is not None and (previous.get("summary") or {}).get("aborted") not in ("stale plan", "not started"):
+    # a run stopped before its first action (stale, refused by the permissions pre-check, or never got its
+    # leases) did not apply it
+    if previous is not None and (previous.get("summary") or {}).get("aborted") not in (
+            "stale plan", "permissions", "not started"):
         return RunResult("already_applied", artifact, plan_hash, {}, run_id=previous.get("run_id"),
                          plan_path=str(path),
                          message=f"plan {plan_hash} already applied by run {previous.get('run_id')}")
@@ -232,6 +239,8 @@ def _apply_plan_in(
 
         def preflight(executor: Executor, plan: Mapping[str, Any]) -> dict[str, str]:
             _check_rows(executor, plan, store)
+            # 4b (M7.3): the permissions pre-check, cheapest failures first, before any mutation
+            permissions_gate(executor, plan, clients=clients, auth=auth, settings=settings)
             stops = _check_observations(executor, plan, clients=clients, backends=backends,
                                         registries=registries, store_id=store_id, hmac_key=hmac_key, out=observed)
             for action_id, reason in _check_secrets(plan, secret_values, hmac_key).items():
@@ -245,11 +254,11 @@ def _apply_plan_in(
             lease_ttl=float(settings.get("lease_ttl", 60.0)),
         )
         result = executor.execute(artifact, plan_hash=plan_hash, preflight=preflight)
-        message = ""
+        message = result.refusal
         if result.status == "stale":
             message = f"stale plan: {len(result.stale)} precondition(s) changed since plan"
         return RunResult(result.status, artifact, plan_hash, {}, observed, result, run_id, recovery,
-                         plan_path=str(path), message=message)
+                         plan_path=str(path), message=message, permissions_check=result.permissions_check)
     finally:
         for client in started:
             client.close()

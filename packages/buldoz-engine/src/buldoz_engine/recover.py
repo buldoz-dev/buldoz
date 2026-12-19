@@ -373,11 +373,16 @@ class _Recover:
             give_up = _epoch(entry.get("started_at")) + lag if lag else 0.0
             pause = self.read_pause
             while True:
-                found = client.identify(backend_id, config, type_name=type_name, mode="recover",
-                                        desired=intent.get("inputs") or {},
-                                        client_token=intent.get("client_token", ""), ownership_tags=markers,
-                                        pid_expected=intent.get("pid_expected", ""), identifier_hint=hint,
-                                        exclude_pids=exclude)
+                try:
+                    found = client.identify(backend_id, config, type_name=type_name, mode="recover",
+                                            desired=intent.get("inputs") or {},
+                                            client_token=intent.get("client_token", ""), ownership_tags=markers,
+                                            pid_expected=intent.get("pid_expected", ""), identifier_hint=hint,
+                                            exclude_pids=exclude)
+                except ProviderError as exc:
+                    if exc.error_class == "Forbidden":
+                        raise _recover_forbidden(exc, address, type_name) from None
+                    raise
                 if "found" in found or "ambiguous" in found or time.time() >= give_up:
                     break
                 time.sleep(max(0.0, min(pause, give_up - time.time())))
@@ -828,6 +833,17 @@ class _Recover:
 
 
 # --------------------------------------------------------------------------- helpers
+
+
+def _recover_forbidden(exc: ProviderError, address: str, type_name: str) -> ProviderError:
+    """18 § Contingent requirements (M7.3, PM-05): a refused identification
+    names what needed it — ``identify:recover``, a contingent requirement a
+    document made without them (``--exclude-contingent``, ``include_contingent
+    = false``) lacks."""
+    return ProviderError(exc.error_class, f"{exc.message} (needed by identify:recover of {address} ({type_name}): "
+                         "a contingent permission — only a crash or a lost response needs it; documents made "
+                         "with --exclude-contingent or include_contingent = false lack it)", code=exc.code,
+                         http_status=exc.http_status, correlation_id=exc.correlation_id)
 
 
 def _epoch(iso: str | None) -> float:

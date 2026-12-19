@@ -41,7 +41,8 @@ PHASE_ORDER = ("resolve", "observe", "secrets", "apply")
 # calls on no registry type
 UNTYPED = {"owned_types": "fake:GetResources", "events": "fake:ListEvents", "get_secret": "fake:GetSecretValue",
            "put_secret": "fake:PutSecretValue", "secret_meta": "fake:DescribeSecret", "kms_wrap": "fake:Encrypt",
-           "kms_unwrap": "fake:Decrypt", "simulate": "fake:SimulatePrincipalPolicy"}
+           "kms_unwrap": "fake:Decrypt", "simulate": "fake:SimulatePrincipalPolicy",
+           "check_permissions": "fake:SimulatePrincipalPolicy"}  # the SDK's call for the engine's check (M7.3)
 
 
 def type_short(spec: Any) -> str:

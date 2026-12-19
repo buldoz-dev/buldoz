@@ -452,7 +452,10 @@ phase); `permissions(off)` gives the registry's `api_calls` and, with the
 extension off, the fake's overlay `permissions` section (generated from the
 same `api_calls`, resources `fake:<account>:<Type>/<identity>`).
 Tests: `conformance/permissions/` (provider level:
-`test_provider_level.py`, skipped in plain mode).
+`test_provider_level.py`, skipped in plain mode; M7.3: `test_checks.py`,
+its extension-only tests skipped in plain mode too). ◆ M7.3: the fake's
+`simulate` treats a statement's marker guard (`request_tag_keys disjoint`)
+as met by a requirement writing no such request tag.
 
 | ID | Test (short; 18 has the text) | Status |
 |---|---|---|
@@ -460,20 +463,20 @@ Tests: `conformance/permissions/` (provider level:
 | PM-02 | Plan mode: create `fake:Tagged`, update `fake:Composite` versioning only, delete `fake:Opaque` → exactly those operations, each `why` with its action id | ✅ M7.1 at registry and overlay level; ✅ M7.2 at provider level (the objects acted on narrowed from the store's rows, ownership conditions; ◆ plus `observe:by_owner`, the apply's re-observation) |
 | PM-03 | Sufficiency under enforced rendered documents | ✅ M7.2 (every listed action kind in one plan; one principal per phase through file credentials; resolve and secrets get empty documents) |
 | PM-04 | Tightness: every non-contingent requirement used | ✅ M7.2 (on PM-03's run: each call logs the action and resource it needed; contingent ones are `identify:recover` only) |
-| PM-05 | Contingent `identify:recover` after a C2 crash | M7.3 |
+| PM-05 | Contingent `identify:recover` after a C2 crash | ✅ M7.3 (◆ on `fake:Named`: TaggedLate's recover lists by owner, a non-contingent need; the refused identification names `identify:recover`) |
 | PM-06 | Ownership scoping (`scope_tags`) | ✅ M7.2 (cloud calls under the rendered stack-mode document; with `--no-scope-tags` the foreign objects are not refused) |
 | PM-07 | Lists never tag-scoped; a write for `observe` → `permissions.phase_violation` | ✅ M7.2 (`plan --refresh full` under the scoped `observe` document with foreign objects present; the write comes from `permissions(inject=…)`; CF-02 refuses it too) |
-| PM-08 | Pre-apply `enforce` aborts before any mutating call | M7.3 |
-| PM-09 | `warn` + runtime `Forbidden` enrichment | M7.3 |
-| PM-10 | `unknown` decisions | M7.3 |
-| PM-11 | Fallbacks: `api_calls` (`any`, coverage `registry`); entry without `api_calls` → unknown, `none`, exit 0; plain mode → overlay `permissions`, else unknown; `check` → unknown | ✅ M7.1 but the `check` clause (M7.3); since M7.2 with `permissions(off)`; plain mode is forced with `extension(off)` |
+| PM-08 | Pre-apply `enforce` aborts before any mutating call | ✅ M7.3 (with a plan file and planning in the same run; `[permissions] check` and `--permissions-check`; the run record's `aborted: permissions`; the same file applies once granted) |
+| PM-09 | `warn` + runtime `Forbidden` enrichment | ✅ M7.3 (the error's `needed` list and message; the capability off: the cloud's message only) |
+| PM-10 | `unknown` decisions | ✅ M7.3 |
+| PM-11 | Fallbacks: `api_calls` (`any`, coverage `registry`); entry without `api_calls` → unknown, `none`, exit 0; plain mode → overlay `permissions`, else unknown; `check` → unknown | ✅ M7.1, the `check` clause with M7.3 (`permissions(check_off)` → `unknown for backend …`, `--fail-on-unknown` exit 3); since M7.2 with `permissions(off)`; plain mode is forced with `extension(off)` |
 | PM-12 | Aggregation: dedup with two `why`s, subsumption by a pattern with a condition subset, never by a broader selector with more conditions, deterministic order | ✅ M7.1 (also: condition values in any order, no cross-phase/backend merge, `exclude_contingent`, the phase-violation refusal) |
-| PM-13 | Plan artifact `permissions` under `plan_hash` | M7.3 |
-| PM-14 | `plan --check-permissions --strict` → exit 3 | M7.3 |
-| PM-15 | Render splitting | M7.3 |
+| PM-13 | Plan artifact `permissions` under `plan_hash` | ✅ M7.3 (schema-valid, the same requirements as `show --plan`, absent without the capability) |
+| PM-14 | `plan --check-permissions --strict` → exit 3 | ✅ M7.3 |
+| PM-15 | Render splitting | ✅ M7.3 (through `bdz permissions policy --out` and `[permissions.render.fake] max_document_size`) |
 | PM-16 | Narrowing: exact / pattern per identity kind and mode | ✅ M7.2 |
-| PM-17 | Secrets and keys requirements | M7.3 |
-| PM-18 | `show` and `policy` need no credentials: no cloud call, no credential material in the output | ✅ M7.1 for `show` (stack and plan mode, text and JSON); `policy` with M7.3 |
+| PM-17 | Secrets and keys requirements | ✅ M7.3 (also `put_secret` for a sink) |
+| PM-18 | `show` and `policy` need no credentials: no cloud call, no credential material in the output | ✅ M7.1 for `show` (stack and plan mode, text and JSON); ✅ M7.3 for `policy` (native, json, `--merge-phases`, with no credential file at all) |
 | PM-19 | Move between stacks: source and destination tag conditions | ✅ M7.2 (◆ "the destination's document alone": each stack's own stack-mode document refuses the rewrite, the source's through the marker guard; the move plan's document, both stacks in one statement, applies it) |
 | PM-20 | Engine requirements: S3 store `state_read`/`state_write` on its prefix, SQLite none | ✅ M7.1 (plan mode with `--store s3://…`: the requirements come from the URL, no store call) |
 

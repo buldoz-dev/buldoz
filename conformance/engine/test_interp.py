@@ -66,7 +66,8 @@ def test_en49_through_a_plan_file(engine, control, tmp_path):
     assert code == 0, (out, err[-2000:])
     artifact = json.loads(open(out["plan_path"]).read())
     assert [u["value"] for u in artifact["unknowns"]] == [{"address": "src", "path": ["Arn"]}]
-    schemas = [load_json(SPECS / f) for f in ("plan.schema.json", "ir.schema.json", "registry-entry.schema.json")]
+    schemas = [load_json(SPECS / f) for f in (
+        "plan.schema.json", "ir.schema.json", "registry-entry.schema.json", "permissions.schema.json")]
     registry = Registry().with_resources([(s["$id"], Resource.from_contents(s)) for s in schemas])
     assert [e.message for e in Draft202012Validator(schemas[0], registry=registry).iter_errors(artifact)] == []
     from buldoz_core.schema import packaged_schema

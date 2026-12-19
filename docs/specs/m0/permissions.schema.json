@@ -95,7 +95,7 @@
       "properties": {
         "type": {"type": "string"},
         "address": {"type": "string"},
-        "operation": {"description": "Registry operation keys (02 api_calls) plus the engine's: create, read, observe:<selector>, update:<step>, delete, delete:<step>, tag, untag, import, identify:recover, poll, lookup:<fn>, lookup:inventory, state_read, state_write, …", "type": "string", "minLength": 1},
+        "operation": {"description": "Registry operation keys (02 api_calls) plus the engine's: create, read, observe:<selector>, update:<step>, delete, delete:<step>, tag, untag, import, identify:recover, poll, lookup:<fn>, lookup:inventory, get_secret, unwrap_key, check_permissions (the pre-apply check itself, M7.3), state_read, state_write, …", "type": "string", "minLength": 1},
         "action_id": {"description": "Plan mode: the plan action.", "type": "string"},
         "note": {"type": "string"}
       }

@@ -259,7 +259,9 @@ def run(program: str, *, stack: str, store_path: str, providers: dict[str, Any],
             "exports": result.plan.get("exports", []), "stack_reads": result.plan.get("stack_reads", []),
             "ir_stack_reads": (result.ir or {}).get("stack_reads", []),
             "ir_hash": result.plan.get("inputs", {}).get("ir_hash"),
-            "execution": result.execution.summary if result.execution is not None else None}
+            "execution": result.execution.summary if result.execution is not None else None,
+            # 18 (M7.3): the plan artifact's `permissions` field, the pre-apply check's result
+            "permissions": result.plan.get("permissions"), "permissions_check": result.permissions_check}
 
 
 def exports(store_path: str, stack: str) -> tuple[dict[str, Any], int | None]:

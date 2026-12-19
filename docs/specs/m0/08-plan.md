@@ -49,7 +49,8 @@ phase). A `--no-secrets` plan cannot seal them and is refused as a file
 | `actions` | The DAG. |
 | `unknowns` | Every unknown value, where it comes from, what it can cause. |
 | `exports` | Export changes ([16](16-remote-values.md)): `{name, change: added|removed|changed, before?, after?, sensitive, readers: [{stack, run}], origin?}`; definitions only, never values. |
-| `summary` | `counts` per action kind, `strict_findings` (`drift` · `reader_break` · `blocked`, [09](09-drift.md#--strict)), `warnings`, `nonsensitive` uses with origin ([15](15-secrets.md#sensitivity)), `blocked` resources ([03](03-state.md#recover)). |
+| `permissions?` | **(proposal, M7.3)** What applying this plan needs, `{requirements, coverage}` ([18 § In the plan artifact](18-permissions.md#in-the-plan-artifact)): present when the run asks for it (`[permissions]` `check` on or `record = true`, `--permissions-check`, `plan --check-permissions`; a plain plan computes nothing) and a provider of the plan serves the permissions capability; covered by `plan_hash`; never a check result, never a secret (refs and key ids only, no values). |
+| `summary` | `counts` per action kind, `strict_findings` (`drift` · `reader_break` · `blocked`, [09](09-drift.md#--strict); `permission_denied` under `--check-permissions`, M7.3), `warnings`, `nonsensitive` uses with origin ([15](15-secrets.md#sensitivity)), `blocked` resources ([03](03-state.md#recover)). |
 
 Full shape: [plan.schema.json](plan.schema.json); example:
 [examples/plan.example.json](examples/plan.example.json).
@@ -326,7 +327,8 @@ bdz apply <plan> [--expect-hash sha256:…]
    plan (CI artifacts).
 2. Refuse if a `runs` row already applied this `plan_hash` ("already applied",
    exit 4). A run that stopped at step 4 (`summary.aborted: stale plan`)
-   does not count; re-applying it is stale again anyway. ◆ **(proposal,
+   does not count; re-applying it is stale again anyway. Nor does one
+   refused at step 4b (`summary.aborted: permissions`, M7.3). ◆ **(proposal,
    correctness review 2026-12-18)** Nor does a run that stopped before its
    first action for another reason (`summary.aborted: not started`: its
    leases not acquired within the lock timeout, exit 5, or a store error
@@ -342,6 +344,18 @@ bdz apply <plan> [--expect-hash sha256:…]
    (`kind: export`): an older exports-only plan applied after a newer one
    would otherwise silently undo it. Publishing (end of the run) checks the
    same and writes nothing if it no longer holds (a warning).
+4b. ◆ **(proposal, M7.3)** **Permissions check**
+   ([18 § Pre-apply check](18-permissions.md#pre-apply-check)): with
+   `permissions.check` = `warn` or `enforce` (default `off`: no call;
+   `--permissions-check`
+   for one run), the artifact's `permissions` requirements against this
+   run's principals, through each provider serving `check`; no field or no
+   such provider → nothing, no call. `enforce` and a non-contingent denial
+   (or an `unknown` with `permissions.unknown = "fail"`) → abort before any
+   mutating call (`apply.permissions_denied`, exit 1,
+   `summary.aborted: permissions`; like step 4's, the run does not count as
+   applied); otherwise warnings. `bdz apply` without a file runs this step
+   alone on the field its plan step computed.
 5. **Observation check**: bulk re-observe the resources touched by actions
    (bulk, so cost is per type, not per resource). An action whose observation
    hash differs is stopped (`changed since plan`), its dependents blocked; the

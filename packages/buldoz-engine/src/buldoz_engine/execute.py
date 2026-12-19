@@ -82,8 +82,8 @@ from .sensitive import (
 )
 from .suspects import log_suspects, perpetual_diff_suspects
 
-__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "RunAborted", "StalePlan",
-           "boottime", "new_run_id"]
+__all__ = ["ActionOutcome", "ExecutionError", "ExecutionResult", "Executor", "LeaseExpired", "PermissionsRefused",
+           "RunAborted", "StalePlan", "boottime", "new_run_id"]
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 _DEFAULT_TIMEOUT = 1800.0
@@ -140,6 +140,13 @@ class StalePlan(Exception):
         self.changed = changed
 
 
+class PermissionsRefused(Exception):
+    """08 step 4b (18 § Pre-apply check, M7.3): ``permissions.check =
+    "enforce"`` and the apply identities lack a permission the plan needs;
+    the run stops before any cloud mutation and does not count as applied
+    (``summary.aborted: permissions``). The message names what to fix."""
+
+
 class Exceeded(Exception):
     """08 § Envelope rule: with its inputs known, the action would do more
     than the plan shows."""
@@ -192,7 +199,9 @@ class ActionOutcome:
 @dataclass
 class ExecutionResult:
     run_id: str
-    status: str  # finished | failed (some action not done/narrowed) | stale (aborted before any call)
+    # finished | failed (some action not done/narrowed) | stale (aborted before any call) | refused
+    # (the permissions pre-check, before any call, 08 step 4b)
+    status: str
     outcomes: dict[str, ActionOutcome] = field(default_factory=dict)
     # stale: the preconditions that no longer hold (08 § Apply step 4)
     stale: list[dict[str, Any]] = field(default_factory=list)
@@ -206,6 +215,9 @@ class ExecutionResult:
     warnings: list[dict[str, Any]] = field(default_factory=list)
     # export changes written to the stack's export set, ``{name, change}`` (16)
     exports: list[dict[str, Any]] = field(default_factory=list)
+    # 08 step 4b (M7.3): the permissions pre-check's result, and its refusal (status ``refused``)
+    permissions_check: dict[str, Any] | None = None
+    refusal: str = ""
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -223,6 +235,13 @@ class ExecutionResult:
         if self.stale:
             out["aborted"] = "stale plan"
             out["changed"] = self.stale
+        if self.status == "refused":
+            out["aborted"] = "permissions"
+            out["message"] = self.refusal
+        if self.permissions_check is not None:
+            from .permissions import check_summary
+
+            out["permissions_check"] = check_summary(self.permissions_check)
         if self.suspects:
             out["perpetual_diff_suspects"] = self.suspects
         if self.warnings:
@@ -312,6 +331,11 @@ class Executor:
         self.progress = progress_of(settings)
         # 10 § Identity check: principals per phase, recorded in runs.actor.
         self.principals: Callable[[], Mapping[str, Any]] | None = settings.get("principals")
+        # 08 step 4b (M7.3): set by the preflight; the plan's requirements per action (Forbidden enrichment)
+        self.permissions_check: dict[str, Any] | None = None
+        self.permissions_blocking: list[dict[str, Any]] = []  # what the refusal names (08 step 4b)
+        self.permissions_notes: list[str] = []  # a check asked for with nothing to check
+        self._needs: dict[str, list[Mapping[str, Any]]] = {}
         self.limits = RateLimits()
         self._inflight: dict[str, _Inflight] = {}
         self._created_at: dict[str, float] = {}  # address -> monotonic time of its create in this run
@@ -364,6 +388,7 @@ class Executor:
         raises ``StalePlan`` to abort the run, or returns ``{action id: reason}``
         for actions to stop as ``stale``."""
         self.nodes = {a: dict(n) for a, n in (plan.get("nodes") or {}).items()}
+        self._needs = _needs_by_action(plan)
         self._unseal(plan)
         self.store.begin_run({
             "run_id": self.run_id, "stack": self.stack, "kind": "apply", "status": "running",
@@ -397,6 +422,12 @@ class Executor:
                     result.status = "stale"
                     result.stale = list(exc.changed)
                     return result
+                except PermissionsRefused as exc:
+                    result.status = "refused"
+                    result.refusal = str(exc)
+                    return result
+                finally:
+                    self._permission_warnings(result)
             started = True
             self._run_dag(plan, result, stops)
             if any(o.status not in ("done", "narrowed") for o in result.outcomes.values()):
@@ -417,15 +448,46 @@ class Executor:
                                 "peak_inflight": {k: v.peak for k, v in self._inflight.items()},
                                 "rates": self.limits.stats()}
                 result.suspects = sorted(self._suspects, key=lambda s: (s["address"], s["path"]))
-            # runs.status has no `stale`: an aborted run is `failed`, its summary says why
+            # runs.status has no `stale` nor `refused`: an aborted run is `failed`, its summary says why
+            result.permissions_check = self.permissions_check
             summary = dict(result.summary)
             if not started:  # Locked, or a failure before the first action: not applied (08 § Apply 2)
                 summary.setdefault("aborted", "not started")
             if self.principals is not None:
                 summary["principals"] = dict(self.principals())  # incl. phases first used during the run
-            self.store.end_run(self.run_id, "failed" if result.status == "stale" else result.status,
+            self.store.end_run(self.run_id, "failed" if result.status in ("stale", "refused") else result.status,
                                self.redactor(summary))
         return result
+
+    def _permission_warnings(self, result: ExecutionResult) -> None:
+        """08 step 4b ``warn`` (and what never blocks: contingent denials,
+        unknowns): one run warning per requirement the check did not allow."""
+        for note in self.permissions_notes:
+            result.warnings.append({"kind": "permissions", "message": note})
+        if self.permissions_check is None:
+            return
+        from .permissions import warnings_of
+
+        for line in warnings_of(self.permissions_check, self.permissions_blocking):
+            result.warnings.append({"kind": "permissions", "message": line})
+
+    def _forbidden(self, action: Mapping[str, Any], error: dict[str, Any]) -> dict[str, Any]:
+        """18 § Runtime Forbidden enrichment (M7.3): a ``Forbidden`` on an
+        action the plan has requirements for names them — what was needed,
+        on what, and why — besides the cloud's message. No extra call."""
+        needs = self._needs.get(str(action.get("id")))
+        if not needs:
+            return error
+        from .permissions import requirement_line
+
+        def operations(req: Mapping[str, Any]) -> list[str]:
+            return sorted({str(w["operation"]) for w in req.get("why") or [] if w.get("action_id") == action.get("id")})
+
+        listed = [f"{requirement_line(r)} — {action.get('address')} {', '.join(operations(r))}" for r in needs]
+        shown = "; ".join(listed[:4]) + (f"; +{len(listed) - 4} more" if len(listed) > 4 else "")
+        return {**error, "message": f"{error.get('message', '')} (needed: {shown})",
+                "needed": [{**{k: r[k] for k in ("backend", "phase", "action", "resource", "conditions")},
+                            "operations": operations(r)} for r in needs]}
 
     def _actor(self) -> dict[str, Any]:
         actor: dict[str, Any] = {"host": socket.gethostname(), "pid": os.getpid(),
@@ -658,6 +720,8 @@ class Executor:
         except ProviderError as exc:
             outcome.status = "failed"
             outcome.error = exc.to_dict()
+            if exc.error_class == "Forbidden":
+                outcome.error = self._forbidden(action, outcome.error)
         except (LeaseExpired, StoreError, CredentialError) as exc:
             # Lease gone, a conditional write failed despite the lease (03 §
             # Write protocol: a store consistency error), or the apply
@@ -2661,6 +2725,18 @@ def _after_create(exc: Exception, address: str) -> ProviderError:
     return ProviderError(exc.error_class if isinstance(exc, ProviderError) else "Fatal",
                          f"{address}: created, then {what}; its journal entry stays open for `bdz recover`",
                          code=exc.code if isinstance(exc, ProviderError) else "")
+
+
+def _needs_by_action(plan: Mapping[str, Any]) -> dict[str, list[Mapping[str, Any]]]:
+    """Action id → the plan's ``apply``-phase requirements naming it (the
+    artifact's ``permissions``, 18 M7.3; none without the field)."""
+    out: dict[str, list[Mapping[str, Any]]] = {}
+    for req in (plan.get("permissions") or {}).get("requirements") or []:
+        if req.get("phase") != "apply":
+            continue
+        for action_id in dict.fromkeys(str(w["action_id"]) for w in req.get("why") or [] if w.get("action_id")):
+            out.setdefault(action_id, []).append(req)
+    return out
 
 
 def _sink_target(uri: str, default_backend: str) -> tuple[str, str]:

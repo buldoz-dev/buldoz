@@ -87,6 +87,7 @@ class Extension(_RegistryExtension):
         super().__init__(registry, index)
         self._socket = socket_path
         self._local = threading.local()
+        self._per_call = threading.local()  # what one Permissions call reads once (config, codecs)
 
     def _client(self) -> FakeCloudClient:
         client = getattr(self._local, "client", None)
@@ -141,9 +142,35 @@ class Extension(_RegistryExtension):
     def permissions_capability(self, instance=None):
         return self._capability_of(self._cloud().cloud("config", **({"instance": instance} if instance else {})))
 
+    def Permissions(self, request, context):  # noqa: N802
+        """The SDK's loop, with the cloud's config read once per call, not per
+        query (M7.3: a plan of 1,000 creates asks ~4,000 queries)."""
+        self._per_call.config = {}
+        try:
+            return super().Permissions(request, context)
+        finally:
+            self._per_call.config = None
+
+    def _config_once(self, instance: dict[str, Any] | None = None) -> dict[str, Any]:
+        cache = getattr(self._per_call, "config", None)
+        key = json.dumps(instance, sort_keys=True)
+        if cache is None:
+            return self._cloud().cloud("config", **({"instance": instance} if instance else {}))
+        if key not in cache:
+            cache[key] = self._cloud().cloud("config", **({"instance": instance} if instance else {}))
+        return cache[key]
+
+    def _codec_once(self, instance: dict[str, Any] | None) -> Any:
+        if getattr(self._per_call, "config", None) is None:
+            return self._codec(instance)
+        key = "codec:" + json.dumps(instance, sort_keys=True)
+        if key not in self._per_call.config:
+            self._per_call.config[key] = self._codec(instance)
+        return self._per_call.config[key]
+
     def permission_requirements(self, spec, query, instance):
         out = super().permission_requirements(spec, query, instance)
-        inject = self._cloud().cloud("config").get("permissions_inject")
+        inject = self._config_once().get("permissions_inject")
         if out is not None and inject and inject.get("phase") == query.phase:  # control.permissions(inject=…)
             out = [*out, {"resource": {"any": True}, "conditions": [], "certainty": "always", "contingent": False,
                           "labels": ["write"], "note": "injected (control.permissions)", **inject}]
@@ -164,7 +191,7 @@ class Extension(_RegistryExtension):
             resource = perm.identity_pattern(spec, account, query.identifier, query.desired)
         conditions = []
         if spec.tag_property:
-            codec = self._codec(instance).keys
+            codec = self._codec_once(instance).keys
             conditions = marker_conditions(call, query, [codec.managed_by, codec.stack, codec.address],
                                            codec.managed_by)
         out = []

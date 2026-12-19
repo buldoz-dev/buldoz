@@ -91,6 +91,19 @@ from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
 from .migrate import MigratingStore
 from .observe import DEFAULT_MAX_AGE, observe, observe_children, parse_duration
+from .permissions import check as permissions_check
+from .permissions import (
+    check_requirement_phase,
+    configured_principal,
+    field_wanted,
+    permissions_preflight,
+    plan_field,
+    plan_objects,
+    source_of,
+)
+from .permissions import findings as permission_findings
+from .permissions import requirement_line as permission_line
+from .permissions import settings_of as permissions_settings
 from .plan import PlanError, plan_hash
 from .plan import plan as make_plan
 from .planfile import write_plan
@@ -124,6 +137,8 @@ class RunResult:
     message: str = ""  # refused / stale: why
     redactor: Any = None  # 15 § Redaction: every sensitive plaintext of the run (Redactor)
     synth: Any = None  # the SynthResult of the run's (last) synth: `bdz synth`, `bdz lock …`
+    # 18 § plan --check-permissions / pre-apply check (M7.3): permissions.check's result, never in the artifact
+    permissions_check: dict[str, Any] | None = None
 
     @property
     def actions(self) -> list[dict[str, Any]]:
@@ -573,15 +588,32 @@ def _run(
             artifact["summary"]["warnings"].append({
                 "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}"
                            f"{_errors_of(item)}): no absence concluded, cached observations used"})
+        if field_wanted(settings):  # 18 § In the plan artifact (M7.3): opt-in, covered by plan_hash
+            with perf.phase("permissions"):
+                field_ = _plan_permissions(artifact, clients, rows, foreign_rows, settings, keys, meta)
+            if field_ is not None:
+                artifact["permissions"] = field_
         if plan_only and plan_dir is not None and keys is not None and not no_secrets:
             _seal_literals(artifact, settings["_plain"], keys, store_id, stack)
         with perf.phase("plan.hash"):
             digest_ = plan_hash(artifact)
+        checked = None
+        if plan_only and settings.get("_check_permissions"):  # 18 § bdz plan --check-permissions
+            with perf.phase("permissions.check"):
+                checked = _plan_check(artifact, clients, auth, settings)
+            denied = permission_findings(checked)
+            if denied and strict:  # a strict finding: no plan file, as the others (09); never in a written artifact
+                artifact["summary"]["strict_findings"].extend(
+                    {"kind": "permission_denied", "backend": d["backend"], "phase": d["phase"],
+                     "message": f"{d['principal'] or '(no principal)'} lacks {permission_line(d['requirement'])}"}
+                    for d in denied)
+                return RunResult("strict", artifact, digest_, ir, observations, permissions_check=checked,
+                                 message=f"--strict: {len(denied)} permission(s) denied to the apply identities")
         if plan_only:
             with perf.phase("plan.write"):
                 path = (str(write_plan(artifact, plan_dir, mac_key=None if settings["hmac_key"] is None else hmac_key))
                         if plan_dir is not None else None)
-            return RunResult("planned", artifact, digest_, ir, observations, plan_path=path)
+            return RunResult("planned", artifact, digest_, ir, observations, plan_path=path, permissions_check=checked)
         perf.count("actions", len(artifact["actions"]))
         if not artifact["actions"] and not needs_bookkeeping(artifact, store):
             return RunResult("finished", artifact, digest_, ir, observations, recovery=recovery)
@@ -611,12 +643,60 @@ def _run(
             # Test-only seam (EN-33): something changes in the cloud after the
             # observation the plan used and before the executor's calls.
             hook(artifact)
-        with perf.phase("apply"):
-            result = executor.execute(artifact, plan_hash=digest_)
-        return RunResult(result.status, artifact, digest_, ir, observations, result, run_id, recovery)
+        with perf.phase("apply"):  # 08 step 4b (M7.3): the permissions pre-check, under the leases
+            result = executor.execute(artifact, plan_hash=digest_, preflight=permissions_preflight(
+                artifact, clients=clients, auth=auth, settings=settings))
+        return RunResult(result.status, artifact, digest_, ir, observations, result, run_id, recovery,
+                         message=result.refusal, permissions_check=result.permissions_check)
     finally:
         starting.close()
 
+
+
+def _plan_permissions(artifact: Mapping[str, Any], clients: Mapping[str, BackendClient], rows: list[Any],
+                      foreign_rows: Mapping[str, list[Mapping[str, Any]]], settings: Mapping[str, Any],
+                      keys: Keys | None, meta: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The artifact's ``permissions`` (18, M7.3): plan mode over the run's
+    providers, the objects acted on narrowed by this run's rows, the
+    instances' codecs, the store keys and the store's own requirements."""
+    stack = str(artifact.get("stack"))
+    by_stack: dict[str, list[Mapping[str, Any]]] = {s: list(r) for s, r in foreign_rows.items()}
+    by_stack[stack] = [{"address": r.address, "data": r.data} for r in rows]
+    objects, by_pid = plan_objects(by_stack)
+    return plan_field(artifact, clients=clients, rows=objects, by_pid=by_pid,
+                      codecs=settings.get("ownership_codecs"), meta=keys._meta()[0] if keys is not None else meta,
+                      store_url=str(settings.get("_store_url") or ""),
+                      check_with=check_requirement_phase(settings))
+
+
+def _plan_check(artifact: Mapping[str, Any], clients: Mapping[str, BackendClient], auth: PhaseAuth,
+                settings: Mapping[str, Any]) -> dict[str, Any]:
+    """18 § plan --check-permissions: the artifact's observe, secrets and apply
+    requirements against the principals that will run the apply
+    (``permissions.principals``, an ``assume_role`` source's role, else the
+    phase's ``WhoAmI`` when its credentials are here), checked with the
+    ``check_with`` credentials."""
+    conf = permissions_settings(settings)
+    field_ = artifact.get("permissions") or {}
+    backends = artifact.get("backends") or {}
+    sources = {kind: source_of(kind, c) for kind, c in clients.items()}
+
+    def principal_of(backend: str, phase: str) -> str | None:
+        named = configured_principal(settings, backend, phase)
+        if named:
+            return named
+        try:
+            return auth.ensure(backend, phase).get("principal") or None
+        except Exception:  # noqa: BLE001 - those credentials are not this job's: unknown
+            return None
+
+    for backend in sorted(backends):
+        try:
+            auth.ensure(backend, conf["check_with"])
+        except Exception:  # noqa: BLE001 - the check then answers unknown
+            pass
+    return permissions_check(field_.get("requirements") or [], sources=sources, backends=backends,
+                             principal_of=principal_of, check_with=conf["check_with"])
 
 
 class _NoBackend(Exception):

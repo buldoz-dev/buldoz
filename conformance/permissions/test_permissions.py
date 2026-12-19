@@ -23,6 +23,8 @@ SECRET_CONFIG = '[config]\ndb_password = { secret = "env:DB_PASSWORD" }\n'
 ENV = {"DB_PASSWORD": "pm-password-0123456789"}
 BACKEND = "fake.default"
 UNTYPED_ACTIONS = {"fake:GetResources", "fake:ListEvents", "fake:TagResource", "fake:UntagResource"}
+# the engine's untyped observe needs (M7.3): the pre-apply check, the change feed — no type, no address
+ENGINE_OPS = {"check_permissions": "fake:SimulatePrincipalPolicy", "events": "fake:ListEvents"}
 
 
 def _write_toml(project, entry: str, extra: str = "") -> None:
@@ -47,7 +49,7 @@ def _key(req: dict) -> bytes:
 
 def _whys(doc: dict) -> set[tuple[str, str, str]]:
     return {(w.get("address", ""), w["operation"], w.get("action_id", "")) for r in doc["requirements"]
-            for w in r["why"] if r["backend"] != "store"}
+            for w in r["why"] if r["backend"] != "store" and w["operation"] not in ENGINE_OPS}
 
 
 def _ops_of_key(key: str, entry: dict) -> set[str] | None:
@@ -109,9 +111,14 @@ def test_pm01_stack_mode_every_fake_type(project, control):
         assert (coverage["level"], coverage["codec"], set(coverage["types"].values())) == (
             "provider", "default", {"provider"})
         assert {r["source"] for r in provided["requirements"]} == {"provider"}
-        assert {(w["type"], w["operation"]) for r in provided["requirements"] for w in r["why"]} == used
+        assert {(w["type"], w["operation"]) for r in provided["requirements"] for w in r["why"]
+                if w["operation"] not in ENGINE_OPS} == used
         for r in provided["requirements"]:
-            for w in r["why"]:  # typed actions come from the entry's api_calls (untyped: the fake's own;
+            for w in r["why"]:
+                if w["operation"] in ENGINE_OPS:  # M7.3: observe, any resource
+                    assert (r["phase"], r["action"], r["resource"]) == (
+                        "observe", ENGINE_OPS[w["operation"]], {"any": True})
+                    continue  # typed actions come from the entry's api_calls (untyped: the fake's own;
                 # an update api_calls does not list: the fake's Update<Type>, ◆ M7.2)
                 listed = {a for v in bundle.entry(w["type"])["api_calls"].values() for a in v}
                 listed.add("fake:Update" + w["type"].split(":", 1)[1])
@@ -412,7 +419,8 @@ def test_show_before_the_store_exists_and_from_an_ir_file(project, tmp_path):
     assert not store.exists()  # read-only: no store made
     assert "does not exist yet" in result.stdout + result.stderr
     doc = result.event("permissions.requirements")
-    assert {w["address"] for r in doc["requirements"] for w in r["why"]} == {"comp", "opaque"}
+    assert {w["address"] for r in doc["requirements"] for w in r["why"] if w["operation"] not in ENGINE_OPS} == {
+        "comp", "opaque"}
     if not EXTENSION_OFF:  # no store id: the conditions name the stack marker only
         keys = {c["key"] for r in doc["requirements"] for c in r["conditions"]}
         assert "buldoz:stack" in keys and "buldoz:managed-by" not in keys
