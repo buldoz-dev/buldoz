@@ -482,3 +482,19 @@ def hold_lease(store_path: str, stack: str, subtree: str = "", ttl: float = 120.
             store.close()
 
     return release
+
+
+# ---------------------------------------------------------------------------- permissions (18, PM-*)
+
+
+def aggregate_permissions(requirements: list[dict[str, Any]], *, exclude_contingent: bool = False
+                          ) -> list[dict[str, Any]]:
+    """18 § Aggregation over neutral requirements (without the engine's
+    collection: PM-12 hands them directly). A refusal (a write for a
+    read-only phase) raises Rejected with the code as its message prefix."""
+    from buldoz_engine.permissions import PermissionsError, aggregate
+
+    try:
+        return aggregate(requirements, exclude_contingent=exclude_contingent)
+    except PermissionsError as exc:
+        raise Rejected(f"{exc.code}: {exc}") from exc

@@ -63,7 +63,22 @@ def build(registry: FakeRegistry, profile: str = "aws") -> dict[str, Any]:
         "max_inflight": 8,
         "types": types,
         "diagnostics": DIAGNOSTICS,
+        "permissions": {name: permissions(spec) for name, spec in sorted(registry.types.items())
+                        if spec.entry.get("api_calls")},
     }
+
+
+def permissions(spec: Any) -> dict[str, Any]:
+    """18 level 2 (proposal, M7.1): what the fake as a plain provider calls,
+    per operation key — its registry's ``api_calls`` (it makes the same calls
+    either way), each object operation narrowed to the fake's resource name
+    ``fake:<account>:<Type>/<identity…>`` (``{…}`` filled from the backend
+    config and the values the plan knows, ``*`` when unknown); lists
+    (``observe``) are never narrowed."""
+    type_name = spec.name.split(":", 1)[1]
+    resource = f"fake:{{config.account}}:{type_name}/" + "/".join(f"{{{p}}}" for p in spec.primary)
+    return {op: {"actions": list(actions), **({} if op == "observe" else {"resource": resource})}
+            for op, actions in sorted(spec.entry["api_calls"].items())}
 
 
 def render(overlay: dict[str, Any]) -> str:

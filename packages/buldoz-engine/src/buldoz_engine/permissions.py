@@ -499,6 +499,8 @@ def stack_requirements(*, stack: str, ir: Mapping[str, Any], rows: Mapping[str, 
         declared.add(address)
         entry = entries.get(type_ref)
         _, table = _type_table(type_ref, entry, sources.get(col.kind_of(backend)) or KindSource(col.kind_of(backend)))
+        # the values the IR knows, not the live row's identifier: a stack-mode
+        # document outlives the object (a replace makes one with another id)
         values = _node_values(node)
         for op, contingent in _lifecycle_ops(entry or {}, table, adopt=bool(node.get("adopt"))):
             col.add(backend, type_ref, entry, op, contingent=contingent, values=values,
@@ -508,16 +510,21 @@ def stack_requirements(*, stack: str, ir: Mapping[str, Any], rows: Mapping[str, 
         if not isinstance(type_ref, str) or not isinstance(backend, str):
             continue
         entry = entries.get(type_ref) or {}
-        ops: list[str] = []
+        # these objects exist: their identifiers narrow what acts on them
+        objects: list[tuple[Any, list[str], str]] = []
         if address not in declared and data.get("status") in _ROW_LIVE:
-            ops = ["observe:by_ids"]
-            ops += ["untag"] if (data.get("lifecycle") or {}).get("retain_on_delete") else _delete_ops(entry)
-        if data.get("deposed"):
-            ops += ["observe:by_ids", *_delete_ops(entry)]
-        for op in dict.fromkeys(ops):
-            col.add(backend, type_ref, entries.get(type_ref), op,
-                    why={"type": type_ref, "address": address, "operation": op,
-                         "note": "deposed object" if address in declared else "removed from the program"})
+            release = (data.get("lifecycle") or {}).get("retain_on_delete")
+            untag = "update:tags" if entry.get("composite") else "untag"
+            objects.append((data.get("identifier"), ["observe:by_ids", *([untag] if release else _delete_ops(entry))],
+                            "removed from the program"))
+        for old in data.get("deposed") or []:
+            objects.append((old.get("identifier") if isinstance(old, Mapping) else None,
+                            ["observe:by_ids", *_delete_ops(entry)], "deposed object"))
+        for identifier, ops, note in objects:
+            for op in dict.fromkeys(ops):
+                col.add(backend, type_ref, entries.get(type_ref), op,
+                        values=identifier if isinstance(identifier, Mapping) else None,
+                        why={"type": type_ref, "address": address, "operation": op, "note": note})
     for item in lock_entries:
         kind = str(item.get("kind", ""))
         identity = item.get("backend")
