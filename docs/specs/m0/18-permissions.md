@@ -4,6 +4,12 @@
 ([build order](../../plan/build-order.md#m7--permissions-proposal)).
 Replaces the "Later" note of [10](10-credentials.md#later).
 
+**Status (2026-12-19)**: M7.1 built in the engine — the neutral model
+([permissions.schema.json](permissions.schema.json)), aggregation, stack and
+plan mode at levels 0–2 (registry `api_calls`, plain overlays), the S3
+store's requirements and `bdz permissions show`; what it decided where this
+doc left a choice: [§ M7.1 as built](#m71-as-built). M7.2–M7.5 not started.
+
 Terraform's pain point: nothing tells you which permissions a plan needs, so
 people run it as administrator. Buldoz already knows most of the answer —
 the registry lists the provider calls per operation and per composite step
@@ -534,6 +540,15 @@ Additive within `buldoz.v1` (the file's rule). Not applied yet: the
   `permissions: {<type>: {<operation>: {actions: […], resource?: "<template>"}}}`
   (level 2). Without it the backend's types are listed as `unknown` with
   coverage `none`; nothing else changes (the plan and apply work as before).
+  ◆ (M7.1) `<type>` is the registry type; `<operation>` an `api_calls` key
+  (`observe`, `read`, `create`, `update:<s>`, `delete`, `delete:<s>`) or an
+  engine operation name (`observe:by_owner`, `tag`…), looked up first; the
+  template fills `{config.<key>}` from the backend instance and
+  `{<Property>}` from the values the plan or the IR knows, `*` for anything
+  unknown (then the selector is a `pattern`, else `exact`; `{…}` alone or
+  `*` = `any`); list operations fill the config only (never narrowed by an
+  object). A plain provider's registry `api_calls` are **not** used: they
+  describe a Buldoz provider's calls, not the Terraform provider's.
 - **◆ Later — recorded calls**: run the plan's apply against an emulator
   (Floci for AWS) with the provider's call log on, and turn the calls
   actually made into requirements (the iamlive approach). Useful for plain
@@ -1012,6 +1027,10 @@ as statements), and enforcement. New controls:
 | PM-19 | Move between stacks: the tag rewrite requires `resource_tag` = source stack and `request_tag` = destination; the destination's document alone is refused, both together succeed. |
 | PM-20 | Engine requirements: an S3-store project lists `state_read`/`state_write` requirements for its bucket prefix (`source: engine`); a SQLite project lists none. |
 
+Built with M7.1 (`conformance/permissions/`): PM-01, PM-02 at registry and
+overlay level (the provider level comes with M7.2), PM-11 but its `check`
+clause (M7.3), PM-12, PM-18 for `show` (`policy` with M7.3), PM-20.
+
 Provider-side tests (buldoz-aws, M7.4): every mapping call resolves in the
 service reference snapshot; every dependent action is classified; hooks
 make only declared calls (Floci recorder); the CloudFormation cross-check
@@ -1026,7 +1045,7 @@ Milestone **M7** ([build-order.md](../../plan/build-order.md#m7--permissions-pro
 
 | # | Step | Repos | Closes |
 |---|---|---|---|
-| M7.1 | Neutral model + `permissions.schema.json`, aggregation, stack and plan mode from registry `api_calls` and plain overlays, engine requirements (S3 store), `bdz permissions show` | buldoz | PM-01, PM-02 (registry level), PM-11, PM-12, PM-18, PM-20 |
+| M7.1 ✅ | Neutral model + `permissions.schema.json`, aggregation, stack and plan mode from registry `api_calls` and plain overlays, engine requirements (S3 store), `bdz permissions show` | buldoz | PM-01, PM-02 (registry level), PM-11, PM-12, PM-18, PM-20 |
 | M7.2 | Proto additions; provider SDK surface (`permissions`, `render`, `check` handlers, contract-kit checks: phase rules, pure RPCs make no call); fake capability + `enforce_permissions` | buldoz (proto, fake), buldoz-python (SDK copies, kit) | PM-03, PM-04, PM-06, PM-07, PM-16, PM-19, CF-01/CF-02 additions |
 | M7.3 | `bdz permissions policy` / `check`, plan artifact field, `plan --check-permissions`, apply step 4b, `Forbidden` enrichment, config keys | buldoz | PM-05, PM-08…10, PM-13…15, PM-17 |
 | M7.4 | AWS: service-reference snapshot + sync script, derivation from mappings, `x-permissions` (classification, extras, ARN bindings), hook declarations, CloudFormation cross-check, Cloud Control types, `aws-iam-policy` render with splitting and guards, `SimulatePrincipalPolicy` check | buldoz-aws | provider tests above |
@@ -1035,6 +1054,76 @@ Milestone **M7** ([build-order.md](../../plan/build-order.md#m7--permissions-pro
 
 M7.1 needs M1 step 18 (CLI); M7.4 needs M7.2. M7.1–M7.3 run entirely on
 the fake.
+
+## M7.1 as built
+
+**(2026-12-19)** Engine module `buldoz_engine/permissions.py`, command
+`bdz permissions show`, schema [permissions.schema.json](permissions.schema.json)
+(document `{permissions_version: 1, mode, stack, plan_hash?, phases?,
+requirements, coverage, summary}`), the S3 store's
+`S3Store.permission_requirements`, the fake's overlay `permissions` section;
+tests PM-01, PM-02, PM-11, PM-12, PM-18, PM-20
+(`conformance/permissions/`). Where the doc left a choice, the safer one
+(◆):
+
+- **Registry keys an engine operation reads.** `observe:<selector>`,
+  `identify:recover` and inventories (`lookup:inventory`) read `observe`
+  (else `read`: a type without a list API, `fake:Single`); `tag`/`untag`
+  read `update:tags` (a type whose tags ride on its update, `tag_api:
+  inline`: its `update:<key>`s); `import` and `poll` read `read`; the rest
+  the key of the same name. A key a known type lacks is reported under
+  `coverage.<backend>.missing`, never guessed.
+- **Updates of non-composite types**: they have no covered paths, so a
+  plan's non-tag diff needs every `update:<key>` the source lists but
+  `update:tags`, which is the type's `tag`/`untag` (a tag-path diff). A
+  diff no key covers is `missing: update`.
+- **Labels at levels 1–2** come from the operation (`read` for observe,
+  read, import, poll and lookups; `tagging` for tag rewrites; `write`
+  otherwise): the read-only rule is then checked on every answer;
+  `aggregate` refuses a write label in `resolve`/`observe`
+  (`permissions.phase_violation`). Certainty is `possible` at both levels.
+- **Contingent**: `identify:recover` (plan mode, after a create) and
+  `observe:unowned_since` (stack mode) are contingent; merged with the same
+  list action needed by a refresh they are not (18 § Aggregation 1).
+- **Optional delete steps** (`delete:empty`) are never listed: no IR field
+  opts a node in yet (02 § Composites). PM-01 exempts them.
+- **Stack-mode narrowing** uses the IR's literal values only, not a live
+  row's identifier: a stack-mode document must outlive a replace (new
+  identifier). Rows the program dropped and deposed objects, which exist
+  and are deleted as they are, are narrowed by their identifiers.
+- **Plan-mode narrowing** uses the action's `after`: the artifact carries
+  pids, not identifiers, so an update or delete of a provider-assigned
+  identity stays a pattern until queries carry the `identifier` (M7.2).
+- **Coverage** per backend: `level` = the lowest of its types (one unknown
+  type makes the backend `none`), `types` (type → level), `unknown_types`
+  (with the operations they would need), `missing`, `plain`. The engine's
+  own requirements (backend `store`) have no coverage entry.
+- **Lock entries** (stack mode): `inventory:<type>` → `resolve`-phase
+  `lookup:inventory` from that type's `observe`; `lookup:<fn>` → `missing`
+  (a provider function no registry describes; providers answer from
+  M7.2); `data:` (the program's own code) → nothing. The entry's backend
+  identity is matched to the IR instance of that kind whose config has the
+  same values.
+- **S3 store** (PM-20): `state_read` = `s3:ListBucket` on the bucket with
+  `native s3:prefix StringLike <prefix>/*` (none at the bucket root) and
+  `s3:GetObject` on `<bucket>/<prefix>/*`; `state_write` = `s3:PutObject`
+  and `s3:DeleteObject` (old generations, a write that landed behind) on
+  the prefix; `certainty: always`, `kind: aws`, partition from the URL's
+  region (`cn-*`, `us-gov-*`). Store-wide, not per stack (runs, journal and
+  plans are store-wide; a run reads other stacks' rows and exports). `bdz
+  state init`'s `GetEncryptionConfiguration` is not a run's.
+- **CLI**: `--json` emits one `permissions.requirements` event carrying the
+  document; `--format json` prints the document alone (for files, CI);
+  `--scope-tags`/`--no-scope-tags` are accepted and change nothing until a
+  provider gives conditions (M7.2); `--target` keeps the `why`s under the
+  prefixes (the store's stay); `--backend store` selects the engine's.
+  Providers are started for `Describe` only (plain or not, and the overlay);
+  a provider that cannot start leaves its backend at registry level with a
+  warning. Stack mode runs synth like `bdz synth` (its status line shows
+  while synth runs, 13 § Status line) and reads the rows: a local SQLite
+  store is made on first use as `bdz synth` does, an S3 store must exist
+  (`bdz state init`). Plan mode reads the plan file only (no store, no
+  status line). Exit 0, unknown types included.
 
 ## ◆ Open questions for the owner
 

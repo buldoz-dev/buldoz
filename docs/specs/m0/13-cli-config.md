@@ -299,6 +299,7 @@ errors (`LockMiss`, `InvalidIR`, `NoEmit`, `Timeout`, …) keep their code.
 | `bdz cache prune [--dry-run] [--keep-lock <file>…]` | **◆ Proposal** (tf-aws step 2) Remove installed providers and cached schemas no kept lock pins ([§ Providers](#providers)). | 13 |
 | `bdz registry upgrade <ns> [version]` | Move a registry pin. | 11 |
 | `bdz sdk stubs` | Generate `.pyi` stubs for the pinned registries. | 12 |
+| `bdz permissions show [--plan f] [--phase p[,p…]] [--backend b…] [--target p…] [--scope-tags\|--no-scope-tags] [--exclude-contingent] [--format text\|json]` | **(proposal, M7.1)** The permissions the stack's identities need, per backend and phase (stack mode: synth, rows, lock file, registry; plan mode: what applying the plan file needs), aggregated, with coverage per backend; no credentials, no cloud call (stack mode reads the store). Text by default; `--format json` prints the neutral document ([permissions.schema.json](permissions.schema.json)); `--json`: one `permissions.requirements` event carrying it. Exit 0, unknown types included. `policy` and `check` come with M7.3 ([18 § CLI](18-permissions.md#cli)). | 18 |
 | `bdz reconcile …` | **(proposal, M6)** One reconcile iteration (`--once`), status, enrollment: [17 § CLI additions](17-reconciler.md#cli-additions) (◆ what M6.1 built is listed there). | 17 |
 
 Adoption and moves have no command: they are declared in the program
@@ -312,7 +313,8 @@ to keep retrying lease acquisition before exit 5 ([14](14-stack-moves.md#locking
 
 **(proposal, 2026-12-19)** While a command that reads or changes the cloud
 runs (the commands that run the engine: `plan`, `apply`, `destroy`,
-`refresh`, `recover`, `state rebuild`, also `synth`, `lock`, `whoami`; not
+`refresh`, `recover`, `state rebuild`, also `synth`, `lock`, `whoami`,
+◆ `permissions show` in stack mode (its synth; not with `--plan`); not
 `reconcile`, meant for unattended runs), one status line at the bottom of the
 terminal says what it does, redrawn about 10 times a second, and is
 erased when the command ends: the output, the streamed action lines

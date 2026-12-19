@@ -596,7 +596,11 @@ fields for `whoami`), `list_config` (`$owner_tags` = the marker filter,
 attribute the provider reads and imports by, filled from the identity
 (`read_id_format`, else the single identity value) —, `list_config` for this
 type (`{}` = no filter), `list_complete: false` — listed objects lack
-attributes, each one is read), `diagnostics` (pattern table). Full example
+attributes, each one is read), `diagnostics` (pattern table), ◆
+**(proposal, M7.1)** `permissions` (per type and operation, the provider
+actions and an optional resource template: level 2 of [18 § Where
+requirements come from](18-permissions.md#where-requirements-come-from), format in
+[18 § Providers without the capability](18-permissions.md#providers-without-the-capability)). Full example
 and rationale: [step17-plain.md § Overlay](../../plan/step17-plain.md#overlay-proposal).
 The fake's overlay is generated from its registry
 (`buldoz_fake/overlays/fake.json`). **(proposal, [tf-aws](../../plan/tf-aws.md)

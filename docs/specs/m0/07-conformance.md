@@ -438,6 +438,39 @@ processes with a `--deadline`. Crash points `K1`…`K8` are fault-hook names
 | RC-20 | Gate evaluation error (CEL type error) → treated as `true`: plan stored awaiting approval, error in status. |
 | RC-21 | `bdz reconcile --dry-run` → reports holds and gate result, writes nothing to the store (store unchanged byte for byte), makes no mutating call. |
 
+## PM. Permissions (`PM-`) — milestone M7
+
+Spec and full test text: [18 § Conformance](18-permissions.md#conformance-pm-)
+(proposal). The fake's capability and its controls (`enforce_permissions`,
+`permissions(on|off|render_off|check_off)`, `check_answer`) come with M7.2;
+until then the suite runs against the registry's `api_calls` and, with the
+extension off, the fake's overlay `permissions` section (generated from the
+same `api_calls`, resources `fake:<account>:<Type>/<identity>`).
+Tests: `conformance/permissions/`.
+
+| ID | Test (short; 18 has the text) | Status |
+|---|---|---|
+| PM-01 | Stack mode over every fake type: one set per (backend, phase), every registry operation in a `why`, no write in `observe`/`resolve`, schema-valid, byte-identical twice | ✅ M7.1 (both modes; ◆ the optional `delete:empty` is exempt: no node can opt in) |
+| PM-02 | Plan mode: create `fake:Tagged`, update `fake:Composite` versioning only, delete `fake:Opaque` → exactly those operations, each `why` with its action id | ✅ M7.1 at registry and overlay level; provider level with M7.2 |
+| PM-03 | Sufficiency under enforced rendered documents | M7.2 |
+| PM-04 | Tightness: every non-contingent requirement used | M7.2 |
+| PM-05 | Contingent `identify:recover` after a C2 crash | M7.3 |
+| PM-06 | Ownership scoping (`scope_tags`) | M7.2 |
+| PM-07 | Lists never tag-scoped; a write for `observe` → `permissions.phase_violation` | M7.2 (◆ the engine's refusal is in M7.1's aggregation, PM-12) |
+| PM-08 | Pre-apply `enforce` aborts before any mutating call | M7.3 |
+| PM-09 | `warn` + runtime `Forbidden` enrichment | M7.3 |
+| PM-10 | `unknown` decisions | M7.3 |
+| PM-11 | Fallbacks: `api_calls` (`any`, coverage `registry`); entry without `api_calls` → unknown, `none`, exit 0; plain mode → overlay `permissions`, else unknown; `check` → unknown | ✅ M7.1 but the `check` clause (M7.3); ◆ the capability is not served yet, so "`permissions(off)`" is the fake as it is, and plain mode is forced with `extension(off)` |
+| PM-12 | Aggregation: dedup with two `why`s, subsumption by a pattern with a condition subset, never by a broader selector with more conditions, deterministic order | ✅ M7.1 (also: condition values in any order, no cross-phase/backend merge, `exclude_contingent`, the phase-violation refusal) |
+| PM-13 | Plan artifact `permissions` under `plan_hash` | M7.3 |
+| PM-14 | `plan --check-permissions --strict` → exit 3 | M7.3 |
+| PM-15 | Render splitting | M7.3 |
+| PM-16 | Narrowing: exact / pattern per identity kind and mode | M7.2 |
+| PM-17 | Secrets and keys requirements | M7.3 |
+| PM-18 | `show` and `policy` need no credentials: no cloud call, no credential material in the output | ✅ M7.1 for `show` (stack and plan mode, text and JSON); `policy` with M7.3 |
+| PM-19 | Move between stacks: source and destination tag conditions | M7.2 |
+| PM-20 | Engine requirements: S3 store `state_read`/`state_write` on its prefix, SQLite none | ✅ M7.1 (plan mode with `--store s3://…`: the requirements come from the URL, no store call) |
+
 ## E. Rebuild (`RB-`)
 
 | ID | Test |

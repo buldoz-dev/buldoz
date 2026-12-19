@@ -15,7 +15,8 @@ from conftest import FIXTURES, ROOT, SPECS, load_json
 
 SCHEMAS = {
     name: load_json(SPECS / name)
-    for name in ["ir.schema.json", "registry-entry.schema.json", "lock.schema.json", "plan.schema.json"]
+    for name in ["ir.schema.json", "registry-entry.schema.json", "lock.schema.json", "plan.schema.json",
+                 "permissions.schema.json"]
 }
 REGISTRY = Registry().with_resources(
     [(schema["$id"], Resource.from_contents(schema)) for schema in SCHEMAS.values()]
