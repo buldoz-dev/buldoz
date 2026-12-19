@@ -208,7 +208,7 @@ deterministically.
 | `autoname` | On the naming property: `{charset, case, max_len, suffix_len, ending?: {text, when: cel}}`; lets programs omit the name ([12 § A5](12-frontend.md#a5-autonaming)). `ending` covers fixed suffixes such as SQS FIFO's `.fifo`, counted in `max_len`. |
 | `classic_aliases` | Names other tools use for this property (Pulumi classic / Terraform: `bucket` for `bucket_name`), for "did you mean" errors only. |
 | `provider_computed` | Value may be set or changed by the provider on create/update → unknown with `certain: false` in plans ([08](08-plan.md#unknowns)). |
-| `consistency` | `{after: <type>, retry: Invalid|NotFound, for: PT2M}` — eventual-consistency pairs (IAM role just created → Lambda create fails). Drives EN-32. |
+| `consistency` | `{after: <type>, retry: Invalid|NotFound, for: PT2M}` — eventual-consistency pairs (IAM role just created → Lambda create fails), by this run or an earlier one ([05](05-backend.md#error-taxonomy)). Drives EN-32, EN-56. |
 
 ## Normalization
 

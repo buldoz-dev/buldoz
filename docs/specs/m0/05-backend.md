@@ -481,8 +481,14 @@ Executor details (settled in step 8b):
   without an `identifier` made nothing (the create call was refused): retried.
 - **Consistency pairs**: an error class listed in a property's
   `consistency.retry` is retried (same budget) only while the referenced
-  resource of type `consistency.after` was created **in this run** less than
-  `consistency.for` ago; a reference created by an earlier run gets no retry.
+  resource of type `consistency.after` was created in this run, **or** last
+  written by an apply (its row's `applied_at`, [03](03-state.md#resources):
+  an earlier run's create, or a later update), less than `consistency.for`
+  ago. **(proposal, real AWS 12-19; EN-56)** A Lambda function replaced 37 s
+  after the previous run created its role was refused as the same-run case
+  is; a reference written longer ago than the window gets no retry.
+  `applied_at` has second precision and the writing host's clock: a window
+  is minutes, the error only waits longer to be reported.
 - **Rate limiting**: one AIMD limiter per (backend kind, op family) from
   `concurrency.rates_per_second`, family chosen by `op_family` (a
   `step:<name>` entry wins over the op); success adds 5 % of the declared

@@ -3,9 +3,12 @@ taxonomy, against faults injected in the fake cloud daemon."""
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
-from engine.conftest import INSTANCE
+from buldoz_core import digest
+from engine.conftest import INSTANCE, fake_entry, project_registry
 
 PROGRAM = "errors.py"
 
@@ -190,13 +193,60 @@ def test_en32_no_pair_no_retry(engine, control):
     assert len(calls_since(control, 0, "create", "fake:Tagged")) == 1
 
 
-def test_en32_parent_from_an_earlier_run_is_not_retried(engine, control):
+def _short_window(tmp_path, seconds: int = 1):
+    """The fake bundle with fake:Rule's pair window shortened to ``seconds`` (a project layer)."""
+    block = fake_entry("fake:Rule")["properties"]["/ParentId"]
+    return project_registry(tmp_path, "en32-window", [{"type": "fake:Rule", "properties": {
+        "/ParentId": {**block, "consistency": {**block["consistency"], "for": f"PT{seconds}S"},
+                      "override": {"base": digest(block), "reason": "EN-32: a short window"}}}}])
+
+
+def test_en32_parent_written_by_an_earlier_run_outside_the_window_is_not_retried(engine, control, tmp_path):
+    # The parent's row says it was written longer ago than the window when the
+    # rule's create fails.
+    engine.registry = _short_window(tmp_path)
     assert_done(engine.run(PROGRAM, case="parent"))
+    time.sleep(1.2)  # applied_at has second precision: its age is never under-estimated
     seq = last_seq(control)
     control.control("fail", op="create", type="fake:Rule", error="Invalid", times=1)
     result = engine.run(PROGRAM, case="rule-only")
     assert by_address(result)["rule"]["status"] == "failed"
     assert len(calls_since(control, seq, "create", "fake:Rule")) == 1
+
+
+# --------------------------------------------------------------------------- EN-56
+
+
+def test_en56_parent_created_by_an_earlier_run_within_the_window_is_retried(engine, control):
+    # Real AWS (12-19): a Lambda function replaced 37 s after the previous run
+    # created its role was refused ("cannot be assumed"); the role's row records
+    # when it was written, so the pair retries across runs too.
+    assert_done(engine.run(PROGRAM, case="parent"))
+    seq = last_seq(control)
+    control.control("propagation", type="fake:Rule", property="ParentId", seconds=4)
+    result = engine.run(PROGRAM, case="rule-only", settings={"retry_base": 0.05, "consistency_cap": 0.2})
+    assert_done(result)
+    creates = calls_since(control, seq, "create", "fake:Rule")
+    assert len(creates) >= 2  # refused until the parent is 4 s old (the run starts sooner), then made
+    assert len(objects(control, "fake:Rule")) == 1
+    assert engine.plan(PROGRAM, case="rule-only")["actions"] == []
+
+
+def test_en56_the_window_still_bounds_the_retries(engine, control, tmp_path):
+    # Counter-case: a reference still unusable when the window (6 s here: the
+    # next run starts within it, even on a loaded machine) ends since the
+    # earlier run wrote it → the create fails, its error reported.
+    engine.registry = _short_window(tmp_path, 6)
+    assert_done(engine.run(PROGRAM, case="parent"))
+    seq = last_seq(control)
+    control.control("propagation", type="fake:Rule", property="ParentId", seconds=60)
+    started = time.monotonic()
+    result = engine.run(PROGRAM, case="rule-only", settings={"retry_base": 0.05, "consistency_cap": 0.2})
+    outcome = by_address(result)["rule"]
+    assert outcome["status"] == "failed" and "cannot be used yet" in str(outcome.get("error"))
+    assert len(calls_since(control, seq, "create", "fake:Rule")) >= 2
+    assert time.monotonic() - started < 30
+    assert objects(control, "fake:Rule") == []
 
 
 # --------------------------------------------------------------------------- EN-33, EN-34
