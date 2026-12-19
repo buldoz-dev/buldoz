@@ -22,12 +22,31 @@ _ACRONYM = re.compile(r"([A-Z]+)([A-Z][a-z])")
 _CAMEL = re.compile(r"([a-z0-9])([A-Z])")
 _NON_WORD = re.compile(r"[^a-z0-9_]+")
 
+# Mixed-case words CloudFormation writes inside names, each one word
+# (11 § Names): no rule tells ``IdC`` (one word) from ``ToS3`` (two).
+MIXED_CASE_WORDS = ("DDoS", "ETag", "FSx", "GiB", "IdC", "IoT", "KiB", "MiB", "MySQL", "OAuth", "PostgreSQL",
+                    "QnA", "TiB", "VCpu", "vCpu")
+# One word each, before the camel-case split: a listed mixed-case word, a
+# plural acronym (an uppercase run + ``s``: ``ARNs``, ``CNAMEs``) and a
+# versioned acronym (an uppercase run + ``v<digits>``: ``IPv6``), each ending
+# a word (not followed by a lowercase letter: ``URLsuffix`` is not one).
+_WORD = re.compile(
+    "(?:" + "|".join(sorted(MIXED_CASE_WORDS, key=len, reverse=True)) + ")(?![a-z])"
+    "|[A-Z]{2,}(?:s|v[0-9]+)(?![a-z])")
+
+
+def _one_word(match: re.Match[str]) -> str:
+    word = match.group(0)
+    return word[0].upper() + word[1:].lower()  # ``ARNs`` → ``Arns``: the camel-case split keeps it whole
+
 
 def snake_case(name: str) -> str:
     """``QueueName`` → ``queue_name``, ``SSEAlgorithm`` → ``sse_algorithm``,
-    ``VpcId`` → ``vpc_id``. Leading digits get an ``x_`` prefix so the
-    result matches ``^[a-z][a-z0-9_]*$``."""
-    out = _CAMEL.sub(r"\1_\2", _ACRONYM.sub(r"\1_\2", name)).lower()
+    ``VpcId`` → ``vpc_id``, ``NotificationARNs`` → ``notification_arns``,
+    ``IPv6Address`` → ``ipv6_address``, ``AntiDDoSRuleSet`` →
+    ``anti_ddos_rule_set``. Leading digits get an ``x_`` prefix so the result
+    matches ``^[a-z][a-z0-9_]*$``."""
+    out = _CAMEL.sub(r"\1_\2", _ACRONYM.sub(r"\1_\2", _WORD.sub(_one_word, name))).lower()
     out = _NON_WORD.sub("_", out).strip("_")
     out = re.sub(r"_+", "_", out)
     if not out or not out[0].isalpha():

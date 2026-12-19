@@ -40,8 +40,24 @@ def _codes(entries: dict[str, dict], vectors=VECTORS) -> list[str]:
 
 @pytest.mark.parametrize("name,expected", [
     ("QueueName", "queue_name"), ("VpcId", "vpc_id"), ("SSEAlgorithm", "sse_algorithm"),
-    ("KeyId", "key_id"), ("deadLetterTargetArn", "dead_letter_target_arn"), ("Arn", "arn"),
-    ("IPv6CidrBlock", "i_pv6_cidr_block"), ("3Thing", "x_3_thing"),
+    ("KeyId", "key_id"), ("deadLetterTargetArn", "dead_letter_target_arn"), ("Arn", "arn"), ("3Thing", "x_3_thing"),
+    # acronyms and digits: unchanged by the plural / mixed-case rules
+    ("S3Key", "s3_key"), ("KMSKeyId", "kms_key_id"), ("HTTPSRedirect", "https_redirect"), ("ARN", "arn"),
+    ("IsACLEnabled", "is_acl_enabled"), ("ExportToCSVOption", "export_to_csv_option"), ("ToS3", "to_s3"),
+    ("TransitionToIA", "transition_to_ia"), ("UserIdCount", "user_id_count"), ("IpV6Address", "ip_v6_address"),
+    ("Ec2InstanceId", "ec2_instance_id"), ("SupportsClassB", "supports_class_b"),
+    # plural acronyms: an uppercase run + "s" ending a word
+    ("NotificationARNs", "notification_arns"), ("ARNs", "arns"), ("VPCs", "vpcs"), ("AllowedAllVPCs", "allowed_all_vpcs"),
+    ("CNAMEs", "cnames"), ("CallbackURLs", "callback_urls"), ("SecurityGroupsIDs", "security_groups_ids"),
+    ("IDs", "ids"), ("SizeInGBs", "size_in_gbs"), ("StorageInTBsLowest", "storage_in_tbs_lowest"),
+    ("PreferredCacheClusterAZs", "preferred_cache_cluster_azs"),
+    # versioned acronyms and the mixed-case words
+    ("IPv6", "ipv6"), ("IPv6CidrBlock", "ipv6_cidr_block"), ("PrivateIPv4Address", "private_ipv4_address"),
+    ("DynamoDBv2", "dynamo_dbv2"), ("DDoS", "ddos"), ("AntiDDoSRuleSet", "anti_ddos_rule_set"),
+    ("IdCInstanceArn", "idc_instance_arn"), ("IdC", "idc"), ("EnableIoTLogging", "enable_iot_logging"),
+    ("OAuth2Credentials", "oauth2_credentials"), ("AllowedOAuthScopes", "allowed_oauth_scopes"), ("ETag", "etag"),
+    ("FSxLustreConfig", "fsx_lustre_config"), ("MemoryGiBPerVCpu", "memory_gib_per_vcpu"), ("vCpu", "vcpu"),
+    ("GcpMySQLSettings", "gcp_mysql_settings"), ("QnAIntentConfiguration", "qna_intent_configuration"),
 ])
 def test_snake_case(name, expected):
     assert snake_case(name) == expected

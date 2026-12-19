@@ -422,6 +422,10 @@ export("orders_url", orders.queue_url)
   dataclass or a dict; keyword properties work too.
 - **Property names: CloudFormation in snake_case** (`queue_name`,
   `vpc_id`, `bucket_name`), the same names as `pulumi_aws_native` and CDK L1.
+  Acronyms stay whole words, plural (`NotificationARNs` →
+  `notification_arns`, `VPCs` → `vpcs`), versioned (`IPv6Address` →
+  `ipv6_address`) or mixed-case from a fixed list (`DDoS` → `ddos`, `OAuth`
+  → `oauth`, `IdC` → `idc`); the rule is [11 § Names](11-registry-format.md#names).
   The mapping is generated into the bundle; collisions are registry build
   errors. A top-level name that is a Python keyword or an argument/attribute
   of `Resource` (`key`, `address`, `resource_name`, `args`, `opts`, `sinks`,
