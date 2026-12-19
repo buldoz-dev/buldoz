@@ -442,6 +442,12 @@ class BackendClient:
         return self._plain is not None
 
     @property
+    def plain_overlay(self) -> dict[str, Any] | None:
+        """The plain-provider overlay a plain provider runs with (its
+        ``permissions`` section: 18 level 2); None with the extension."""
+        return self._overlay if self._plain is not None else None
+
+    @property
     def rpc_log(self) -> list[str]:
         """The tfplugin RPCs made in plain mode, in order (WP-02)."""
         return list(self._plain.rpc_log) if self._plain is not None else []
