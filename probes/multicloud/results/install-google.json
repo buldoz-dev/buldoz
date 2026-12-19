@@ -1,0 +1,22 @@
+{
+ "source": "registry.opentofu.org/hashicorp/google",
+ "version": "8.12.0",
+ "executable": "~/.cache/buldoz/providers/3d9eee56fd44148a429baee37fb6f631f5cba86b1c2f3072da9bcc2d75f7eb5c/terraform-provider-google",
+ "executable_bytes": 140812450,
+ "install_s": 1.52,
+ "cached_install_ms": 0.13,
+ "fetch_schemas_s": 0.24,
+ "provider_schema_bytes": 6658194,
+ "resource_types": 1423,
+ "data_sources": 476,
+ "list_resources": 154,
+ "identity_schemas": 976,
+ "server_capabilities": {
+  "plan_destroy": true,
+  "get_provider_schema_optional": true,
+  "move_resource_state": true,
+  "generate_resource_config": true
+ },
+ "protocol": 5,
+ "pin_platforms": 15
+}

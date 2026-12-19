@@ -1,0 +1,90 @@
+{
+ "identity": {
+  "data_source": "azurerm_client_config",
+  "fields": {
+   "subscription_id": "subscription_id",
+   "tenant_id": "tenant_id"
+  },
+  "principal": "object_id"
+ },
+ "identity_config": [
+  "subscription_id"
+ ],
+ "kind": "tfazurerm",
+ "launch": {
+  "auto_mtls": false
+ },
+ "list_config": {
+  "subscription_id": "config.subscription_id"
+ },
+ "max_inflight": 8,
+ "ownership_codec": {
+  "case_sensitive": true,
+  "keys": {
+   "address": "buldoz:address",
+   "managed_by": "buldoz:managed-by",
+   "stack": "buldoz:stack"
+  },
+  "value_charset": "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]",
+  "value_max": 256
+ },
+ "provider": "registry.opentofu.org/hashicorp/azurerm",
+ "provider_config": {
+  "client_id": "credentials.client_id",
+  "client_secret": "credentials.client_secret",
+  "environment": "stack",
+  "features": [
+   {}
+  ],
+  "metadata_host": "localhost:19577",
+  "resource_provider_registrations": "none",
+  "subscription_id": "config.subscription_id",
+  "tenant_id": "config.tenant_id",
+  "use_cli": false
+ },
+ "types": {
+  "tfazurerm:azurerm_network_security_group": {
+   "identity": [
+    "id"
+   ],
+   "list_complete": false,
+   "tag_attribute": "tags",
+   "tag_format": "map",
+   "tf_type": "azurerm_network_security_group"
+  },
+  "tfazurerm:azurerm_resource_group": {
+   "identity": [
+    "id"
+   ],
+   "list_complete": false,
+   "tag_attribute": "tags",
+   "tag_format": "map",
+   "tf_type": "azurerm_resource_group"
+  },
+  "tfazurerm:azurerm_storage_account": {
+   "identity": [
+    "id"
+   ],
+   "list_complete": false,
+   "tag_attribute": "tags",
+   "tag_format": "map",
+   "tf_type": "azurerm_storage_account"
+  },
+  "tfazurerm:azurerm_subnet": {
+   "identity": [
+    "id"
+   ],
+   "list_complete": false,
+   "tf_type": "azurerm_subnet"
+  },
+  "tfazurerm:azurerm_virtual_network": {
+   "identity": [
+    "id"
+   ],
+   "list_complete": false,
+   "tag_attribute": "tags",
+   "tag_format": "map",
+   "tf_type": "azurerm_virtual_network"
+  }
+ }
+}

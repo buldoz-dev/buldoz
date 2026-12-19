@@ -1,0 +1,22 @@
+{
+ "source": "registry.opentofu.org/hashicorp/azurerm",
+ "version": "5.16.0",
+ "executable": "~/.cache/buldoz/providers/2ad9b500aa4a2275b08f821c78214fea8027869b82c5b27c6fe694f793c9cc86/terraform-provider-azurerm",
+ "executable_bytes": 227877026,
+ "install_s": 1.92,
+ "cached_install_ms": 0.14,
+ "fetch_schemas_s": 0.18,
+ "provider_schema_bytes": 2647163,
+ "resource_types": 1115,
+ "data_sources": 399,
+ "list_resources": 132,
+ "identity_schemas": 206,
+ "server_capabilities": {
+  "plan_destroy": true,
+  "get_provider_schema_optional": true,
+  "move_resource_state": true,
+  "generate_resource_config": true
+ },
+ "protocol": 5,
+ "pin_platforms": 15
+}

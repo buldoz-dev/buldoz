@@ -1,0 +1,286 @@
+[
+ {
+  "step": "state init",
+  "args": [
+   "state",
+   "init"
+  ],
+  "exit": 0,
+  "ms": 230,
+  "tail": [
+   "Store initialized: sqlite:<worktree>/probes/multicloud/out/cli-gcp/.buldoz/state.db (store id rja5gb7vpyoivmqje5utwjis5u)"
+  ]
+ },
+ {
+  "step": "plan (create)",
+  "args": [
+   "plan"
+  ],
+  "exit": 0,
+  "ms": 1118,
+  "tail": [
+   "      source_ranges: [\"10.0.0.0/8\"]",
+   "  + create          network/subnet  (tfgoogle:google_compute_subnetwork)",
+   "      reason: new resource",
+   "      ip_cidr_range: \"10.30.0.0/24\"",
+   "      name: \"bdz-cli-sub\"",
+   "      network: (known after apply: net.id)",
+   "      region: \"europe-west1\"",
+   "  1 value(s) known only after apply:",
+   "    net.id \u2192 network/fw.network, network/subnet.network",
+   "Plan: 4 create.",
+   "Plan hash: sha256:1df0642d86e41c89e9a278c6e0408a6e35e8de7e7c9c6e195468fb28df130878",
+   "Plan file: <worktree>/probes/multicloud/out/cli-gcp/.buldoz/plans/probe-gcp.1df0642d86e4.bdz-plan"
+  ]
+ },
+ {
+  "step": "apply (create)",
+  "args": [
+   "apply",
+   "--yes"
+  ],
+  "exit": 0,
+  "ms": 20570,
+  "tail": [
+   "      region: \"europe-west1\"",
+   "  1 value(s) known only after apply:",
+   "    net.id \u2192 network/fw.network, network/subnet.network",
+   "Plan: 4 create.",
+   "Plan hash: sha256:563b0cf1b5612e42ffd714db38c1b8fc87c80bd32a95ee406d8cc9133044c87c",
+   "  done      create logs (17 ms)",
+   "  done      create net (10.0 s)",
+   "  done      create network/subnet (10.0 s)",
+   "  done      create network/fw (10.0 s)",
+   "Apply finished.",
+   "perpetual-diff suspect: tfgoogle:google_compute_subnetwork network/subnet network sent 'projects/bdz-probe/global/networks/bdz-cli-net', provider returned 'https://www.googleapis.com/compute/v1/projects/bdz-probe/global/networks/bdz-cli-net'",
+   "perpetual-diff suspect: tfgoogle:google_compute_firewall network/fw network sent 'projects/bdz-probe/global/networks/bdz-cli-net', provider returned 'https://www.googleapis.com/compute/v1/projects/bdz-probe/global/networks/bdz-cli-net'"
+  ]
+ },
+ {
+  "step": "plan (no change)",
+  "args": [
+   "plan"
+  ],
+  "exit": 0,
+  "ms": 561,
+  "tail": [
+   "Stack probe-gcp",
+   "  ~ revert          logs  (tfgoogle:google_storage_bucket)",
+   "      reason: drift",
+   "      force_destroy: true \u2192 true [drift]",
+   "      labels.buldoz-address: \"logs\" \u2192 \"logs\" [drift]",
+   "      labels.buldoz-managed-by: \"rja5gb7vpyoivmqje5utwjis5u\" \u2192 \"rja5gb7vpyoivmqje5utwjis5u\" [drift]",
+   "      labels.buldoz-stack: \"probe-gcp\" \u2192 \"probe-gcp\" [drift]",
+   "      labels.team: \"infra\" \u2192 \"infra\" [drift]",
+   "  strict: drift: logs drifted",
+   "Plan: 1 revert.",
+   "Plan hash: sha256:eb62d4443f51ae54c44872f65b0890ad6cd6012732733576e635096cbbe3fade",
+   "Plan file: <worktree>/probes/multicloud/out/cli-gcp/.buldoz/plans/probe-gcp.eb62d4443f51.bdz-plan"
+  ]
+ },
+ {
+  "step": "drift (emulator REST)",
+  "exit": 0,
+  "ms": 20
+ },
+ {
+  "step": "plan (after drift)",
+  "args": [
+   "plan"
+  ],
+  "exit": 0,
+  "ms": 563,
+  "tail": [
+   "Stack probe-gcp",
+   "  ~ revert          logs  (tfgoogle:google_storage_bucket)",
+   "      reason: drift",
+   "      force_destroy: true \u2192 true [drift]",
+   "      labels.buldoz-address: \"logs\" \u2192 \"logs\" [drift]",
+   "      labels.buldoz-managed-by: \"rja5gb7vpyoivmqje5utwjis5u\" \u2192 \"rja5gb7vpyoivmqje5utwjis5u\" [drift]",
+   "      labels.buldoz-stack: \"probe-gcp\" \u2192 \"probe-gcp\" [drift]",
+   "      labels.team: \"infra\" \u2192 \"infra\" [drift]",
+   "  strict: drift: logs drifted",
+   "Plan: 1 revert.",
+   "Plan hash: sha256:d8ad82dd4954a04f5efe24ec8cf59921a63d60abc2b268dfbc44d9111c7b92f8",
+   "Plan file: <worktree>/probes/multicloud/out/cli-gcp/.buldoz/plans/probe-gcp.d8ad82dd4954.bdz-plan"
+  ]
+ },
+ {
+  "step": "apply (revert drift)",
+  "args": [
+   "apply",
+   "--yes"
+  ],
+  "exit": 0,
+  "ms": 705,
+  "tail": [
+   "  ~ revert          logs  (tfgoogle:google_storage_bucket)",
+   "      reason: drift",
+   "      force_destroy: true \u2192 true [drift]",
+   "      labels.buldoz-address: \"logs\" \u2192 \"logs\" [drift]",
+   "      labels.buldoz-managed-by: \"rja5gb7vpyoivmqje5utwjis5u\" \u2192 \"rja5gb7vpyoivmqje5utwjis5u\" [drift]",
+   "      labels.buldoz-stack: \"probe-gcp\" \u2192 \"probe-gcp\" [drift]",
+   "      labels.team: \"infra\" \u2192 \"infra\" [drift]",
+   "  strict: drift: logs drifted",
+   "Plan: 1 revert.",
+   "Plan hash: sha256:9a4a6c0a0b876e8e01b0634a49b68de603599b590c7acbbb75ac74e95fede0d4",
+   "  done      revert logs (32 ms)",
+   "Apply finished."
+  ]
+ },
+ {
+  "step": "apply v=2 (update)",
+  "args": [
+   "apply",
+   "--yes",
+   "-c",
+   "v=2"
+  ],
+  "exit": 0,
+  "ms": 10744,
+  "tail": [
+   "      labels.buldoz-managed-by: \"rja5gb7vpyoivmqje5utwjis5u\" \u2192 \"rja5gb7vpyoivmqje5utwjis5u\" [drift]",
+   "      labels.buldoz-stack: \"probe-gcp\" \u2192 \"probe-gcp\" [drift]",
+   "      labels.team: \"infra\" \u2192 \"platform\" [drift]",
+   "  ~ update          network/fw  (tfgoogle:google_compute_firewall)",
+   "      reason: config change",
+   "      source_ranges: [\"10.0.0.0/8\"] \u2192 [\"10.0.0.0/8\", \"172.16.0.0/12\"]",
+   "  strict: drift: logs drifted",
+   "Plan: 2 update.",
+   "Plan hash: sha256:5924c6162293cf58d05cf34c8784e6d62474ae9e03eef79abecb9701a6402def",
+   "  done      update logs (29 ms)",
+   "  done      update network/fw (10.0 s)",
+   "Apply finished."
+  ]
+ },
+ {
+  "step": "state init (empty, same id)",
+  "args": [
+   "state",
+   "init",
+   "--store-id",
+   "rja5gb7vpyoivmqje5utwjis5u"
+  ],
+  "exit": 0,
+  "ms": 307,
+  "tail": [
+   "Store initialized: sqlite:<worktree>/probes/multicloud/out/cli-gcp/.buldoz/state.db (store id rja5gb7vpyoivmqje5utwjis5u)"
+  ]
+ },
+ {
+  "step": "rebuild (program)",
+  "args": [
+   "state",
+   "rebuild",
+   "-c",
+   "v=2"
+  ],
+  "exit": 0,
+  "ms": 643,
+  "tail": [
+   "Rebuild rebuilt: 3 row(s) written, 0 kept, 0 conflict(s), 0 vanished"
+  ]
+ },
+ {
+  "step": "state list (rebuilt)",
+  "args": [
+   "state",
+   "list"
+  ],
+  "exit": 0,
+  "ms": 321,
+  "tail": [
+   "net                                      live      tfgoogle:google_compute_network  tfgoogle/bdz-probe/-/tfgoogle:google_compute_network/{\"name\":\"bdz-cli-net\"}",
+   "  network/fw                               live      tfgoogle:google_compute_firewall  tfgoogle/bdz-probe/-/tfgoogle:google_compute_firewall/{\"name\":\"bdz-cli-fw\"}",
+   "  network/subnet                           live      tfgoogle:google_compute_subnetwork  tfgoogle/bdz-probe/europe-west1/tfgoogle:google_compute_subnetwork/{\"name\":\"bdz-cli-sub\"}"
+  ]
+ },
+ {
+  "step": "plan after rebuild",
+  "args": [
+   "plan",
+   "-c",
+   "v=2"
+  ],
+  "exit": 0,
+  "ms": 555,
+  "tail": [
+   "      labels.team: \"platform\"",
+   "      location: \"EU\"",
+   "      name: \"bdz-cli-bucket\"",
+   "  = record          network/fw  (tfgoogle:google_compute_firewall)",
+   "      reason: the provider plans no change",
+   "      network: (absent) \u2192 (absent)",
+   "  = record          network/subnet  (tfgoogle:google_compute_subnetwork)",
+   "      reason: the provider plans no change",
+   "      network: (absent) \u2192 (absent)",
+   "Plan: 1 create, 2 record.",
+   "Plan hash: sha256:0a22c714982640bedf4822b01dcd394892dbe26cb79af03a790eef7cce42c616",
+   "Plan file: <worktree>/probes/multicloud/out/cli-gcp/.buldoz/plans/probe-gcp.0a22c7149826.bdz-plan"
+  ]
+ },
+ {
+  "step": "state init (empty 2)",
+  "args": [
+   "state",
+   "init",
+   "--store-id",
+   "rja5gb7vpyoivmqje5utwjis5u"
+  ],
+  "exit": 0,
+  "ms": 235,
+  "tail": [
+   "Store initialized: sqlite:<worktree>/probes/multicloud/out/cli-gcp/.buldoz/state.db (store id rja5gb7vpyoivmqje5utwjis5u)"
+  ]
+ },
+ {
+  "step": "rebuild --no-program",
+  "args": [
+   "state",
+   "rebuild",
+   "--no-program"
+  ],
+  "exit": 1,
+  "ms": 290,
+  "tail": [
+   "error: no backend to search: give the program, or `backends=`"
+  ]
+ },
+ {
+  "step": "state list (no-program)",
+  "args": [
+   "state",
+   "list"
+  ],
+  "exit": 0,
+  "ms": 249,
+  "tail": [
+   "Stack probe-gcp has no rows."
+  ]
+ },
+ {
+  "step": "destroy",
+  "args": [
+   "destroy",
+   "--yes",
+   "-c",
+   "v=2"
+  ],
+  "exit": 0,
+  "ms": 20562,
+  "tail": [
+   "      reason: destroy",
+   "  - delete          network/fw  (tfgoogle:google_compute_firewall)",
+   "      reason: destroy",
+   "  - delete          network/subnet  (tfgoogle:google_compute_subnetwork)",
+   "      reason: destroy",
+   "Plan: 4 delete.",
+   "Plan hash: sha256:40114d2278e22c6ec5258b37edb31219fd69f2c92e73c6fa51d698cdb5e1bbc2",
+   "  done      delete logs (16 ms)",
+   "  done      delete network/subnet (10.0 s)",
+   "  done      delete network/fw (10.0 s)",
+   "  done      delete net (10.0 s)",
+   "Apply finished."
+  ]
+ }
+]

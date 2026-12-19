@@ -1,0 +1,81 @@
+{
+ "identity_config": [
+  "host",
+  "port"
+ ],
+ "kind": "tfpg",
+ "launch": {
+  "auto_mtls": false
+ },
+ "max_inflight": 4,
+ "ownership_codec": {
+  "case_sensitive": true,
+  "keys": {
+   "address": "buldoz:address",
+   "managed_by": "buldoz:managed-by",
+   "stack": "buldoz:stack"
+  },
+  "value_charset": "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]",
+  "value_max": 256
+ },
+ "provider": "registry.opentofu.org/cyrilgdn/postgresql",
+ "provider_config": {
+  "connect_timeout": 5,
+  "host": "config.host",
+  "password": "credentials.password",
+  "port": "config.port",
+  "sslmode": "disable",
+  "superuser": false,
+  "username": "credentials.username"
+ },
+ "types": {
+  "tfpg:postgresql_database": {
+   "identity": [
+    "name"
+   ],
+   "read_id": "id",
+   "read_id_format": "{name}",
+   "tf_type": "postgresql_database"
+  },
+  "tfpg:postgresql_default_privileges": {
+   "identity": [
+    "role",
+    "database",
+    "schema",
+    "owner",
+    "object_type"
+   ],
+   "read_id": "id",
+   "read_id_format": "{role}_{database}_{schema}_{owner}_{object_type}",
+   "tf_type": "postgresql_default_privileges"
+  },
+  "tfpg:postgresql_grant": {
+   "identity": [
+    "role",
+    "database",
+    "schema",
+    "object_type"
+   ],
+   "read_id": "id",
+   "read_id_format": "{role}_{database}_{schema}_{object_type}",
+   "tf_type": "postgresql_grant"
+  },
+  "tfpg:postgresql_role": {
+   "identity": [
+    "name"
+   ],
+   "read_id": "id",
+   "read_id_format": "{name}",
+   "tf_type": "postgresql_role"
+  },
+  "tfpg:postgresql_schema": {
+   "identity": [
+    "database",
+    "name"
+   ],
+   "read_id": "id",
+   "read_id_format": "{database}.{name}",
+   "tf_type": "postgresql_schema"
+  }
+ }
+}

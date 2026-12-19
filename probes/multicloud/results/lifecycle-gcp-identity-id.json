@@ -1,0 +1,830 @@
+[
+ {
+  "type": "-",
+  "step": "start",
+  "ok": true,
+  "ms": 66.5
+ },
+ {
+  "type": "-",
+  "step": "whoami",
+  "ok": true,
+  "ms": 96.3,
+  "notes": {
+   "identity": {
+    "principal": "bdz-probe",
+    "identity": {
+     "project": "bdz-probe"
+    }
+   }
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "plan create",
+  "ok": true,
+  "ms": 3.8,
+  "notes": {
+   "planned unknowns": [
+    "bgp_always_compare_med",
+    "bgp_best_path_selection_mode",
+    "bgp_inter_region_cost",
+    "gateway_ipv4",
+    "id",
+    "internal_ipv6_range",
+    "mtu",
+    "network_id",
+    "numeric_id",
+    "routing_mode",
+    "self_link"
+   ]
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "create",
+  "ok": true,
+  "ms": 10112.3,
+  "notes": {
+   "identifier": {
+    "id": "projects/bdz-probe/global/networks/bdz-net"
+   },
+   "pid": "tfgoogle/bdz-probe/-/tfgoogle:google_compute_network/{\"id\":\"projects/bdz-probe/global/networks/bdz-net\"}"
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 12.4,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "plan update",
+  "ok": true,
+  "ms": 3.5,
+  "notes": {
+   "requires_replace": [
+    [
+     "description"
+    ],
+    [
+     "name"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "update",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfgoogle:google_compute_network: the provider requires replacing the resource for [['description'], ['name'], ['id']], which the plan does not show",
+  "ms": 2.8
+ },
+ {
+  "type": "google_compute_network",
+  "step": "drift (emulator REST)",
+  "ok": false,
+  "error": "HTTPError: HTTP Error 501: Not Implemented",
+  "ms": 4.4
+ },
+ {
+  "type": "google_compute_network",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 7.1,
+  "notes": {
+   "observed changes": {}
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 2.6,
+  "notes": {
+   "revert requires_replace": [
+    [
+     "name"
+    ],
+    [
+     "description"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "revert",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfgoogle:google_compute_network: the provider requires replacing the resource for [['name'], ['description'], ['id']], which the plan does not show",
+  "ms": 2.6
+ },
+ {
+  "type": "google_compute_network",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "google_compute_network",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.1,
+  "notes": {
+   "natural key pids": []
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 0.0,
+  "notes": {
+   "recover": {
+    "not_found": true
+   }
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "import",
+  "ok": true,
+  "ms": 4.6,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 2.8,
+  "notes": {
+   "requires_replace": [
+    [
+     "description"
+    ],
+    [
+     "name"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "plan create",
+  "ok": true,
+  "ms": 3.4,
+  "notes": {
+   "planned unknowns": [
+    "allow_subnet_cidr_routes_overlap",
+    "creation_timestamp",
+    "external_ipv6_prefix",
+    "fingerprint",
+    "gateway_address",
+    "id",
+    "internal_ipv6_prefix",
+    "ipv6_cidr_range",
+    "ipv6_gce_endpoint",
+    "private_ip_google_access",
+    "private_ipv6_google_access",
+    "purpose",
+    "secondary_ip_range",
+    "self_link",
+    "stack_type",
+    "state",
+    "subnetwork_id"
+   ]
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "create",
+  "ok": true,
+  "ms": 10024.5,
+  "notes": {
+   "identifier": {
+    "id": "projects/bdz-probe/regions/europe-west1/subnetworks/bdz-sub"
+   },
+   "pid": "tfgoogle/bdz-probe/europe-west1/tfgoogle:google_compute_subnetwork/{\"id\":\"projects/bdz-probe/regions/europe-west1/subnetworks/bdz-sub\"}"
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 7.8,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "plan update",
+  "ok": true,
+  "ms": 3.8,
+  "notes": {
+   "requires_replace": [
+    [
+     "name"
+    ],
+    [
+     "network"
+    ],
+    [
+     "region"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "update",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfgoogle:google_compute_subnetwork: the provider requires replacing the resource for [['region'], ['name'], ['network'], ['id']], which the plan does not show",
+  "ms": 3.0
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "drift (emulator REST)",
+  "ok": false,
+  "error": "HTTPError: HTTP Error 501: Not Implemented",
+  "ms": 5.9
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 3.6,
+  "notes": {
+   "observed changes": {}
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 3.2,
+  "notes": {
+   "revert requires_replace": [
+    [
+     "region"
+    ],
+    [
+     "name"
+    ],
+    [
+     "network"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "revert",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfgoogle:google_compute_subnetwork: the provider requires replacing the resource for [['region'], ['name'], ['network'], ['id']], which the plan does not show",
+  "ms": 2.9
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.1,
+  "notes": {
+   "natural key pids": []
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 0.0,
+  "notes": {
+   "recover": {
+    "not_found": true
+   }
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "import",
+  "ok": true,
+  "ms": 3.9,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 3.0,
+  "notes": {
+   "requires_replace": [
+    [
+     "region"
+    ],
+    [
+     "description"
+    ],
+    [
+     "name"
+    ],
+    [
+     "network"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "plan create",
+  "ok": true,
+  "ms": 3.1,
+  "notes": {
+   "planned unknowns": [
+    "creation_timestamp",
+    "destination_ranges",
+    "direction",
+    "enable_logging",
+    "firewall_id",
+    "id",
+    "self_link"
+   ]
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "create",
+  "ok": true,
+  "ms": 10014.3,
+  "notes": {
+   "identifier": {
+    "id": "projects/bdz-probe/global/firewalls/bdz-fw"
+   },
+   "pid": "tfgoogle/bdz-probe/-/tfgoogle:google_compute_firewall/{\"id\":\"projects/bdz-probe/global/firewalls/bdz-fw\"}"
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 8.2,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "plan update",
+  "ok": true,
+  "ms": 4.2,
+  "notes": {
+   "requires_replace": [
+    [
+     "name"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "update",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfgoogle:google_compute_firewall: the provider requires replacing the resource for [['name'], ['id']], which the plan does not show",
+  "ms": 3.5
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 2.6
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 9.1,
+  "notes": {
+   "observed changes": {}
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 4.7,
+  "notes": {
+   "revert requires_replace": [
+    [
+     "name"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "revert",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfgoogle:google_compute_firewall: the provider requires replacing the resource for [['name'], ['id']], which the plan does not show",
+  "ms": 4.4
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.1,
+  "notes": {
+   "natural key pids": []
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 0.0,
+  "notes": {
+   "recover": {
+    "not_found": true
+   }
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "import",
+  "ok": true,
+  "ms": 5.6,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 3.3,
+  "notes": {
+   "requires_replace": [
+    [
+     "name"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "plan create",
+  "ok": true,
+  "ms": 5.5,
+  "notes": {
+   "planned unknowns": [
+    "id",
+    "project",
+    "project_number",
+    "public_access_prevention",
+    "rpo",
+    "self_link",
+    "soft_delete_policy",
+    "time_created",
+    "uniform_bucket_level_access",
+    "updated",
+    "url",
+    "versioning",
+    "website"
+   ]
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "create",
+  "ok": true,
+  "ms": 13.3,
+  "notes": {
+   "identifier": {
+    "name": "bdz-probe-bucket"
+   },
+   "pid": "tfgoogle/bdz-probe/-/tfgoogle:google_storage_bucket/{\"name\":\"bdz-probe-bucket\"}",
+   "markers in state": {
+    "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+    "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+    "buldoz-stack": "probe",
+    "team": "infra"
+   }
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 9.2,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "plan update",
+  "ok": true,
+  "ms": 6.7,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "update",
+  "ok": true,
+  "ms": 18.1
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 2.2
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 5.7,
+  "notes": {
+   "observed changes": {
+    "effective_labels": [
+     {
+      "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+      "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz-stack": "probe",
+      "goog-terraform-provisioned": "true",
+      "team": "platform"
+     },
+     {
+      "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+      "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz-stack": "probe",
+      "foreign": "x",
+      "goog-terraform-provisioned": "true",
+      "team": "platform"
+     }
+    ],
+    "labels": [
+     {
+      "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+      "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz-stack": "probe",
+      "team": "platform"
+     },
+     {}
+    ],
+    "terraform_labels": [
+     {
+      "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+      "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz-stack": "probe",
+      "goog-terraform-provisioned": "true",
+      "team": "platform"
+     },
+     {}
+    ],
+    "updated": [
+     "2026-12-19T08:02:08.922019Z",
+     "2026-12-19T08:02:08.963232Z"
+    ],
+    "force_destroy": [
+     true,
+     null
+    ]
+   }
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 11.1,
+  "notes": {
+   "revert requires_replace": []
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "revert",
+  "ok": true,
+  "ms": 12.9,
+  "notes": {
+   "after revert (drifted keys: drifted \u2192 now)": {
+    "effective_labels": [
+     {
+      "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+      "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz-stack": "probe",
+      "foreign": "x",
+      "goog-terraform-provisioned": "true",
+      "team": "platform"
+     },
+     {
+      "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+      "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz-stack": "probe",
+      "foreign": "x",
+      "goog-terraform-provisioned": "true",
+      "team": "platform"
+     }
+    ],
+    "labels": [
+     {},
+     {
+      "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+      "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz-stack": "probe",
+      "team": "platform"
+     }
+    ],
+    "terraform_labels": [
+     {},
+     {
+      "buldoz-address": "h-yvut6k3ztkerlveszzewzrihsotu7hz2o4pdbu6xhdx5dbm4i5bq",
+      "buldoz-managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz-stack": "probe",
+      "goog-terraform-provisioned": "true",
+      "team": "platform"
+     }
+    ],
+    "updated": [
+     "2026-12-19T08:02:08.963232Z",
+     "2026-12-19T08:02:08.963232Z"
+    ],
+    "force_destroy": [
+     null,
+     true
+    ]
+   }
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "by_owner",
+  "ok": true,
+  "ms": 15.3,
+  "notes": {
+   "owner pids": []
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 20.3,
+  "notes": {
+   "recover": {
+    "found": {
+     "pid": "tfgoogle/bdz-probe/-/tfgoogle:google_storage_bucket/{\"name\":\"bdz-probe-bucket\"}",
+     "identifier": {
+      "name": "bdz-probe-bucket"
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "import",
+  "ok": true,
+  "ms": 5.2,
+  "notes": {
+   "import pid == create pid": true,
+   "imported tags": {}
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 5.9,
+  "notes": {
+   "requires_replace": [
+    [
+     "location"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "delete",
+  "ok": true,
+  "ms": 6.2
+ },
+ {
+  "type": "google_storage_bucket",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 6.3,
+  "notes": {
+   "absent": true
+  }
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "delete",
+  "ok": true,
+  "ms": 3.5
+ },
+ {
+  "type": "google_compute_firewall",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 4.4,
+  "notes": {
+   "absent": false
+  }
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "delete",
+  "ok": true,
+  "ms": 3.4
+ },
+ {
+  "type": "google_compute_subnetwork",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 3.4,
+  "notes": {
+   "absent": false
+  }
+ },
+ {
+  "type": "google_compute_network",
+  "step": "delete",
+  "ok": true,
+  "ms": 3.2
+ },
+ {
+  "type": "google_compute_network",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 3.3,
+  "notes": {
+   "absent": false,
+   "rpc counts": {
+    "ApplyResourceChange": 10,
+    "Configure": 2,
+    "ImportResourceState": 4,
+    "ListResource": 2,
+    "PlanResourceChange": 32,
+    "ReadDataSource": 1,
+    "ReadResource": 23
+   }
+  }
+ }
+]
