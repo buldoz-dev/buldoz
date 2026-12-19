@@ -160,7 +160,8 @@ class Project:
           ``providers`` pin of ``buldoz.lock``: strict mode (``--locked``)
           refuses a kind the lock does not pin, or a pin for another
           source/version or without this platform; resolve mode records
-          the pin (13 § Providers)."""
+          the pin (13 § Providers). ``pin`` (and ``schema_key``): this
+          platform's zip hash, what a plan pins for the kind."""
         out: dict[str, Any] = {}
         lock = None
         for kind, spec in self.provider_specs.items():
@@ -190,8 +191,11 @@ class Project:
             if lock is None:
                 lock = _load_lock(self.lock_path)
             path, zip_hash = self._install(kind, spec, lock)
-            # the zip hash names the binary for the plain-provider schema cache (tf-aws.md § Design 2)
-            out[kind] = {"command": [str(path)], "env": env, "binary": str(path), "schema_key": zip_hash}
+            # this platform's zip hash in the lock names the binary: for the plain-provider schema cache
+            # (tf-aws.md § Design 2) and as the plan's pin, the installer having checked the executable
+            # against it (no per-run hash of the executable, 13 § Providers)
+            out[kind] = {"command": [str(path)], "env": env, "binary": str(path), "schema_key": zip_hash,
+                         "pin": zip_hash}
         if lock is not None and lock.changed:
             lock.save()
         return out

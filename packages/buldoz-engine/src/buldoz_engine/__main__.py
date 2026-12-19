@@ -16,7 +16,7 @@ user-facing ``bdz`` CLI (step 18) calls the same functions.
 The job file carries what ``run()`` takes::
 
     {"program": "...", "stack": "...", "store": "sqlite:<path>" | "<path>" | "s3://bucket/prefix?endpoint=…",
-     "providers": {kind: {"command": [...], "env": {...}, "binary"?: path}}, "registries": {ns: dir},
+     "providers": {kind: {"command": [...], "env": {...}, "binary"?: path, "pin"?: hash}}, "registries": {ns: dir},
      "config"?, "secrets"?, "answers"?, "settings"?, "backends"?, "project"?, "plan_only"?, "strict"?,
      "plan_dir"?, "refresh"?: "auto"|"full"|"none", "detailed_exitcode"?, "no_secrets"?, "lock_path"?}
 

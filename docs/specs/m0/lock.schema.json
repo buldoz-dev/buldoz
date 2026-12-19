@@ -252,17 +252,25 @@
           "type": "object",
           "minProperties": 1,
           "propertyNames": {
-            "pattern": "^(linux|darwin|windows|freebsd)_(amd64|arm64|arm|386)$"
+            "pattern": "^[a-z][a-z0-9]*_[a-z0-9]+$"
           },
           "additionalProperties": {
             "$ref": "#/$defs/hash"
           },
-          "description": "SHA-256 of the provider's release archive (zip) per platform: every platform the registry lists, so a lock written on one platform verifies the others. The archive's SHA256SUMS signature is checked against a pinned signing key at install (13-cli-config.md#providers)."
+          "description": "SHA-256 of the provider's release archive (zip) per platform (<os>_<arch>, as the registry names them: linux_amd64, openbsd_386, solaris_amd64…): every platform the release's signed SHA256SUMS lists, so a lock written on one platform verifies the others. The SHA256SUMS signature is checked against a pinned signing key at install; for a plain Terraform provider this platform's hash is what a plan pins (13-cli-config.md#providers)."
+        },
+        "protocols": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^[0-9]+\\.[0-9]+$"
+          },
+          "description": "(proposal) Plugin protocol versions the registry lists for the release (tfplugin \"5.0\", \"6.0\")."
         },
         "executables": {
           "type": "object",
           "propertyNames": {
-            "pattern": "^(linux|darwin|windows|freebsd)_(amd64|arm64|arm|386)$"
+            "pattern": "^[a-z][a-z0-9]*_[a-z0-9]+$"
           },
           "additionalProperties": {
             "$ref": "#/$defs/hash"

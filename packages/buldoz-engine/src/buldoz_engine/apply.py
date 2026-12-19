@@ -71,6 +71,8 @@ def _check_pins(artifact: Mapping[str, Any], providers: Mapping[str, Any], kinds
             raise PlanFileError("planfile.provider_changed", f"the plan pins no binary for backend kind {kind!r}")
         if isinstance(spec, BackendClient):
             actual = spec.binary_hash
+        elif isinstance(spec, Mapping) and spec.get("pin"):
+            actual = str(spec["pin"])  # an installed provider: its lock hash (13 § Providers)
         else:
             command = spec["command"] if isinstance(spec, Mapping) else list(spec)
             actual = binary_hash(command, spec.get("binary") if isinstance(spec, Mapping) else None)
