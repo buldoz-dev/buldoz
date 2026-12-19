@@ -928,7 +928,7 @@ Each step is usable on its own; none blocks the M6/M7 work.
   instead of untracked commands. This reverses spec 12's "dynamic providers:
   not supported" (§ B9, FE-18) and needs its own design (worker lifecycle,
   sandbox, how the IR names an inline type, rebuild/ownership).
-- **◆7 template subset: pending.** Proposal after looking at Pulumi: Pulumi
+- **D4 (was ◆7):** templates follow Pulumi. After looking at Pulumi: Pulumi
   ships no `templatefile` in its SDKs; programs use the language's own
   templating (f-strings, `string.Template`, Jinja2 in Python; template literals
   in TypeScript) with `Output` interpolation. Full HCL compatibility exists
@@ -936,19 +936,21 @@ Each step is usable on its own; none blocks the M6/M7 work.
   migrated code. Buldoz would do the same: native templating by default
   (Buldoz's f-string tokens already carry unknowns through), and
   `buldoz.fn.templatefile@1` with full Terraform syntax as a migration aid.
+  Agreed by Antoine.
 
 ## ◆ Decisions for Antoine (remaining)
 
 1. ~~Derived `unique` values~~ (D1).
 2. ~~Sink by default~~ (D2).
 3. ~~Provisioners~~ (D3).
+7. ~~Template subset~~ (D4).
 4. **`buldoz.command` lookup** for non-Python escape hatches (§ 5), or
    `@data_source` only.
 5. **`Settle(...)` edge** as the program-side consistency override (§ 3), or
    registry-only.
 6. **One `lifecycle.rotate` shape** (`every` / `before_expiry`, `early`) on
    any node (U5).
-7. **Template subset** for `templatefile@1` (§ 6).
+7. ~~Template subset~~ (D4).
 8. **cloudinit**: `gzip=False` default and the `gzip_base64@1` normalizer
    (§ 10).
 9. **Assets**: deflate vs stored; `put_asset` capability; archive transport
