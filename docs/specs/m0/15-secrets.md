@@ -157,7 +157,7 @@ hmac_keys: […]            # unchanged, store-wide (03)
 
 | Artifact | Rule |
 |---|---|
-| Plan artifact ([08](08-plan.md)) | sensitive values as HMAC, at any depth, also in a diff's `before`/`observed` (◆ review of 12-18, DX audit E1); plain-provider planned/prior states with `enc` fields (same keys, associated data adds the plan's random `nonce`, [08](08-plan.md#artifact)). `bdz show` prints `(sensitive)`, inside maps and lists too. |
+| Plan artifact ([08](08-plan.md)) | sensitive values as HMAC, at any depth, also in a diff's `before`/`observed` (◆ review of 12-18, DX audit E1); ◆ plain providers' planned and prior states are not in it (step 5 of [tf-aws](../../plan/tf-aws.md#build-order): the planner keeps "unchanged or not" for their sensitive attributes and the apply plans with the provider again), so no `enc` field either. `bdz show` prints `(sensitive)`, inside maps and lists too. |
 | Journal | `call_digest` already HMACs; `outcome.raw` and every diagnostic are **redacted** (below) before writing. |
 | Lock file ([06](06-synth-rpc.md#lock-file)) | never a sensitive value: a lookup or data source returning one is refused unless it returns a `secret` ref. |
 | Logs, `--json` events | redacted; sensitive values render as `(sensitive)`. |
@@ -197,10 +197,15 @@ never written to disk.
 must not be able to test guesses against stored HMACs). Every path compared
 through an HMAC (given secrets, write-only fields, `enc` fields) is planned
 as unknown with envelope `update` and narrowed at apply. For plain Terraform
-providers whose prior state contains `enc` fields, the engine plans those
-resources with its own diff only and lets the provider's
-`PlanResourceChange` run at apply, under the envelope rule of
-[08](08-plan.md#envelope-rule-the-answer-to-q1).
+providers whose prior state contains `enc` fields — or whose desired values
+hold a secret or sensitive literal the plan does not resolve — the engine
+plans those resources with its own diff only (a warning lists them) and
+lets the provider's `PlanResourceChange` run at apply, under the envelope
+rule of [08](08-plan.md#envelope-rule-the-answer-to-q1) (step 5 of
+[tf-aws](../../plan/tf-aws.md#build-order), SC-12). With the `secrets`
+phase, the plan-time `PlanResourceChange` gets the prior state's sensitive
+values decrypted ([05 § plan_resource](05-backend.md#plan_resourcetype-prior_applied-prior_private-observed-desired--planned)); the plaintext stays in the run's memory
+(redactor), never in the plan.
 
 ## Prototype decisions (step 14, proposals)
 

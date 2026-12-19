@@ -170,3 +170,22 @@ def test_wp13_an_update_the_provider_replaces_at_apply_is_exceeded(tf_engine, co
     monkeypatch.undo()
     assert {a["kind"] for a in by_address(tf_engine.plan("provider_plan.py", size="2"))["sized"]} == \
         {"replace.create", "replace.delete"}
+
+
+def test_wp13_an_order_only_set_difference_is_no_change():
+    """A cty set decodes in wire order: the provider's planned set and its
+    prior state compare as sets (the registry's arrays without a ``set@1``
+    binding, tf-aws step 4)."""
+    from buldoz_engine.plain import sets_sorted
+    from buldoz_engine.provider_plan import Answer, filter_diff
+    from buldoz_provider import cty
+
+    t = cty.object_type({"names": cty.SetType(cty.STRING),
+                         "grants": cty.SetType(cty.object_type({"name": cty.STRING})),
+                         "order": cty.ListType(cty.STRING)})
+    prior = sets_sorted({"names": ["b", "a"], "grants": [{"name": "y"}, {"name": "x"}], "order": ["b", "a"]}, t)
+    planned = sets_sorted({"names": ["a", "b"], "grants": [{"name": "x"}, {"name": "y"}], "order": ["a", "b"]}, t)
+    answer = Answer(requires_replace=[], planned=planned, prior=prior)
+    entries = [{"path": [p], "class": "config", "before": None, "after": None} for p in ("names", "grants", "order")]
+    kept, dropped = filter_diff(entries, answer, {})
+    assert [e["path"] for e in dropped] == [["names"], ["grants"]] and [e["path"] for e in kept] == [["order"]]

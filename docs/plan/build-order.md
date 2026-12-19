@@ -83,14 +83,14 @@ ready, engine still empty. Reached 2026-12-12 (step 4c).
 | 14b ✅ | Exports, `StackReference` reads, `stack_reads`, readers, `bdz output` / `bdz state readers` functions (done 2026-12-13; plan: [step14b-remote.md](step14b-remote.md)) | RV-* |
 | 15 ✅ | Moves (within stack, then between stacks) (done 2026-12-13; plan: [step15-moves.md](step15-moves.md)) | EN-14, MV-* |
 | 16 ✅ | Registry build tool (layers, overrides, provenance, CloudFormation-generated layer), post-apply perpetual-diff check, registry pins + banner (done 2026-12-13: `packages/buldoz-registry`; plan: [step16-registry-build.md](step16-registry-build.md)) | RG-02, RG-07, RG-08 |
-| 17 ✅ | Plain-provider mode: fallback layer per operation, diagnostic pattern table, plain-provider overlay (done 2026-12-13: `buldoz_engine/plain.py`, [step17-plain.md](step17-plain.md); SC-12 still skipped) | WP-02…07, WP-09, whole suite with `extension(off)` |
+| 17 ✅ | Plain-provider mode: fallback layer per operation, diagnostic pattern table, plain-provider overlay (done 2026-12-13: `buldoz_engine/plain.py`, [step17-plain.md](step17-plain.md); SC-12 done 2026-12-19, tf-aws step 5) | WP-02…07, WP-09, whole suite with `extension(off)` |
 | 18 ✅ | CLI surface: precedence, environments, `--target`, exit codes, `[providers]` (done 2026-12-14; plan: [step18-cli.md](step18-cli.md); `state history`, `state release` and `state init --hmac-key` not yet) | CL-* |
 
 **M1 done** = every test in 07 green on SQLite and S3, all three fake
 profiles (`aws`/`azure`/`gcp`), with the extension on, and with it off
 (degraded tests per WP). Not reached yet: every step above is built, but
 some 07 tests are still skipped (SC-12, plain-provider mode with encrypted
-fields, among them).
+fields, among them: done 2026-12-19 by [tf-aws](tf-aws.md#step-5-done-2026-12-19) step 5).
 
 ## After M1
 

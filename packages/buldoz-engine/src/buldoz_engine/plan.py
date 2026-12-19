@@ -1,6 +1,7 @@
 """The planner (docs/plan/step7-planner.md; specs 03, 08, 09, 12 § A4–A6, 14,
 15, 16). A pure function: IR + state rows + observations + registries →
-plan artifact (plan.schema.json). No cloud call, no store write.
+plan artifact (plan.schema.json). No cloud call, no store write (a plain
+provider's own plans come through the ``provider_plans`` oracle: tf-aws step 5).
 
 Planner errors raise ``PlanError`` with stable codes:
 
@@ -8,6 +9,7 @@ Planner errors raise ``PlanError`` with stable codes:
 plan.invalid_ir             the IR fails shape/graph validation (01)
 plan.registry               the Registry layer refused the IR (resolve.py codes)
 plan.unresolvable           a value cannot be resolved (bad ref, CEL error)
+plan.provider               a plain provider's PlanResourceChange answered an error (tf-aws step 5)
 plan.protected              delete, replace or possible replace of a protected
                             resource (PL-10)
 plan.retained_child        a retain_on_delete child in a collection of a parent the plan

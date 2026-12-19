@@ -1074,8 +1074,8 @@ class Executor:
         token = self._client_token(address, op, step)
         deadline = self._deadline(address, op)
         prior = dict(prior or {})
-        if getattr(client, "plain", False) and op in ("update", "delete"):
-            prior = self._plain_prior(address, prior)
+        if getattr(client, "plain", False) and op == "update":
+            prior = self._plain_prior(address, prior)  # SC-12 (a delete needs no prior secret)
         markers = self._markers(backend_id, address) if ownership else None
         precondition_retried = False
         lost = [False]  # an attempt of this entry may have created the object (its answer was lost)

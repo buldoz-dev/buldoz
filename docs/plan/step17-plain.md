@@ -7,7 +7,8 @@ mapping, errors in fallback, plain-provider overlay), [10](../specs/m0/10-creden
 Tests: WP-02…WP-07, WP-09 (`conformance/plain`), and the engine suites with
 the extension off.
 
-Status: **done** (2026-12-13), except SC-12 (needs step 14).
+Status: **done** (2026-12-13), except SC-12 (needs step 14) — done
+2026-12-19 with [tf-aws](tf-aws.md#step-5-done-2026-12-19) step 5.
 
 ## Scope
 

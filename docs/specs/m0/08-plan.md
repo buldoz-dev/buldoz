@@ -194,8 +194,28 @@ implementation settled:
   secrets, kept from the create's response): a read returns them hashed or
   not at all, so a plan served from the cache would otherwise never match
   the apply's read. Plan and apply leave them out alike.
+- **Plain providers** **(step 5 of [tf-aws](../../plan/tf-aws.md#build-order))**:
+  a plain provider's types are planned with its own `PlanResourceChange`
+  too ([05 § plan_resource](05-backend.md#plan_resourcetype-prior_applied-prior_private-observed-desired--planned)).
+  The planner stays a function of its inputs and these answers: pass 2
+  runs a dependency level at a time; the creates and the updates its diff
+  plans in a level are asked together, before the next level is diffed
+  (dependents then see the planned values). Engine no-ops, records,
+  lifecycle-only changes, registry replaces and moves are never asked.
+  `requires_replace` → replace (a possible replace when the path's desired
+  value is an uncertain unknown, or its prior value was sent null: no
+  plaintext for an HMAC); paths the provider plans as they are drop out —
+  the update becomes a `record` (reason `the provider plans no change`,
+  A := D, no call) when the program changed them, nothing (no drift, no
+  `--strict` finding) when they were drift only. Write-only paths and paths
+  with an unknown desired value never drop out. A provider-replaced
+  object's attributes stay unknown for its dependents (no plan of the new
+  object). ◆ A request the plan cannot fill (`--no-secrets`, no store keys)
+  is planned by the diff alone with a warning (`planned without the
+  provider's own plan`), the apply deciding under the envelope rule.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
-  `plan.unresolvable`, `plan.protected`, `plan.retained_child` (◆ F6, § Planner rules), `plan.cbd_natural_key`, `plan.replace_order`,
+  `plan.unresolvable`, `plan.provider` (a plain provider's `PlanResourceChange` answered an
+  error, step 5 of tf-aws), `plan.protected`, `plan.retained_child` (◆ F6, § Planner rules), `plan.cbd_natural_key`, `plan.replace_order`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
   `plan.adopt_missing`, `plan.strict_findings` (the artifact is attached for
   display, never written).
@@ -261,7 +281,14 @@ replace visible; the next plan carries it out. "Larger" is judged by
 re-diffing the resource with the concrete values (same `diff_node` as the
 planner) against the row; paths are compared by prefix with the plan's
 `diff`. A `replace_on` value that was unknown is compared with the row's
-`replace_on_hash`.
+`replace_on_hash`. For a plain provider's type **(step 5 of tf-aws)** the
+re-diff is completed by the provider's plan of the concrete values (its
+`requires_replace` is a replace, the paths it plans as they are drop out,
+as at plan time), and every update — unknowns or not — is planned by the
+provider again just before it is sent: a `requires_replace` there (a plan
+made without the provider's plan, or the provider changed since) sends
+nothing and marks the action `exceeded`, its journal entry closed
+(`abandoned`).
 
 Consequences:
 

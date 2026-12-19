@@ -21,8 +21,12 @@ observe            ``by_owner``: ``ListResource`` (types the provider lists);
                    ``by_ids``: parallel ``ReadResource``; nothing else
 identify           plan: identity attributes present in the desired state;
                    recover: ``ListResource`` filtered by the owner markers
+plan_resource      ``PlanResourceChange`` on the ``observe`` instance, the
+                   apply's request planned only (tf-aws step 5)
 apply              ``PlanResourceChange`` + ``ApplyResourceChange``, always
-                   ``Done`` (the provider waits internally), whole resource
+                   ``Done`` (the provider waits internally), whole resource;
+                   ``requires_replace`` on an update → ``RequiresReplace``,
+                   nothing sent
 import             ``ImportResourceState`` + ``ReadResource``
 events, poll,      none
 secrets
@@ -379,6 +383,29 @@ def planned_json(value: Any) -> Any:
         return {k: planned_json(v) for k, v in value.items()}
     if isinstance(value, list):
         return [planned_json(v) for v in value]
+    return value
+
+
+def sets_sorted(value: Any, t: Any) -> Any:
+    """A ``planned_json`` value with the elements of its cty sets in one order
+    (canonical JSON): a set decodes as a list in wire order, and a provider
+    may plan a set in another order than its prior state — equal sets must
+    compare equal (step 5's no-change suppression of order-only diffs).
+    Dynamic values are left as they are (their type travels on the wire)."""
+    if value is None or (isinstance(value, dict) and value.get("$t") == "unknown"):
+        return value
+    if isinstance(t, cty.SetType) and isinstance(value, list):
+        items = [sets_sorted(v, t.element) for v in value]
+        return sorted(items, key=lambda v: json.dumps(v, sort_keys=True, default=str))
+    if isinstance(t, cty.ListType) and isinstance(value, list):
+        return [sets_sorted(v, t.element) for v in value]
+    if isinstance(t, cty.MapType) and isinstance(value, dict):
+        return {k: sets_sorted(v, t.element) for k, v in value.items()}
+    if isinstance(t, cty.ObjectType) and isinstance(value, dict):
+        attrs = t.attrs
+        return {k: sets_sorted(v, attrs[k]) if k in attrs else v for k, v in value.items()}
+    if isinstance(t, cty.TupleType) and isinstance(value, list) and len(value) == len(t.elements):
+        return [sets_sorted(v, et) for v, et in zip(value, t.elements, strict=True)]
     return value
 
 
@@ -1338,7 +1365,8 @@ class PlainBackend:
                             self._identity_bytes(tf_type, ident))
         self._raise(resp.diagnostics, inst)
         planned = cty.decode_msgpack(resp.planned_state.msgpack, t) if resp.planned_state.msgpack else None
-        return {"planned": planned_json(planned) or {}, "prior": planned_json(prior_state),
+        return {"planned": sets_sorted(planned_json(planned), t) or {},
+                "prior": sets_sorted(planned_json(prior_state), t),
                 "requires_replace": _replace_paths(resp), "sensitive": sorted(facts.sensitive),
                 "write_only": sorted(facts.write_only)}
 
