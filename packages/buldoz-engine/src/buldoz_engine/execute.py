@@ -2339,6 +2339,10 @@ class Executor:
         data = dict(row.data)
         data.update({"applied_inputs": applied, "applied_hash": digest(applied), "applied_at": _iso(),
                      "applied_run": self.run_id, "status": "live"})
+        # what is applied is known from now on, as after a write (_row_data): a
+        # rebuilt row's ``applied_unknown`` would keep the next plans two-way and
+        # plan the same provider-planned no-change again (WP-14)
+        data.pop("applied_unknown", None)
         node = self.nodes.get(address)
         if node is not None:  # lifecycle-only changes are recorded here (fix-lifecycle-only)
             data["lifecycle"] = copy.deepcopy(node.get("lifecycle") or {})

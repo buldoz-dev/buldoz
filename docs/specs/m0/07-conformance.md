@@ -507,6 +507,7 @@ as met by a requirement writing no such request tag.
 | ID | Test |
 |---|---|
 | SE-01 | Secret value never present in state, journal, plan, logs (grep the store and the run output). |
+| WP-14 | **(tf-aws step 6)** Plain mode, a provider-planned no-change after a rebuild (the fake's `state_func:<Attr>` on a listed type, `plain/test_read_prior.py`): the rebuilt row (`applied_unknown`) whose observation keeps the provider's spelling plans one `record` (nothing sent); the record makes what is applied known (no `applied_unknown` left, as after a write), so the next plan is empty, `refresh` auto or full. |
 | SE-02 | Changing a secret's value → update planned (HMAC differs); same value → no change. |
 | SE-03 | Key rotation: old HMACs still compare equal; rewritten under the new key on next apply; `hmac-audit` lists rows still on the old key. |
 | SE-04 | All keys lost → write-only fields shown "unknown", next apply resends them. |
