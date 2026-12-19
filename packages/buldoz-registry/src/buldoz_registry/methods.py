@@ -28,22 +28,50 @@ from .paths import Path, parse_pointer, pointer, schema_node
 
 __all__ = ["derive_methods", "method_kind", "method_names", "singular"]
 
-_ES_ENDINGS = ("sses", "xes", "ches", "shes", "uses")
+# Last words with no rule: irregular plurals, and singulars ending in ``s``
+# (acronyms included: ``dns``, ``sms``) that the rules would cut.
+IRREGULAR = {
+    "aliases": "alias", "analyses": "analysis", "appendices": "appendix", "atlases": "atlas", "axes": "axis",
+    "biases": "bias", "caches": "cache", "canvases": "canvas", "children": "child", "cookies": "cookie",
+    "criteria": "criterion", "indices": "index", "lenses": "lens", "matrices": "matrix", "movies": "movie",
+    "people": "person", "phenomena": "phenomenon", "vertices": "vertex",
+}
+UNCHANGED = frozenset({
+    "alias", "atlas", "aws", "bias", "canvas", "cors", "ddos", "dns", "ecs", "efs", "eks", "gps", "https", "ios",
+    "iops", "kms", "kubernetes", "lens", "macos", "mms", "news", "os", "qos", "rds", "series", "ses", "sms", "sns",
+    "species", "sqs", "tls",
+})
+_ES_ENDINGS = ("sses", "xes", "ches", "shes")
 _KEEP_ENDINGS = ("ss", "us", "is")
+_VOWELS = frozenset("aeiou")
+
+
+def _singular_word(word: str) -> str:
+    if word in IRREGULAR:
+        return IRREGULAR[word]
+    if word in UNCHANGED or not word.endswith("s") or word.endswith(_KEEP_ENDINGS) or len(word) < 3:
+        return word
+    if word.endswith("ies"):  # policies → policy; ties → tie
+        return word[:-3] + "y" if len(word) > 4 else word[:-1]
+    if word.endswith("yses"):  # analyses → analysis
+        return word[:-2] + "is"
+    if word.endswith(_ES_ENDINGS):  # addresses, boxes, matches, meshes
+        return word[:-2]
+    if word.endswith("uses"):  # statuses, buses → -us; causes, warehouses → -use
+        return word[:-2] if len(word) > 4 and word[-5] not in _VOWELS else word[:-1]
+    return word[:-1]
 
 
 def singular(name: str) -> str:
-    """English singular of a snake_case list name, by rule: ``policies`` →
-    ``policy``, ``addresses`` → ``address``, ``rules`` → ``rule``; ``ingress``,
-    ``status`` and words not ending in ``s`` are kept. Irregular words are a
-    layer's exception."""
-    if name.endswith("ies") and len(name) > 3:
-        return name[:-3] + "y"
-    if name.endswith(_ES_ENDINGS):
-        return name[:-2]
-    if name.endswith("s") and not name.endswith(_KEEP_ENDINGS) and len(name) > 1:
-        return name[:-1]
-    return name
+    """English singular of a snake_case list name, by rule on its last word:
+    ``policies`` → ``policy``, ``addresses`` → ``address``, ``statuses`` →
+    ``status``, ``warehouses`` → ``warehouse``, ``rules`` → ``rule``;
+    ``access``, ``ingress``, ``status``, ``analysis`` and words not ending in
+    ``s`` are kept; ``IRREGULAR`` and ``UNCHANGED`` words by table
+    (``aliases`` → ``alias``, ``criteria`` → ``criterion``, ``dns``). Other
+    irregular words are a layer's exception."""
+    head, sep, last = name.rpartition("_")
+    return head + sep + _singular_word(last)
 
 
 def _is_object(node: Mapping[str, Any] | None) -> bool:

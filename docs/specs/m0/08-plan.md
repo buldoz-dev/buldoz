@@ -151,7 +151,16 @@ implementation settled:
   sides.
 - **Removed from config without a default** → a `record` action (stop
   managing: the next applied state no longer holds the path); with a
-  default → `update` with class `reset`.
+  default → `update` with class `reset`. ◆ A top-level property covered by
+  a composite step that declares a `reset` call
+  ([02 § Composites](02-registry.md#composites)) is reset too:
+  `update` with class `reset` (no `after`), the step in `steps`, run without
+  the property so the provider calls the reset (`DeleteBucketLifecycle`).
+  Only a path in `A` (applied by Buldoz) is reset: one set outside and
+  never applied stays owned by others, and one gone from `O` as well is a
+  `record` (converged outside). A step without a reset keeps stop managing:
+  it has no call that removes the value (proposal, buldoz-aws#25 finding,
+  12-19).
 - **Drift on a create-only path** → replace (reverting needs a new object).
 - ◆ **Replace order follows dependencies** (proposal, simulation finding F2,
   12-18): a resource replaced in a plan where a resource it depends on is

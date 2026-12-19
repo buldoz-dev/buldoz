@@ -254,3 +254,34 @@ def test_record_converged_outside_calls_nothing(engine, control):
     assert calls_since(control, mark) == []
     assert engine.state()["rec"]["data"]["applied_inputs"]["Size"] == 2
     assert engine.plan("changes.py", size="2")["actions"] == []
+
+
+def test_removed_step_property_runs_the_step_reset(engine, control):
+    """02 § Composite + 03 § Three-way diff: a property we applied whose step
+    declares a reset (fake:DeleteEncryption) and that the program drops is
+    reset: the plan shows it, the apply calls the reset, the next plan is
+    empty; one set outside and never applied by us is left alone."""
+    assert_done(engine.run("step_reset.py"))
+    assert by_name(control, "reset-1")["properties"]["Encryption"] == {"Algorithm": "AES256"}
+    # another principal held to a document: every call logs the actions it needs
+    control.control("enforce_permissions", principal="someone-else", document={"statements": []})
+    mark = last_seq(control)
+    planned = engine.plan("step_reset.py", encryption="off")
+    [action] = planned["actions"]
+    assert (action["kind"], action["steps"]) == ("update", ["encryption"])
+    assert [(e["path"], e["class"]) for e in action["diff"]] == [(["Encryption", "Algorithm"], "reset")]
+    assert_done(engine.run("step_reset.py", encryption="off"))
+    calls = calls_since(control, mark)
+    assert [(c["op"], c["step"]) for c in calls] == [("update", "encryption")]
+    assert [n["action"] for n in calls[0]["needs"]] == ["fake:DeleteEncryption"]
+    assert "Encryption" not in by_name(control, "reset-1")["properties"]
+    assert "Encryption" not in engine.state()["comp"]["data"]["applied_inputs"]
+    assert engine.plan("step_reset.py", encryption="off")["actions"] == []
+
+    # set outside, never applied by us: owned by others
+    control.control("mutate", pid=by_name(control, "reset-1")["pid"], patch={"Encryption": {"Algorithm": "KMS"}})
+    mark = last_seq(control)
+    assert engine.plan("step_reset.py", encryption="off")["actions"] == []
+    assert_done(engine.run("step_reset.py", encryption="off"))
+    assert calls_since(control, mark) == []
+    assert by_name(control, "reset-1")["properties"]["Encryption"] == {"Algorithm": "KMS"}

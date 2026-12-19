@@ -193,7 +193,7 @@ extension-only tests are skipped with their reason from
 | ID | Test |
 |---|---|
 | EN-01 | Empty state + IR of each fake type → plan creates all, in dependency order. Apply → state rows `live`, ownership tags present, second plan empty. |
-| EN-02 | Each row of the three-way table in [03](03-state.md#three-way-diff) has one test (in sync, config change, drift, converged outside, change + drift, owned by others, removed from config, ignore_changes, create-only → replace, write-only on `fake:Secretive`). |
+| EN-02 | Each row of the three-way table in [03](03-state.md#three-way-diff) has one test (in sync, config change, drift, converged outside, change + drift, owned by others, removed from config (with a default, with a composite step's `reset` on `fake:Composite`.Encryption, without either), ignore_changes, create-only → replace, write-only on `fake:Secretive`). |
 | EN-03 | Derived identity: plan shows the concrete pid/ARN of a `fake:Named` and of a ref to it. |
 | EN-04 | `replace_on` value change → replace; `create_before_destroy` respected; CBD on a non-coexisting natural key → planner error. |
 | EN-05 | `protect` blocks delete and replace at plan time. |

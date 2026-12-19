@@ -136,7 +136,7 @@ Merge rules:
   `properties/<path>`:
   `overrides: {identity: {base: "sha256:…", reason: "…"}}`. `bdz-registry base`
   prints the `base` to write. **(proposal)**
-- `names` is derived by the build (snake_case of each path's last segment,
+- `names` is derived by the build ([snake_case](#names) of each path's last segment,
   for every path of the merged schema; a top-level name that is a Python
   keyword or reserved by `Resource` gets a trailing `_`, [12 § B2](12-frontend.md#b2-modules-and-classes));
   layers only list exceptions, and a name for a path the schema does not
@@ -146,6 +146,39 @@ Merge rules:
 - Every field of the merged entry carries `provenance: layer + source file`
   (stored in a side table of the bundle, not in the entry, so it doesn't
   affect lookups).
+
+### Names
+
+`buldoz_registry.paths.snake_case` turns a CloudFormation name into the
+`names` spelling:
+
+1. **One-word tokens** first, each ending a word (not followed by a
+   lowercase letter):
+   - a **plural acronym**, an uppercase run followed by `s`: `NotificationARNs`
+     → `notification_arns`, `VPCs` → `vpcs`, `CNAMEs` → `cnames`,
+     `CallbackURLs` → `callback_urls`, `SizeInGBs` → `size_in_gbs`
+     (`URLsuffix` is not one);
+   - a **versioned acronym**, an uppercase run followed by `v<digits>`:
+     `IPv6CidrBlock` → `ipv6_cidr_block`, `DynamoDBv2` → `dynamo_dbv2`;
+   - a **mixed-case word** of a fixed list (`MIXED_CASE_WORDS`: `DDoS`,
+     `ETag`, `FSx`, `GiB`, `IdC`, `IoT`, `KiB`, `MiB`, `MySQL`, `OAuth`,
+     `PostgreSQL`, `QnA`, `TiB`, `VCpu`/`vCpu`): `AntiDDoSRuleSet` →
+     `anti_ddos_rule_set`, `IdCInstanceArn` → `idc_instance_arn`. A list,
+     not a rule: nothing tells `IdC` (one word) from `ToS3`, `IsACL` or
+     `TransitionToIA` (two). A word missing from the list is a `names`
+     exception in a layer.
+2. Then the camel-case split: an uppercase run before a capitalized word
+   is one word (`SSEAlgorithm` → `sse_algorithm`, `HTTPSRedirect` →
+   `https_redirect`), a word starts at each capital after a lowercase letter
+   or digit (`S3Key` → `s3_key`, `KMSKeyId` → `kms_key_id`); digits stay with
+   the word before them.
+3. Lowercase; other characters become `_`; a name not starting with a
+   letter gets `x_` (`3Thing` → `x_3_thing`).
+
+The unit table of tricky names lives in `buldoz-registry`'s
+`test_snake_case`. Step 1's rules came in after the first AWS bundles
+(`notification_ar_ns` before): a bundle rebuilt with them renames those
+properties.
 
 ### Front-end methods
 
@@ -161,9 +194,23 @@ keyed by JSON Pointer, the stem in the Python spelling of `names`:
 
 - None for read-only paths, the ownership tag property, map types
   (`additionalProperties` only), free-form JSON objects, or deeper paths.
-- Singular, by rule (`buldoz_registry.methods.singular`): `-ies` → `-y`;
-  `-sses`, `-xes`, `-ches`, `-shes`, `-uses` lose `-es`; a final `-s` is
-  dropped except after `s`, `u`, `i` (`ingress`, `status`, `analysis` stay).
+- Singular (`buldoz_registry.methods.singular`), of the last word of the
+  joined names, first by table, then by rule:
+  - `IRREGULAR` plurals: `aliases` → `alias`, `criteria` → `criterion`,
+    `lenses` → `lens`, `children` → `child`, `indices` → `index`, `axes`
+    → `axis`, `caches` → `cache`…; `UNCHANGED` words ending in `s` that are
+    not plurals: `dns`, `sms`, `sns`, `ddos`, `cors`, `iops`, `series`,
+    `alias`…;
+  - words ending in `ss`, `us` or `is` stay (`access`, `ingress`,
+    `status`, `analysis`), as do words not ending in `s`;
+  - `-ies` → `-y` (`policies` → `policy`; `ties` → `tie`); `-yses` →
+    `-ysis`; `-sses`, `-xes`, `-ches`, `-shes` lose `-es` (`addresses`,
+    `boxes`, `matches`, `meshes`); `-uses` loses `-es` after a consonant
+    (`statuses`, `buses`) and `-s` after a vowel (`causes`, `warehouses`);
+  - otherwise a final `-s` is dropped (`rules`, `responses`, `databases`,
+    `arns`: plural acronyms are one word, [Names](#names)).
+
+  Other irregular words are naming-overlay exceptions.
 - **Naming overlay**: a layer's `methods` names the exceptions, keyed like
   `names` — the short name (`/VersioningConfiguration: versioning`, so
   `set_versioning`), an item name the path does not give

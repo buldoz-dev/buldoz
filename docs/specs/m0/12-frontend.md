@@ -289,7 +289,9 @@ lists them, keyed by JSON Pointer, alongside `names`:
 
 The registry build derives every stem: a `set_` stem is the property's name
 (`encryption`), an `add_` stem the singular of the path's names joined by
-`_` (`/CorsRules` → `cors_rule`). Where that reads badly, the **naming
+`_` (`/CorsRules` → `cors_rule`, `/Aliases` → `alias`, `/NotificationARNs`
+→ `notification_arn`; rules and tables in
+[11 § Front-end methods](11-registry-format.md#front-end-methods)). Where that reads badly, the **naming
 overlay** names it: an exception in a registry layer's `methods`, keyed like
 `names` (`/VersioningConfiguration: versioning`,
 `/LifecycleConfiguration/Rules: lifecycle_rule`; `null` removes a method).
@@ -422,6 +424,10 @@ export("orders_url", orders.queue_url)
   dataclass or a dict; keyword properties work too.
 - **Property names: CloudFormation in snake_case** (`queue_name`,
   `vpc_id`, `bucket_name`), the same names as `pulumi_aws_native` and CDK L1.
+  Acronyms stay whole words, plural (`NotificationARNs` →
+  `notification_arns`, `VPCs` → `vpcs`), versioned (`IPv6Address` →
+  `ipv6_address`) or mixed-case from a fixed list (`DDoS` → `ddos`, `OAuth`
+  → `oauth`, `IdC` → `idc`); the rule is [11 § Names](11-registry-format.md#names).
   The mapping is generated into the bundle; collisions are registry build
   errors. A top-level name that is a Python keyword or an argument/attribute
   of `Resource` (`key`, `address`, `resource_name`, `args`, `opts`, `sinks`,

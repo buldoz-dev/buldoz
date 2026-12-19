@@ -15,7 +15,8 @@ D = A, O ≠ A               drift                  revert
 D ≠ A, A ≠ O, D = O        —                      record (converged outside)
 D ≠ A, A ≠ O, D ≠ O        drift                  update (desired wins), drift reported
 D = ·, A = ·, O ≠ ·        —                      owned by others: ignored
-D = ·, A ≠ ·               reset                  reset to default, or stop managing
+D = ·, A ≠ ·               reset                  reset to default, or by the step's reset
+                                                  call; else stop managing
 ignore_changes             —                      ignored
 A unknown (after rebuild)  unverified             update, not drift
 sensitive / write-only     config                 compared as HMAC(D) vs A; O never read
@@ -117,6 +118,14 @@ def _leaves(value: Any, prefix: Path, into: dict[Path, Any]) -> None:
             _leaves(sub, prefix + (key,), into)
     else:
         into[prefix] = value
+
+
+def _reset_props(entry: Mapping[str, Any]) -> set[str]:
+    """Top-level properties covered by a composite step that declares a
+    ``reset`` call (02 § Composites)."""
+    return {c[0] if isinstance(c, list) else str(c).strip("/").split("/")[0]
+            for step in (entry.get("composite") or {}).get("steps") or [] if step.get("reset")
+            for c in step.get("covers") or []}
 
 
 def _covered(path: Path, paths: list[list[Any]]) -> bool:
@@ -297,6 +306,13 @@ def diff_node(
         if removed:
             if dflt is not _MISSING:
                 _change(out, path, "reset", before=a, after=dflt, knowledge=knowledge,
+                        create_only=create_only, replace_paths=replace_paths, address=address)
+            elif top not in desired and top in _reset_props(entry):
+                # 02 § Composites: a property removed from the program whose step
+                # declares a reset (DeleteBucketLifecycle) — it was ours, the step
+                # runs without it and the provider calls the reset
+                out.desired_change = True
+                _change(out, path, "reset", before=a, after=_MISSING, knowledge=knowledge,
                         create_only=create_only, replace_paths=replace_paths, address=address)
             elif len(path) > 1 and top in desired:
                 # a key removed from a map the program still sends (an owned tag,

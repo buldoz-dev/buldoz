@@ -171,7 +171,11 @@ Rules:
   a resource with any step not `done` is `partial` and the next plan resumes
   from the first unfinished step.
 - Removing a covered property from the config runs the step with the registry
-  default (or the step's `reset` call, e.g. `DeleteBucketEncryption`).
+  default (or the step's `reset` call, e.g. `DeleteBucketEncryption`), when
+  Buldoz applied it: the three-way diff classes it `reset`
+  ([03](03-state.md#three-way-diff), [08 § Planner rules](08-plan.md#planner-rules)).
+  With neither a default nor a `reset`, the property is no longer managed
+  (left as it is).
 
 ## M0 type set
 
