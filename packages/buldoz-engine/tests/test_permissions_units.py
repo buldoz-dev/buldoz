@@ -81,17 +81,35 @@ def test_plan_action_operations():
     ]
     raw, coverage = plan_requirements(_plan(actions), sources=SOURCES)
     ops = _ops(raw)
+    seen = {"observe:by_owner", "observe:by_ids"}  # the re-observation: these types are listed by owner
     assert {(a, o) for a, o, _ in ops if a == "slow"} == {
-        ("slow", "create"), ("slow", "poll"), ("slow", "identify:recover"), ("slow", "observe:by_ids")}
+        ("slow", "create"), ("slow", "poll"), ("slow", "identify:recover"), ("slow", "observe:by_ids"),
+        ("slow", "observe:by_owner")}
     assert ("slow", "identify:recover", True) in ops  # contingent: only a lost create needs it
-    assert {o for a, o, _ in ops if a == "late"} == {"import", "tag", "observe:by_ids"}
-    assert {o for a, o, _ in ops if a == "comp"} == {"update:tags", "observe:by_ids"}
-    assert {o for a, o, _ in ops if a == "tagged"} == {"untag", "observe:by_ids"}
-    assert {o for a, o, _ in ops if a == "c2"} == {"create", "update:versioning", "observe:by_ids"}
-    assert {o for a, o, _ in ops if a == "named"} == {"tag", "untag", "observe:by_ids"}
-    assert {o for a, o, _ in ops if a == "comp2"} == {"delete", "observe:by_ids"}  # `empty` is opt-in only
-    assert {o for a, o, _ in ops if a == "rec"} == {"observe:by_ids"}
+    assert {o for a, o, _ in ops if a == "late"} == {"import", "tag"} | seen
+    assert {o for a, o, _ in ops if a == "comp"} == {"update:tags"} | seen
+    assert {o for a, o, _ in ops if a == "tagged"} == {"untag"} | seen
+    assert {o for a, o, _ in ops if a == "c2"} == {"create", "update:versioning"} | seen
+    assert {o for a, o, _ in ops if a == "named"} == {"tag", "untag"} | seen
+    assert {o for a, o, _ in ops if a == "comp2"} == {"delete"} | seen  # `empty` is opt-in only
+    assert {o for a, o, _ in ops if a == "rec"} == seen
     assert coverage["fake.paris"]["missing"] == []
+
+
+def test_plan_reobserves_every_embedded_type():
+    """◆ M7.2: applying a plan re-observes the whole stack (every type the
+    artifact embeds, collection children through children_of), not only the
+    types acted on."""
+    actions = [{"backend": "fake.paris", "id": "a1", "address": "op", "type": "fake:Opaque", "kind": "delete"}]
+    artifact = _plan(actions)
+    for type_ref in ("fake:Tagged", "fake:Parent", "fake:Rule"):  # rows of the stack, no action
+        artifact["registry"][type_ref] = {"entry": entry(type_ref)}
+    raw, _ = plan_requirements(artifact, sources=SOURCES)
+    stackwide = {(w["type"], w["operation"]) for r in raw for w in r["why"] if "address" not in w}
+    assert ("fake:Tagged", "observe:by_owner") in stackwide and ("fake:Tagged", "observe:by_ids") in stackwide
+    assert ("fake:Rule", "observe:children_of") in stackwide
+    assert not any(t == "fake:Opaque" for t, _ in stackwide)  # acted on: its action's whys say it
+    assert {r["phase"] for r in raw for w in r["why"] if "address" not in w} == {"observe"}
 
 
 def test_plan_update_of_a_type_without_update_calls_is_missing():
