@@ -1304,25 +1304,25 @@ def check(requirements: Sequence[Mapping[str, Any]], *, sources: Mapping[str, Ki
 
 
 def pre_apply_check(artifact: Mapping[str, Any], *, clients: Mapping[str, Any], auth: Any,
-                    settings: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, str]:
+                    settings: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     """08 step 4b (18 § Pre-apply check): with ``permissions.check`` (or the
     run's ``--permissions-check``, ``settings["_permissions_check"]``) ``warn``
     or ``enforce``, the artifact's requirements of the backends whose provider
     serves a check, against this run's principals (``WhoAmI``) with the
-    ``check_with`` credentials. Returns (result, refusal message — ``""``
-    unless ``enforce`` meets a non-contingent ``denied``, or an ``unknown``
-    with ``permissions.unknown = "fail"``). Nothing to check (no field, no
-    provider serving a check, ``off``): (None, "") without any call."""
+    ``check_with`` credentials. Returns (result, what blocks — empty unless
+    ``enforce`` meets a non-contingent ``denied``, or an ``unknown`` with
+    ``permissions.unknown = "fail"``). Nothing to check (no field, no
+    provider serving a check, ``off``): (None, []) without any call."""
     conf = settings_of(settings)
     mode = str((settings or {}).get("_permissions_check") or conf["check"])
     field_ = artifact.get("permissions") or {}
     if mode == "off" or not field_.get("requirements"):
-        return None, ""
+        return None, []
     backends = artifact.get("backends") or {}
     kinds = {str(spec.get("kind")) for spec in backends.values()}
     sources = {kind: source_of(kind, clients[kind]) for kind in kinds if kind in clients}
     if not any(source.checks for source in sources.values()):
-        return None, ""
+        return None, []
 
     def principal_of(backend: str, phase: str) -> str | None:
         try:
@@ -1340,7 +1340,7 @@ def pre_apply_check(artifact: Mapping[str, Any], *, clients: Mapping[str, Any], 
     result = check(field_["requirements"], sources=sources, backends=backends, principal_of=principal_of,
                    check_with=conf["check_with"], checking_only=True)
     blocking = findings(result, fail_on_unknown=conf["unknown"] == "fail") if mode == "enforce" else []
-    return result, refusal_message(result, blocking) if blocking else ""
+    return result, blocking
 
 
 def gate(executor: Any, plan: Mapping[str, Any], *, clients: Mapping[str, Any], auth: Any,
@@ -1352,10 +1352,11 @@ def gate(executor: Any, plan: Mapping[str, Any], *, clients: Mapping[str, Any], 
     from .execute import PermissionsRefused
 
     with perf.phase("permissions.check"):
-        result, refusal = pre_apply_check(plan, clients=clients, auth=auth, settings=settings)
+        result, blocking = pre_apply_check(plan, clients=clients, auth=auth, settings=settings)
     executor.permissions_check = result
-    if refusal:
-        raise PermissionsRefused(refusal)
+    executor.permissions_blocking = blocking  # in the refusal: not repeated as warnings
+    if blocking:
+        raise PermissionsRefused(refusal_message(result, blocking))
 
 
 def permissions_preflight(artifact: Mapping[str, Any], *, clients: Mapping[str, Any], auth: Any,
@@ -1416,12 +1417,13 @@ def refusal_message(result: Mapping[str, Any], blocking: Sequence[Mapping[str, A
     return "\n".join(lines)
 
 
-def warnings_of(result: Mapping[str, Any]) -> list[str]:
+def warnings_of(result: Mapping[str, Any], skip: Sequence[Mapping[str, Any]] = ()) -> list[str]:
     """One line per result that is not ``allowed`` (warn mode, contingent
-    denials, unknowns)."""
+    denials, unknowns), but those in ``skip`` (a refusal names them)."""
     out = []
+    skipped = {id(item) for item in skip}
     for item in result.get("results") or []:
-        if item["decision"] == "allowed":
+        if item["decision"] == "allowed" or id(item) in skipped:
             continue
         req = item["requirement"]
         what = "denied" if item["decision"] == "denied" else "unknown"

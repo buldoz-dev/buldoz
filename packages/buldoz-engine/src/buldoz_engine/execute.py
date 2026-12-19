@@ -333,6 +333,7 @@ class Executor:
         self.principals: Callable[[], Mapping[str, Any]] | None = settings.get("principals")
         # 08 step 4b (M7.3): set by the preflight; the plan's requirements per action (Forbidden enrichment)
         self.permissions_check: dict[str, Any] | None = None
+        self.permissions_blocking: list[dict[str, Any]] = []  # what the refusal names (08 step 4b)
         self._needs: dict[str, list[Mapping[str, Any]]] = {}
         self.limits = RateLimits()
         self._inflight: dict[str, _Inflight] = {}
@@ -464,7 +465,7 @@ class Executor:
             return
         from .permissions import warnings_of
 
-        for line in warnings_of(self.permissions_check):
+        for line in warnings_of(self.permissions_check, self.permissions_blocking):
             result.warnings.append({"kind": "permissions", "message": line})
 
     def _forbidden(self, action: Mapping[str, Any], error: dict[str, Any]) -> dict[str, Any]:

@@ -375,8 +375,7 @@ def _show_check(out: Output, check: Mapping[str, Any] | None) -> None:
     from .permissions import check_text
 
     _permissions_event(out, check)
-    out.text("")
-    out.text(check_text(check, verbose=out.verbose))
+    out.text("\n" + check_text(check, verbose=out.verbose))
 
 
 def _apply_exit(result: Any) -> int:

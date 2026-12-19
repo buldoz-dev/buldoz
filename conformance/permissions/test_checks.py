@@ -142,6 +142,23 @@ def test_pm08_enforce_aborts_before_any_mutating_call(perms):
     assert denied(perms.calls(since)) == []
 
 
+def test_pm08_enforce_without_a_plan_file_and_from_config(perms):
+    """`bdz apply` planning in the same run (step 4b alone) and `[permissions]
+    check = "enforce"`; a bad `[permissions]` value is a config error."""
+    perms.apply("v=1")
+    perms.enforce(_stack_documents(perms, "v=1", "auto=yes", "size=5", drop="fake:CreateNamed"))
+    _append_toml(perms, '[permissions]\ncheck = "enforce"\n')
+    since = perms.mark()
+    result = perms.bdz("apply", "--yes", "--json", "-c", "v=1", "-c", "auto=yes", "-c", "size=5")
+    assert result.code == 1, result.stderr + result.stdout
+    assert _mutations(perms.calls(since)) == []
+    assert "fake:CreateNamed" in result.event("apply")["message"]
+    path = perms.project.root / "buldoz.toml"
+    path.write_text(path.read_text("utf-8").replace('check = "enforce"', 'check = "maybe"'))
+    bad = perms.bdz("plan", "-c", "v=1")
+    assert bad.code == 1 and "permissions" in bad.stderr and "maybe" in bad.stderr, bad.stderr
+
+
 # --------------------------------------------------------------------------- PM-09
 
 
