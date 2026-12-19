@@ -754,11 +754,19 @@ class PlainBackend:
 
     def _cty(self, kind: str, name: str) -> cty.ObjectType | None:
         """The implied type of a data source (``data``), list resource
-        (``list``) or the provider configuration (``provider``); None when
-        the provider has no such schema."""
+        (``list``), resource identity (``identity``: built once, not per
+        read) or the provider configuration (``provider``); None when the
+        provider has no such schema."""
         key = (kind, name)
         t = self._cty_cache.get(key)
         if t is None:
+            if kind == "identity":
+                schema = self._identity_schemas.get(name)
+                if schema is None:
+                    return None
+                t = cty.object_type({a.name: cty.parse_type(a.type) for a in schema.identity_attributes})
+                with self._lock:
+                    return self._cty_cache.setdefault(key, t)
             if kind == "provider":
                 block = self._schema.provider.block
             else:
@@ -980,10 +988,9 @@ class PlainBackend:
         return {self._identity_attrs(type_name)[0]: identifier}
 
     def _identity_bytes(self, tf_type: str, identity: Mapping[str, Any] | None) -> bytes | None:
-        schema = self._identity_schemas.get(tf_type)
-        if schema is None or not identity:
+        t = self._cty("identity", tf_type) if identity else None
+        if t is None:
             return None
-        t = cty.object_type({a.name: cty.parse_type(a.type) for a in schema.identity_attributes})
         if any(identity.get(k) is None for k in t.attrs):
             return None
         return cty.encode_msgpack({k: identity.get(k) for k in t.attrs}, t)
@@ -1116,10 +1123,9 @@ class PlainBackend:
                 "observed_at": _dt.datetime.now(_dt.UTC)}
 
     def _decode_identity(self, tf_type: str, data: Any) -> dict[str, Any] | None:
-        schema = self._identity_schemas.get(tf_type)
-        if schema is None or not (data.msgpack or data.json):
+        t = self._cty("identity", tf_type) if (data.msgpack or data.json) else None
+        if t is None:
             return None
-        t = cty.object_type({a.name: cty.parse_type(a.type) for a in schema.identity_attributes})
         value = cty.decode_msgpack(data.msgpack, t) if data.msgpack else cty.decode_json(data.json, t)
         return _jsonable(value)
 
@@ -1137,7 +1143,8 @@ class PlainBackend:
         tf_type = self._spec(type_name)["tf_type"]
         t = self._facts(tf_type).type
         if prior and prior.get("observed"):
-            values = {**_unscrubbed(dict(prior["observed"])), **identifier}
+            # refresh_prior (provider_plan.py) has resolved every stored marker
+            values = {**prior["observed"], **identifier}
             try:
                 state = cty.encode_msgpack(self._with_read_id(type_name, self._full(tf_type, values), identifier), t)
                 return state, bytes(prior.get("private") or b"")

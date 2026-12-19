@@ -352,15 +352,21 @@ def observe(
 def _prior_lookup(addresses: set[str], rows: Mapping[str, Mapping[str, Any]],
                   priors: Callable[[str, Mapping[str, Any]], Mapping[str, Any] | None]
                   ) -> Callable[[Any], Mapping[str, Any] | None]:
-    """identifier → the last provider state of the live row it names (built
-    when the plain backend reads that object, not before)."""
-    by_key = {_identifier_key(rows[a]["identifier"]): a for a in addresses
-              if a in rows and rows[a].get("status") in _LIVE and rows[a].get("identifier") is not None
-              and rows[a].get("observed")}
+    """identifier → the last provider state of the live row it names (the
+    index and the prior built when the plain backend first reads an object,
+    not before: a complete listing reads none)."""
+    index: dict[str, str] = {}
+    lock = threading.Lock()
 
     def prior_of(identifier: Any) -> Mapping[str, Any] | None:
-        address = by_key.get(_identifier_key(identifier))
-        return priors(address, rows[address]) if address is not None else None
+        with lock:  # the backend reads in parallel
+            if not index:
+                index.update({_identifier_key(rows[a]["identifier"]): a for a in addresses
+                              if a in rows and rows[a].get("status") in _LIVE
+                              and rows[a].get("identifier") is not None and rows[a].get("observed")})
+                index.setdefault("", "")  # built (a group whose rows hold no prior)
+        address = index.get(_identifier_key(identifier))
+        return priors(address, rows[address]) if address else None
 
     return prior_of
 
