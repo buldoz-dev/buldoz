@@ -368,6 +368,26 @@
         "$ref": "#/$defs/enc"
       }
     },
+    "permissions": {
+      "type": "object",
+      "description": "(proposal, M7.3) What applying this plan needs, per backend and phase (18 § In the plan artifact): plan mode, aggregated, every phase the apply run uses. Present when a provider of the plan serves the permissions capability. Covered by plan_hash; never a check result (those depend on the identity).",
+      "required": ["requirements", "coverage"],
+      "additionalProperties": false,
+      "properties": {
+        "requirements": {
+          "type": "array",
+          "items": {
+            "$ref": "https://buldoz.dev/schemas/permissions/1.json#/$defs/requirement"
+          }
+        },
+        "coverage": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "https://buldoz.dev/schemas/permissions/1.json#/$defs/coverage"
+          }
+        }
+      }
+    },
     "summary": {
       "$ref": "#/$defs/summary"
     }

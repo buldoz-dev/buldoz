@@ -21,7 +21,8 @@ STORE_ID = "abcdefghijklmnopqrstuvwxyz"[:26]
 CONFIG = {"partition": "fake", "account": "111122223333", "region": "eu-west-3"}
 H = "sha256:" + "0" * 64
 
-_SCHEMAS = [load_json(SPECS / n) for n in ("plan.schema.json", "ir.schema.json", "registry-entry.schema.json")]
+_SCHEMAS = [load_json(SPECS / n) for n in (
+    "plan.schema.json", "ir.schema.json", "registry-entry.schema.json", "permissions.schema.json")]
 _VALIDATOR = Draft202012Validator(
     _SCHEMAS[0], registry=Registry().with_resources([(s["$id"], Resource.from_contents(s)) for s in _SCHEMAS])
 )
