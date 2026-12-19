@@ -167,10 +167,12 @@ def _entry_file(program: str | Path) -> Path:
 def _clients(providers: Mapping[str, Any], registries: Mapping[str, str | Path] | None = None,
              ) -> tuple[dict[str, BackendClient], list[BackendClient]]:
     """``providers``: kind -> BackendClient (started, owned by the caller) |
-    command list | {"command": [...], "env": {...}, "binary": path, "plain_overlay": path, "schema_key": str}
-    (launched and closed here; ``plain_overlay``: the plain-provider overlay,
-    step 17, else ``BULDOZ_PLAIN_OVERLAYS``; ``schema_key``: names the binary
-    for the plain-provider schema cache, an installed provider's zip hash).
+    command list | {"command": [...], "env": {...}, "binary": path, "plain_overlay": path, "schema_key": str,
+    "pin": str} (launched and closed here; ``plain_overlay``: the plain-provider
+    overlay, step 17, else ``BULDOZ_PLAIN_OVERLAYS``; ``schema_key``: names the
+    binary for the plain-provider schema cache, an installed provider's zip
+    hash; ``pin``: what the plan pins for it instead of the binary's hash,
+    an installed provider's lock hash, 13 § Providers).
     ``registries`` (ns -> bundle directory): a provider launched here gets
     the bundle of its kind's namespace in ``BULDOZ_<KIND>_REGISTRY`` unless
     its ``env`` names one (``environment.registry_env``, 05 § describe)."""
@@ -188,8 +190,9 @@ def _clients(providers: Mapping[str, Any], registries: Mapping[str, str | Path] 
             binary = spec.get("binary") if isinstance(spec, Mapping) else None
             overlay = spec.get("plain_overlay") if isinstance(spec, Mapping) else None
             schema_key = spec.get("schema_key") if isinstance(spec, Mapping) else None
+            pin = spec.get("pin") if isinstance(spec, Mapping) else None
             client = BackendClient(kind, command, env=env, binary=binary, plain_overlay=overlay,
-                                   schema_key=schema_key).start()
+                                   schema_key=schema_key, pin=pin).start()
             started.append(client)
             clients[kind] = client
     except BaseException:

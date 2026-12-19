@@ -5,8 +5,9 @@ layer", build-order § After M1, M5). Provider chosen by Antoine:
 **hashicorp/aws** from `registry.opentofu.org`. Role (decision of 12-14):
 a user escape hatch beside the native `aws` provider, not a tier of it.
 
-Status: **plan, measured; build-order steps 1 and 3 done** (2026-12-18,
-§ [Steps 1 and 3](#steps-1-and-3-done-2026-12-18)). Every number below was
+Status: **plan, measured; build-order steps 1, 2 and 3 done** (2026-12-18,
+§ [Steps 1 and 3](#steps-1-and-3-done-2026-12-18); 2026-12-19,
+§ [Step 2](#step-2-done-2026-12-19)). Every number below was
 measured on this machine (AMD Ryzen AI MAX+ 395, 32 threads, 121 GB,
 NVMe, Debian trixie, kernel 7.3) against hashicorp/aws **6.75.0**
 linux_amd64 and Floci 2.6.0 (`buldoz-floci`, region eu-west-1), driven
@@ -305,12 +306,63 @@ the list), import by natural identity, delete: all ✓, 8–27 ms per call once
 the instances run. Two resource types converted to cty, the other 1,773
 never.
 
+## Step 2 (done 2026-12-19)
+
+buldoz-python's installer (`buldoz_provider/install.py`) and the engine
+(`config.py`, `backend.py`, `run.py`, `apply.py`, `lock.py`, `cli.py`).
+Spec: [13 § Providers](../specs/m0/13-cli-config.md#providers),
+[06 § Lock file](../specs/m0/06-synth-rpc.md#lock-file),
+[08 § Artifact](../specs/m0/08-plan.md#artifact), `lock.schema.json`; tests
+WP-12, PL-17 ([07](../specs/m0/07-conformance.md)) in
+`conformance/cli/test_provider_install.py`, the installer's rules in
+buldoz-python `tests/test_install.py`. The signature check, the lock
+`providers` section and the executable pin were already there (security
+review 12-17); step 2 closed what was left:
+
+- **Every lock hash is signed**: the signature of `SHA256SUMS` is checked
+  first, then all hashes come from that file — every platform it lists
+  (`terraform-provider-<name>_<version>_<os>_<arch>.zip`), the registry's
+  `packages` `zh:` hashes and `shasum` having to agree with it; before, the
+  other platforms' hashes were the registry JSON's, unsigned. A lock pin
+  differing on any platform is refused before the download.
+- **Platforms the lock refused**: hashicorp/aws lists `openbsd_*` and
+  `solaris_amd64`; `lock.schema.json` allowed linux/darwin/windows/freebsd
+  only, so writing its pin failed. Now `<os>_<arch>`, any.
+- `protocols` recorded (registry metadata).
+- **No per-run executable hash**: the install manifest stamps the
+  executable (size, mtime, ctime, inode) and the directory is made
+  read-only; a stamp match is trusted (0.07 ms median for the whole cached
+  `install()`, measured on hashicorp/random; was a full hash, 0.64 s for
+  hashicorp/aws); a mismatch re-hashes once and stamps again (a restored CI
+  cache); a lock written on another platform (zip pinned, no executable
+  entry) needs no registry call either. `bdz lock verify` always re-hashes.
+- **Plan pin from the lock**: `config.providers()` gives an installed
+  provider `pin` = this platform's zip hash; `BackendClient(pin=)` returns it
+  as `binary_hash`, `apply`'s pin check uses it; providers given as a
+  command are still hashed (PL-14).
+- **`bdz cache prune [--dry-run] [--keep-lock f]`**: removes installed copies
+  and `schemas/<zip>.plain` entries no kept lock pins (any platform), and
+  staging directories a day old; refused without a lock.
+- Recorded registry answers (registry.opentofu.org discovery, download
+  metadata, `SHA256SUMS`, `.sig`) for hashicorp/aws 6.75.0 next to the
+  12-17 ones for hashicorp/random 3.6.3; the engine's tests serve the fake
+  as a zipped provider from a registry signed by a key made at test time.
+
+◆ Decided: no `h1:` hashes (Buldoz does not read or write OpenTofu's lock
+file; additive later); a `packages` platform missing from the signed
+`SHA256SUMS` is not recorded; the stamp includes ctime and the inode (a
+`touch -r` after a same-size write is caught), at the cost of one re-hash
+after a cache restore; `cache prune` keeps the project's lock plus
+`--keep-lock` files and refuses with none, does not touch non-hash entries
+(`k-*.plain` schemas of command providers, unknown directories).
+
 ## Design
 
 ### 1. Acquisition, cache, lock
 
-What exists: `buldoz_plugin.install` (service discovery, metadata, zip
-sha256 against `shasum` and `SHA256SUMS`, unzip into
+What existed before step 2 (done: § [Step 2](#step-2-done-2026-12-19)):
+`buldoz_plugin.install` (service discovery, metadata, zip sha256 against
+`shasum` and `SHA256SUMS`, unzip into
 `~/.cache/buldoz/providers/<zip sha256>/`, path-traversal check) and
 `[providers]` `source`/`version` in `buldoz.toml` (13). Gaps:
 
@@ -534,7 +586,7 @@ depends on tfaws**.
 | tfaws overhead per command, warm cache (excl. cloud calls) | 1.6–1.8 s start + 0.2–0.3 s per phase | ≤ 0.3 s per (backend, phase); no describe process — **done**: start 0.044 s, no describe process (§ Steps 1 and 3) |
 | First use of a version | not measured as one step: 4 s download + 4.5 s unzip + 0.35 s schema | ≤ 10 s, once per version and platform |
 | Engine schema handling | 1.0 s (all types) | ≤ 20 ms + 0.5 ms per type used — 44 ms measured under load (inflate + parse of the cached 6.7 MB) + per type used |
-| Provider pin check per plan/apply | 0.64 s hash | ≤ 5 ms (install manifest) |
+| Provider pin check per plan/apply | 0.64 s hash | ≤ 5 ms (install manifest) — **done**: 0.07 ms median for a cached `install()` (stamp check, no hash; § Step 2) |
 | Memory per tfaws backend (plan / apply) | describe process with schema + 2 instances ≈ 0.8–1 GB RSS | ≤ 0.25 GB / ≤ 0.5 GB |
 | Plan-time provider plan | n/a | ≤ 5 ms per planned resource (measured 1–4 ms) |
 | Per-resource refresh | 35 ms S3 on Floci | bounded by the provider's API calls; ≤ 8 in parallel per backend (raise via overlay `max_inflight`) |
@@ -554,7 +606,9 @@ depends on tfaws**.
    buldoz-python's installer, `signing_keys` per provider for others
    ([13 § Providers](../specs/m0/13-cli-config.md#providers)).
 4. ◆ **Lock hashes**: zip sha256 for every platform from `packages`
-   (proposed) + `h1:` for OpenTofu lock interop?
+   (proposed) + `h1:` for OpenTofu lock interop? **Decided** (step 2): zip
+   sha256 of every platform the **signed** `SHA256SUMS` lists (`packages`
+   must agree), no `h1:`.
 5. ◆ **Provider plan at plan time** (§ 3) as the source of create-only,
    defaults and diff suppression, instead of hand normalizers per type.
 6. ◆ **Identity**: pid on `id` (simple, stable within a provider version) or
@@ -585,7 +639,7 @@ follow them there.
 | # | Step | Repo | Closes |
 |---|---|---|---|
 | 1 ✅ | **Plain-path fixes found here**, fake first: overlay `read_id` (fill `id` before read/import), per-type `list_config` (drop keys the list schema lacks, `{}` honoured), `list_complete: false` → read each listed object, empty collections for absent list/set blocks, refuse `default_tags`/`ignore_tags` on marker keys, stderr log filtering. The fake learns the matching behaviours | buldoz | new WP tests (reads by id, list without tags, per-type list config) |
-| 2 | **Acquisition**: lock `providers` section written (resolve/strict, all platforms from `packages`), signature against pinned fingerprints, install manifest + plan pin from the lock (no per-run executable hash), cache prune | buldoz (installer → buldoz-python after the split) | PL pins, offline tests on recorded registry answers |
+| 2 ✅ | **Acquisition**: lock `providers` section written (resolve/strict, all platforms from `packages`), signature against pinned fingerprints, install manifest + plan pin from the lock (no per-run executable hash), cache prune | buldoz (installer → buldoz-python after the split) | PL pins, offline tests on recorded registry answers |
 | 3 ✅ | **Schema cache + lean start**: cache keyed by zip sha256, plain marker (no `Describe` probe), no describe process, lazy cty types; `get_provider_schema_optional` respected | buldoz | start ≤ 0.3 s per (backend, phase) on the fake; WP-01 still green with `hashicorp/random` |
 | 4 | **Generated layer from tfplugin schemas**: `bdz-registry` importer (schema, read-only, provider-computed, sensitive, write-only, identity, list, tags, implied cty type), overlay generated from the bundle | buldoz (registry tool) | RG tests on the fake's schema + a recorded small provider schema |
 | 5 | **Provider plan at plan time** for plain types: `plan_resource` → `requires_replace` (replace), planned unknowns, no-change suppression; sensitive prior values sent decrypted (SC-12) | buldoz | WP tests with a fake ForceNew-only attribute and a StateFunc-like one; SC-12 |

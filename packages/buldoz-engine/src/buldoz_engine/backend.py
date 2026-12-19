@@ -392,8 +392,13 @@ class BackendClient:
     def __init__(self, kind: str, command: Sequence[str], *, env: Mapping[str, str] | None = None,
                  timeout: float = 30.0, binary: str | None = None,
                  plain_overlay: str | os.PathLike[str] | Mapping[str, Any] | None = None,
-                 schema_key: str | None = None):
+                 schema_key: str | None = None, pin: str | None = None):
         self.kind = kind
+        # The plan's pin for this binary when the caller vouches for it (an
+        # installed provider: this platform's zip hash in buldoz.lock, the
+        # installer verified the executable against it), else None: the
+        # binary is hashed (13 § Providers, 08 § Artifact).
+        self._pin = pin
         self._overlay_source = plain_overlay
         # Names the binary for the plain-provider schema cache (an installed
         # provider: "sha256:<zip>"); None: no cache (tf-aws.md § Design 2).
@@ -421,8 +426,10 @@ class BackendClient:
 
     @property
     def binary_hash(self) -> str:
-        """The pin of 08 § Artifact ``inputs.providers`` (13 § Providers)."""
-        return binary_hash(self._command, self._binary)
+        """The pin of 08 § Artifact ``inputs.providers`` (13 § Providers): the
+        lock's pin when given (no hash of the executable), else the binary's
+        sha256."""
+        return self._pin or binary_hash(self._command, self._binary)
 
     # ------------------------------------------------------------------ lifecycle
 

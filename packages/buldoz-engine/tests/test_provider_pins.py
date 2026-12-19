@@ -13,6 +13,7 @@ from buldoz_engine.config import ConfigError, load_project
 SOURCE = "registry.opentofu.org/hashicorp/random"
 ZIP = "sha256:" + "a" * 64
 EXE = "sha256:" + "b" * 64
+OTHER = "sha256:" + "c" * 64
 
 
 @pytest.fixture
@@ -25,7 +26,7 @@ def calls(monkeypatch, tmp_path):
         seen.append({"source": source, "version": version, "expected": expected, "signing_keys": list(signing_keys)})
         if version == "9.9.9":
             raise installer.InstallError("the registry serves sha256:…, buldoz.lock pins sha256:…")
-        return binary, {"source": source, "version": version, "hashes": {"linux_amd64": ZIP},
+        return binary, {"source": source, "version": version, "hashes": {"linux_amd64": ZIP, "openbsd_386": OTHER},
                         "executables": {"linux_amd64": EXE}, "protocols": ["5.0"]}
 
     monkeypatch.setattr(installer, "install", fake_install)
@@ -47,11 +48,13 @@ def test_resolve_mode_pins_the_installed_provider(tmp_path, calls):
     providers = _project(tmp_path).providers()
     assert providers["tfrandom"]["binary"].endswith("terraform-provider-random")
     assert providers["tfrandom"]["schema_key"] == ZIP  # this platform's zip names the cached schemas
+    assert providers["tfrandom"]["pin"] == ZIP  # and is what a plan pins (no hash of the executable)
     assert calls[0]["expected"] is None
     assert _lock(tmp_path)["providers"] == {"tfrandom": {
-        "source": SOURCE, "version": "3.6.3", "hashes": {"linux_amd64": ZIP}, "executables": {"linux_amd64": EXE}}}
+        "source": SOURCE, "version": "3.6.3", "protocols": ["5.0"], "hashes": {"linux_amd64": ZIP, "openbsd_386": OTHER},
+        "executables": {"linux_amd64": EXE}}}
     _project(tmp_path).providers()
-    assert calls[1]["expected"]["hashes"] == {"linux_amd64": ZIP}  # the pin is what the installer checks
+    assert calls[1]["expected"]["hashes"] == {"linux_amd64": ZIP, "openbsd_386": OTHER}  # what the installer checks
 
 
 def test_strict_mode_refuses_an_unpinned_provider(tmp_path, calls):
@@ -91,3 +94,18 @@ def test_installer_refusal_and_signing_keys(tmp_path, calls):
     assert calls[-1]["signing_keys"] == ["E3E6E43D84CB852EADB0051D0C0AF313E5FD9F80"]
     with pytest.raises(ConfigError, match="signing_keys"):
         _project(tmp_path, extra=', signing_keys = "x"')
+
+
+def test_a_pinned_client_is_not_hashed(tmp_path):
+    """08 § Artifact: an installed provider's plan pin is its lock hash; the
+    executable (815 MB for hashicorp/aws) is not read for it."""
+    from buldoz_engine.apply import _check_pins
+    from buldoz_engine.backend import BackendClient
+    from buldoz_engine.planfile import PlanFileError
+
+    missing = str(tmp_path / "not-there")
+    assert BackendClient("tfrandom", [missing], pin=ZIP).binary_hash == ZIP
+    artifact = {"inputs": {"providers": {"tfrandom": ZIP}}}
+    _check_pins(artifact, {"tfrandom": {"command": [missing], "pin": ZIP}}, {"tfrandom"})
+    with pytest.raises(PlanFileError, match="the plan was made with"):
+        _check_pins(artifact, {"tfrandom": {"command": [missing], "pin": EXE}}, {"tfrandom"})

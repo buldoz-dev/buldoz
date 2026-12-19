@@ -1183,9 +1183,91 @@ def cmd_lock(args: argparse.Namespace, out: Output) -> int:
         out.event("lock_refreshed", dropped=dropped, consumed=result.synth.consumed)
         out.text(f"Re-resolved {len(dropped)} entr{'y' if len(dropped) == 1 else 'ies'}")
         return EXIT_OK
-    out.event("lock_verified", consumed=len(result.synth.consumed), unused=unused)
+    providers = _verify_providers(lock, out)
+    out.event("lock_verified", consumed=len(result.synth.consumed), unused=unused, providers=providers)
     out.text(f"Lock file complete: {len(result.synth.consumed)} entr{'y' if len(result.synth.consumed) == 1 else 'ies'}"
              f" used, {len(unused)} unused")
+    return EXIT_OK
+
+
+def _verify_providers(lock: Any, out: Output) -> dict[str, str]:
+    """``bdz lock verify``: re-hash the cached executable of every plain
+    Terraform provider the lock pins for this platform, against its install
+    manifest and the lock's ``executables`` (a plan or apply only checks the
+    manifest's stamp, 13 § Providers). kind → ``verified`` | ``not installed``."""
+    from buldoz_provider.install import InstallError, current_platform, verify_installed
+
+    key = "_".join(current_platform())
+    checked: dict[str, str] = {}
+    for kind, pin in sorted((lock.data.get("providers") or {}).items()):
+        zip_hash = (pin.get("hashes") or {}).get(key)
+        if str(pin.get("source", "")).startswith("buldoz/") or not zip_hash:
+            continue
+        try:
+            path = verify_installed(zip_hash, (pin.get("executables") or {}).get(key))
+        except InstallError as exc:
+            raise CliError(f"[providers] {kind}: {exc}") from None
+        checked[kind] = "verified" if path else "not installed"
+        out.text(f"  {kind}: {pin.get('source')} {pin.get('version')} {checked[kind]}")
+    return checked
+
+
+# ---- caches
+
+
+def cmd_cache_prune(args: argparse.Namespace, out: Output) -> int:
+    """Remove the installed providers (and their cached schemas) no kept
+    lock file pins, on any platform: the project's ``buldoz.lock`` and each
+    ``--keep-lock``. Everything removed is downloaded and verified again
+    when a lock asks for it (13 § Providers)."""
+    from buldoz_provider.install import cache_root, prune
+
+    from .config import ConfigError
+    from .lock import LockError, LockFile
+    from .plain import schema_cache_dir
+
+    explicit = [Path(p) for p in args.keep_lock or []]
+    missing = [str(p) for p in explicit if not p.is_file()]
+    if missing:
+        raise CliError(f"--keep-lock {', '.join(missing)}: no such file")
+    locks = list(explicit)
+    try:
+        project_lock = _project(args).lock_path
+    except ConfigError:
+        if not explicit:
+            raise
+    else:
+        if project_lock.is_file():
+            locks.insert(0, project_lock)
+    if not locks:  # nothing to keep: refuse rather than empty the cache
+        raise CliError("no buldoz.lock in the project: nothing to keep (give --keep-lock <file>)")
+    keep: set[str] = set()
+    for path in locks:
+        try:
+            lock = LockFile.load(path)
+        except LockError as exc:
+            raise CliError(f"{path}: {exc}") from None
+        for pin in (lock.data.get("providers") or {}).values():
+            keep.update(str(h) for h in (pin.get("hashes") or {}).values())
+    removed = prune(keep, dry_run=args.dry_run)
+    schemas: list[str] = []
+    try:
+        for entry in sorted(schema_cache_dir().glob("*.plain")):
+            if re.fullmatch(r"[0-9a-f]{64}", entry.stem) and f"sha256:{entry.stem}" not in keep:
+                schemas.append(str(entry))
+                if not args.dry_run:
+                    entry.unlink(missing_ok=True)
+    except OSError:
+        pass
+    total = sum(r["bytes"] for r in removed)
+    out.event("cache_pruned", dry_run=bool(args.dry_run), providers=removed, schemas=schemas, bytes=total,
+              kept=sorted(keep), root=str(cache_root()))
+    verb = "Would remove" if args.dry_run else "Removed"
+    for item in removed:
+        out.text(f"  {item['path']} ({item['bytes'] / 1e6:.1f} MB)")
+    out.text(f"{verb} {len(removed)} provider cop{'y' if len(removed) == 1 else 'ies'} "
+             f"({total / 1e6:.1f} MB) and {len(schemas)} cached schema{'' if len(schemas) == 1 else 's'}; "
+             f"kept what {len(locks)} lock file{'' if len(locks) == 1 else 's'} pin{'s' if len(locks) == 1 else ''}")
     return EXIT_OK
 
 
@@ -1395,7 +1477,16 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     p = add("refresh", cmd_lock, "re-resolve entries", lc)
     p.add_argument("--kind")
     add("prune", cmd_lock, "drop entries no synth uses", lc)
-    add("verify", cmd_lock, "synth in strict mode: every lookup is locked", lc)
+    add("verify", cmd_lock, "synth in strict mode: every lookup is locked; installed providers re-hashed", lc)
+
+    cache = commands.add_parser("cache", help="local caches")
+    _global_options(cache, sub=True)
+    cc = cache.add_subparsers(dest="cache_command", metavar="COMMAND")
+    cc.required = True
+    p = add("prune", cmd_cache_prune, "remove installed providers no kept lock file pins", cc)
+    p.add_argument("--dry-run", action="store_true", help="list what would be removed")
+    p.add_argument("--keep-lock", action="append", metavar="FILE",
+                   help="also keep what this lock file pins (repeatable)")
 
     registry = commands.add_parser("registry", help="registry pins")
     _global_options(registry, sub=True)

@@ -172,14 +172,15 @@ class LockFile:
     # ------------------------------------------------------------------ providers (13 § Providers)
 
     def provider_pin(self, kind: str) -> dict[str, Any] | None:
-        """``{source, version, hashes, executables?}`` pinned for backend kind ``kind``."""
+        """``{source, version, hashes, protocols?, executables?}`` pinned for backend kind ``kind``."""
         pin = (self.data.get("providers") or {}).get(kind)
         return copy.deepcopy(pin) if pin else None
 
     def pin_provider(self, kind: str, pin: Mapping[str, Any]) -> None:
         """Record (resolve mode) the provider a kind installed: only the
         schema's keys are kept."""
-        entry = {k: copy.deepcopy(pin[k]) for k in ("source", "version", "hashes", "executables") if pin.get(k)}
+        entry = {k: copy.deepcopy(pin[k]) for k in ("source", "version", "protocols", "hashes", "executables")
+                 if pin.get(k)}
         errors = list(_provider_validator().iter_errors(entry))
         if errors:
             raise LockError(f"providers.{kind}: {errors[0].message}")

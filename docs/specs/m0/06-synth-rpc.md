@@ -117,8 +117,13 @@ it: a crash never leaves it truncated). Shape:
   data source whose result is sensitive is refused unless it returns a
   `secret` ref ([15](15-secrets.md#everything-else-that-persists)).
 - A `providers` section pins each provider binary: `{kind: {source, version,
-  hashes: {<os_arch>: sha256}}}` ([13](13-cli-config.md#providers)), same
-  resolve/strict rules.
+  protocols?, hashes: {<os_arch>: sha256}, executables?: {<os_arch>:
+  sha256}}}` ([13](13-cli-config.md#providers),
+  [lock.schema.json](lock.schema.json)), same resolve/strict rules. For a
+  plain Terraform provider `hashes` holds the release archive's hash of
+  every platform its signed `SHA256SUMS` lists (`openbsd_386`,
+  `solaris_amd64`… included), and this platform's is what a plan pins
+  ([08](08-plan.md#artifact)).
 - A `registries` section pins each namespace's registry bundle:
   `{ns: {version, root}}`, `root` being the bundle root hash pinned in the IR
   ([11](11-registry-format.md#pinning-and-distribution)), under the same

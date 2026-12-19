@@ -105,21 +105,48 @@ base = "web_identity"
 - **◆ Proposal — pins enforced** (security review, 2026-12-17), for plain
   Terraform providers:
   - `hashes` are the release archive's (zip) SHA-256 for **every** platform
-    the registry lists (`packages`, `zh:`), `executables` the unpacked
-    executable's SHA-256 on the platforms where it was installed
-    ([lock.schema.json](lock.schema.json)).
-  - Install checks the archive against the registry `shasum`, the
-    `SHA256SUMS` file and the lock's pin, and the **OpenPGP signature of
-    `SHA256SUMS`** against a signing-key fingerprint pinned in Buldoz
-    (OpenTofu's key for `registry.opentofu.org/hashicorp|opentofu`,
-    HashiCorp's for `registry.terraform.io/hashicorp`) or listed in the
-    entry's `signing_keys = ["<fingerprint>"]` — never against the key the
-    same registry answer carries alone. `gpg` runs in a throw-away home;
-    without GnuPG the install fails.
-  - A cached copy is used only if its executable hashes to the value
-    recorded at install and, when the lock pins it, to `executables`;
-    a mismatch is refused, never silently replaced. With both hashes
-    pinned, a cached copy needs no registry call.
+    the release's **signed** `SHA256SUMS` lists
+    (`terraform-provider-<name>_<version>_<os>_<arch>.zip`; hashicorp/aws
+    6.75.0 lists 15, `openbsd_386` and `solaris_amd64` among them), the
+    registry's `packages` (`zh:`) hashes having to agree with it (a
+    `packages` platform the file does not list is not recorded);
+    `protocols` the plugin protocols the registry lists; `executables` the
+    unpacked executable's SHA-256 on the platforms where it was installed
+    ([lock.schema.json](lock.schema.json)). **◆ Decided** (tf-aws step 2):
+    no `h1:` hashes — Buldoz neither reads nor writes OpenTofu's lock file;
+    adding them later is additive.
+  - Install checks the **OpenPGP signature of `SHA256SUMS`** against a
+    signing-key fingerprint pinned in Buldoz (OpenTofu's key for
+    `registry.opentofu.org/hashicorp|opentofu`, HashiCorp's for
+    `registry.terraform.io/hashicorp`) or listed in the entry's
+    `signing_keys = ["<fingerprint>"]` — never against the key the same
+    registry answer carries alone — then the registry `shasum` and the
+    lock's pin (every platform) against that signed file, all **before**
+    downloading the archive, then the archive's hash. `gpg` runs in a
+    throw-away home; without GnuPG the install fails.
+  - **◆ Proposal** (tf-aws step 2) — install manifest, no per-run hash:
+    the installed directory gets `.buldoz-install.json` (zip and
+    executable hashes, protocols, and a stamp of the executable: size,
+    mtime, ctime, inode) and is made read-only. A cached copy is used if
+    its manifest names the zip, records the lock's `executables` hash
+    (when pinned) and its stamp still matches: no hash of the executable
+    (0.64 s for hashicorp/aws's 815 MB; the check costs < 0.2 ms). A stamp
+    that no longer matches (a restored CI cache, a write, a `touch`, a
+    chmod — ctime cannot be set back without root) re-hashes it once and
+    stamps it again; a hash mismatch is refused, never silently replaced.
+    `bdz lock verify` always re-hashes. With this platform's zip pinned
+    and its copy cached, no registry call is made, also when the lock was
+    written on another platform (no `executables` entry for this one).
+  - The plan pins this platform's zip hash from the lock
+    ([08](08-plan.md#artifact)); at apply the installer checks the cached
+    copy against the lock, then the plan's pin is compared with the lock's.
+  - **◆ Proposal** `bdz cache prune [--dry-run] [--keep-lock <file>…]`:
+    removes the installed copies (and their cached schemas) no kept lock
+    pins on any platform — the project's `buldoz.lock` and each
+    `--keep-lock` — plus staging directories of installs that stopped a
+    day ago; refused when there is no lock to keep. The cache is shared
+    by every project of the machine: a copy another project needs is
+    downloaded and verified again on its next run.
   - Strict mode (`--locked`, CI) refuses a provider the lock does not pin,
     pinned for another source or version, or without this platform's
     hash; resolve mode records the pin. A registry answer differing from
@@ -267,7 +294,8 @@ errors (`LockMiss`, `InvalidIR`, `NoEmit`, `Timeout`, …) keep their code.
 | `bdz state forget <a>` | Drop a row without touching the cloud. Requires typing the address. | |
 | `bdz state migrate \| hmac-audit` | Eager migration; key rotation audit. | 03 |
 | `bdz state copy --to <url> [--all]` | **(proposal)** Copy the stack's state (`--all`: every stack's) into another store keeping the same store id: rows with their versions, tombstones, exports with their version, readers entries, and `meta` (store id, HMAC and wrapped data keys, settings, event cursors); encrypted fields travel as they are. The target must be empty: not initialised, or initialised with `state init --store-id <same id>` and holding nothing. Refused when a copied stack has open journal entries or transitional rows (`bdz recover` first) or a live lease (exit 5); holds an exclusive lease on each copied stack while copying; verifies by reading back (counts and content hashes); never writes or deletes anything else in the source. A copy that did not finish leaves the target flagged (`meta.copy`) and every command refuses it: delete the target and copy again. Runs and journal history are not copied. A relative SQLite path is relative to the project root. | 03, 04 |
-| `bdz lock refresh [--kind k] \| prune \| verify` | Lock file maintenance. | 06 |
+| `bdz lock refresh [--kind k] \| prune \| verify` | Lock file maintenance. **◆ Proposal** (tf-aws step 2): `verify` also re-hashes the installed copy of every plain Terraform provider the lock pins for this platform (exit 1 on a mismatch). | 06 |
+| `bdz cache prune [--dry-run] [--keep-lock <file>…]` | **◆ Proposal** (tf-aws step 2) Remove installed providers and cached schemas no kept lock pins ([§ Providers](#providers)). | 13 |
 | `bdz registry upgrade <ns> [version]` | Move a registry pin. | 11 |
 | `bdz sdk stubs` | Generate `.pyi` stubs for the pinned registries. | 12 |
 | `bdz reconcile …` | **(proposal, M6)** One reconcile iteration (`--once`), status, enrollment: [17 § CLI additions](17-reconciler.md#cli-additions) (◆ what M6.1 built is listed there). | 17 |
