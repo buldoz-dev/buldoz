@@ -734,12 +734,14 @@ Nightly, from the existing CodeBuild runner (AWS test account, eu-north-1):
    installable **only on this account** (the guard that keeps it off
    buldoz-dev), installed on all its repositories, webhook inactive.
    - **Permissions: broad on the App, narrow on the token** (Antoine, 12-19).
-     The App gets every repository and organization permission, so adding a
-     tested type never needs a new installation approval. Left out, with no
-     test value and real abuse potential: Workflows (a stolen key could push
-     workflows that run on GitHub's runners; added only if we test workflow
-     files), and organization Blocking users, Plan, Copilot and personal
-     access token requests.
+     The App has every repository and organization permission, so adding a
+     tested type never needs a new installation approval. Workflows
+     (`.github/workflows/` files) and Blocking users (`github_organization_block`)
+     back real resources; trimming them would barely reduce risk, since the
+     App already has organization administration write. Only personal access
+     tokens and their requests (runtime approvals, no resource) may be dropped.
+     What protects the sandbox is the key (created late, only in the runner's
+     secrets), the narrow per-run tokens, and the org being disposable.
    - Each test run mints its installation token with **exactly the permissions
      the GitHub provider declares** (spec 18, M7). A missing declaration makes
      the tests fail, so the sandbox checks the provider's permissions for free.
