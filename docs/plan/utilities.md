@@ -943,7 +943,6 @@ Each step is usable on its own; none blocks the M6/M7 work.
 1. ~~Derived `unique` values~~ (D1).
 2. ~~Sink by default~~ (D2).
 3. ~~Provisioners~~ (D3).
-7. ~~Template subset~~ (D4).
 4. **`buldoz.command` lookup** for non-Python escape hatches (§ 5), or
    `@data_source` only.
 5. **`Settle(...)` edge** as the program-side consistency override (§ 3), or
