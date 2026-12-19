@@ -382,6 +382,41 @@ class S3Store:
 
     # ------------------------------------------------------------------ lifecycle
 
+    @staticmethod
+    def permission_requirements(url: str) -> list[dict[str, Any]]:
+        """What the store's own calls need (18 § Engine requirements, M7.1), in
+        the neutral model: ``state_read`` (LIST of the prefix — ``s3:ListBucket``
+        on the bucket, narrowed by ``s3:prefix`` —, GET and HEAD of its
+        objects) and ``state_write`` (conditional PUT of new generations,
+        DELETE of old ones and of a write that landed behind). Bucket-level
+        reads of ``bdz state init`` (``GetEncryptionConfiguration``) are not
+        a run's. Computed from the URL alone: no call, no credentials."""
+        parsed = urlparse(url)
+        if parsed.scheme != "s3" or not parsed.netloc:
+            raise ValueError(f"not an s3 url: {url!r}")
+        region = parse_qs(parsed.query).get("region", [""])[0]
+        partition = "aws-cn" if region.startswith("cn-") else "aws-us-gov" if region.startswith("us-gov-") else "aws"
+        bucket, prefix = parsed.netloc, parsed.path.strip("/")
+        bucket_arn = f"arn:{partition}:s3:::{bucket}"
+        objects = {"pattern": f"{bucket_arn}/{prefix}/*" if prefix else f"{bucket_arn}/*"}
+        listing = [{"kind": "native", "key": "s3:prefix", "operator": "StringLike", "values": [f"{prefix}/*"]}
+                   ] if prefix else []
+
+        def req(phase: str, action: str, resource: dict[str, Any], conditions: list[dict[str, Any]],
+                label: str, note: str) -> dict[str, Any]:
+            return {"phase": phase, "backend": "store", "kind": "aws", "action": action, "resource": resource,
+                    "conditions": conditions, "certainty": "always", "contingent": False, "labels": [label],
+                    "source": "engine", "why": [{"operation": phase, "note": note}]}
+
+        return [
+            req("state_read", "s3:ListBucket", {"exact": bucket_arn}, listing, "list",
+                "LIST of the store's generations (04 § S3 layout)"),
+            req("state_read", "s3:GetObject", objects, [], "read", "GET and HEAD of the store's objects"),
+            req("state_write", "s3:PutObject", objects, [], "write", "PUT If-None-Match of a new generation"),
+            req("state_write", "s3:DeleteObject", objects, [], "write",
+                "old generations (GC) and a write that landed behind"),
+        ]
+
     @classmethod
     def init(cls, url: str, options: dict[str, Any] | None = None, *, test_mode: bool = False, **kw: Any) -> S3Store:
         options = options or {}

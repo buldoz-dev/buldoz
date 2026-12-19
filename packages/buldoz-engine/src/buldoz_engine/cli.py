@@ -765,6 +765,109 @@ def cmd_whoami(args: argparse.Namespace, out: Output) -> int:
     return EXIT_OK
 
 
+# ---- permissions (18, proposal: M7.1)
+
+
+def _phases(args: argparse.Namespace) -> list[str] | None:
+    return [p.strip() for item in args.phase or [] for p in item.split(",") if p.strip()] or None
+
+
+def _registry_entries(project: Project, types: set[str]) -> dict[str, Any]:
+    """type → its registry entry, None for a type no pinned bundle knows."""
+    from buldoz_core.registry import Bundle
+
+    from .resolve import pin_type
+
+    bundles = {ns: Bundle.open(str(path)) for ns, path in project.registries.items()}
+    out: dict[str, Any] = {}
+    for type_ref in sorted(types):
+        bundle = bundles.get(type_ref.split(":", 1)[0])
+        pinned = pin_type(type_ref, bundle)[0] if bundle is not None else None
+        out[type_ref] = bundle.entry(pinned) if bundle is not None and pinned is not None else None
+    return out
+
+
+def _stack_rows(project: Project, store: Store, args: argparse.Namespace, out: Output) -> dict[str, Any]:
+    """address → row data of the stack, tombstones included (deposed objects);
+    a ``full`` store's rows need its keys."""
+    meta, _ = store.meta()
+    if (meta.get("encryption") or {}).get("mode") == "full":
+        with _keys_session(project, store, args, secrets=True, out=out) as (_, view):
+            return {r.address: r.data for r in view.list_resources(project.stack, include_gone=True)}
+    return {r.address: r.data for r in store.list_resources(project.stack, include_gone=True)}
+
+
+def cmd_permissions_show(args: argparse.Namespace, out: Output) -> int:
+    """``bdz permissions show`` (18 § CLI): the neutral requirement list of
+    the stack (stack mode: synth, rows, lock file, registry) or of applying a
+    plan file (``--plan``), aggregated, with coverage per backend. No
+    credentials, no cloud call: providers are started for ``Describe`` only
+    (plain or not, overlay); stack mode reads the store (``state_read``)."""
+    from .lock import LockFile
+    from .permissions import (
+        PermissionsError,
+        document,
+        plan_requirements,
+        provider_sources,
+        render_text,
+        stack_requirements,
+        store_requirements,
+    )
+
+    project = _project(args)
+    try:
+        engine_reqs = store_requirements(project.store_url)
+        if args.plan:
+            from .planfile import load_plan
+
+            artifact, plan_hash_ = load_plan(args.plan)
+            kinds = {str(spec.get("kind")) for spec in (artifact.get("backends") or {}).values()}
+            sources = provider_sources(project.providers(), project.registries, kinds, on_warning=out.warn)
+            raw, coverage = plan_requirements(artifact, sources=sources, store=engine_reqs)
+            stack, mode = str(artifact.get("stack") or project.stack), "plan"
+        else:
+            plan_hash_ = None
+            store = _with_store(project)
+            try:
+                result = _run(project, args, out, store, synth_only=True)
+                if result.status != "synthesized":
+                    raise CliError(result.message or f"synth {result.status}")
+                out.progress().phase("starting providers")
+                rows = _stack_rows(project, store, args, out)
+            finally:
+                store.close()
+            ir = result.ir
+            lock = LockFile.load(project.lock_path)
+            consumed = [lock.entries[k] for k in result.synth.consumed if k in lock.entries]
+            types = {str(n["type"]) for n in ir.get("resources") or []}
+            types |= {str(d["type"]) for d in rows.values() if isinstance(d.get("type"), str)}
+            types |= {str(e["kind"]).removeprefix("inventory:") for e in consumed
+                      if str(e.get("kind", "")).startswith("inventory:")}
+            kinds = {str(spec.get("kind")) for spec in (ir.get("backends") or {}).values()}
+            for data in rows.values():  # rows of backends the program dropped
+                record = data.get("backend_config")
+                if isinstance(record, Mapping) and record.get("kind"):
+                    kinds.add(str(record["kind"]))
+                elif isinstance(data.get("backend"), str) and data["backend"] not in (ir.get("backends") or {}):
+                    kinds.add(data["backend"].split(".", 1)[0])
+            sources = provider_sources(project.providers(), project.registries, kinds, on_warning=out.warn)
+            raw, coverage = stack_requirements(stack=project.stack, ir=ir, rows=rows,
+                                               entries=_registry_entries(project, types), sources=sources,
+                                               store=engine_reqs, lock_entries=consumed)
+            stack, mode = project.stack, "stack"
+        doc = document(mode=mode, stack=stack, requirements=raw, coverage=coverage, phases=_phases(args),
+                       backends=args.backend or None, targets=_targets(args),
+                       exclude_contingent=args.exclude_contingent, plan_hash=plan_hash_)
+    except PermissionsError as exc:
+        raise CliError(f"{exc.code}: {exc}") from None
+    out.event("permissions.requirements", **doc)
+    if args.format == "json":
+        out.text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False))
+    else:
+        out.text(render_text(doc, verbose=out.verbose))
+    return EXIT_OK
+
+
 # ---- state
 
 
@@ -1450,6 +1553,24 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     p = add("output", cmd_output, "evaluate the stack's exports now")
     p.add_argument("name", nargs="?")
     p.add_argument("--reveal", action="store_true")
+
+    permissions = commands.add_parser("permissions", help="least-privilege permission requirements (18)")
+    _global_options(permissions, sub=True)
+    pc = permissions.add_subparsers(dest="permissions_command", metavar="COMMAND")
+    pc.required = True
+    p = add("show", cmd_permissions_show, "what the stack (or a plan file) needs, per backend and phase", pc)
+    p.add_argument("--plan", metavar="FILE", help="plan mode: what applying this plan file needs")
+    p.add_argument("--phase", action="append", metavar="P[,P…]",
+                   help="resolve, observe, secrets, apply, state_read, state_write (repeatable)")
+    p.add_argument("--backend", action="append", metavar="ID", help="backend instance; `store` = the state store")
+    p.add_argument("--target", action="append", metavar="PREFIX", help="address prefix (repeatable)")
+    p.add_argument("--scope-tags", dest="scope_tags", action="store_true", default=None,
+                   help="ownership conditions where the provider says the cloud enforces them (default)")
+    p.add_argument("--no-scope-tags", dest="scope_tags", action="store_false")
+    p.add_argument("--exclude-contingent", action="store_true",
+                   help="drop what only a crash, a lost response or recover needs")
+    p.add_argument("--format", choices=("text", "json"), default="text",
+                   help="json: the neutral document (permissions.schema.json)")
 
     state = commands.add_parser("state", help="inspect and maintain the state store")
     _global_options(state, sub=True)

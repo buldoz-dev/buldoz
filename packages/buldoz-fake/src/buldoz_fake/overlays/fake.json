@@ -40,6 +40,415 @@
     "value_charset": "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]",
     "value_max": 256
   },
+  "permissions": {
+    "fake:Additive": {
+      "create": {
+        "actions": [
+          "fake:CreateAdditive"
+        ],
+        "resource": "fake:{config.account}:Additive/{Id}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteAdditive"
+        ],
+        "resource": "fake:{config.account}:Additive/{Id}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListAdditives"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetAdditive"
+        ],
+        "resource": "fake:{config.account}:Additive/{Id}"
+      },
+      "update:tags": {
+        "actions": [
+          "fake:TagResource",
+          "fake:UntagResource"
+        ],
+        "resource": "fake:{config.account}:Additive/{Id}"
+      }
+    },
+    "fake:Composite": {
+      "create": {
+        "actions": [
+          "fake:CreateComposite"
+        ],
+        "resource": "fake:{config.account}:Composite/{Name}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteComposite"
+        ],
+        "resource": "fake:{config.account}:Composite/{Name}"
+      },
+      "delete:empty": {
+        "actions": [
+          "fake:EmptyComposite"
+        ],
+        "resource": "fake:{config.account}:Composite/{Name}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListComposites",
+          "fake:GetCompositeTags"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetComposite"
+        ],
+        "resource": "fake:{config.account}:Composite/{Name}"
+      },
+      "update:encryption": {
+        "actions": [
+          "fake:PutEncryption",
+          "fake:DeleteEncryption"
+        ],
+        "resource": "fake:{config.account}:Composite/{Name}"
+      },
+      "update:tags": {
+        "actions": [
+          "fake:PutCompositeTags"
+        ],
+        "resource": "fake:{config.account}:Composite/{Name}"
+      },
+      "update:versioning": {
+        "actions": [
+          "fake:PutVersioning"
+        ],
+        "resource": "fake:{config.account}:Composite/{Name}"
+      }
+    },
+    "fake:Member": {
+      "create": {
+        "actions": [
+          "fake:CreateMember"
+        ],
+        "resource": "fake:{config.account}:Member/{GroupId}/{MemberName}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteMember"
+        ],
+        "resource": "fake:{config.account}:Member/{GroupId}/{MemberName}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListMembers"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetMember"
+        ],
+        "resource": "fake:{config.account}:Member/{GroupId}/{MemberName}"
+      }
+    },
+    "fake:Named": {
+      "create": {
+        "actions": [
+          "fake:CreateNamed"
+        ],
+        "resource": "fake:{config.account}:Named/{Name}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteNamed"
+        ],
+        "resource": "fake:{config.account}:Named/{Name}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListNameds"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetNamed"
+        ],
+        "resource": "fake:{config.account}:Named/{Name}"
+      },
+      "update:attributes": {
+        "actions": [
+          "fake:UpdateNamed"
+        ],
+        "resource": "fake:{config.account}:Named/{Name}"
+      },
+      "update:tags": {
+        "actions": [
+          "fake:TagResource",
+          "fake:UntagResource"
+        ],
+        "resource": "fake:{config.account}:Named/{Name}"
+      }
+    },
+    "fake:Opaque": {
+      "create": {
+        "actions": [
+          "fake:CreateOpaque"
+        ],
+        "resource": "fake:{config.account}:Opaque/{Id}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteOpaque"
+        ],
+        "resource": "fake:{config.account}:Opaque/{Id}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListOpaques"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetOpaque"
+        ],
+        "resource": "fake:{config.account}:Opaque/{Id}"
+      },
+      "update:attributes": {
+        "actions": [
+          "fake:UpdateOpaque"
+        ],
+        "resource": "fake:{config.account}:Opaque/{Id}"
+      }
+    },
+    "fake:Parent": {
+      "create": {
+        "actions": [
+          "fake:CreateParent"
+        ],
+        "resource": "fake:{config.account}:Parent/{Id}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteParent"
+        ],
+        "resource": "fake:{config.account}:Parent/{Id}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListParents"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetParent"
+        ],
+        "resource": "fake:{config.account}:Parent/{Id}"
+      },
+      "update:tags": {
+        "actions": [
+          "fake:TagResource",
+          "fake:UntagResource"
+        ],
+        "resource": "fake:{config.account}:Parent/{Id}"
+      }
+    },
+    "fake:Rule": {
+      "create": {
+        "actions": [
+          "fake:CreateRule"
+        ],
+        "resource": "fake:{config.account}:Rule/{RuleId}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteRule"
+        ],
+        "resource": "fake:{config.account}:Rule/{RuleId}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListRules"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetRule"
+        ],
+        "resource": "fake:{config.account}:Rule/{RuleId}"
+      }
+    },
+    "fake:Secretive": {
+      "create": {
+        "actions": [
+          "fake:CreateSecretive"
+        ],
+        "resource": "fake:{config.account}:Secretive/{Id}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteSecretive"
+        ],
+        "resource": "fake:{config.account}:Secretive/{Id}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListSecretives"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetSecretive"
+        ],
+        "resource": "fake:{config.account}:Secretive/{Id}"
+      },
+      "update:attributes": {
+        "actions": [
+          "fake:SetSecretivePassword"
+        ],
+        "resource": "fake:{config.account}:Secretive/{Id}"
+      },
+      "update:tags": {
+        "actions": [
+          "fake:TagResource",
+          "fake:UntagResource"
+        ],
+        "resource": "fake:{config.account}:Secretive/{Id}"
+      }
+    },
+    "fake:Single": {
+      "create": {
+        "actions": [
+          "fake:CreateSingle"
+        ],
+        "resource": "fake:{config.account}:Single/{Name}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteSingle"
+        ],
+        "resource": "fake:{config.account}:Single/{Name}"
+      },
+      "read": {
+        "actions": [
+          "fake:GetSingle"
+        ],
+        "resource": "fake:{config.account}:Single/{Name}"
+      },
+      "update:attributes": {
+        "actions": [
+          "fake:PutSingle"
+        ],
+        "resource": "fake:{config.account}:Single/{Name}"
+      }
+    },
+    "fake:Slow": {
+      "create": {
+        "actions": [
+          "fake:CreateSlow"
+        ],
+        "resource": "fake:{config.account}:Slow/{Id}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteSlow"
+        ],
+        "resource": "fake:{config.account}:Slow/{Id}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListSlows"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetSlow"
+        ],
+        "resource": "fake:{config.account}:Slow/{Id}"
+      },
+      "update:attributes": {
+        "actions": [
+          "fake:UpdateSlow"
+        ],
+        "resource": "fake:{config.account}:Slow/{Id}"
+      },
+      "update:tags": {
+        "actions": [
+          "fake:TagResource",
+          "fake:UntagResource"
+        ],
+        "resource": "fake:{config.account}:Slow/{Id}"
+      }
+    },
+    "fake:Tagged": {
+      "create": {
+        "actions": [
+          "fake:CreateTagged"
+        ],
+        "resource": "fake:{config.account}:Tagged/{Id}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteTagged"
+        ],
+        "resource": "fake:{config.account}:Tagged/{Id}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListTaggeds"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetTagged"
+        ],
+        "resource": "fake:{config.account}:Tagged/{Id}"
+      },
+      "update:attributes": {
+        "actions": [
+          "fake:UpdateTagged"
+        ],
+        "resource": "fake:{config.account}:Tagged/{Id}"
+      },
+      "update:tags": {
+        "actions": [
+          "fake:TagResource",
+          "fake:UntagResource"
+        ],
+        "resource": "fake:{config.account}:Tagged/{Id}"
+      }
+    },
+    "fake:TaggedLate": {
+      "create": {
+        "actions": [
+          "fake:CreateTaggedLate",
+          "fake:TagResource"
+        ],
+        "resource": "fake:{config.account}:TaggedLate/{Id}"
+      },
+      "delete": {
+        "actions": [
+          "fake:DeleteTaggedLate"
+        ],
+        "resource": "fake:{config.account}:TaggedLate/{Id}"
+      },
+      "observe": {
+        "actions": [
+          "fake:ListTaggedLates"
+        ]
+      },
+      "read": {
+        "actions": [
+          "fake:GetTaggedLate"
+        ],
+        "resource": "fake:{config.account}:TaggedLate/{Id}"
+      },
+      "update:tags": {
+        "actions": [
+          "fake:TagResource",
+          "fake:UntagResource"
+        ],
+        "resource": "fake:{config.account}:TaggedLate/{Id}"
+      }
+    }
+  },
   "provider": "registry.opentofu.org/buldoz/fake",
   "provider_config": {
     "account": "config.account",

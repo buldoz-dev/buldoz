@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/permissions/1.json",
+  "title": "Buldoz permission requirements (neutral model), version 1",
+  "description": "What `bdz permissions show --format json` prints and the payload of its `permissions.requirements` event (18-permissions.md § Model; proposal, M7.1). Action strings, resource strings and condition keys are provider-native and OPAQUE to the engine: it compares them byte for byte and matches patterns with the neutral grammar only (`*` matches any run of characters, nothing else is special). The requirement list is aggregated (18 § Aggregation: deduplicated, subsumed, ordered) and deterministic: the same inputs give byte-identical JCS.",
+  "type": "object",
+  "required": ["permissions_version", "mode", "stack", "requirements", "coverage", "summary"],
+  "additionalProperties": false,
+  "properties": {
+    "permissions_version": {"const": 1},
+    "mode": {"enum": ["stack", "plan"]},
+    "stack": {"type": "string"},
+    "plan_hash": {"description": "Plan mode: the plan file's plan_hash.", "type": "string"},
+    "phases": {
+      "description": "The phases asked for (--phase); absent = every phase.",
+      "type": "array", "items": {"$ref": "#/$defs/phase"}, "uniqueItems": true
+    },
+    "requirements": {"type": "array", "items": {"$ref": "#/$defs/requirement"}},
+    "coverage": {
+      "description": "Per backend instance: where its requirements came from (18 § Where requirements come from). The engine's own requirements (backend `store`) have no coverage entry.",
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/coverage"}
+    },
+    "summary": {
+      "type": "object",
+      "required": ["requirements", "contingent", "conditional", "unknown_backends", "unknown_types", "missing_operations"],
+      "additionalProperties": false,
+      "properties": {
+        "requirements": {"type": "integer", "minimum": 0},
+        "contingent": {"type": "integer", "minimum": 0},
+        "conditional": {"type": "integer", "minimum": 0},
+        "unknown_backends": {"type": "integer", "minimum": 0},
+        "unknown_types": {"type": "integer", "minimum": 0},
+        "missing_operations": {"type": "integer", "minimum": 0}
+      }
+    }
+  },
+  "$defs": {
+    "phase": {
+      "description": "10 § Phases, plus the store's state_read / state_write.",
+      "enum": ["resolve", "observe", "secrets", "apply", "state_read", "state_write"]
+    },
+    "level": {"enum": ["provider", "overlay", "registry", "none"]},
+    "requirement": {
+      "type": "object",
+      "required": ["phase", "backend", "kind", "action", "resource", "conditions", "certainty", "contingent", "labels", "source", "why"],
+      "additionalProperties": false,
+      "properties": {
+        "phase": {"$ref": "#/$defs/phase"},
+        "backend": {"description": "Backend instance id (IR); `store` for the engine's state store.", "type": "string", "minLength": 1},
+        "kind": {"description": "Provider kind that understands action, resource and condition keys.", "type": "string", "minLength": 1},
+        "action": {"description": "Provider-native permission string, opaque.", "type": "string", "minLength": 1},
+        "resource": {"$ref": "#/$defs/selector"},
+        "conditions": {"description": "ANDed; values inside one condition are ORed. Sorted canonically (JCS).", "type": "array", "items": {"$ref": "#/$defs/condition"}},
+        "certainty": {"description": "always > conditional (depends on a value) > possible (the source cannot tell).", "enum": ["always", "conditional", "possible"]},
+        "contingent": {"description": "Needed only if something goes wrong (lost response, crash, recover).", "type": "boolean"},
+        "labels": {"type": "array", "items": {"enum": ["list", "read", "write", "tagging", "permission_management"]}, "uniqueItems": true},
+        "source": {"enum": ["provider", "overlay", "registry", "engine"]},
+        "why": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/why"}}
+      }
+    },
+    "selector": {
+      "oneOf": [
+        {"type": "object", "required": ["exact"], "additionalProperties": false, "properties": {"exact": {"type": "string", "minLength": 1}}},
+        {"type": "object", "required": ["pattern"], "additionalProperties": false, "properties": {"pattern": {"type": "string", "minLength": 1}}},
+        {"type": "object", "required": ["any"], "additionalProperties": false, "properties": {"any": {"const": true}}}
+      ]
+    },
+    "condition": {
+      "oneOf": [
+        {
+          "type": "object", "required": ["kind", "key", "values"], "additionalProperties": false,
+          "properties": {"kind": {"const": "request_tag"}, "key": {"type": "string"}, "values": {"$ref": "#/$defs/values"}}
+        },
+        {
+          "type": "object", "required": ["kind", "key", "values", "op"], "additionalProperties": false,
+          "properties": {"kind": {"const": "resource_tag"}, "key": {"type": "string"}, "values": {"$ref": "#/$defs/values"}, "op": {"enum": ["equals", "absent"]}}
+        },
+        {
+          "type": "object", "required": ["kind", "keys", "op"], "additionalProperties": false,
+          "properties": {"kind": {"const": "request_tag_keys"}, "keys": {"$ref": "#/$defs/values"}, "op": {"enum": ["subset", "disjoint"]}}
+        },
+        {
+          "type": "object", "required": ["kind", "key", "operator", "values"], "additionalProperties": false,
+          "properties": {"kind": {"const": "native"}, "key": {"type": "string"}, "operator": {"type": "string"}, "values": {"$ref": "#/$defs/values"}}
+        }
+      ]
+    },
+    "values": {"type": "array", "items": {"type": "string"}},
+    "why": {
+      "description": "Provenance kept through aggregation: which type, address, operation and plan action needed it. Sorted by (address, operation, action_id).",
+      "type": "object",
+      "required": ["operation"],
+      "additionalProperties": false,
+      "properties": {
+        "type": {"type": "string"},
+        "address": {"type": "string"},
+        "operation": {"description": "Registry operation keys (02 api_calls) plus the engine's: create, read, observe:<selector>, update:<step>, delete, delete:<step>, tag, untag, import, identify:recover, poll, lookup:<fn>, lookup:inventory, state_read, state_write, …", "type": "string", "minLength": 1},
+        "action_id": {"description": "Plan mode: the plan action.", "type": "string"},
+        "note": {"type": "string"}
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "required": ["kind", "level", "types", "unknown_types", "missing"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"type": "string"},
+        "level": {"description": "The lowest level among the backend's types (none when one of them is unknown).", "$ref": "#/$defs/level"},
+        "plain": {"description": "The provider runs as a plain Terraform provider (05 § Plain-provider overlay): the registry's api_calls do not describe its calls.", "type": "boolean"},
+        "types": {"type": "object", "additionalProperties": {"$ref": "#/$defs/level"}},
+        "unknown_types": {"description": "Types with no permission data (level none), each with the operations they would need.", "type": "array", "items": {"type": "object", "required": ["type", "operations"], "additionalProperties": false, "properties": {"type": {"type": "string"}, "operations": {"type": "array", "items": {"type": "string"}}}}},
+        "missing": {"description": "Operations a known type needs that its source does not list (a registry or overlay gap; lookups the registry cannot describe).", "type": "array", "items": {"type": "object", "required": ["operation"], "additionalProperties": false, "properties": {"type": {"type": "string"}, "operation": {"type": "string"}}}}
+      }
+    }
+  }
+}

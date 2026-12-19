@@ -35,6 +35,7 @@ Machine-readable contracts (validated in CF-01):
 | [registry-entry.schema.json](registry-entry.schema.json) | Compiled registry type entry (02 + 11): paths as arrays, per-property metadata keyed by JSON Pointer, snake_case names, semantic rules | registry build, engine |
 | [lock.schema.json](lock.schema.json) | `buldoz.lock`: entries keyed by the derivation rule, providers, registries | engine, CI |
 | [plan.schema.json](plan.schema.json) | Plan artifact (08) | planner, executor, CI |
+| [permissions.schema.json](permissions.schema.json) | **(proposal, M7.1)** Neutral permission requirements (18): `bdz permissions show --format json` and its `permissions.requirements` event | engine, CI |
 | [proto/buldoz/v1/extension.proto](proto/README.md) | `buldoz.v1` extension gRPC service (05) | providers, engine |
 | [proto/](proto/README.md) `tfplugin6`, `tfplugin5`, `goplugin` | Terraform plugin protocols and go-plugin services, vendored unmodified (MPL-2.0) (05) | providers, engine |
 | [fake-registry/](fake-registry/README.md) | Fixture bundle of the fake provider: 12 types covering every case the suite needs | fake provider, registry loader, suite |
