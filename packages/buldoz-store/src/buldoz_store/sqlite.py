@@ -59,6 +59,33 @@ from .api import (
 
 __all__ = ["SQLiteStore", "new_store_id"]
 
+BUSY_TIMEOUT_S = 60.0  # how long a connection waits for another process's lock
+
+
+def _enable_wal(db: sqlite3.Connection, timeout: float = BUSY_TIMEOUT_S) -> None:
+    """``PRAGMA journal_mode=WAL``, waiting for other processes' locks.
+
+    The switch from the rollback journal (a new, empty file) writes the
+    database header. A connection that meets another's write lock there is
+    answered ``SQLITE_BUSY`` at once, *without* its busy handler (SQLite's
+    deadlock avoidance: the statement already holds a shared lock), so the
+    connection ``timeout`` does not cover it: processes opening an empty
+    store together (ST-01, ``auto_init``) saw "database is locked". Asked
+    again, pausing (1 ms doubling to 100 ms), up to ``timeout``, like the
+    busy handler would; a store already in WAL answers at once."""
+    deadline = time.monotonic() + timeout
+    pause = 0.001
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode=WAL").fetchall()
+            return
+        except sqlite3.OperationalError as exc:
+            busy = (getattr(exc, "sqlite_errorcode", 0) & 0xFF) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+            if not busy or time.monotonic() >= deadline:
+                raise
+        time.sleep(pause)
+        pause = min(pause * 2, 0.1)
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -173,13 +200,13 @@ class SQLiteStore:
         self._committed = 0  # last batch whose COMMIT finished
         self._commit_errors: dict[int, BaseException] = {}
         _create_private(self.path)
-        self._db.execute("PRAGMA journal_mode=WAL")
+        _enable_wal(self._db)
 
     @property
     def _db(self) -> sqlite3.Connection:
         db = getattr(self._local, "db", None)
         if db is None:
-            db = sqlite3.connect(self.path, isolation_level=None, timeout=60.0, check_same_thread=False)
+            db = sqlite3.connect(self.path, isolation_level=None, timeout=BUSY_TIMEOUT_S, check_same_thread=False)
             db.execute("PRAGMA synchronous=FULL")
             db.execute("PRAGMA secure_delete=ON")  # see _write_db
             self._local.db = db
@@ -245,7 +272,7 @@ class SQLiteStore:
 
     @staticmethod
     def _initialized(path: Path) -> bool:
-        db = sqlite3.connect(path, timeout=60.0)
+        db = sqlite3.connect(path, timeout=BUSY_TIMEOUT_S)
         try:
             row = db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
             return bool(row) and db.execute("SELECT 1 FROM meta").fetchone() is not None
@@ -262,7 +289,7 @@ class SQLiteStore:
 
     def _write_db(self) -> sqlite3.Connection:
         if self._wdb is None:
-            db = sqlite3.connect(self.path, isolation_level=None, timeout=60.0, check_same_thread=False)
+            db = sqlite3.connect(self.path, isolation_level=None, timeout=BUSY_TIMEOUT_S, check_same_thread=False)
             db.execute("PRAGMA synchronous=FULL")
             # 15 (◆ review of 12-18): what a write replaces or deletes is zeroed,
             # not left in free pages — a row re-scrubbed by a migration, or
