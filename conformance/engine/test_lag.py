@@ -2,13 +2,18 @@
 (registry ``observe.lag``, 02 § observe) — what the M4 real-AWS night of
 12-16 found on SQS (ListQueues missing a new queue; GetQueueAttributes
 reading an old VisibilityTimeout) and KMS (a disabled key read enabled).
-The fake models it with ``control.list_lag`` and ``control.lag results``."""
+The fake models it with ``control.list_lag`` and ``control.lag results``.
+
+EN-57: the same reads trail the write into the next run (S3 lifecycle rules,
+real AWS 12-19): observe reads a row again within its type's lag of the
+row's ``applied_at``."""
 
 from __future__ import annotations
 
 import time
 
-from engine.conftest import observe_lag_overlay, project_registry
+import adapter
+from engine.conftest import CONFIG, SECRETS, observe_lag_overlay, project_registry
 
 PROGRAM = "errors.py"
 
@@ -112,3 +117,136 @@ def test_en45_a_normalizer_gap_on_a_lagging_type_is_reported_at_once(engine, con
     [suspect] = [s for s in result["suspects"] if s["address"] == "indep"]
     assert suspect["path"] == ["Name"] and suspect["returned"] == "INDEP-1"
     assert result["stats"]["lag_waits"] == 0
+
+
+# --------------------------------------------------------------------------- EN-57
+
+LAG_PROGRAM = "lag.py"
+
+
+def rereads(control, type_name: str = "fake:Tagged", since: int = 0) -> int:
+    """Reads by identifier of ``type_name`` after call ``since`` (the owner
+    list reads first): ``by_ids`` lists, a plain provider's ``read``s."""
+    return sum(1 for c in control.control("calls")[since:] if c["type"] == type_name and (
+        (c["op"] == "list" and c["selector"] == "by_ids") or c["op"] == "read"))
+
+
+def updates(control, type_name: str = "fake:Tagged", since: int = 0) -> list[dict]:
+    return [c for c in control.control("calls")[since:] if c["op"] == "update" and c["type"] == type_name]
+
+
+def stale_after_update(engine, control, tmp_path, lag: str, reads: int) -> None:
+    """``lagging`` created (Size 1, no Labels), then updated (Size 2, Labels
+    a): the next ``reads`` reads show it as before the update — Size 1 (the
+    old value) and no Labels (absent), what a stale replica answers. The
+    fake provider's own read after the update takes the first of them."""
+    engine.registry = lagging(tmp_path, "fake:Tagged", lag)
+    assert by_address(engine.run(LAG_PROGRAM, size="1"))["lagging"]["status"] == "done"
+    control.control("lag", type="fake:Tagged", reads=reads)
+    result = engine.run(LAG_PROGRAM, size="2", labels="a")
+    assert by_address(result)["lagging"]["status"] == "done"
+    assert result["suspects"] == []  # the write's own result was current
+
+
+def test_en57_a_stale_read_right_after_the_apply_is_read_again(engine, control, tmp_path):
+    """The run right after an update reads a stale replica (the owner list,
+    then a read by identifier: the old Size, no Labels). Within the type's
+    lag of the row's ``applied_at`` the engine reads the object again until it
+    agrees: nothing planned, nothing sent (real AWS 12-19: a no-op run right
+    after an S3 lifecycle update re-sent the lifecycle step)."""
+    stale_after_update(engine, control, tmp_path, "PT30S", reads=3)
+    since = len(control.control("calls"))
+    result = engine.run(LAG_PROGRAM, size="2", labels="a")
+    assert result["status"] == "finished" and result["actions"] == []
+    assert updates(control, since=since) == []
+    # the provider's read-back and the owner list stale, one stale read by identifier, then the agreeing one
+    assert rereads(control, since=since) == 2
+    assert engine.plan(LAG_PROGRAM, size="2", labels="a")["actions"] == []
+
+
+def test_en57_a_plan_reads_again_too(engine, control, tmp_path):
+    """``bdz plan`` observes the same way: the stale read is read again and
+    the plan is empty (no revert shown, no plan file to apply)."""
+    stale_after_update(engine, control, tmp_path, "PT30S", reads=2)
+    since = len(control.control("calls"))
+    assert engine.plan(LAG_PROGRAM, size="2", labels="a")["actions"] == []
+    assert rereads(control, since=since) == 1  # the owner list stale, the first read by identifier agrees
+
+
+def test_en57_an_object_missing_right_after_its_create_is_read_again(engine, control, tmp_path):
+    """A create read back NotFound by the next run (a replica that has not
+    seen it yet): within the window it is read again, not planned as
+    `deleted outside` and created a second time."""
+    engine.registry = lagging(tmp_path, "fake:Tagged")
+    control.control("lag", type="fake:Tagged", reads=3)
+    assert by_address(engine.run(LAG_PROGRAM, size="1"))["lagging"]["status"] == "done"
+    since = len(control.control("calls"))
+    assert engine.plan(LAG_PROGRAM, size="1")["actions"] == []
+    assert rereads(control, since=since) >= 2
+    assert len(creates(control, "fake:Tagged")) == 1
+
+
+def test_en57_outside_the_window_the_stale_read_is_drift(engine, control, tmp_path):
+    """Counter-case: the same stale read once ``applied_at`` + lag has passed
+    is drift (the row's write is no longer recent enough to explain it): the
+    plan reverts it, with no read again."""
+    stale_after_update(engine, control, tmp_path, "PT2S", reads=50)
+    time.sleep(2.2)  # applied_at is truncated to the second: the window has closed
+    since = len(control.control("calls"))
+    [action] = engine.plan(LAG_PROGRAM, size="2", labels="a")["actions"]
+    assert action["address"] == "lagging" and action["kind"] == "revert"
+    assert rereads(control, since=since) == 0
+
+
+def test_en57_without_the_declaration_the_stale_read_is_drift(engine, control):
+    """Counter-case: a type without ``observe.lag`` reads current by
+    declaration, so the stale read is drift at once (what the S3 bucket
+    showed before its registry entry declared the lag)."""
+    assert by_address(engine.run(LAG_PROGRAM, size="1"))["lagging"]["status"] == "done"
+    control.control("lag", type="fake:Tagged", reads=5)
+    assert by_address(engine.run(LAG_PROGRAM, size="2", labels="a"))["lagging"]["status"] == "done"
+    since = len(control.control("calls"))
+    [action] = engine.plan(LAG_PROGRAM, size="2", labels="a")["actions"]
+    assert action["kind"] == "revert"
+    assert rereads(control, since=since) == 0
+
+
+def test_en57_a_real_change_within_the_window_waits_it_out(engine, control, tmp_path):
+    """A change made out of band seconds after the apply reads exactly like a
+    stale replica: the engine reads it again until the window closes, then
+    plans from the last read — the drift is reverted, at most a lag late."""
+    engine.registry = lagging(tmp_path, "fake:Tagged", "PT3S")
+    assert by_address(engine.run(LAG_PROGRAM, size="1"))["lagging"]["status"] == "done"
+    assert by_address(engine.run(LAG_PROGRAM, size="2"))["lagging"]["status"] == "done"
+    control.control("mutate", pid=engine.state()["lagging"]["data"]["pid"], patch={"Size": 7})
+    since = len(control.control("calls"))
+    started = time.monotonic()
+    [action] = engine.plan(LAG_PROGRAM, size="2")["actions"]
+    assert action["kind"] == "revert"
+    assert rereads(control, since=since) >= 1
+    assert time.monotonic() - started < 10
+
+
+def test_en57_a_settled_row_costs_no_read_again(engine, control, tmp_path):
+    """Within the window, a read that agrees with the row (the replica caught
+    up, or no lag at all) is not read again: zero cost in the common case."""
+    engine.registry = lagging(tmp_path, "fake:Tagged")
+    assert by_address(engine.run(LAG_PROGRAM, size="1"))["lagging"]["status"] == "done"
+    assert by_address(engine.run(LAG_PROGRAM, size="2", labels="a"))["lagging"]["status"] == "done"
+    since = len(control.control("calls"))
+    assert engine.plan(LAG_PROGRAM, size="2", labels="a")["actions"] == []
+    assert rereads(control, since=since) == 0
+
+
+def test_en57_refresh_writes_the_settled_observation(engine, control, tmp_path):
+    """``bdz refresh`` observes the same way: the row's observation it writes
+    is the agreeing read, not the stale one a later ``--refresh=none`` plan
+    or a fresh-row cache would take as drift."""
+    stale_after_update(engine, control, tmp_path, "PT30S", reads=3)
+    result = adapter.run(str(engine.program_dir / LAG_PROGRAM), stack=engine.stack, store_path=engine.store_path,
+                         providers=engine.providers, registries={"fake": str(engine.registry)},
+                         config={**CONFIG, "size": "2", "labels": "a"}, secrets=SECRETS,
+                         answers={"secrets": list(SECRETS)}, refresh_only=True)
+    assert result["status"] == "refreshed"
+    observed = engine.state()["lagging"]["data"]["observed"]
+    assert observed["Size"] == 2 and observed["Labels"] == ["a"]

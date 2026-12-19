@@ -33,6 +33,8 @@ READ_BY_IDENTITY = ("the overlay's identity of the type is its natural key: a pl
                     "identity at once, so no search lags (the test's premise)")
 READ_BACK = ("a plain provider reads the object back after its update (as Terraform providers do): the lagging "
              "update result (`lag results`) never reaches the engine")
+NEXT_RUN_LAG = ("a plain provider reads the object back after its write (as Terraform providers do): that read, "
+                "and the apply's settle reads after it (EN-45), take the fake's lagging reads before the next run")
 SIM = ("every seed draws extension-only features (secret sinks of fake:Secretive, LRO polls and C3 crashes of "
        "fake:Slow, composite steps, client tokens), judged by the extension's invariants. Plain mode: WP-* and "
        "the engine suites")
@@ -127,6 +129,11 @@ SKIPS: dict[str, str] = {
     "conformance/engine/test_lag.py::test_en44_without_the_declaration_the_lagging_list_reads_as_foreign":
         READ_BY_IDENTITY,
     "conformance/engine/test_lag.py::test_en45_without_the_declaration_the_stale_read_back_is_a_suspect": READ_BACK,
+    "conformance/engine/test_lag.py::test_en57_a_stale_read_right_after_the_apply_is_read_again": NEXT_RUN_LAG,
+    "conformance/engine/test_lag.py::test_en57_a_plan_reads_again_too": NEXT_RUN_LAG,
+    "conformance/engine/test_lag.py::test_en57_an_object_missing_right_after_its_create_is_read_again": NEXT_RUN_LAG,
+    "conformance/engine/test_lag.py::test_en57_outside_the_window_the_stale_read_is_drift": NEXT_RUN_LAG,
+    "conformance/engine/test_lag.py::test_en57_refresh_writes_the_settled_observation": NEXT_RUN_LAG,
     "conformance/rebuild/test_rebuild.py::test_rb15_a_lagging_owner_list_and_a_lookup_by_key[True]":
         READ_BY_IDENTITY + " (a lookup by key is a ReadResource, which `list_lag lookups` does not delay)",
     "conformance/rebuild/test_rebuild_sweep.py::test_rb10_": OWNED_TYPES,
