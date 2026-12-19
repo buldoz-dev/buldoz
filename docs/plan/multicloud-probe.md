@@ -723,21 +723,34 @@ Nightly, from the existing CodeBuild runner (AWS test account, eu-north-1):
    - Tokens last ≤ 1 h. Runs are short; the job refetches between phases.
 
 **GitHub (`buldoz-sandbox`)**
-1. Create the org `buldoz-sandbox` on the Free plan (web only; the name was
+1. The org `buldoz-sandbox` exists (Free plan, created by Antoine 12-19; the name was
    free on 12-19). It holds every GitHub-provider test beyond this probe:
    - isolation from buldoz-dev (public repos, Pages, the buldoz-ci App,
      secrets);
    - org-level types need org admin;
    - separate rate limits;
    - cleanup is "delete everything older than X".
-2. Create a GitHub App `buldoz-sandbox-tests` installed **only** on that org,
-   with repository administration, contents, issues and organization
-   administration permissions. Its private key goes into the AWS test
-   account's Secrets Manager next to buldoz-ci's, read by the CodeBuild runner
-   (never on the laptop). This is the one stored secret, and it stays in AWS.
+2. Create a GitHub App `buldoz-sandbox-tests`, owned by that org and
+   installable **only on this account** (the guard that keeps it off
+   buldoz-dev), installed on all its repositories, webhook inactive.
+   - **Permissions: broad on the App, narrow on the token** (Antoine, 12-19).
+     The App gets every repository and organization permission, so adding a
+     tested type never needs a new installation approval. Left out, with no
+     test value and real abuse potential: Workflows (a stolen key could push
+     workflows that run on GitHub's runners; added only if we test workflow
+     files), and organization Blocking users, Plan, Copilot and personal
+     access token requests.
+   - Each test run mints its installation token with **exactly the permissions
+     the GitHub provider declares** (spec 18, M7). A missing declaration makes
+     the tests fail, so the sandbox checks the provider's permissions for free.
+   - Its private key is generated only when GitHub-provider tests start and
+     goes straight into the Actions secrets of the runner repo in
+     `buldoz-sandbox`; the `.pem` is deleted once uploaded (never kept on the
+     laptop).
 3. Optional: one machine account (the GitHub ToS allows one per person) for
    membership and team tests.
-4. Cost: €0. It runs on the AWS runner, not on Actions minutes.
+4. Cost: €0. Runs on GitHub Actions in `buldoz-sandbox` (that org's own free
+   minutes, not buldoz-dev's).
 
 This probe's use of buldoz-dev was a one-off: repo-level reads only, nothing
 created.
