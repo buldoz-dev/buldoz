@@ -74,6 +74,9 @@ class NodeDiff:
     stop_managing: list[Path] = field(default_factory=list)
     unknown_paths: list[tuple[Path, dict[str, Any]]] = field(default_factory=list)
     desired_change: bool = False  # some path where D differs from A (an update sends it)
+    # paths the engine sees changing that a plain provider's plan leaves as
+    # they are (tf-aws step 5): not in ``entries``, written as applied
+    provider_same: list[Path] = field(default_factory=list)
 
     @property
     def drift(self) -> bool:

@@ -175,6 +175,9 @@ class Done:
     sensitive_paths: list[list[Any]] = field(default_factory=list)
     private: bytes = b""
     etag: str = ""
+    # plain providers: the planned state the provider applied (unknowns as
+    # {"$t": "unknown"}); the post-apply check takes its spelling as intended
+    planned: dict[str, Any] | None = None
 
 
 @dataclass
@@ -818,6 +821,21 @@ class BackendClient:
         except grpc.RpcError as exc:
             raise mutation_rpc_error("Apply", exc) from None
         return _operation(answer)
+
+    def plan_resource(self, backend_id: str, config: Mapping[str, Any], *, type_name: str,
+                      desired: Mapping[str, Any], identifier: Any = None, prior: Mapping[str, Any] | None = None,
+                      ownership_tags: Mapping[str, str] | None = None) -> dict[str, Any]:
+        """05 § ``plan_resource``: the provider's own plan of a create
+        (``identifier`` None) or an update, at plan time (``observe`` phase).
+        Plain providers only (``PlanResourceChange``); a Buldoz provider's
+        types are planned by the engine from the registry."""
+        if self._plain is None:
+            raise ProviderError("Invalid", f"plan_resource: provider {self.kind} plans with the registry (05)",
+                                code="NoFallback")
+        plain = self._plain
+        return self._refreshing(backend_id, "observe", lambda: plain.plan_resource(
+            backend_id, config, type_name=type_name, desired=desired, identifier=identifier, prior=prior,
+            ownership_tags=ownership_tags))
 
     def poll(self, backend_id: str, config: Mapping[str, Any], *, type_name: str, lro_token: str,
              deadline: _dt.datetime | None = None) -> Done | Pending:

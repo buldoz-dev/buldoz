@@ -52,6 +52,7 @@ from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .moves import child_of, move_refusal
 from .observe import observation_hash
+from .provider_plan import Deferred, filter_diff
 from .registry_pins import registry_banner
 from .remote import output_sensitive
 from .resolve import resolve
@@ -179,6 +180,71 @@ def _topo(nodes: Mapping[str, Mapping[str, Any]]) -> list[str]:
     return order + sorted(a for a in nodes if a not in placed)
 
 
+def _levels(order: list[str], nodes: Mapping[str, Mapping[str, Any]]) -> list[list[str]]:
+    """``order`` (``_topo``) cut into dependency levels: a node's level is one
+    above its deepest dependency's, so no two nodes of a level depend on each
+    other; within a level, ``order``'s order. Nodes on a cycle (``order``'s
+    tail) get a level each, in that order."""
+    depth: dict[str, int] = {}
+    top = -1
+    for address in order:
+        deps = [d for d in _deps_of(nodes[address]) if d in nodes]
+        if all(d in depth for d in deps):
+            depth[address] = 1 + max((depth[d] for d in deps), default=-1)
+        else:  # a dependency not placed yet: on a cycle
+            depth[address] = top + 1
+        top = max(top, depth[address])
+    levels: list[list[str]] = [[] for _ in range(top + 1)]
+    for address in order:
+        levels[depth[address]].append(address)
+    return levels
+
+
+def _sends(item: Mapping[str, Any]) -> bool:
+    """A diff entry where the desired value differs from the applied one (an
+    update sends it): config, reset, unverified, or drift that the program
+    changed too."""
+    if item["class"] in ("config", "reset", "unverified"):
+        return True
+    return item["class"] == "drift" and digest(item.get("before")) != digest(item.get("after"))
+
+
+def _provider_diff(result: NodeDiff, answer: Any, entry: Mapping[str, Any], desired: Mapping[str, Any],
+                   knowledge: Knowledge, address: str) -> NodeDiff:
+    """The engine's diff of an existing plain-provider object with its
+    provider's plan (tf-aws step 5): ``requires_replace`` → a replace (a
+    may-replace when the value is unknown and may keep its value, or when
+    the prior value could not be given to the provider); otherwise the
+    paths the provider leaves as they are drop out — written as applied
+    (``record``) when the program changed them, else nothing."""
+    out = NodeDiff(entries=list(result.entries), changed_props=set(result.changed_props),
+                   replace_reasons=list(result.replace_reasons), uncertain_replace=list(result.uncertain_replace),
+                   record=list(result.record), stop_managing=list(result.stop_managing),
+                   unknown_paths=list(result.unknown_paths), desired_change=result.desired_change)
+    for path in answer.requires_replace:
+        top = str(path[0]) if path else ""
+        unk = first_unknown(desired.get(top)) if top in desired else None
+        if unk and not knowledge.certain(unk["from"]["address"], tuple(unk["from"]["path"])):
+            out.uncertain_replace.append({"path": list(path), "from": dict(unk["from"])})
+        elif top in answer.unresolved:  # its prior value was sent null: the provider may be wrong
+            out.uncertain_replace.append({"path": list(path), "from": {"address": address, "path": list(path)}})
+        else:
+            out.replace_reasons.append(f"the provider requires a new object for {'/'.join(map(str, path))}")
+    if out.replace_reasons:
+        return out
+    kept, dropped = filter_diff(result.entries, answer, entry)
+    if not dropped:
+        return out
+    paths = {tuple(e["path"]) for e in kept}
+    out.entries = kept
+    out.changed_props = {str(e["path"][0]) for e in kept}
+    out.unknown_paths = [(p, u) for p, u in result.unknown_paths if tuple(p) in paths]
+    out.desired_change = any(_sends(e) for e in kept)
+    out.provider_same = [tuple(e["path"]) for e in dropped]
+    out.record += [tuple(e["path"]) for e in dropped if _sends(e)]
+    return out
+
+
 def _iso(now: _dt.datetime) -> str:
     return now.astimezone(_dt.UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -213,8 +279,11 @@ def plan(
     read_rows: Mapping[str, Iterable[Mapping[str, Any]]] | None = None,
     ir_validated: bool = False,
     destroy: bool = False,
+    provider_plans: Any = None,
 ) -> dict[str, Any]:
-    """``destroy`` (``bdz destroy``, ``--destroy``: the IR declares nothing):
+    """``provider_plans`` (``provider_plan.ProviderPlans``): plain providers'
+    own plans of the creates and updates of their types (tf-aws step 5);
+    None: the registry alone. ``destroy`` (``bdz destroy``, ``--destroy``: the IR declares nothing):
     deletes read as a destroy, not as resources removed from the program
     (◆ DX audit E3). ``ir_validated``: the caller already ran ``validate_ir`` on this very
     IR (synth's ``emit`` does, 06), so the shape and graph checks are not run
@@ -423,35 +492,18 @@ def plan(
             knowledge.replaced.add(address)
     knowledge.invalidate()
 
-    # ---- pass 2: diff existing objects, in dependency order
+    # ---- pass 2: diff existing objects, in dependency order — a level of the
+    # dependency graph at a time: a plain provider's plans of one level go
+    # out together (tf-aws step 5), before the levels that depend on them
     diffs: dict[str, NodeDiff] = {}
     lifecycle_diffs: dict[str, list[dict[str, Any]]] = {}
-    for address in order:
-        if address in decisions and decisions[address]["kind"] != "replace":
-            continue
-        node = nodes[address]
+    drifted: set[str] = set()
+    plain_nodes = {a for a, n in nodes.items() if provider_plans.serves(n)} if provider_plans is not None else set()
+    deferred: list[tuple[str, str]] = []
+    forced: dict[str, set[str]] = {}  # address -> properties the provider may replace it for (unknown values)
+
+    def decide(address: str, result: NodeDiff) -> None:
         row = effective_rows[address]
-        try:
-            desired = _with_markers(knowledge.desired(address), entries[address], codec_for(node["backend"]),
-                                    store_id, stack, address)
-        except UnresolvableRef as exc:
-            raise PlanError.one("plan.unresolvable", str(exc), node.get("origin")) from None
-        result = diff_node(
-            address=address, desired=desired, applied=row.get("applied_inputs") or {},
-            observed=knowledge.observed_props(address), entry=entries[address],
-            lifecycle=node.get("lifecycle", {}), ctx=ctx[address], knowledge=knowledge,
-            applied_unknown=bool(row.get("applied_unknown")),
-        )
-        replace_on = _replace_on_changed(node, row, knowledge)
-        if replace_on is True:
-            result.replace_reasons.append("replace_on value changed")
-        elif replace_on:  # an uncertain unknown: may replace (08 § Unknowns)
-            result.uncertain_replace.append({"path": ["lifecycle", "replace_on"], "from": replace_on})
-        diffs[address] = result
-        # a move writes the node's lifecycle and deps into the destination row (14 § X4)
-        lifecycle_diffs[address] = [] if address in moves else _lifecycle_changes(node, row)
-        if address in decisions:  # tainted
-            continue
         if result.replace:
             decisions[address] = {"kind": "replace", "reasons": result.replace_reasons}
             knowledge.replaced.add(address)
@@ -465,7 +517,92 @@ def plan(
         else:
             decisions[address] = {"kind": "noop"}
         if result.drift:
+            drifted.add(address)
+
+    def request(address: str, desired: Mapping[str, Any], existing: bool) -> Any:
+        from .provider_plan import Request
+
+        node, row = nodes[address], effective_rows.get(address) or {}
+        observed = knowledge.observed_props(address) if existing else None
+        return Request(address=address, type=node["type"], backend=node["backend"], entry=entries[address],
+                       desired=_sendable(desired, entries[address], knowledge, address),
+                       identifier=row.get("identifier") if existing else None,
+                       applied=row.get("applied_inputs") or {} if existing else None,
+                       observed=dict(observed) if observed is not None else None,
+                       stored=row.get("observed") if existing else None,
+                       private=row.get("private") if existing else None)
+
+    for level in _levels(order, nodes):
+        pending: list[Any] = []
+        for address in level:
+            node = nodes[address]
+            if address in decisions and decisions[address]["kind"] != "replace":
+                if decisions[address]["kind"] == "create" and address in plain_nodes:
+                    try:
+                        desired = _with_markers(knowledge.desired(address), entries[address],
+                                                codec_for(node["backend"]), store_id, stack, address)
+                    except UnresolvableRef as exc:
+                        raise PlanError.one("plan.unresolvable", str(exc), node.get("origin")) from None
+                    pending.append(request(address, desired, existing=False))
+                continue
+            row = effective_rows[address]
+            try:
+                desired = _with_markers(knowledge.desired(address), entries[address], codec_for(node["backend"]),
+                                        store_id, stack, address)
+            except UnresolvableRef as exc:
+                raise PlanError.one("plan.unresolvable", str(exc), node.get("origin")) from None
+            result = diff_node(
+                address=address, desired=desired, applied=row.get("applied_inputs") or {},
+                observed=knowledge.observed_props(address), entry=entries[address],
+                lifecycle=node.get("lifecycle", {}), ctx=ctx[address], knowledge=knowledge,
+                applied_unknown=bool(row.get("applied_unknown")),
+            )
+            replace_on = _replace_on_changed(node, row, knowledge)
+            if replace_on is True:
+                result.replace_reasons.append("replace_on value changed")
+            elif replace_on:  # an uncertain unknown: may replace (08 § Unknowns)
+                result.uncertain_replace.append({"path": ["lifecycle", "replace_on"], "from": replace_on})
+            diffs[address] = result
+            # a move writes the node's lifecycle and deps into the destination row (14 § X4)
+            lifecycle_diffs[address] = [] if address in moves else _lifecycle_changes(node, row)
+            if address in decisions:  # tainted
+                continue
+            if address in plain_nodes and result.entries and not result.replace and address not in moves:
+                # the engine sees a change: what does the provider make of it?
+                pending.append(request(address, desired, existing=True))
+                continue
+            decide(address, result)
+        if not pending:
+            continue
+        answers = provider_plans.plan_many(pending, plain=knowledge.plain, rows=effective_rows)
+        for req in pending:
+            address, answer = req.address, answers[req.address]
+            if isinstance(answer, Deferred):
+                deferred.append((address, str(answer)))
+                if req.identifier is not None:
+                    decide(address, diffs[address])
+                continue
+            if isinstance(answer, Exception):
+                raise PlanError.one("plan.provider", f"{address}: the provider refused to plan it: "
+                                    f"{getattr(answer, 'message', None) or answer}", nodes[address].get("origin"))
+            if req.identifier is None:  # a create: what dependents see of the new object
+                knowledge.provider_planned[address] = answer
+                continue
+            result = _provider_diff(diffs[address], answer, entries[address], req.desired, knowledge, address)
+            diffs[address] = result
+            if result.uncertain_replace:
+                forced[address] = {str(u["path"][0]) for u in result.uncertain_replace if u.get("path")}
+            decide(address, result)
+            if decisions[address]["kind"] == "existing" and result.entries:
+                knowledge.provider_planned[address] = answer
+        knowledge.invalidate()
+    for address in order:  # in dependency order, whatever the levels
+        if address in drifted:
             strict_findings.append({"kind": "drift", "address": address, "message": f"{address} drifted"})
+    if deferred:
+        warnings.append({"message": "planned without the provider's own plan (" + deferred[0][1] + "): "
+                                    + ", ".join(sorted(a for a, _ in deferred)) + "; the apply plans them with "
+                                    "it and stops an action it would make larger (08 § Envelope rule)"})
 
     # ---- known reads (FE-15)
     for read in resolved.get("known_reads", []):
@@ -578,6 +715,8 @@ def plan(
                 kind = "record"
                 reason = ("converged outside" if result.record else "stop managing removed properties"
                           if result.stop_managing else "lifecycle change")
+                if result.record and set(result.record) <= set(result.provider_same):
+                    reason = "the provider plans no change"
             action = {**base, "kind": kind, "after": after, "reason": reason, "diff": result.entries or [
                 {"path": list(p), "class": "config"} for p in (result.record + result.stop_managing)
             ]}
@@ -687,7 +826,7 @@ def plan(
             warnings.append({"message": "--target: exports are left untouched (they need a whole-stack apply)"})
 
     # ---- unknowns
-    unknowns = _unknowns(actions, diffs, knowledge, by_node, nodes, entries)
+    unknowns = _unknowns(actions, diffs, knowledge, by_node, nodes, entries, forced)
 
     # ---- exports and readers (16)
     def export_sensitive(name: str, value: Any) -> bool:  # 15 § Sensitivity (step 14b)
@@ -1212,14 +1351,16 @@ def _wire_dag(actions, by_node, nodes, state, effective_rows, decisions) -> None
                         after(action_id, by_node.get(other, {}).get("main"))
 
 
-def _unknowns(actions, diffs, knowledge, by_node, nodes, entries) -> list[dict[str, Any]]:
+def _unknowns(actions, diffs, knowledge, by_node, nodes, entries, forced=None) -> list[dict[str, Any]]:
+    """``forced``: address -> properties a plain provider replaces the object
+    for (tf-aws step 5), beside the registry's create-only ones."""
     flows: dict[tuple[str, str], dict[str, Any]] = {}
     for action in actions:
         after = action.get("after")
         if not after:
             continue
         entry = entries.get(action["address"], {})
-        create_only = {p[0] for p in entry.get("create_only") or []}
+        create_only = {p[0] for p in entry.get("create_only") or []} | (forced or {}).get(action["address"], set())
         for prop, value in after.items():
             for unk in _all_unknowns(value):
                 src = unk["from"]

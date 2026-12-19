@@ -16,7 +16,10 @@ A value is known when it is:
   generation 0 (create) or ``generation + 1`` (replace);
 - an attribute of an existing ``live`` row whose object this plan neither
   creates nor replaces (and, for ``provider_computed`` attributes, does not
-  update).
+  update);
+- an attribute a plain provider's plan of the object (create or update)
+  says is known (tf-aws step 5: its defaults, what it keeps); one it plans
+  unknown is unknown.
 
 Anything else is unknown. ``certain(address, path)`` says whether an unknown
 value will certainly differ from the current one (a new object always gets a
@@ -35,6 +38,7 @@ from buldoz_core import canonicalize, digest
 
 from .autoname import resolve_autoname
 from .cel import CelError, evaluate
+from .sensitive import MISSING as _MISSING_PLANNED
 from .sensitive import (
     marker_paths,
     mask_echoes,  # noqa: F401 - re-exported (observe, recover, rebuild)
@@ -182,6 +186,10 @@ class Knowledge:
         self.recreated: set[str] = set()
         # Addresses this plan updates: their provider_computed attributes may change.
         self.updated: set[str] = set()
+        # Plain providers' plans of the objects this plan creates or updates
+        # (tf-aws step 5): address -> ``provider_plan.Answer``. What a
+        # dependent sees of the object: a planned value, or unknown.
+        self.provider_planned: dict[str, Any] = {}
         self._resolved: dict[str, dict[str, Any]] = {}
         self._resolving: set[str] = set()
         self.nonsensitive: list[dict[str, Any]] = []
@@ -404,6 +412,11 @@ class Knowledge:
             if derived is not _MISSING:
                 value = _get(derived, path[1:]) if len(path) > 1 else derived
                 return unknown(address, path) if value is _MISSING else value
+        planned = self.provider_planned.get(address)
+        if planned is not None:  # the provider's plan (tf-aws step 5): known, or unknown
+            value = planned.value(path)
+            if value is not _MISSING_PLANNED:
+                return unknown(address, path) if first_unknown(value) else value
         if self.existing_object(address):
             meta = entry.get("properties", {}).get(f"/{prop}", {})
             if meta.get("provider_computed") and address in self.updated:

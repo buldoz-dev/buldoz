@@ -95,6 +95,7 @@ from .plan import PlanError, plan_hash
 from .plan import plan as make_plan
 from .planfile import write_plan
 from .progress import progress_of
+from .provider_plan import ProviderPlans
 from .recover import RecoverReport, recover
 from .registry_pins import RegistryNotPinned, pin_registries
 from .remote import RemoteSecretError, RemoteSecrets, StackReader, needs_bookkeeping
@@ -540,6 +541,9 @@ def _run(
         reader = synth_readers[0]
         synth_reads = {s: [r.to_wire() for r in used.values()] for s, used in reader.rows_used.items()}
         progress.phase("planning")
+        # tf-aws step 5: plain providers plan their types' creates and updates too
+        provider_plans = ProviderPlans(clients, all_backends, keys=keys, store_id=store_id, stack=stack,
+                                       redactor=redactor) if any(c.plain for c in clients.values()) else None
         try:
             with perf.phase("plan"):
                 artifact = make_plan(
@@ -553,7 +557,7 @@ def _run(
                     providers={kind: c.binary_hash for kind, c in clients.items()}, backends=all_backends,
                     known_stacks=known_stacks, subtrees=targets,
                     # synth's emit validated this IR (06); --destroy's empty one is checked again (cheap)
-                    ir_validated=not destroy, destroy=destroy,
+                    ir_validated=not destroy, destroy=destroy, provider_plans=provider_plans,
                 )
         except RemoteSecretError as exc:  # 16: another stack's secret this run may not read
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations, message=str(exc))
