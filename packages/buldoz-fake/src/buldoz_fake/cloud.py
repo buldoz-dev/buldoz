@@ -25,8 +25,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from buldoz_core.jcs import canonical_str
+from buldoz_provider.permissions import allows, selector_covers
 from buldoz_provider.tags import tag_map, tags_in_format
 
+from . import permissions as perm
 from .cel_lite import evaluate
 from .registry import FakeRegistry, TypeSpec
 
@@ -183,6 +185,15 @@ class FakeCloud:
         # op -> seconds every call of that op takes, outside the cloud lock
         # (control.latency): concurrent callers overlap, the daemon counts them.
         self.latency: dict[str, float] = {}
+        # Permissions (18, M7.2): principal -> the statements its calls are
+        # authorized against (control.enforce_permissions; absent: allow all);
+        # the provider's capability (control.permissions) and an answer it
+        # adds to every query of one phase (◆ the phase-violation test);
+        # forced check decisions (control.check_answer).
+        self.enforced: dict[str, list[dict[str, Any]]] = {}
+        self.permissions_mode = "on"
+        self.permissions_inject: dict[str, Any] | None = None
+        self.check_answers: list[dict[str, Any]] = []
         return {}
 
     def _spec(self, type_name: str) -> TypeSpec:
@@ -495,6 +506,8 @@ class FakeCloud:
             "profile": self.profiles.get(inst, "aws") if inst else "aws",
             "owned_types": self.owned_types_on,
             "update_applied": True,  # update takes `applied` (PROTOCOL.md)
+            "permissions": self.permissions_mode,  # 18: the provider's capability (control.permissions)
+            "permissions_inject": self.permissions_inject,
         }
 
     def create(self, instance: dict[str, Any], type: str, properties: dict[str, Any],
@@ -505,6 +518,13 @@ class FakeCloud:
         if not out_of_band:
             self._log("create", {"type": type, "properties": props, "client_token": client_token})
             self._faults("create", type, self._address_of(tags))
+            if self.enforced:
+                if spec.assigned == "provider":
+                    prospective = {spec.primary[0]: f"{spec.short}-{self.counter + 1:08x}"}
+                else:
+                    prospective = {k: {**spec.defaults, **props}.get(k) for k in spec.primary}
+                self._authorize("create", spec, inst, identifier=prospective, values=props,
+                                request_tags=tag_map(tags) if tags else None, new=True)
         given_read_only = (spec.read_only | spec.provider_computed) & props.keys()
         if given_read_only:
             raise FakeError("Invalid", "ReadOnlyProperty", f"read-only properties given: {sorted(given_read_only)}")
@@ -605,6 +625,9 @@ class FakeCloud:
         op = self.operations.get(token)
         if op is None:
             raise FakeError("NotFound", "OperationNotFound", f"no operation {token}")
+        if self.enforced:
+            spec = self._spec(op.obj.type)
+            self._authorize("poll", spec, op.obj.instance, obj=op.obj)
         if op.lost is not None:
             err = op.lost["error"]
             raise FakeError(err["class"], err.get("code", "OperationLost"),
@@ -636,10 +659,15 @@ class FakeCloud:
             obj = self._find(spec, inst, identifier)
         except FakeError:
             ghost = self._ghost(spec, inst, identifier)
+            if self.enforced:
+                self._authorize("read", spec, inst, identifier=identifier, obj=ghost)
             if ghost is None:
                 self._faults("read", type, None)  # a failing call fails before it can say "not found"
                 raise
             obj = ghost
+        else:
+            if self.enforced:
+                self._authorize("read", spec, inst, obj=obj)
         self._faults("read", type, self._obj_address(obj))
         view = self._visible(obj)
         if view is None:
@@ -665,6 +693,10 @@ class FakeCloud:
         spec, inst = self._spec(type), _instance(instance)
         obj = self._find(spec, inst, identifier)
         self._log("update", {"type": type, "identifier": identifier, "properties": properties, "step": step})
+        if self.enforced:
+            sent = (properties or {}).get(spec.tag_property) if spec.tag_property else None
+            self._authorize("update", spec, inst, obj=obj, step=step, values=properties or {},
+                            request_tags=tag_map(sent) if spec.tag_property in (properties or {}) else None)
         self._faults("update", type, self._obj_address(obj), step)
         if obj.status != "available":
             raise FakeError("OperationInProgress", "ResourceBusy", f"{type} {identifier} is {obj.status}")
@@ -722,6 +754,8 @@ class FakeCloud:
         spec, inst = self._spec(type), _instance(instance)
         obj = self._find(spec, inst, identifier)
         self._log("delete", {"type": type, "identifier": identifier, "step": step})
+        if self.enforced:
+            self._authorize("delete", spec, inst, obj=obj, step=step)
         self._faults("delete", type, self._obj_address(obj))
         if step == "empty":
             if not any(s["name"] == "empty" for s in spec.delete_steps):
@@ -755,6 +789,8 @@ class FakeCloud:
         spec, inst = self._spec(type), _instance(instance)
         obj = self._find(spec, inst, identifier)
         self._log("tag", {"type": type, "identifier": identifier, "tags": tags})
+        if self.enforced:
+            self._authorize("tag", spec, inst, obj=obj, request_tags=tag_map(tags))
         self._faults("tag", type, self._address_of(tags) or self._obj_address(obj))
         if not spec.tag_property:
             raise FakeError("Invalid", "NotTaggable", f"{type} has no tags")
@@ -776,6 +812,8 @@ class FakeCloud:
         spec, inst = self._spec(type), _instance(instance)
         obj = self._find(spec, inst, identifier)
         self._log("untag", {"type": type, "identifier": identifier, "keys": keys})
+        if self.enforced:
+            self._authorize("untag", spec, inst, obj=obj, request_tag_keys=keys)
         self._faults("untag", type, self._obj_address(obj))
         if not spec.tag_property:
             raise FakeError("Invalid", "NotTaggable", f"{type} has no tags")
@@ -792,6 +830,8 @@ class FakeCloud:
         ``by_ids``, the ``absent`` identifiers; ``done`` marks the selector complete."""
         spec, inst = self._spec(type), _instance(instance)
         self._log("list", {"type": type, "selector": selector})
+        if self.enforced:
+            self._authorize("list", spec, inst, selector=next(iter(selector), None) if selector else None)
         self._faults("list", type, None)
         if not spec.bulk:
             raise FakeError("Invalid", "NoListApi", f"{type} has no list API: read resources one by one")
@@ -860,6 +900,8 @@ class FakeCloud:
         some). One call, whatever the number of types."""
         inst = _instance(instance)
         self._log("owned_types", {"tags": tags})
+        if self.enforced:
+            self._authorize("owned_types", None, inst)
         self._faults("owned_types", None, None)
         if not self.owned_types_on:
             raise FakeError("Invalid", "NoTagIndex", "the tag index is switched off (control.owned_types)")
@@ -881,6 +923,8 @@ class FakeCloud:
         """Objects created with this idempotency token (EC2 `client-token` filter)."""
         spec, inst = self._spec(type), _instance(instance)
         self._log("find_by_token", {"type": type, "client_token": client_token})
+        if self.enforced:
+            self._authorize("find_by_token", spec, inst)
         scope = self._scope(spec, inst)
         items = [v for o in sorted(self.objects.values(), key=lambda o: o.pid)
                  if o.type == type and o.instance == scope and o.client_token == client_token
@@ -892,6 +936,8 @@ class FakeCloud:
         (05 § events). Empty cursor: start from now (no events)."""
         partition, account, region = _instance(instance)
         self._log("events", {"cursor": cursor})
+        if self.enforced:
+            self._authorize("events", None, None)
         last = self.changes_floor + len(self.changes)
         if not cursor:
             return {"events": [], "cursor": str(last), "cursor_expired": False}
@@ -913,6 +959,8 @@ class FakeCloud:
 
     def put_secret(self, uri: str, value: str, tags: dict[str, str] | None = None) -> dict[str, Any]:
         self._log("put_secret", {"uri": uri})
+        if self.enforced:
+            self._authorize("put_secret", None, None, resource=uri)
         self._faults("put_secret", None, None)
         current = self.secrets.get(uri)
         self.secrets[uri] = {"value": value, "tags": dict(tags or {}),
@@ -922,6 +970,8 @@ class FakeCloud:
     def secret_meta(self, uri: str) -> dict[str, Any]:
         """Tags and version of a secret, never its value (03 § Recover, sink)."""
         self._log("secret_meta", {"uri": uri})
+        if self.enforced:
+            self._authorize("secret_meta", None, None, resource=uri)
         current = self.secrets.get(uri)
         if current is None:
             return {"exists": False}
@@ -929,9 +979,108 @@ class FakeCloud:
 
     def get_secret(self, uri: str) -> dict[str, Any]:
         self._log("get_secret", {"uri": uri})
+        if self.enforced:
+            self._authorize("get_secret", None, None, resource=uri)
         if uri not in self.secrets:
             raise FakeError("NotFound", "SecretNotFound", f"no secret {uri}")
         return dict(self.secrets[uri])
+
+    # ---------------------------------------------------------------- permissions (18, M7.2)
+
+    def _authorize(self, op: str, spec: TypeSpec | None, inst: Instance | None, *, identifier: Any = None,
+                   obj: Obj | None = None, step: str | None = None, selector: str | None = None,
+                   values: dict[str, Any] | None = None, request_tags: dict[str, str] | None = None,
+                   request_tag_keys: list[str] | None = None, resource: Any = ..., new: bool = False,
+                   context: dict[str, str] | None = None) -> None:
+        """control.enforce_permissions: what this call needs (actions × its
+        resource, permissions.py) is logged on the call; a principal held to
+        a document (statements) is refused (``Forbidden``, the call logged
+        with the action and resource) unless a statement grants each one with
+        its conditions holding — request tags and tag keys as sent, the
+        object's tags as they are. ◆ A missing object has no tags to test:
+        ``resource_tag`` conditions are not evaluated (the call then fails
+        NotFound, as it would)."""
+        if spec is not None:
+            needed = [a for a, _ in perm.actions(spec, op, step=step, selector=selector, values=values)]
+            if resource is ...:
+                if op in ("list", "find_by_token"):
+                    resource = None
+                else:
+                    target = obj.identifier if obj is not None else identifier
+                    resource = perm.resource_name(spec, (inst or ("", "", ""))[1], target or {})
+        else:
+            needed = [perm.UNTYPED[op]]
+            resource = None if resource is ... else resource
+        entry = self.calls_log[-1] if self.calls_log else None
+        if entry is not None:
+            entry["needs"] = [{"action": a, "resource": resource} for a in needed]
+        principal = (self.current_auth or {}).get("principal")
+        statements = self.enforced.get(principal) if principal else None
+        if statements is None:
+            return
+        if obj is not None:
+            resource_tags: dict[str, str] | None = (
+                tag_map(obj.props.get(spec.tag_property)) if spec is not None and spec.tag_property else {})
+        else:
+            resource_tags = {} if new else None
+        if resource_tags is None:
+            statements = [{**s, "conditions": [c for c in s["conditions"] if c.get("kind") != "resource_tag"]}
+                          for s in statements]
+        keys = list(request_tag_keys) if request_tag_keys is not None else list(request_tags or {})
+        for action in needed:
+            if allows(statements, action, resource, request_tags=request_tags or {}, request_tag_keys=keys,
+                      resource_tags=resource_tags or {}, context=context or {}) is None:
+                if entry is not None:
+                    entry.update(error="AccessDenied", action=action, resource=resource)
+                raise FakeError("Forbidden", "AccessDenied",
+                                f"{principal} is not authorized to perform {action} on {resource or '*'}")
+
+    @staticmethod
+    def _condition_set(conditions: list[dict[str, Any]]) -> set[str]:
+        out = set()
+        for cond in conditions or []:
+            c = dict(cond)
+            for key in ("values", "keys"):
+                if key in c:
+                    c[key] = sorted(str(v) for v in c[key])
+            out.add(json.dumps(c, sort_keys=True))
+        return out
+
+    def simulate(self, principal: str, requirements: list[dict[str, Any]]) -> dict[str, Any]:
+        """18 § check, the fake's checking API (like iam:SimulatePrincipalPolicy):
+        each requirement against ``principal``'s enforced statements — allowed
+        when one has its action, a selector covering its resource and a subset
+        of its conditions; no document enforced: allowed (the fake allows
+        all); ``control.check_answer`` forces a decision."""
+        self._log("simulate", {"principal": principal})
+        if self.enforced:
+            self._authorize("simulate", None, None, resource=None)
+        statements = self.enforced.get(principal)
+        results = []
+        for index, req in enumerate(requirements):
+            forced = next((r for r in self.check_answers
+                           if all(req.get(k) == v for k, v in (r.get("match") or {}).items())), None)
+            if forced is not None:
+                decision = forced["decision"]
+                results.append({"index": index, "decision": decision, "reason": forced.get("reason") or
+                                "forced (control.check_answer)",
+                                **({"denied_by": forced.get("denied_by", "not_granted")} if decision == "denied"
+                                   else {}), "missing_context": forced.get("missing_context") or []})
+                continue
+            if statements is None:
+                results.append({"index": index, "decision": "allowed", "reason": "no document enforced"})
+                continue
+            wanted = self._condition_set(req.get("conditions") or [])
+            match = next((n for n, s in enumerate(statements) if s["action"] == req.get("action")
+                          and selector_covers(s["resource"], req.get("resource") or {"any": True})
+                          and self._condition_set(s["conditions"]) <= wanted), None)
+            if match is None:
+                results.append({"index": index, "decision": "denied", "denied_by": "not_granted",
+                                "reason": "not granted by any statement (implicit deny)"})
+            else:
+                results.append({"index": index, "decision": "allowed", "matched": f"statement {match + 1}",
+                                "reason": "granted"})
+        return {"principal": principal, "results": results}
 
     # ---------------------------------------------------------------- fake KMS (15 § Keys)
 
@@ -939,6 +1088,9 @@ class FakeCloud:
         """(key material, associated data) for ``key_uri`` under ``context``;
         refuses a principal restricted to other stacks (kms:EncryptionContext)."""
         self._log(op, {"key_uri": key_uri})
+        if self.enforced:
+            self._authorize(op, None, None, resource=key_uri,
+                            context={perm.CONTEXT_KEY + k: str(v) for k, v in context.items()})
         self._faults(op, None, None)
         principal = (self.current_auth or {}).get("principal")
         allowed = self.kms_restrictions.get(principal) if principal else None
@@ -1010,6 +1162,41 @@ class FakeCloud:
             self.kms_restrictions.pop(principal, None)
         else:
             self.kms_restrictions[principal] = set(stacks)
+        return {}
+
+    def control_enforce_permissions(self, principal: str, document: Any = None) -> dict[str, Any]:
+        """18 § Conformance: every later call by ``principal`` is authorized
+        against ``document`` (a rendered ``fake-document``, its content, a
+        list of them, or neutral requirements); None: allow all again."""
+        if document is None:
+            self.enforced.pop(principal, None)
+        else:
+            self.enforced[principal] = perm.statements_of(document)
+        return {"statements": len(self.enforced.get(principal, []))}
+
+    def control_permissions(self, mode: str = "on", inject: dict[str, Any] | None = None) -> dict[str, Any]:
+        """18 § Conformance: the provider serves the capability (``on``), not
+        at all (``off``: registry fallback), or without render / check;
+        ``inject`` (◆): a requirement the provider adds to every answer of
+        its ``phase`` (a write for ``observe``: the phase-violation test)."""
+        if mode not in ("on", "off", "render_off", "check_off"):
+            raise FakeError("Invalid", "BadMode", f"permissions mode {mode!r}")
+        self.permissions_mode, self.permissions_inject = mode, inject
+        return {}
+
+    def control_check_answer(self, match: dict[str, Any] | None = None, decision: str = "unknown",
+                             denied_by: str | None = None, reason: str | None = None,
+                             missing_context: list[str] | None = None) -> dict[str, Any]:
+        """18 § Conformance: force the check decision of every requirement
+        whose fields equal ``match``'s (``action``, ``phase``, ``resource``…);
+        no ``match``: forget every forced decision."""
+        if match is None:
+            self.check_answers = []
+            return {}
+        if decision not in ("allowed", "denied", "unknown"):
+            raise FakeError("Invalid", "BadDecision", f"decision {decision!r}")
+        self.check_answers.append({"match": dict(match), "decision": decision, "denied_by": denied_by,
+                                   "reason": reason, "missing_context": list(missing_context or [])})
         return {}
 
     def control_deny_credentials(self, principal: str) -> dict[str, Any]:

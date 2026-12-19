@@ -797,23 +797,75 @@ def _stack_rows(project: Project, store: Store, args: argparse.Namespace, out: O
     return {r.address: r.data for r in store.list_resources(project.stack, include_gone=True)}
 
 
+def _existing_store(project: Project, out: Output) -> Store | None:
+    """The project's store, or None when it does not exist yet (before ``bdz
+    state init`` or a first ``bdz apply``): ``bdz permissions`` then knows no
+    rows and makes no store (◆ M7.2: read-only, a local SQLite file
+    included)."""
+    try:
+        return _with_store(project, create=False)
+    except CliError as exc:
+        out.warn(f"store {project.store_url} does not exist yet ({exc}): no rows, no store id "
+                 "(conditions name the stack marker only)")
+        return None
+
+
+def _plan_objects(project: Project, artifact: Mapping[str, Any]
+                  ) -> tuple[dict[tuple[str, str], Any], dict[str, Any]]:
+    """Plan mode (◆ M7.2): the identifiers of the objects the plan acts on,
+    from the store's rows ((stack, address) and pid → identifier) when the
+    store exists and is the plan's; else none (patterns stay)."""
+    store = None
+    try:
+        store = open_store(project.store_url, create=False)
+        meta, _ = store.meta()
+        if (meta.get("encryption") or {}).get("mode") == "full" or meta.get("store_id") != artifact.get("store_id"):
+            return {}, {}
+        stacks = {str(artifact.get("stack"))} | {str((a.get("from") or {}).get("stack"))
+                                                  for a in artifact.get("actions") or [] if a.get("from")}
+        rows: dict[tuple[str, str], Any] = {}
+        by_pid: dict[str, Any] = {}
+        for stack in sorted(s for s in stacks if s and s != "None"):
+            for row in store.list_resources(stack, include_gone=True):
+                data = row.data
+                if isinstance(data.get("identifier"), Mapping) and data.get("status") != "gone":
+                    rows[(stack, row.address)] = data["identifier"]
+                    if data.get("pid"):
+                        by_pid[str(data["pid"])] = data["identifier"]
+                for old in data.get("deposed") or []:
+                    if isinstance(old, Mapping) and old.get("pid") and isinstance(old.get("identifier"), Mapping):
+                        by_pid[str(old["pid"])] = old["identifier"]
+        return rows, by_pid
+    except Exception:  # noqa: BLE001 - no store, another store, unreadable: patterns, as without rows
+        return {}, {}
+    finally:
+        if store is not None:
+            store.close()
+
+
 def cmd_permissions_show(args: argparse.Namespace, out: Output) -> int:
     """``bdz permissions show`` (18 § CLI): the neutral requirement list of
-    the stack (stack mode: synth, rows, lock file, registry) or of applying a
-    plan file (``--plan``), aggregated, with coverage per backend. No
-    credentials, no cloud call: providers are started for ``Describe`` only
-    (plain or not, overlay); stack mode reads the store (``state_read``)."""
+    the stack (stack mode: synth or ``--ir``, rows, lock file, registry) or
+    of applying a plan file (``--plan``), aggregated, with coverage per
+    backend. No credentials, no cloud call: providers are started for
+    ``Describe`` and the pure ``Permissions`` call; the store is read
+    (``state_read``) when it exists."""
+    import contextlib
+    import tempfile
+
     from .lock import LockFile
     from .permissions import (
         PermissionsError,
         document,
+        open_sources,
         plan_requirements,
-        provider_sources,
         render_text,
         stack_requirements,
         store_requirements,
     )
 
+    if args.plan and args.ir:
+        raise CliError("--ir is for stack mode; a plan file already holds what it applies")
     project = _project(args)
     try:
         engine_reqs = store_requirements(project.store_url)
@@ -822,23 +874,40 @@ def cmd_permissions_show(args: argparse.Namespace, out: Output) -> int:
 
             artifact, plan_hash_ = load_plan(args.plan)
             kinds = {str(spec.get("kind")) for spec in (artifact.get("backends") or {}).values()}
-            sources = provider_sources(project.providers(), project.registries, kinds, on_warning=out.warn)
-            raw, coverage = plan_requirements(artifact, sources=sources, store=engine_reqs)
+            rows_by_key, by_pid = _plan_objects(project, artifact)
+            with open_sources(project.providers(), project.registries, kinds, on_warning=out.warn) as sources:
+                raw, coverage = plan_requirements(artifact, sources=sources, store=engine_reqs, rows=rows_by_key,
+                                                  by_pid=by_pid)
             stack, mode = str(artifact.get("stack") or project.stack), "plan"
         else:
             plan_hash_ = None
-            store = _with_store(project)
+            store = _existing_store(project, out)
+            store_id = None
             try:
-                result = _run(project, args, out, store, synth_only=True)
-                if result.status != "synthesized":
-                    raise CliError(result.message or f"synth {result.status}")
+                rows = _stack_rows(project, store, args, out) if store is not None else {}
+                store_id = store.meta()[0].get("store_id") if store is not None else None
+                lock = LockFile.load(project.lock_path)
+                if args.ir:  # ◆ M7.2: a synthesized IR file (`bdz synth --out`), no program run
+                    ir = json.loads(Path(args.ir).read_text("utf-8"))
+                    consumed = list(lock.entries.values())  # every entry: synth did not say which it read
+                else:
+                    with contextlib.ExitStack() as scratch:
+                        synth_store = store
+                        if synth_store is None:  # synth reads no row of a store that does not exist
+                            from buldoz_store.sqlite import SQLiteStore
+
+                            tmp = scratch.enter_context(tempfile.TemporaryDirectory(prefix="bdz-perm-"))
+                            synth_store = scratch.enter_context(contextlib.closing(
+                                SQLiteStore.open(Path(tmp) / "scratch.db", auto_init=True)))
+                        result = _run(project, args, out, synth_store, synth_only=True)
+                    if result.status != "synthesized":
+                        raise CliError(result.message or f"synth {result.status}")
+                    ir = result.ir
+                    consumed = [lock.entries[k] for k in result.synth.consumed if k in lock.entries]
                 out.progress().phase("starting providers")
-                rows = _stack_rows(project, store, args, out)
             finally:
-                store.close()
-            ir = result.ir
-            lock = LockFile.load(project.lock_path)
-            consumed = [lock.entries[k] for k in result.synth.consumed if k in lock.entries]
+                if store is not None:
+                    store.close()
             types = {str(n["type"]) for n in ir.get("resources") or []}
             types |= {str(d["type"]) for d in rows.values() if isinstance(d.get("type"), str)}
             types |= {str(e["kind"]).removeprefix("inventory:") for e in consumed
@@ -850,14 +919,15 @@ def cmd_permissions_show(args: argparse.Namespace, out: Output) -> int:
                     kinds.add(str(record["kind"]))
                 elif isinstance(data.get("backend"), str) and data["backend"] not in (ir.get("backends") or {}):
                     kinds.add(data["backend"].split(".", 1)[0])
-            sources = provider_sources(project.providers(), project.registries, kinds, on_warning=out.warn)
-            raw, coverage = stack_requirements(stack=project.stack, ir=ir, rows=rows,
-                                               entries=_registry_entries(project, types), sources=sources,
-                                               store=engine_reqs, lock_entries=consumed)
+            with open_sources(project.providers(), project.registries, kinds, on_warning=out.warn) as sources:
+                raw, coverage = stack_requirements(stack=project.stack, ir=ir, rows=rows,
+                                                   entries=_registry_entries(project, types), sources=sources,
+                                                   store=engine_reqs, lock_entries=consumed, store_id=store_id)
             stack, mode = project.stack, "stack"
         doc = document(mode=mode, stack=stack, requirements=raw, coverage=coverage, phases=_phases(args),
                        backends=args.backend or None, targets=_targets(args),
-                       exclude_contingent=args.exclude_contingent, plan_hash=plan_hash_)
+                       exclude_contingent=args.exclude_contingent, plan_hash=plan_hash_,
+                       scope_tags=args.scope_tags is not False)
     except PermissionsError as exc:
         raise CliError(f"{exc.code}: {exc}") from None
     out.event("permissions.requirements", **doc)
@@ -1560,6 +1630,8 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     pc.required = True
     p = add("show", cmd_permissions_show, "what the stack (or a plan file) needs, per backend and phase", pc)
     p.add_argument("--plan", metavar="FILE", help="plan mode: what applying this plan file needs")
+    p.add_argument("--ir", metavar="FILE",
+                   help="stack mode from a synthesized IR file (`bdz synth --out`) instead of running the program")
     p.add_argument("--phase", action="append", metavar="P[,P…]",
                    help="resolve, observe, secrets, apply, state_read, state_write (repeatable)")
     p.add_argument("--backend", action="append", metavar="ID", help="backend instance; `store` = the state store")

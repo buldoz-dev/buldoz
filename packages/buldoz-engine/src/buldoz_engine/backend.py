@@ -545,6 +545,7 @@ class BackendClient:
                 "events": resp.capabilities.events, "lro": resp.capabilities.lro,
                 "unowned_since": resp.capabilities.unowned_since, "put_secret": resp.capabilities.put_secret,
                 "owned_types": resp.capabilities.owned_types,
+                "permissions": _permissions_capability(resp.capabilities),
             },
             "ownership_codec": _codec(resp.ownership_codec),
             "concurrency": {
@@ -976,6 +977,15 @@ class BackendClient:
             return resp
 
         return self._refreshing(backend_id, "secrets", ask).plaintext
+
+
+def _permissions_capability(caps: pb.Capabilities) -> dict[str, Any] | None:
+    """18 (proposal, M7.2): what the provider serves of the permissions capability; None: nothing."""
+    if not caps.HasField("permissions"):
+        return None
+    perm = caps.permissions
+    return {"requirements": perm.requirements, "render_formats": list(perm.render_formats), "check": perm.check,
+            "condition_kinds": [pb.ConditionKind.Name(k).lower() for k in perm.condition_kinds]}
 
 
 def _codec(codec: pb.OwnershipCodec) -> dict[str, Any]:

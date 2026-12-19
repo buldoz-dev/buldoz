@@ -55,6 +55,17 @@ class FakeDriver:
         return ["Transient", "Throttled", "AlreadyExists", "PreconditionFailed", "DependencyViolation",
                 "OperationInProgress", "NotFound", "Invalid", "Forbidden", "QuotaExceeded", "Fatal"]
 
+    def registry_entry(self, type_name: str) -> dict:
+        """The type's entry (the kit resends a lost create only when it can be
+        found again; ``check_permissions`` asks about its operations)."""
+        from buldoz_core.registry import Bundle
+
+        return Bundle.open(str(REGISTRY)).entry(type_name)
+
+    def call_count(self) -> int:
+        """Cloud calls made so far (18: the pure permissions RPCs make none)."""
+        return len(self.control.control("calls"))
+
     def inject(self, op: str, type_name: str, error_class: str) -> str:
         code = f"Injected{error_class}"
         self.control.control("fail", op=op, type=type_name, times=1,

@@ -441,7 +441,8 @@ def test_whoami_config_secrets_reset(c):
     assert me == {"principal": "fake:role/apply", "identity": {"partition": "fake", "account": "222222222222"}}
     assert error_of(c.cloud, "whoami", credentials={}).error_class == "Forbidden"
     assert c.cloud("config", instance=PARIS) == {"extension": True, "profile": "aws", "owned_types": True,
-                                                 "update_applied": True}
+                                                 "update_applied": True, "permissions": "on",
+                                                 "permissions_inject": None}
     c.control("extension", on=False, instance=PARIS)
     assert c.cloud("config", instance=PARIS)["extension"] is False
     assert c.cloud("config", instance=OHIO)["extension"] is True

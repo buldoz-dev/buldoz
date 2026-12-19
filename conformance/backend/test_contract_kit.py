@@ -17,6 +17,7 @@ from buldoz_provider.contract_kit import (
     PlainKit,
     check_create_and_observe,
     check_identify_recover,
+    check_permissions,
     plain_check_lifecycle,
 )
 from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
@@ -104,6 +105,19 @@ def test_cf02_every_check_deletes_what_it_created(check, provider, driver, contr
         with pytest.raises(ContractViolation):
             check(make(provider.channel, driver))
         assert control.control("objects") == []
+
+
+def test_cf02_permissions_check_catches_a_write_for_observe(provider, driver, control):
+    """CF-02 addition (18, M7.2): a provider answering a write for a read-only
+    phase fails the kit; without the capability the check passes (nothing to
+    check); the pure RPCs made no cloud call (else the check fails too)."""
+    control.control("permissions", mode="on", inject={"phase": "observe", "action": "fake:DeleteTagged"})
+    with pytest.raises(ContractViolation, match="read-only phase"):
+        check_permissions(Kit(provider.channel, driver))
+    control.control("permissions", mode="off")
+    stub = pb_grpc.ExtensionStub(provider.channel)
+    assert not stub.Describe(pb.DescribeRequest()).capabilities.HasField("permissions")
+    check_permissions(Kit(provider.channel, driver))
 
 
 def test_extension_off_makes_every_extension_rpc_unimplemented(provider, control):

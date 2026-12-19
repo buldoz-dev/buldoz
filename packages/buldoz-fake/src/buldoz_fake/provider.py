@@ -17,6 +17,12 @@ When the daemon's ``extension`` flag is off, every Extension RPC answers gRPC
 ``UNIMPLEMENTED``: the provider then looks like a plain Terraform provider
 (07 § Plain-provider mode). The plain tfplugin6 surface (plain.py) always
 works, whatever the flag says.
+
+Permissions (18, proposal; M7.2): the capability is served unless
+``control.permissions`` hides it (or its render / check); the answers map
+each call the SDK makes to the fake's actions and resources (permissions.py),
+with the ownership conditions of tagged types; the ``fake-document`` render
+is the neutral list as statements; the check is the daemon's ``simulate``.
 """
 
 from __future__ import annotations
@@ -44,7 +50,9 @@ from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_provider.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
 from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2_grpc
 from buldoz_provider.goplugin import serve
+from buldoz_provider.permissions import CONDITION_KINDS_PB, marker_conditions
 
+from . import permissions as perm
 from .client import FakeCloudClient
 from .plain import Provider, tf_schema, tf_type_name  # noqa: F401 - plain tfplugin6 surface (4b)
 from .registry import FakeRegistry, TypeSpec
@@ -94,7 +102,8 @@ class Extension(_RegistryExtension):
 
     def Describe(self, request, context):  # noqa: N802
         self._gate(context)
-        owned_types = bool(self._cloud().cloud("config").get("owned_types"))
+        config = self._cloud().cloud("config")
+        owned_types = bool(config.get("owned_types"))
         families = pb.OpFamilies(by_op={"create": "fake:mutate", "update": "fake:mutate",
                                         "delete": "fake:mutate", "observe": "fake:read"})
         return pb.DescribeResponse(
@@ -109,11 +118,92 @@ class Extension(_RegistryExtension):
             types={name: pb.TypeInfo(registry_entry_hash=h) for name, h in sorted(self._index.items())},
             capabilities=pb.Capabilities(events=True, lro=True, unowned_since=True, put_secret=True,
                                          sink_schemes=["ssm", "secretsmanager"], kek_schemes=["kms"],
-                                         owned_types=owned_types),
+                                         owned_types=owned_types,
+                                         permissions=self._capability_of(config)),
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
             pid_format="fake/<partition>/<account>/<region|->/<type>/<JCS of the primary identifier>",
             concurrency=pb.Concurrency(**_concurrency(), op_family={name: families for name in self._index}),
         )
+
+
+    # -- permissions (18, M7.2) -------------------------------------------------------
+
+    @staticmethod
+    def _capability_of(config: dict[str, Any]) -> pb.PermissionsCapability | None:
+        mode = config.get("permissions", "on")
+        if mode == "off":
+            return None
+        return pb.PermissionsCapability(requirements=True,
+                                        render_formats=[] if mode == "render_off" else [perm.FORMAT],
+                                        check=mode != "check_off",
+                                        condition_kinds=[CONDITION_KINDS_PB[k] for k in perm.CONDITION_KINDS])
+
+    def permissions_capability(self, instance=None):
+        return self._capability_of(self._cloud().cloud("config", **({"instance": instance} if instance else {})))
+
+    def permission_requirements(self, spec, query, instance):
+        out = super().permission_requirements(spec, query, instance)
+        inject = self._cloud().cloud("config").get("permissions_inject")
+        if out is not None and inject and inject.get("phase") == query.phase:  # control.permissions(inject=…)
+            out = [*out, {"resource": {"any": True}, "conditions": [], "certainty": "always", "contingent": False,
+                          "labels": ["write"], "note": "injected (control.permissions)", **inject}]
+        return out
+
+    def call_requirements(self, spec, call, query, instance):
+        account = str(instance.get("account", ""))
+        if spec is None:
+            resource = {"exact": query.uri} if call.target == "uri" and query.uri else {"any": True}
+            conditions = [{"kind": "native", "key": perm.CONTEXT_KEY + k, "operator": "StringEquals",
+                           "values": [v]} for k, v in sorted(query.context.items())]
+            return [{"action": perm.UNTYPED[call.op], "resource": resource,
+                     "conditions": conditions if call.op in ("kms_wrap", "kms_unwrap") else []}]
+        if call.target == "type":  # lists: any; the reads of every object: the type
+            resource = {"any": True} if call.op in ("list", "find_by_token") else {
+                "pattern": perm.type_pattern(spec, account)}
+        else:
+            resource = perm.identity_pattern(spec, account, query.identifier, query.desired)
+        conditions = []
+        if spec.tag_property:
+            codec = self._codec(instance).keys
+            conditions = marker_conditions(call, query, [codec.managed_by, codec.stack, codec.address],
+                                           codec.managed_by)
+        out = []
+        for action, when in perm.actions(spec, call.op, step=call.step, selector=call.selector,
+                                         values=query.desired):
+            req = {"action": action, "resource": resource, "conditions": conditions}
+            if when:
+                req.update(certainty="conditional", note=f"{call.note} ({when})")
+            out.append(req)
+        return out
+
+    def render_permission_documents(self, requirements, request):
+        guard: list[str] = []
+        if request.guard_markers:  # the ownership marker keys of this instance's codec
+            keys = self._codec(self._instance(request.backend)).keys
+            guard = [keys.managed_by, keys.stack]
+        rendered = perm.render(requirements, name_prefix=request.name_prefix, scope_tags=request.scope_tags,
+                               max_size=request.max_document_size, guard_keys=guard)
+        return pb.RenderPermissionDocumentsResponse(
+            documents=[pb.PermissionDocument(name=d["name"], media_type=d["media_type"],
+                                             content=d["content"].encode("utf-8"),
+                                             requirement_indexes=d["requirement_indexes"])
+                       for d in rendered["documents"]],
+            not_rendered=[pb.RenderPermissionDocumentsResponse.NotRendered(**n) for n in rendered["not_rendered"]],
+            warnings=[pb.RenderPermissionDocumentsResponse.Warning(**w) for w in rendered["warnings"]])
+
+    def check_permissions(self, principal, requirements, cloud, request):
+        out = cloud.cloud("simulate", principal=principal, requirements=requirements)
+        result = pb.CheckPermissionsResponse.Result
+        decisions = {"allowed": result.ALLOWED, "denied": result.DENIED, "unknown": result.UNKNOWN}
+        denied_by = {"not_granted": result.NOT_GRANTED, "explicit_deny": result.EXPLICIT_DENY,
+                     "boundary": result.BOUNDARY, "organization": result.ORGANIZATION,
+                     "resource_policy": result.RESOURCE_POLICY}
+        return pb.CheckPermissionsResponse(evaluated_principal=out["principal"], results=[
+            result(requirement_index=r["index"], decision=decisions[r["decision"]],
+                   denied_by=denied_by.get(r.get("denied_by") or "", result.DENIED_BY_UNSPECIFIED),
+                   reason=r.get("reason", ""), matched=r.get("matched", ""),
+                   missing_context=r.get("missing_context") or [])
+            for r in out["results"]])
 
 
 def _concurrency() -> dict[str, Any]:

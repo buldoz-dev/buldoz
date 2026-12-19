@@ -108,6 +108,7 @@
         "kind": {"type": "string"},
         "level": {"description": "The lowest level among the backend's types (none when one of them is unknown).", "$ref": "#/$defs/level"},
         "plain": {"description": "The provider runs as a plain Terraform provider (05 § Plain-provider overlay): the registry's api_calls do not describe its calls.", "type": "boolean"},
+        "codec": {"description": "Provider level (18 § Ownership conditions, M7.2): the marker values in conditions are encoded with the provider's Describe codec (`default`: offline, no WhoAmI; a codec that differs per account is a known gap).", "enum": ["default", "instance"]},
         "types": {"type": "object", "additionalProperties": {"$ref": "#/$defs/level"}},
         "unknown_types": {"description": "Types with no permission data (level none), each with the operations they would need.", "type": "array", "items": {"type": "object", "required": ["type", "operations"], "additionalProperties": false, "properties": {"type": {"type": "string"}, "operations": {"type": "array", "items": {"type": "string"}}}}},
         "missing": {"description": "Operations a known type needs that its source does not list (a registry or overlay gap; lookups the registry cannot describe).", "type": "array", "items": {"type": "object", "required": ["operation"], "additionalProperties": false, "properties": {"type": {"type": "string"}, "operation": {"type": "string"}}}}
