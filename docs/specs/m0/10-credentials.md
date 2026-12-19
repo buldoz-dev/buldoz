@@ -113,7 +113,9 @@ credential determines ([05](05-backend.md#describe--description)): AWS
 partition + account, Azure tenant + subscription, GCP project.
 
 - Called once per (backend, phase) per run, before the first call of that
-  phase.
+  phase. It is a read: an answer of class `Transient` or `Throttled` is sent
+  again with the pauses of the read retries ([05](05-backend.md) § observe;
+  real AWS 12-19, a connect timeout to STS that failed a whole run).
 - Every field of `identity` MUST match the backend config, else the run stops with "credentials for
   phase X of backend Y point to account Z, expected W".
 - Principals are recorded in `runs.actor` per phase, so every mutation is
