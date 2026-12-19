@@ -2219,7 +2219,7 @@ class Executor:
         change = client.plan_resource(action["backend"], config, type_name=action["type"], desired=dict(send),
                                       identifier=row.data.get("identifier"), prior=prior)
         req = Request(address=address, type=action["type"], backend=action["backend"], desired=dict(send),
-                      entry=entry, identifier=row.data.get("identifier"), applied=prior["applied"],
+                      entry=entry, existing=True, identifier=row.data.get("identifier"), applied=prior["applied"],
                       observed=self._now(row)[0], stored=row.data.get("observed") or {})
         answer = ProviderPlans._answer(req, change, set())
         if answer.requires_replace:

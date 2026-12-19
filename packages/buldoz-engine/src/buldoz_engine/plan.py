@@ -525,6 +525,7 @@ def plan(
         node, row = nodes[address], effective_rows.get(address) or {}
         observed = knowledge.observed_props(address) if existing else None
         return Request(address=address, type=node["type"], backend=node["backend"], entry=entries[address],
+                       existing=existing,
                        desired=_sendable(desired, entries[address], knowledge, address),
                        identifier=row.get("identifier") if existing else None,
                        applied=row.get("applied_inputs") or {} if existing else None,
@@ -579,13 +580,13 @@ def plan(
             address, answer = req.address, answers[req.address]
             if isinstance(answer, Deferred):
                 deferred.append((address, str(answer)))
-                if req.identifier is not None:
+                if req.existing:
                     decide(address, diffs[address])
                 continue
             if isinstance(answer, Exception):
                 raise PlanError.one("plan.provider", f"{address}: the provider refused to plan it: "
                                     f"{getattr(answer, 'message', None) or answer}", nodes[address].get("origin"))
-            if req.identifier is None:  # a create: what dependents see of the new object
+            if not req.existing:  # a create: what dependents see of the new object
                 knowledge.provider_planned[address] = answer
                 continue
             result = _provider_diff(diffs[address], answer, entries[address], req.desired, knowledge, address)

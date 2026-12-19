@@ -23,6 +23,14 @@ adds its names (``fake_<type>``, ``fake_caller_identity``) and test knobs:
     returns none); a read has them.
   - ``list_no_tag_filter``: the type's list configuration has no ``tags``,
     only ``region``: every object of the type is listed.
+  - ``force_new:<Attr>``: SDKv2 ``ForceNew`` on an attribute the registry
+    does not mark create-only (a tfplugin schema never says it):
+    ``PlanResourceChange`` answers ``requires_replace`` when it changes
+    (tf-aws step 5).
+  - ``state_func:<Attr>``: SDKv2 ``StateFunc`` lower-casing a string: the
+    planned (and so stored) value is the lower-cased configuration, and a
+    configuration that lower-cases to the prior value plans no change
+    (tf-aws step 5).
 
 - ``BULDOZ_FAKE_PLAIN_SCHEMA_REQUIRED=1``: the provider does not announce
   ``get_provider_schema_optional`` and refuses ``ConfigureProvider`` on a
@@ -50,7 +58,8 @@ __all__ = ["IDENTITY_DATA_SOURCE", "QUIRKS", "QUIRKS_ENV", "SCHEMA_REQUIRED_ENV"
 IDENTITY_DATA_SOURCE = "fake_caller_identity"
 QUIRKS_ENV = "BULDOZ_FAKE_PLAIN_QUIRKS"
 SCHEMA_REQUIRED_ENV = "BULDOZ_FAKE_PLAIN_SCHEMA_REQUIRED"
-QUIRKS = frozenset({"read_by_id", "blocks", "list_untagged", "list_no_tag_filter"})
+QUIRKS = frozenset({"read_by_id", "blocks", "list_untagged", "list_no_tag_filter", "force_new", "state_func"})
+_ARG_QUIRKS = frozenset({"force_new", "state_func"})  # "<quirk>:<attribute>"
 _BLOCKS = {"rule": tf.Schema.NestedBlock.LIST, "grant": tf.Schema.NestedBlock.SET}
 
 
@@ -82,9 +91,14 @@ class Provider(_RegistryProvider):
         self._quirks: dict[str, set[str]] = {k: set(v) for k, v in json.loads(
             os.environ.get(QUIRKS_ENV) or "{}").items()}
         for name, quirks in self._quirks.items():
-            unknown = quirks - QUIRKS
+            unknown = {q for q in quirks if q.split(":", 1)[0] not in QUIRKS
+                       or (q.split(":", 1)[0] in _ARG_QUIRKS) != (":" in q)}
             if unknown:
                 raise ValueError(f"{QUIRKS_ENV}: unknown quirks {sorted(unknown)} for {name}")
+            props = self._by_tf[name].entry.get("schema", {}).get("properties", {})
+            missing = sorted(q for q in quirks if ":" in q and q.split(":", 1)[1] not in props)
+            if missing:
+                raise ValueError(f"{QUIRKS_ENV}: {missing}: no such attribute on {name}")
             if "read_by_id" in quirks and len(self._by_tf[name].primary) != 1:
                 raise ValueError(f"{QUIRKS_ENV}: read_by_id needs a single primary identifier ({name})")
         self._schema_required = os.environ.get(SCHEMA_REQUIRED_ENV) == "1"
@@ -147,6 +161,10 @@ class Provider(_RegistryProvider):
                 value = (blocks or {}).get(block)
                 state[block] = value if isinstance(value, list) else []
         return state
+
+    def _attrs(self, name: str, quirk: str) -> list[str]:
+        """The attributes ``<quirk>:<attribute>`` names for ``name``."""
+        return sorted(q.split(":", 1)[1] for q in self._quirks.get(name, ()) if q.startswith(quirk + ":"))
 
     def _quirky(self, name: str, *values: tf.DynamicValue) -> bool:
         return bool(self._quirks.get(name)) and any(v.msgpack for v in values)
@@ -212,6 +230,11 @@ class Provider(_RegistryProvider):
                 return tf.PlanResourceChange.Response(diagnostics=[_diag(
                     "Invalid: NullBlock", f"blocks {nulls} are null: absent list and set blocks are empty "
                     "collections")])
+        if isinstance(proposed, dict):
+            for attr in self._attrs(name, "state_func"):  # SDKv2 StateFunc: the planned value is f(config)
+                value = proposed.get(attr)
+                if isinstance(value, str) and not cty.is_unknown(value):
+                    proposed[attr] = value.lower()
         forwarded = tf.PlanResourceChange.Request()
         forwarded.CopyFrom(request)
         forwarded.prior_state.CopyFrom(_dv(prior, base))
@@ -219,6 +242,13 @@ class Provider(_RegistryProvider):
         forwarded.config.CopyFrom(_dv(config, base))
         response = super().PlanResourceChange(forwarded, context)
         planned = _dec(response.planned_state, base) if response.planned_state.msgpack else None
+        if isinstance(prior, dict) and isinstance(planned, dict):
+            listed = {tuple(s.attribute_name for s in p.steps) for p in response.requires_replace}
+            for attr in self._attrs(name, "force_new"):  # SDKv2 ForceNew: any change is a new object
+                after, before = planned.get(attr), prior.get(attr)
+                if (attr,) not in listed and (cty.is_unknown(after) or cty.plain(after) != cty.plain(before)):
+                    response.requires_replace.append(tf.AttributePath(steps=[
+                        tf.AttributePath.Step(attribute_name=attr)]))
         if isinstance(planned, dict):
             planned = self._join(name, planned, config_extras)
             if "read_by_id" in self._quirks[name]:

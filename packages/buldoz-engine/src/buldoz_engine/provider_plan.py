@@ -60,7 +60,7 @@ class Deferred(Exception):
 @dataclass
 class Request:
     """One resource to plan. ``desired``: plan values (markers applied);
-    ``identifier`` None: a create; else the row's ``applied`` inputs, the
+    ``existing`` False: a create; else the row's ``identifier``, ``applied`` inputs, the
     observation the planner diffed against (``observed``), the row's stored
     observation (``stored``: its ``enc`` fields) and ``private`` (base64)."""
 
@@ -69,6 +69,7 @@ class Request:
     backend: str
     desired: dict[str, Any]
     entry: Mapping[str, Any]
+    existing: bool = False
     identifier: Any = None
     applied: dict[str, Any] | None = None
     observed: dict[str, Any] | None = None
@@ -280,7 +281,7 @@ class ProviderPlans:
                 desired = {k: self._sendable(v, plain, rows) for k, v in req.desired.items()}
                 prior: dict[str, Any] = {}
                 unresolved: set[str] = set()
-                if req.identifier is not None:
+                if req.existing:
                     observed, unresolved = self._prior(req, plain)
                     prior = {"applied": dict(req.applied or {}), "observed": observed,
                              "private": base64.b64decode(req.private) if req.private else b""}
