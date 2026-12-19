@@ -32,12 +32,13 @@ from .registry import FakeRegistry
 CLOUD_METHODS = {
     "whoami", "config", "create", "read", "update", "delete", "tag", "untag", "list", "poll",
     "put_secret", "get_secret", "secret_meta", "find_by_token", "events", "kms_wrap", "kms_unwrap", "owned_types",
+    "simulate",
 }
 CONTROL_METHODS = {
     "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "list_lag", "throttle", "lro",
     "profile", "extension", "stable_computed", "calls", "objects", "reset", "events_expire", "respell",
     "deny_credentials", "expire_credentials", "kms_restrict", "owned_types", "latency",
-    "lose_operation", "calm", "settle", "returns_existing",
+    "lose_operation", "calm", "settle", "returns_existing", "enforce_permissions", "permissions", "check_answer",
 }
 DAEMON_CONTROL = {"wait_event", "release", "abandon", "ping", "inflight"}
 
