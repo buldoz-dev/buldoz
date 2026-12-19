@@ -2,16 +2,27 @@
 
 ::
 
-    build --ns aws --version 2026.12.1 --out <dir> [--skip-invalid] LAYER...
-    base  --type aws:AWS::SQS::Queue --point identity LAYER...
-    show  --type aws:AWS::SQS::Queue LAYER...
+    build   --ns aws --version 2026.12.1 --out <dir> [--skip-invalid] LAYER...
+    base    --type aws:AWS::SQS::Queue --point identity LAYER...
+    show    --type aws:AWS::SQS::Queue LAYER...
+    record  --source <registry address> --version <v> --licence <SPDX> --out <file.json[.gz]> -- COMMAND...
+    overlay --bundle <dir> --base <base.json> --out <kind>.json
 
 LAYER = ``<layer>:<dir>`` (``generated``, ``curated``, ``extracted``,
-``project``) or ``generated:cfn:<source>[,<source>…]`` for CloudFormation
+``project``), ``generated:cfn:<source>[,<source>…]`` for CloudFormation
 resource schemas: directories and/or ``CloudformationSchema.zip`` archives,
-the first source of a type wins. Exit 1 with one diagnostic per line when the
-build fails. ``--skip-invalid`` leaves generated-only types with diagnostics
-out of the bundle (printed as ``skipped:`` lines) instead of failing.
+the first source of a type wins, or ``generated:tfplugin:<recording>`` for a
+Terraform provider's schema answers recorded by ``record`` (types
+``<ns>:<tf type>``). Exit 1 with one diagnostic per line when the build
+fails. ``--skip-invalid`` leaves generated-only types with diagnostics out of
+the bundle (printed as ``skipped:`` lines) instead of failing.
+
+``record`` launches a plain provider (``COMMAND``, e.g. the installed
+``terraform-provider-aws``), asks its ``GetProviderSchema``,
+``GetMetadata`` and ``GetResourceIdentitySchemas`` once and writes them as a
+recording, the input of ``generated:tfplugin:``. ``overlay`` writes the
+plain-provider overlay of a bundle (05 § Plain-provider overlay): the
+provider-wide keys from ``--base``, one ``types`` entry per bundle type.
 """
 
 from __future__ import annotations
@@ -20,7 +31,7 @@ import argparse
 import json
 import sys
 
-from .build import BuildError, Layer, base_of, build, cfn_layer, load_layer, merge
+from .build import BuildError, Layer, base_of, build, cfn_layer, load_layer, merge, tfplugin_layer
 
 
 def _layer(spec: str, ns: str) -> Layer:
@@ -31,7 +42,41 @@ def _layer(spec: str, ns: str) -> Layer:
         if name != "generated":
             raise SystemExit("cfn: schemas only feed the generated layer")
         return cfn_layer(*rest[4:].split(","), ns=ns)
+    if rest.startswith("tfplugin:"):
+        if name != "generated":
+            raise SystemExit("tfplugin: recordings only feed the generated layer")
+        return tfplugin_layer(rest[len("tfplugin:"):], ns=ns)
     return load_layer(name, rest)
+
+
+def _record(args: argparse.Namespace) -> int:
+    from .tfplugin import fetch, record, write_recording
+
+    command = [c for c in args.provider_command if c != "--"]
+    if not command:
+        print("record: the provider command is missing (after --)", file=sys.stderr)
+        return 2
+    doc = record(fetch(command), provider=args.source, version=args.version, licence=args.licence)
+    write_recording(args.out, doc)
+    print(f"{args.out}: {len((doc['GetProviderSchema'] or {}).get('resource_schemas') or {})} resource types")
+    return 0
+
+
+def _overlay(args: argparse.Namespace) -> int:
+    from buldoz_core.registry import Bundle
+
+    from .tfplugin import plain_overlay
+
+    bundle = Bundle.open(args.bundle)
+    base = json.loads(open(args.base, encoding="utf-8").read())
+    try:
+        overlay = plain_overlay({t: bundle.entry(t) for t in bundle.types()}, base)
+    except ValueError as exc:
+        print(f"overlay: {exc}", file=sys.stderr)
+        return 1
+    with open(args.out, "w", encoding="utf-8") as out:
+        out.write(json.dumps(overlay, indent=2, ensure_ascii=False, sort_keys=True) + "\n")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,7 +98,21 @@ def main(argv: list[str] | None = None) -> int:
     p_show.add_argument("--ns", default="aws")
     p_show.add_argument("--type", required=True)
     p_show.add_argument("layers", nargs="+")
+    p_record = sub.add_parser("record", help="record a plain provider's schema answers")
+    p_record.add_argument("--source", required=True, help="registry address, e.g. registry.opentofu.org/hashicorp/aws")
+    p_record.add_argument("--version", required=True)
+    p_record.add_argument("--licence", required=True, help="the provider's licence (SPDX id), e.g. MPL-2.0")
+    p_record.add_argument("--out", required=True)
+    p_record.add_argument("provider_command", nargs=argparse.REMAINDER)
+    p_overlay = sub.add_parser("overlay", help="the plain-provider overlay of a bundle")
+    p_overlay.add_argument("--bundle", required=True)
+    p_overlay.add_argument("--base", required=True, help="provider-wide keys and curated type keys (JSON)")
+    p_overlay.add_argument("--out", required=True)
     args = parser.parse_args(argv)
+    if args.command == "record":
+        return _record(args)
+    if args.command == "overlay":
+        return _overlay(args)
 
     layers = [_layer(spec, args.ns) for spec in args.layers]
     if args.command == "build":

@@ -599,7 +599,14 @@ type (`{}` = no filter), `list_complete: false` — listed objects lack
 attributes, each one is read), `diagnostics` (pattern table). Full example
 and rationale: [step17-plain.md § Overlay](../../plan/step17-plain.md#overlay-proposal).
 The fake's overlay is generated from its registry
-(`buldoz_fake/overlays/fake.json`).
+(`buldoz_fake/overlays/fake.json`). **(proposal, [tf-aws](../../plan/tf-aws.md)
+step 4)** A Terraform provider's overlay is generated from its registry
+bundle (`bdz-registry overlay`, [11 § Generated layer from tfplugin
+schemas](11-registry-format.md#generated-layer-from-tfplugin-schemas)): the
+provider-wide keys come from a hand-written base, the `types` from the
+bundle's entries (`tf_type`, `identity`, `global_config`, tag attribute and
+format, `list_complete: false` for listed types the entry does not mark
+complete), the base's curated per-type keys winning. No new overlay key.
 
 ### Buldoz providers also serve Terraform
 

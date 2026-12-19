@@ -44,6 +44,64 @@ whole `CloudformationSchema.zip` archive); the mapping is in
 the at-scale rules (provisionable filter, `skip_invalid`) in
 [docs/plan/registry-at-scale.md](../../plan/registry-at-scale.md). **(proposal)**
 
+### Generated layer from tfplugin schemas
+
+**(proposal, [tf-aws](../../plan/tf-aws.md) step 4)** For a plain Terraform
+provider the `generated` layer is built from its `GetProviderSchema`,
+`GetMetadata` and `GetResourceIdentitySchemas` answers
+(`buldoz_registry.tfplugin`). Input: a **recording**, never a live provider,
+so builds are offline and reproducible. `bdz-registry record --source <addr>
+--version <v> --licence <SPDX> --out <file.json[.gz]> -- <executable>` launches
+the provider once and writes `{recording: 1, provider, version, licence,
+protocol, GetProviderSchema, GetMetadata, GetResourceIdentitySchemas}`: each
+answer in proto3 JSON (proto field names), every `type` field (cty type
+JSON) as its JSON value. A recording without a licence is refused. Vendored
+recordings live in `registry/upstream/tfplugin/` with their `NOTICE.md`.
+Layer spec: `generated:tfplugin:<recording>`; type refs are
+`<kind>:<tf type>` (`tfrandom:random_id`, [13](13-cli-config.md#providers)),
+the namespace being the provider's kind.
+
+| tfplugin | Entry |
+|---|---|
+| attribute type | `schema`: string, number, bool → boolean, list(T) → array, set(T) → array + `uniqueItems`, map(T) → object + `additionalProperties`, object → object + `properties`, dynamic → `{}`, tuple → array (noted) |
+| nested block / v6 nested attribute | single, group → object; list → array of objects (`minItems`, `maxItems`); set → + `uniqueItems`; map → object of objects (flags below it noted, not kept) |
+| `required` | `schema.required` (a block: `min_items` ≥ 1) |
+| computed, not optional | `read_only` (nested paths too, `*` per element) |
+| optional + computed | `properties.<p>.provider_computed` |
+| `sensitive` / `write_only` | `properties.<p>.sensitive` / `write_only` |
+| `description` | `description` of the type and of each property |
+| identity | `id` when the type has one (what SDKv2 and most framework resources read by); else the identity schema's `required_for_import` attributes that are resource attributes; else the type is skipped with its reason. `assigned: derived` + `natural_key` only when every identity attribute is required; `location: regional` |
+| `tags` map(string), settable | `ownership` `tags` (`map`, on create, inline, `idempotency: none`); else `natural_key` (derived identity) or `state_only` |
+| list resource schema | `observe.bulk`, `by_owner` when taggable; `tag_filter` `server` when the list schema has `tags`, else `client` |
+
+The cty type each `DynamicValue` of a type is encoded against is a function
+of its generated schema (`implied_type`, the inverse mapping); the importer
+checks it equals the provider's and notes the types where it cannot (tuples,
+list or map blocks holding dynamic attributes). Not in a tfplugin schema, so
+curated (or, for the first three, the provider plan at plan time): create-only
+paths, defaults, normalizations, `location: global`, `list_complete`, a
+natural identity read through the overlay's `read_id`.
+
+**Licence.** A schema is the provider's content (descriptions included). The
+recording's licence and a notice (the MPL-2.0 Exhibit A text for MPL
+providers) are written to the bundle's `NOTICE.md` and the manifest's layer
+`source`; such a bundle ships apart from Apache-2.0 content
+([02](02-registry.md): the MPL metadata package).
+
+**Plain-provider overlay from the bundle.** `bdz-registry overlay --bundle
+<dir> --base <base.json> --out <kind>.json` writes the provider's overlay
+([05 § Plain-provider overlay](05-backend.md#plain-provider-overlay)): the
+provider-wide keys from the hand-written base (`kind`, `provider`, `launch`,
+`identity_config`, `provider_config`, `identity`, `list_config`,
+`ownership_codec`, `max_inflight`, `diagnostics`), and per bundle type:
+`tf_type` (the type ref's name), `identity` (the primary attributes),
+`global_config` (the base's `global_config`) for `location: global`,
+`tag_attribute`/`tag_format` from the ownership's tag property,
+`list_complete: false` for listed types unless the entry says
+`observe.list_complete: true`; the base's `types` add curated keys
+(`read_id`, `list_config`…), which win. The overlay is checked as the engine
+loads it.
+
 ```yaml
 type: aws:AWS::S3::Bucket
 ownership: { strategy: tags, tag_property: [Tags], tag_format: list_kv, tag_on_create: true, idempotency: natural_key }
@@ -102,6 +160,7 @@ Merge rules:
                            without the "sha256:" prefix
   normalizers/vectors.json {vectors_version, normalizers: {ref: [{args?, ctx?, input, output}]}}
   provenance.json          {provenance_version, entries: {type: {pointer: {layer, source}}}}, "/" = whole entry
+  NOTICE.md                licence notices of upstream content (tfplugin recordings); not hashed, not loaded
 ```
 
 Reference fixture: [fake-registry/](fake-registry/README.md) (namespace `fake`).

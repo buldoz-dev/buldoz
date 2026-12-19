@@ -18,9 +18,11 @@ from .build import (
     layer_from_docs,
     load_layer,
     merge,
+    tfplugin_layer,
 )
 from .cfn import cfn_overlay, load_cfn_dir, load_cfn_sources, provisionable
 from .paths import schema_paths, snake_case
+from .tfplugin import implied_type, plain_overlay, tf_overlays
 
 __all__ = [
     "LAYER_ORDER",
@@ -32,12 +34,16 @@ __all__ = [
     "build",
     "cfn_layer",
     "cfn_overlay",
+    "implied_type",
     "layer_from_docs",
     "load_cfn_dir",
     "load_cfn_sources",
     "load_layer",
     "merge",
+    "plain_overlay",
     "provisionable",
     "schema_paths",
     "snake_case",
+    "tf_overlays",
+    "tfplugin_layer",
 ]
