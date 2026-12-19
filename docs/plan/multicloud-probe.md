@@ -608,10 +608,15 @@ Consequences:
   trusting AWS, no Azure federated credential: each runner uses its cloud's
   native workload identity. The subsections below on federation from the AWS
   runner are kept as a **superseded alternative**.
-- One stored secret per cloud, the GitHub App private key used to report,
-  kept in that cloud's secret store. ◆ One App (`buldoz-ci`) with its key in
-  three stores, or one App per provider repo (rotation and blast radius
-  limited to one cloud). Recommended: one App per provider repo.
+- One stored secret per cloud: **one `buldoz-ci` GitHub App with one private
+  key per cloud** (AWS, GCP, Azure; an App can hold up to 25 keys), each in
+  that cloud's secret store, revocable and rotated on its own (Antoine,
+  12-19). Keys don't scope permissions, so `buldoz-ci` stays low-privilege
+  (statuses, checks, issues, contents read; nothing admin), and each runner
+  mints installation tokens restricted to its own repository and the
+  permissions it needs. GitHub-provider tests keep their own App
+  (`buldoz-sandbox-tests`, sandbox org only), since they need admin
+  permissions `buldoz-ci` must never have.
 - `test-infra/` of buldoz-gcp and buldoz-azure is applied by Buldoz too:
   through hashicorp/google and azurerm on the plain path first (this probe
   shows it works once natural identities are fixed, G1), then through the
@@ -834,8 +839,8 @@ Each step is one PR.
    a native driver starts.
 4. ~~D4: GCP credential path~~ — superseded (Antoine, 12-19): each provider
    has its own bootstrap and runner in its own cloud, using native workload
-   identity (§ Part 3, Decided). New ◆: one GitHub App per provider repo
-   (recommended) or `buldoz-ci`'s key copied into each cloud's secret store.
+   identity (§ Part 3, Decided). Reporting: one `buldoz-ci` App, one key per
+   cloud, repo-scoped tokens; separate sandbox App for GitHub tests.
 5. ◆ **D5: Azure scope.** Dedicated subscription + Contributor (proposed;
    resource group creation needs subscription scope) vs a custom role
    limited to `Microsoft.Resources/subscriptions/resourceGroups/*`,
