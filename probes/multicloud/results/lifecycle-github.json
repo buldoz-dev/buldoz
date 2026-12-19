@@ -1,0 +1,88 @@
+[
+ {
+  "type": "-",
+  "step": "start",
+  "ok": true,
+  "ms": 2.2
+ },
+ {
+  "type": "-",
+  "step": "whoami",
+  "ok": true,
+  "ms": 1177.5,
+  "notes": {
+   "identity": {
+    "principal": "AntoineMontane",
+    "identity": {}
+   }
+  }
+ },
+ {
+  "type": "github_repository",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 788.5,
+  "notes": {
+   "found": true,
+   "some properties": {
+    "allow_auto_merge": false,
+    "allow_forking": true,
+    "allow_merge_commit": true,
+    "allow_rebase_merge": true,
+    "allow_squash_merge": true,
+    "allow_update_branch": false,
+    "archived": false,
+    "default_branch": "main"
+   }
+  }
+ },
+ {
+  "type": "github_repository",
+  "step": "import",
+  "ok": true,
+  "ms": 1220.7,
+  "notes": {
+   "import pid": "tfgithub/buldoz-dev/tfgithub:github_repository/{\"id\":\"buldoz\"}"
+  }
+ },
+ {
+  "type": "github_repository",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.2,
+  "notes": {
+   "natural key pids": []
+  }
+ },
+ {
+  "type": "github_issue_label",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 144.3,
+  "notes": {
+   "found": false
+  }
+ },
+ {
+  "type": "github_issue_label",
+  "step": "import",
+  "ok": false,
+  "error": "ProviderError: NotFound: tfgithub:github_issue_label {'id': 'buldoz:bug'} does not exist",
+  "ms": 396.4
+ },
+ {
+  "type": "github_issue_label",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.1,
+  "notes": {
+   "natural key pids": [],
+   "rpc counts": {
+    "Configure": 2,
+    "ImportResourceState": 2,
+    "ReadDataSource": 1,
+    "ReadResource": 4
+   }
+  }
+ }
+]

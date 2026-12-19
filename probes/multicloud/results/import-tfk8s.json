@@ -1,0 +1,16 @@
+{
+ "import_s": 0.37,
+ "build_s": 0.24,
+ "types": 80,
+ "skipped": 1,
+ "skipped_examples": {
+  "tfk8s:kubernetes_manifest": "no id attribute and no identity schema attribute required for import among the resource's attributes"
+ },
+ "notes": 0,
+ "notes_examples": [],
+ "ownership": {
+  "state_only": 80
+ },
+ "identity_id": 80,
+ "bulk": 0
+}

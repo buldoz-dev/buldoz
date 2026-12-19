@@ -1,0 +1,706 @@
+[
+ {
+  "type": "-",
+  "step": "start",
+  "ok": true,
+  "ms": 388.5
+ },
+ {
+  "type": "-",
+  "step": "whoami",
+  "ok": true,
+  "ms": 427.1,
+  "notes": {
+   "identity": {
+    "principal": "33333333-3333-3333-3333-333333333333",
+    "identity": {
+     "subscription_id": "00000000-0000-0000-0000-000000000001",
+     "tenant_id": "00000000-0000-0000-0000-000000000002"
+    }
+   }
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "plan create",
+  "ok": true,
+  "ms": 2.3,
+  "notes": {
+   "planned unknowns": [
+    "id"
+   ]
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "create",
+  "ok": true,
+  "ms": 20163.6,
+  "notes": {
+   "identifier": {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg"
+   },
+   "pid": "tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_resource_group/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg\"}",
+   "markers in state": {
+    "buldoz:address": "rg",
+    "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+    "buldoz:stack": "probe",
+    "team": "infra"
+   }
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 33.7,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "plan update",
+  "ok": true,
+  "ms": 4.0,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "update",
+  "ok": true,
+  "ms": 13.2
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 20.2
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 5.5,
+  "notes": {
+   "observed changes": {
+    "tags": [
+     {
+      "buldoz:address": "rg",
+      "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz:stack": "probe",
+      "team": "platform"
+     },
+     {
+      "foreign": "x",
+      "team": "platform"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 2.0,
+  "notes": {
+   "revert requires_replace": []
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "revert",
+  "ok": true,
+  "ms": 5.8,
+  "notes": {
+   "after revert (drifted keys: drifted \u2192 now)": {
+    "tags": [
+     {
+      "foreign": "x",
+      "team": "platform"
+     },
+     {
+      "buldoz:address": "rg",
+      "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz:stack": "probe",
+      "foreign": "x",
+      "team": "platform"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "by_owner",
+  "ok": true,
+  "ms": 10.5,
+  "notes": {
+   "owner pids": [
+    "tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_resource_group/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg\"}"
+   ]
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 7.1,
+  "notes": {
+   "recover": {
+    "found": {
+     "pid": "tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_resource_group/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg\"}",
+     "identifier": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg"
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "import",
+  "ok": true,
+  "ms": 3.8,
+  "notes": {
+   "import pid == create pid": true,
+   "imported tags": {
+    "buldoz:address": "rg",
+    "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+    "buldoz:stack": "probe",
+    "foreign": "x",
+    "team": "platform"
+   }
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 1.5,
+  "notes": {
+   "requires_replace": [
+    [
+     "location"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "plan create",
+  "ok": true,
+  "ms": 2.1,
+  "notes": {
+   "planned unknowns": [
+    "dns_servers",
+    "guid",
+    "id",
+    "subnet"
+   ]
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "create",
+  "ok": true,
+  "ms": 10019.4,
+  "notes": {
+   "identifier": {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/virtualNetworks/bdz-vnet"
+   },
+   "pid": "tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_virtual_network/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/virtualNetworks/bdz-vnet\"}",
+   "markers in state": {
+    "buldoz:address": "network/vnet",
+    "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+    "buldoz:stack": "probe"
+   }
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 9.9,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "plan update",
+  "ok": true,
+  "ms": 3.1,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "update",
+  "ok": true,
+  "ms": 10019.6
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 21.7
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 12.6,
+  "notes": {
+   "observed changes": {
+    "tags": [
+     {
+      "buldoz:address": "network/vnet",
+      "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz:stack": "probe",
+      "tier": "net"
+     },
+     {
+      "foreign": "x",
+      "tier": "net"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 3.3,
+  "notes": {
+   "revert requires_replace": []
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "revert",
+  "ok": true,
+  "ms": 10025.1,
+  "notes": {
+   "after revert (drifted keys: drifted \u2192 now)": {
+    "tags": [
+     {
+      "foreign": "x",
+      "tier": "net"
+     },
+     {
+      "buldoz:address": "network/vnet",
+      "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz:stack": "probe",
+      "foreign": "x",
+      "tier": "net"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "by_owner",
+  "ok": true,
+  "ms": 5.1,
+  "notes": {
+   "owner pids": []
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 2.9,
+  "notes": {
+   "recover": {
+    "not_found": true
+   }
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "import",
+  "ok": true,
+  "ms": 6.5,
+  "notes": {
+   "import pid == create pid": true,
+   "imported tags": {
+    "buldoz:address": "network/vnet",
+    "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+    "buldoz:stack": "probe",
+    "foreign": "x",
+    "tier": "net"
+   }
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 2.2,
+  "notes": {
+   "requires_replace": [
+    [
+     "location"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "plan create",
+  "ok": true,
+  "ms": 2.8,
+  "notes": {
+   "planned unknowns": [
+    "id",
+    "network_security_group_id",
+    "route_table_id"
+   ]
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "create",
+  "ok": true,
+  "ms": 10022.9,
+  "notes": {
+   "identifier": {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/virtualNetworks/bdz-vnet/subnets/bdz-sub"
+   },
+   "pid": "tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_subnet/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/virtualNetworks/bdz-vnet/subnets/bdz-sub\"}"
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 9.6,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "plan update",
+  "ok": true,
+  "ms": 3.6,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "update",
+  "ok": true,
+  "ms": 10023.8
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.2,
+  "notes": {
+   "natural key pids": []
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 0.0,
+  "notes": {
+   "recover": {
+    "not_found": true
+   }
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "import",
+  "ok": true,
+  "ms": 7.9,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 4.1,
+  "notes": {
+   "requires_replace": [
+    [
+     "virtual_network_name"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "plan create",
+  "ok": true,
+  "ms": 2.7,
+  "notes": {
+   "planned unknowns": [
+    "id"
+   ]
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "create",
+  "ok": true,
+  "ms": 10030.1,
+  "notes": {
+   "identifier": {
+    "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/networkSecurityGroups/bdz-nsg"
+   },
+   "pid": "tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_network_security_group/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/networkSecurityGroups/bdz-nsg\"}",
+   "markers in state": {
+    "buldoz:address": "network/nsg",
+    "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+    "buldoz:stack": "probe"
+   }
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 12.9,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "plan update",
+  "ok": true,
+  "ms": 4.0,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "update",
+  "ok": true,
+  "ms": 10021.6
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 22.1
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 7.1,
+  "notes": {
+   "observed changes": {
+    "tags": [
+     {
+      "buldoz:address": "network/nsg",
+      "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz:stack": "probe",
+      "t": "1"
+     },
+     {
+      "foreign": "x",
+      "t": "1"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 2.3,
+  "notes": {
+   "revert requires_replace": []
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "revert",
+  "ok": true,
+  "ms": 10022.1,
+  "notes": {
+   "after revert (drifted keys: drifted \u2192 now)": {
+    "tags": [
+     {
+      "foreign": "x",
+      "t": "1"
+     },
+     {
+      "buldoz:address": "network/nsg",
+      "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+      "buldoz:stack": "probe",
+      "foreign": "x",
+      "t": "1"
+     }
+    ]
+   }
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "by_owner",
+  "ok": true,
+  "ms": 14.2,
+  "notes": {
+   "owner pids": [
+    "tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_network_security_group/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/networkSecurityGroups/bdz-nsg\"}"
+   ]
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 9.5,
+  "notes": {
+   "recover": {
+    "found": {
+     "pid": "tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_network_security_group/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/networkSecurityGroups/bdz-nsg\"}",
+     "identifier": {
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg/providers/Microsoft.Network/networkSecurityGroups/bdz-nsg"
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "import",
+  "ok": true,
+  "ms": 5.8,
+  "notes": {
+   "import pid == create pid": true,
+   "imported tags": {
+    "buldoz:address": "network/nsg",
+    "buldoz:managed-by": "q7k2m4p9x3rtbv5n",
+    "buldoz:stack": "probe",
+    "foreign": "x",
+    "t": "1"
+   }
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 2.5,
+  "notes": {
+   "requires_replace": [
+    [
+     "location"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "delete",
+  "ok": true,
+  "ms": 10014.6
+ },
+ {
+  "type": "azurerm_network_security_group",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 5.4,
+  "notes": {
+   "absent": true
+  }
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "delete",
+  "ok": true,
+  "ms": 10012.5
+ },
+ {
+  "type": "azurerm_subnet",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 8.7,
+  "notes": {
+   "absent": true
+  }
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "delete",
+  "ok": true,
+  "ms": 10012.1
+ },
+ {
+  "type": "azurerm_virtual_network",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 7.4,
+  "notes": {
+   "absent": true
+  }
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "delete",
+  "ok": true,
+  "ms": 20019.7
+ },
+ {
+  "type": "azurerm_resource_group",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 6.1,
+  "notes": {
+   "absent": true,
+   "rpc counts": {
+    "ApplyResourceChange": 15,
+    "Configure": 2,
+    "GetMetadata": 1,
+    "GetResourceIdentitySchemas": 1,
+    "GetSchema": 1,
+    "ImportResourceState": 4,
+    "ListResource": 6,
+    "PlanResourceChange": 30,
+    "ReadDataSource": 1,
+    "ReadResource": 23
+   }
+  }
+ }
+]

@@ -1,0 +1,49 @@
+{
+ "identity": {
+  "data_source": "kubernetes_server_version",
+  "fields": {},
+  "principal": "version"
+ },
+ "identity_config": [
+  "cluster"
+ ],
+ "kind": "tfk8s",
+ "launch": {
+  "auto_mtls": false
+ },
+ "max_inflight": 8,
+ "ownership_codec": {
+  "case_sensitive": true,
+  "keys": {
+   "address": "buldoz.dev/address",
+   "managed_by": "buldoz.dev/managed-by",
+   "stack": "buldoz.dev/stack"
+  },
+  "value_charset": "[A-Za-z0-9._-]",
+  "value_max": 63
+ },
+ "provider": "registry.opentofu.org/hashicorp/kubernetes",
+ "provider_config": {
+  "config_path": "config.kubeconfig"
+ },
+ "types": {
+  "tfk8s:kubernetes_config_map_v1": {
+   "identity": [
+    "id"
+   ],
+   "tf_type": "kubernetes_config_map_v1"
+  },
+  "tfk8s:kubernetes_deployment_v1": {
+   "identity": [
+    "id"
+   ],
+   "tf_type": "kubernetes_deployment_v1"
+  },
+  "tfk8s:kubernetes_namespace_v1": {
+   "identity": [
+    "id"
+   ],
+   "tf_type": "kubernetes_namespace_v1"
+  }
+ }
+}
