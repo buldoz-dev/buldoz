@@ -1,0 +1,53 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:0b829b8d462aec5481c161d98952a6e748fecce78df28ad595221e7a6c697c6a"
+  },
+  "resources": [
+    {
+      "address": "only-add",
+      "backend": "fake.default",
+      "properties": {
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "first",
+              "Status": "Enabled"
+            }
+          ]
+        },
+        "Name": "only-add"
+      },
+      "type": "fake:Composite"
+    },
+    {
+      "address": "set-then-add",
+      "backend": "fake.default",
+      "properties": {
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "first",
+              "Status": "Enabled"
+            }
+          ],
+          "TransitionDefaultMinimumObjectSize": "all_storage_classes_128K"
+        },
+        "Name": "set-then-add"
+      },
+      "type": "fake:Composite"
+    }
+  ],
+  "stack": "demo"
+}

@@ -104,6 +104,12 @@
         ],
         "resource": "fake:{config.account}:Composite/{Name}"
       },
+      "update:config": {
+        "actions": [
+          "fake:PutCompositeConfig"
+        ],
+        "resource": "fake:{config.account}:Composite/{Name}"
+      },
       "update:encryption": {
         "actions": [
           "fake:PutEncryption",

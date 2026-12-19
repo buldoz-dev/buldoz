@@ -1,0 +1,27 @@
+{
+  "covers": [
+    "FE-24"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.missing_required",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Composite `b`: name `b-1`; set_lifecycle(transition_default_minimum_object_size 'all_storage_classes_128K'); no add_lifecycle_rule (rules is required)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A required list with an add_ method left empty is refused when synth ends."
+}

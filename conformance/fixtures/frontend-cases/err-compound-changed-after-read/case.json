@@ -1,0 +1,29 @@
+{
+  "covers": [
+    "FE-24"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.changed_after_read",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Composite `s`: name `s-1`, lifecycle_configuration {rules: [{id: r0, status: Enabled}]}.",
+    "fake:Parent `count`: description = apply(<s.lifecycle_configuration.rules>, the list's length as text) (known: a literal).",
+    "s.add_lifecycle_rule(id r1, status Enabled)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "set_/add_ must not change a property an apply already read."
+}

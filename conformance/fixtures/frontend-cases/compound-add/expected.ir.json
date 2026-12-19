@@ -1,0 +1,82 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:0b829b8d462aec5481c161d98952a6e748fecce78df28ad595221e7a6c697c6a"
+  },
+  "resources": [
+    {
+      "address": "cors/cors-log",
+      "backend": "fake.default",
+      "properties": {
+        "Labels": [
+          "b",
+          "a"
+        ],
+        "Name": "cors-log"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "site",
+      "backend": "fake.default",
+      "properties": {
+        "CorsRules": [
+          {
+            "AllowedMethods": [
+              "GET"
+            ],
+            "AllowedOrigins": [
+              "*"
+            ]
+          },
+          {
+            "AllowedMethods": [
+              "PUT",
+              "POST"
+            ],
+            "AllowedOrigins": [
+              "https://example.com"
+            ],
+            "MaxAge": 600
+          }
+        ],
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "r0",
+              "Status": "Enabled"
+            },
+            {
+              "ExpirationInDays": 30,
+              "Id": "r1",
+              "Status": "Enabled"
+            },
+            {
+              "ExpirationInDays": 90,
+              "Id": "r2",
+              "Status": "Disabled"
+            },
+            {
+              "Id": "r3",
+              "Status": "Enabled"
+            }
+          ]
+        },
+        "Name": "site-1"
+      },
+      "type": "fake:Composite"
+    }
+  ],
+  "stack": "demo"
+}

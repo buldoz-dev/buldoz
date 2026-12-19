@@ -1,0 +1,52 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:0b829b8d462aec5481c161d98952a6e748fecce78df28ad595221e7a6c697c6a"
+  },
+  "resources": [
+    {
+      "address": "by-args",
+      "backend": "fake.default",
+      "properties": {
+        "Encryption": {
+          "Algorithm": "KMS",
+          "KeyId": "k1"
+        },
+        "Name": "by-args",
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "RestrictPublicBuckets": false
+        }
+      },
+      "type": "fake:Composite"
+    },
+    {
+      "address": "by-methods",
+      "backend": "fake.default",
+      "properties": {
+        "Encryption": {
+          "Algorithm": "KMS",
+          "KeyId": "k1"
+        },
+        "Name": "by-methods",
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "RestrictPublicBuckets": false
+        }
+      },
+      "type": "fake:Composite"
+    }
+  ],
+  "stack": "demo"
+}

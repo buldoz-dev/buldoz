@@ -10,6 +10,7 @@ from typing import Any
 
 from buldoz_core import Diagnostic, canonicalize
 
+from .methods import method_kind, method_names
 from .paths import parse_pointer, schema_node
 
 __all__ = ["check_entries"]
@@ -110,6 +111,20 @@ def _check_entry(entry: Mapping[str, Any], diags: list[Diagnostic]) -> None:
         if other is not None:
             bad("registry.build.name_collision", f"{other} and {key} both map to {name!r}", "names", key)
         siblings[(parent, name)] = key
+
+    # (10) front-end methods: each on a path that can have one, no two with one name, none named like a property
+    methods = entry.get("methods") or {}
+    for key in methods:
+        if method_kind(entry, key) is None:
+            bad("registry.build.unknown_method", f"methods lists {key}, which cannot have a front-end method",
+                "methods", key)
+    top = {name for key, name in (entry.get("names") or {}).items() if key.count("/") == 1}
+    for name, keys in method_names(entry, methods).items():
+        if len(keys) > 1:
+            bad("registry.build.method_collision", f"{' and '.join(keys)} both get the method {name}()", "methods", keys[-1])
+        if name in top:
+            bad("registry.build.method_collision", f"the method {name}() of {keys[0]} is also a property name",
+                "methods", keys[0])
 
 
 def _check_collections(entries: Mapping[str, Mapping[str, Any]], ns: str, diags: list[Diagnostic]) -> None:

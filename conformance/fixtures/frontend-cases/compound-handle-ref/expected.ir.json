@@ -1,0 +1,110 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:0b829b8d462aec5481c161d98952a6e748fecce78df28ad595221e7a6c697c6a"
+  },
+  "resources": [
+    {
+      "address": "key",
+      "backend": "fake.default",
+      "properties": {
+        "Description": {
+          "$t": "ref",
+          "address": "store",
+          "path": [
+            "Encryption",
+            "KeyId"
+          ]
+        }
+      },
+      "type": "fake:Parent"
+    },
+    {
+      "address": "lowered",
+      "backend": "fake.default",
+      "properties": {
+        "Description": "kms"
+      },
+      "type": "fake:Parent"
+    },
+    {
+      "address": "rule-id",
+      "backend": "fake.default",
+      "properties": {
+        "Description": {
+          "$t": "ref",
+          "address": "store",
+          "path": [
+            "LifecycleConfiguration",
+            "Rules",
+            1,
+            "Id"
+          ]
+        }
+      },
+      "type": "fake:Parent"
+    },
+    {
+      "address": "store",
+      "backend": "fake.default",
+      "properties": {
+        "Encryption": {
+          "Algorithm": "KMS",
+          "KeyId": "k1"
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "r0",
+              "Status": "Enabled"
+            },
+            {
+              "Id": "r1",
+              "Status": "Disabled"
+            }
+          ]
+        },
+        "Name": "store-1"
+      },
+      "type": "fake:Composite"
+    },
+    {
+      "address": "whole",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "whole",
+        "Policy": {
+          "encryption": {
+            "$t": "ref",
+            "address": "store",
+            "path": [
+              "Encryption"
+            ]
+          },
+          "first_rule": {
+            "$t": "ref",
+            "address": "store",
+            "path": [
+              "LifecycleConfiguration",
+              "Rules",
+              0
+            ]
+          }
+        }
+      },
+      "type": "fake:Named"
+    }
+  ],
+  "stack": "demo"
+}

@@ -141,9 +141,43 @@ Merge rules:
   keyword or reserved by `Resource` gets a trailing `_`, [12 § B2](12-frontend.md#b2-modules-and-classes));
   layers only list exceptions, and a name for a path the schema does not
   have is a build error. **(proposal)**
+- `methods` is derived by the build the same way, layers listing the
+  exceptions ([Front-end methods](#front-end-methods)).
 - Every field of the merged entry carries `provenance: layer + source file`
   (stored in a side table of the bundle, not in the entry, so it doesn't
   affect lookups).
+
+### Front-end methods
+
+`methods` ([02](02-registry.md#type-entry)) lists the generated methods of
+compound properties ([12 § A9](12-frontend.md#a9-compound-properties)),
+keyed by JSON Pointer, the stem in the Python spelling of `names`:
+
+| Path | Method | Derived stem |
+|---|---|---|
+| top-level object property with declared `properties` | `set_<stem>` | its name: `/Encryption` → `encryption` |
+| list property (`items`) at the top level | `add_<stem>` | singular of its name: `/CorsRules` → `cors_rule` |
+| list property in a top-level object property | `add_<stem>` | singular of the names joined by `_`: `/LifecycleConfiguration/Rules` → `lifecycle_configuration_rule` |
+
+- None for read-only paths, the ownership tag property, map types
+  (`additionalProperties` only), free-form JSON objects, or deeper paths.
+- Singular, by rule (`buldoz_registry.methods.singular`): `-ies` → `-y`;
+  `-sses`, `-xes`, `-ches`, `-shes`, `-uses` lose `-es`; a final `-s` is
+  dropped except after `s`, `u`, `i` (`ingress`, `status`, `analysis` stay).
+- **Naming overlay**: a layer's `methods` names the exceptions, keyed like
+  `names` — the short name (`/VersioningConfiguration: versioning`, so
+  `set_versioning`), an item name the path does not give
+  (`/LifecycleConfiguration/Rules: lifecycle_rule`), an irregular plural, or
+  `null` to remove a method. A key where no method can be is
+  `registry.build.unknown_method`. For AWS the exceptions sit in the curated
+  layer with the type's other hand-written facts.
+- Two derived methods with the same name, or a derived method named like a
+  top-level property (`add_rule` beside a property `AddRule`), are left out:
+  a layer names them. A collision left after the layers is
+  `registry.build.method_collision` (rule 10 of
+  [registry-entry.schema.json](registry-entry.schema.json)).
+- A bundle built before `methods` existed has none: its resources only take
+  the constructor form until rebuilt.
 
 ## Build output (bundle)
 

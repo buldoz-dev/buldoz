@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://buldoz.dev/schemas/registry-entry/0.1.json",
   "title": "Buldoz registry type entry 0.1 (compiled)",
-  "description": "One merged type entry as stored in a registry bundle (types/<entry-hash>.json, JCS), after the generated/curated/extracted/project layers are merged (11-registry-format.md). Information model: 02-registry.md + 11 § Per-property metadata. Provenance is NOT in the entry: it lives in the bundle's provenance.json side table. Path conventions: (a) wherever a path is a JSON value (create_only, covers, identity.primary, set_key, ...) it is an array of segments, strings for object keys and non-negative integers for list indexes, plus the string \"*\" meaning every element of a list; (b) wherever a path is a JSON object KEY (properties, names) it is a JSON Pointer (RFC 6901) built from the same segments: \"/VersioningConfiguration/Status\", \"/Tags/*/Key\", with ~0 and ~1 escapes; \"*\" is reserved for 'every list element' (no registry property may be named \"*\"). Semantic rules a schema cannot check, enforced by the registry build (bdz-registry build fails) and by the engine on load: (1) every path refers to a property or attribute of `schema`; (2) read_only and create_only/write_only are disjoint; (3) every non-read-only top-level property is covered by exactly one composite step; (4) a collection's child type declares ownership parent_exclusive with parent.type equal to this type iff mode is exclusive; (5) identity.natural_key is required when ownership.strategy is natural_key, and ownership.idempotency natural_key needs identity.natural_key; (6) at most one property declares autoname, and it is in identity.natural_key or create_only; (7) every normalizer ref exists in the engine catalog and has test vectors in the bundle; (8) derive keys are read_only attributes; (9) names covers every property and attribute path, and no two paths under the same parent map to the same snake_case name.",
+  "description": "One merged type entry as stored in a registry bundle (types/<entry-hash>.json, JCS), after the generated/curated/extracted/project layers are merged (11-registry-format.md). Information model: 02-registry.md + 11 § Per-property metadata. Provenance is NOT in the entry: it lives in the bundle's provenance.json side table. Path conventions: (a) wherever a path is a JSON value (create_only, covers, identity.primary, set_key, ...) it is an array of segments, strings for object keys and non-negative integers for list indexes, plus the string \"*\" meaning every element of a list; (b) wherever a path is a JSON object KEY (properties, names) it is a JSON Pointer (RFC 6901) built from the same segments: \"/VersioningConfiguration/Status\", \"/Tags/*/Key\", with ~0 and ~1 escapes; \"*\" is reserved for 'every list element' (no registry property may be named \"*\"). Semantic rules a schema cannot check, enforced by the registry build (bdz-registry build fails) and by the engine on load: (1) every path refers to a property or attribute of `schema`; (2) read_only and create_only/write_only are disjoint; (3) every non-read-only top-level property is covered by exactly one composite step; (4) a collection's child type declares ownership parent_exclusive with parent.type equal to this type iff mode is exclusive; (5) identity.natural_key is required when ownership.strategy is natural_key, and ownership.idempotency natural_key needs identity.natural_key; (6) at most one property declares autoname, and it is in identity.natural_key or create_only; (7) every normalizer ref exists in the engine catalog and has test vectors in the bundle; (8) derive keys are read_only attributes; (9) names covers every property and attribute path, and no two paths under the same parent map to the same snake_case name; (10) every methods key is a top-level object property with declared properties, or a list property at the top level or in such an object, neither read_only nor the ownership tag property; no two keys of the same kind (set_/add_) share a stem, and no method name (set_<stem>, add_<stem>) equals a top-level name.",
   "type": "object",
   "required": [
     "entry_version",
@@ -257,6 +257,17 @@
     },
     "names": {
       "description": "snake_case name of every property and attribute path, keyed by JSON Pointer (front-end binding, 12 § B2). '/QueueName' -> 'queue_name'. Nested paths name only their last segment.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/pointer"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]*$"
+      }
+    },
+    "methods": {
+      "description": "Front-end methods of compound properties (12 § A9), keyed by JSON Pointer: a top-level object property gets set_<stem>, a list property (top level, or in a top-level object property) gets add_<stem>; the stem is in the Python spelling of names. Derived by the registry build (11 § Front-end methods); layers list the exceptions. '/LifecycleConfiguration/Rules' -> 'lifecycle_rule' (add_lifecycle_rule).",
       "type": "object",
       "propertyNames": {
         "$ref": "#/$defs/pointer"

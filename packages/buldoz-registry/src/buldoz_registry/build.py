@@ -28,10 +28,13 @@ Merge rules (11 § Overlay files):
   each path's last segment; at the top level a Python keyword or a name
   ``Resource`` reserves gets a trailing ``_``, ``buldoz_core.naming``);
   layers only list the exceptions. **(proposal)**
+- ``methods`` (front-end ``set_``/``add_`` methods of compound properties,
+  12 § A9) is derived the same way (``methods.py``); layers list the
+  exceptions, ``null`` removing one.
 - Every merge point records ``{layer, source}`` in ``provenance.json``
   (pointer into the entry; ``"/"`` = the layer that introduced the type).
 
-After the merge the nine semantic rules of registry-entry.schema.json are
+After the merge the ten semantic rules of registry-entry.schema.json are
 checked (``checks.py``), every entry is validated against the schema, and
 no two types may bind to the same Python class (``binding_collision``); all
 diagnostics are reported together (``BuildError``).
@@ -61,6 +64,7 @@ from buldoz_core.registry import write_bundle
 
 from .cfn import load_cfn_sources
 from .checks import check_entries
+from .methods import derive_methods, method_kind
 from .paths import parse_pointer, pointer, schema_paths, snake_case
 
 __all__ = [
@@ -102,6 +106,8 @@ class BuildError(ValidationFailed):
     registry.build.vector_failed        a vector the engine's normalizer does not reproduce (rule 7)
     registry.build.derive_not_read_only derive key that is not a read_only attribute (rule 8)
     registry.build.name_collision       two sibling paths with the same snake_case name (rule 9)
+    registry.build.unknown_method       methods lists a path that cannot have a front-end method (rule 10)
+    registry.build.method_collision     two front-end methods with one name, or one named like a property (rule 10)
     registry.build.reserved_name        a top-level name that is a Python keyword or reserved by Resource
     registry.build.binding_collision    two types bound to the same Python module and class
     registry.entry_invalid              merged entry fails registry-entry.schema.json
@@ -389,6 +395,30 @@ def _with_names(entry: dict[str, Any], diagnostics: list[Diagnostic]) -> dict[st
     return out
 
 
+def _with_methods(entry: dict[str, Any], diagnostics: list[Diagnostic]) -> dict[str, Any]:
+    """``methods`` = the derived front-end methods of compound properties
+    (``methods.py``, 12 § A9), overlaid with the layers' exceptions (a stem,
+    or ``null`` to remove one). Collisions left after the layers are rule
+    10's (``checks.py``)."""
+    given = entry.get("methods") or {}
+    methods = derive_methods(entry)
+    for key, stem in given.items():
+        if method_kind(entry, key) is None:
+            diagnostics.append(Diagnostic(
+                "registry.build.unknown_method",
+                f"{entry['type']}: methods lists {key}, which is neither a top-level object property nor a list "
+                "property (top level or in one) that can have a front-end method", (entry["type"], "methods", key)))
+        elif stem is None:
+            methods.pop(key, None)
+        else:
+            methods[key] = stem
+    out = dict(entry)
+    out.pop("methods", None)
+    if methods:
+        out["methods"] = dict(sorted(methods.items()))
+    return out
+
+
 def _referenced(entries: Mapping[str, Mapping[str, Any]]) -> tuple[set[str], list[str]]:
     named: set[str] = set()
     cel: list[str] = []
@@ -433,7 +463,7 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
     ``skip_invalid``, a generated-only type's own diagnostics leave the type
     out instead (``BuildResult.skipped``)."""
     raw, provenance, diagnostics = merge(layers)
-    entries = {t: _with_names(e, diagnostics) for t, e in raw.items()}
+    entries = {t: _with_methods(_with_names(e, diagnostics), diagnostics) for t, e in raw.items()}
     for type_name in list(entries):
         if not type_name.startswith(f"{ns}:"):
             diagnostics.append(Diagnostic("registry.build.overlay_invalid",
