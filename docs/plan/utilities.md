@@ -912,13 +912,36 @@ Each step is usable on its own; none blocks the M6/M7 work.
 | 8 | ◆ U6 `bdz:Command`, if accepted | buldoz | (its own tests) |
 | 9 | ◆ `bdz import terraform`, utility slice per the migration table | buldoz | (its own design) |
 
-## ◆ Decisions for Antoine
+## Decided (Antoine, 2026-12-19)
 
-1. **Derived `unique` values**, public (like autonames) or keyed by a store
-   secret (U2). Recommendation: public.
-2. **Sink by default** for generators when a backend serves sink schemes;
-   **sink-backed rebuild** path (U3).
-3. **Provisioners**: ship `bdz:Command` (U6) last, or refuse for good.
+- **D1 (was ◆1):** derived `unique` values are **public**, derived like
+  autonames from (store, stack, address); nothing secret is ever derived.
+- **D2 (was ◆2):** generated secrets live **encrypted in state** by default
+  (sealed like other secret paths, 03); writing them to a secret store (sink)
+  is opt-in per resource. The sink-backed rebuild path is only needed for
+  resources that opt in.
+- **D3 (was ◆3):** **no `bdz:Command`** (U6 dropped). The answer to
+  provisioners and `null_resource` + `local-exec` is **inline providers**:
+  the provider SDK in a scripting language (Python now, TypeScript later)
+  lets users write their own resource type next to their program, run by the
+  engine like a provider (create/read/update/delete, diffable, journaled),
+  instead of untracked commands. This reverses spec 12's "dynamic providers:
+  not supported" (§ B9, FE-18) and needs its own design (worker lifecycle,
+  sandbox, how the IR names an inline type, rebuild/ownership).
+- **◆7 template subset: pending.** Proposal after looking at Pulumi: Pulumi
+  ships no `templatefile` in its SDKs; programs use the language's own
+  templating (f-strings, `string.Template`, Jinja2 in Python; template literals
+  in TypeScript) with `Output` interpolation. Full HCL compatibility exists
+  only in `pulumi-std` (`std.templatefile`), used by `pulumi convert` for
+  migrated code. Buldoz would do the same: native templating by default
+  (Buldoz's f-string tokens already carry unknowns through), and
+  `buldoz.fn.templatefile@1` with full Terraform syntax as a migration aid.
+
+## ◆ Decisions for Antoine (remaining)
+
+1. ~~Derived `unique` values~~ (D1).
+2. ~~Sink by default~~ (D2).
+3. ~~Provisioners~~ (D3).
 4. **`buldoz.command` lookup** for non-Python escape hatches (§ 5), or
    `@data_source` only.
 5. **`Settle(...)` edge** as the program-side consistency override (§ 3), or
