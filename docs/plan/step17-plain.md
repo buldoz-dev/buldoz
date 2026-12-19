@@ -224,7 +224,7 @@ Source of truth: `conformance/plain_skips.py`.
 | sink write failing after the create, F9, F13 | secret sinks need a Buldoz provider |
 | create whose polls fail | no LRO token: Pending and polls happen inside the provider's call |
 | F15 | no etag precondition: the lost update's retry is not refused |
-| PM-03, PM-04, PM-06, PM-07, PM-16, PM-19 | the permissions capability is a buldoz.v1 service: a plain provider is taken at overlay level (PM-11), nothing renders or enforces |
+| PM-03, PM-04, PM-05, PM-06, PM-07, PM-08, PM-09, PM-10, PM-13 (the field; its absence in plain mode runs), PM-14, PM-15, PM-16, PM-17, PM-19, `permissions check` and `policy` text (M7.3) | the permissions capability is a buldoz.v1 service: a plain provider is taken at overlay level (PM-11), nothing renders or enforces |
 | finding 6 (partial composite converged outside) | no composite steps |
 | finding 13 (store consistency error stops running actions) | a plain provider waits inside its call: an abort cannot stop the call already running |
 | EN-47 lost create of a tagless type | a tagless type whose identity the provider generates: found by markers or identity only, not by natural key |

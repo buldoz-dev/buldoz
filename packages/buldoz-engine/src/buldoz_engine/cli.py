@@ -16,12 +16,13 @@ actions failed, stale, exceeded or blocked.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import logging
 import os
 import re
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -232,6 +233,9 @@ def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dic
         from .observe import parse_duration
 
         settings["lock_timeout"] = parse_duration(args.lock_timeout)
+    settings["_store_url"] = project.store_url  # the store's own requirements in the plan's permissions (18)
+    if getattr(args, "permissions_check", None):  # `bdz apply --permissions-check` (18 § Pre-apply check)
+        settings["_permissions_check"] = args.permissions_check
     return {
         "stack": project.stack, "providers": project.providers(), "registries": project.registries,
         "project": project.name, "config": project.config, "secrets": secrets, "settings": settings,
@@ -358,6 +362,23 @@ def _show_plan(out: Output, result: Any) -> None:
                          export_values=getattr(result, "export_values", None)))
 
 
+def _permissions_event(out: Output, check: Mapping[str, Any] | None) -> None:
+    """``permissions.check`` (18 § CLI): before the plan's or apply's summary."""
+    if check is not None:
+        out.event("permissions.check", **check)
+
+
+def _show_check(out: Output, check: Mapping[str, Any] | None) -> None:
+    """``bdz plan --check-permissions``: the "Permissions" section."""
+    if check is None:
+        return
+    from .permissions import check_text
+
+    _permissions_event(out, check)
+    out.text("")
+    out.text(check_text(check, verbose=out.verbose))
+
+
 def _apply_exit(result: Any) -> int:
     status = result.status
     if status in ("finished", "refreshed", "planned"):
@@ -379,6 +400,7 @@ def _report_apply(out: Output, result: Any, values: Mapping[str, Any] | None = N
     code = _apply_exit(result)
     warnings = list(result.execution.warnings) if result.execution is not None else []
     exports = list(result.execution.exports) if result.execution is not None else []
+    _permissions_event(out, getattr(result, "permissions_check", None))
     out.event("apply", status=result.status, run_id=result.run_id, plan_hash=result.plan_hash,
               outcomes=result.outcomes, stale=result.execution.stale if result.execution is not None else [],
               warnings=warnings, exports=exports, message=result.message,
@@ -537,7 +559,8 @@ def cmd_plan(args: argparse.Namespace, out: Output) -> int:
         def plan() -> Any:
             return _run(project, args, out, store, plan_only=True, strict=args.strict, refresh=args.refresh,
                         no_secrets=args.no_secrets, plan_dir=args.out or project.plans_dir,
-                        targets=_targets(args), destroy=args.destroy)
+                        targets=_targets(args), destroy=args.destroy,
+                        settings_extra={"_check_permissions": True} if args.check_permissions else None)
 
         try:
             result = plan()
@@ -554,9 +577,17 @@ def cmd_plan(args: argparse.Namespace, out: Output) -> int:
     if result.status == "refused":
         raise CliError(result.message)
     _show_plan(out, result)
+    _show_check(out, result.permissions_check)
     if result.status == "strict":
         out.error(result.message)
         return EXIT_STRICT
+    if result.permissions_check is not None:  # without --strict a denial is a warning (18 § plan --check-permissions)
+        from .permissions import findings
+
+        denied = findings(result.permissions_check)
+        if denied:
+            out.warn(f"{len(denied)} permission{'' if len(denied) == 1 else 's'} this plan needs "
+                     f"{'is' if len(denied) == 1 else 'are'} denied to the apply identities (Permissions above)")
     return EXIT_CHANGES if args.detailed_exitcode and any(_changes(result.plan).values()) else EXIT_OK
 
 
@@ -646,6 +677,8 @@ def _apply_result(out: Output, result: Any, state: Mapping[str, Any], values: Ma
         out.error(result.message)
         return EXIT_STRICT
     if result.status == "refused":
+        if result.execution is not None:  # the permissions pre-check (08 step 4b): the run is recorded
+            return _report_apply(out, result, values)
         raise CliError(result.message)
     if result.status == "finished" and not result.actions and "plan_hash" not in state:
         _show_plan(out, result)
@@ -811,36 +844,135 @@ def _existing_store(project: Project, out: Output) -> Store | None:
 
 
 def _plan_objects(project: Project, artifact: Mapping[str, Any]
-                  ) -> tuple[dict[tuple[str, str], Any], dict[str, Any]]:
+                  ) -> tuple[dict[tuple[str, str], Any], dict[str, Any], dict[str, Any] | None]:
     """Plan mode (◆ M7.2): the identifiers of the objects the plan acts on,
     from the store's rows ((stack, address) and pid → identifier) when the
-    store exists and is the plan's; else none (patterns stay)."""
+    store exists and is the plan's; else none (patterns stay). M7.3: and the
+    store's ``meta`` (its keys: ``unwrap_key`` requirements)."""
+    from .permissions import plan_objects
+
     store = None
     try:
         store = open_store(project.store_url, create=False)
         meta, _ = store.meta()
-        if (meta.get("encryption") or {}).get("mode") == "full" or meta.get("store_id") != artifact.get("store_id"):
-            return {}, {}
+        if meta.get("store_id") != artifact.get("store_id"):
+            return {}, {}, None
+        if (meta.get("encryption") or {}).get("mode") == "full":
+            return {}, {}, meta
         stacks = {str(artifact.get("stack"))} | {str((a.get("from") or {}).get("stack"))
                                                   for a in artifact.get("actions") or [] if a.get("from")}
-        rows: dict[tuple[str, str], Any] = {}
-        by_pid: dict[str, Any] = {}
-        for stack in sorted(s for s in stacks if s and s != "None"):
-            for row in store.list_resources(stack, include_gone=True):
-                data = row.data
-                if isinstance(data.get("identifier"), Mapping) and data.get("status") != "gone":
-                    rows[(stack, row.address)] = data["identifier"]
-                    if data.get("pid"):
-                        by_pid[str(data["pid"])] = data["identifier"]
-                for old in data.get("deposed") or []:
-                    if isinstance(old, Mapping) and old.get("pid") and isinstance(old.get("identifier"), Mapping):
-                        by_pid[str(old["pid"])] = old["identifier"]
-        return rows, by_pid
+        by_stack = {stack: [{"address": r.address, "data": r.data}
+                            for r in store.list_resources(stack, include_gone=True)]
+                    for stack in sorted(s for s in stacks if s and s != "None")}
+        return (*plan_objects(by_stack), meta)
     except Exception:  # noqa: BLE001 - no store, another store, unreadable: patterns, as without rows
-        return {}, {}
+        return {}, {}, None
     finally:
         if store is not None:
             store.close()
+
+
+@contextlib.contextmanager
+def _permission_requirements(args: argparse.Namespace, out: Output, project: Project, *,
+                             phases: list[str] | None = None) -> Iterator[tuple[dict[str, Any], Any, Any]]:
+    """The aggregated document of ``bdz permissions show / policy / check``
+    (stack mode: synth or ``--ir``, rows, lock file, registry; plan mode:
+    ``--plan``), with the kinds' sources (providers kept up for render and
+    check while the block runs) and the backend instances (id → ``{kind,
+    config}``). No credentials, no cloud call."""
+    import tempfile
+
+    from .lock import LockFile
+    from .permissions import (
+        PermissionsError,
+        check_requirement_phase,
+        document,
+        open_sources,
+        plan_requirements,
+        settings_of,
+        stack_requirements,
+        store_requirements,
+    )
+
+    if args.plan and getattr(args, "ir", None):
+        raise CliError("--ir is for stack mode; a plan file already holds what it applies")
+    conf = settings_of(project.settings())
+    check_with = check_requirement_phase(project.settings())
+    scope_tags = conf["scope_tags"] if args.scope_tags is None else args.scope_tags
+    exclude = True if args.exclude_contingent else not conf["include_contingent"]
+    try:
+        engine_reqs = store_requirements(project.store_url)
+        if args.plan:
+            from .planfile import load_plan
+
+            artifact, plan_hash_ = load_plan(args.plan)
+            backends = dict(artifact.get("backends") or {})
+            kinds = {str(spec.get("kind")) for spec in backends.values()}
+            rows_by_key, by_pid, meta = _plan_objects(project, artifact)
+            with open_sources(project.providers(), project.registries, kinds, on_warning=out.warn) as sources:
+                raw, coverage = plan_requirements(artifact, sources=sources, store=engine_reqs, rows=rows_by_key,
+                                                  by_pid=by_pid, meta=meta, check_with=check_with)
+                doc = document(mode="plan", stack=str(artifact.get("stack") or project.stack), requirements=raw,
+                               coverage=coverage, phases=phases, backends=args.backend or None,
+                               targets=_targets(args), exclude_contingent=exclude, plan_hash=plan_hash_,
+                               scope_tags=scope_tags)
+                yield doc, sources, backends
+            return
+        store = _existing_store(project, out)
+        store_id = meta = None
+        try:
+            rows = _stack_rows(project, store, args, out) if store is not None else {}
+            if store is not None:
+                meta = store.meta()[0]
+                store_id = meta.get("store_id")
+            lock = LockFile.load(project.lock_path)
+            if args.ir:  # ◆ M7.2: a synthesized IR file (`bdz synth --out`), no program run
+                ir = json.loads(Path(args.ir).read_text("utf-8"))
+                consumed = list(lock.entries.values())  # every entry: synth did not say which it read
+            else:
+                with contextlib.ExitStack() as scratch:
+                    synth_store = store
+                    if synth_store is None:  # synth reads no row of a store that does not exist
+                        from buldoz_store.sqlite import SQLiteStore
+
+                        tmp = scratch.enter_context(tempfile.TemporaryDirectory(prefix="bdz-perm-"))
+                        synth_store = scratch.enter_context(contextlib.closing(
+                            SQLiteStore.open(Path(tmp) / "scratch.db", auto_init=True)))
+                    result = _run(project, args, out, synth_store, synth_only=True)
+                if result.status != "synthesized":
+                    raise CliError(result.message or f"synth {result.status}")
+                ir = result.ir
+                consumed = [lock.entries[k] for k in result.synth.consumed if k in lock.entries]
+            out.progress().phase("starting providers")
+        finally:
+            if store is not None:
+                store.close()
+        types = {str(n["type"]) for n in ir.get("resources") or []}
+        types |= {str(d["type"]) for d in rows.values() if isinstance(d.get("type"), str)}
+        types |= {str(e["kind"]).removeprefix("inventory:") for e in consumed
+                  if str(e.get("kind", "")).startswith("inventory:")}
+        backends = {}
+        kinds = {str(spec.get("kind")) for spec in (ir.get("backends") or {}).values()}
+        for data in rows.values():  # rows of backends the program dropped
+            record = data.get("backend_config")
+            if isinstance(record, Mapping) and record.get("kind"):
+                kinds.add(str(record["kind"]))
+                if isinstance(data.get("backend"), str):
+                    backends.setdefault(data["backend"], dict(record))
+            elif isinstance(data.get("backend"), str) and data["backend"] not in (ir.get("backends") or {}):
+                kinds.add(data["backend"].split(".", 1)[0])
+        backends.update(ir.get("backends") or {})
+        with open_sources(project.providers(), project.registries, kinds, on_warning=out.warn) as sources:
+            raw, coverage = stack_requirements(stack=project.stack, ir=ir, rows=rows,
+                                               entries=_registry_entries(project, types), sources=sources,
+                                               store=engine_reqs, lock_entries=consumed, store_id=store_id,
+                                               meta=meta, check_with=check_with)
+            doc = document(mode="stack", stack=project.stack, requirements=raw, coverage=coverage, phases=phases,
+                           backends=args.backend or None, targets=_targets(args), exclude_contingent=exclude,
+                           scope_tags=scope_tags)
+            yield doc, sources, backends
+    except PermissionsError as exc:
+        raise CliError(f"{exc.code}: {exc}") from None
 
 
 def cmd_permissions_show(args: argparse.Namespace, out: Output) -> int:
@@ -850,92 +982,203 @@ def cmd_permissions_show(args: argparse.Namespace, out: Output) -> int:
     backend. No credentials, no cloud call: providers are started for
     ``Describe`` and the pure ``Permissions`` call; the store is read
     (``state_read``) when it exists."""
-    import contextlib
-    import tempfile
+    from .permissions import render_text
 
-    from .lock import LockFile
-    from .permissions import (
-        PermissionsError,
-        document,
-        open_sources,
-        plan_requirements,
-        render_text,
-        stack_requirements,
-        store_requirements,
-    )
-
-    if args.plan and args.ir:
-        raise CliError("--ir is for stack mode; a plan file already holds what it applies")
     project = _project(args)
-    try:
-        engine_reqs = store_requirements(project.store_url)
-        if args.plan:
-            from .planfile import load_plan
-
-            artifact, plan_hash_ = load_plan(args.plan)
-            kinds = {str(spec.get("kind")) for spec in (artifact.get("backends") or {}).values()}
-            rows_by_key, by_pid = _plan_objects(project, artifact)
-            with open_sources(project.providers(), project.registries, kinds, on_warning=out.warn) as sources:
-                raw, coverage = plan_requirements(artifact, sources=sources, store=engine_reqs, rows=rows_by_key,
-                                                  by_pid=by_pid)
-            stack, mode = str(artifact.get("stack") or project.stack), "plan"
-        else:
-            plan_hash_ = None
-            store = _existing_store(project, out)
-            store_id = None
-            try:
-                rows = _stack_rows(project, store, args, out) if store is not None else {}
-                store_id = store.meta()[0].get("store_id") if store is not None else None
-                lock = LockFile.load(project.lock_path)
-                if args.ir:  # ◆ M7.2: a synthesized IR file (`bdz synth --out`), no program run
-                    ir = json.loads(Path(args.ir).read_text("utf-8"))
-                    consumed = list(lock.entries.values())  # every entry: synth did not say which it read
-                else:
-                    with contextlib.ExitStack() as scratch:
-                        synth_store = store
-                        if synth_store is None:  # synth reads no row of a store that does not exist
-                            from buldoz_store.sqlite import SQLiteStore
-
-                            tmp = scratch.enter_context(tempfile.TemporaryDirectory(prefix="bdz-perm-"))
-                            synth_store = scratch.enter_context(contextlib.closing(
-                                SQLiteStore.open(Path(tmp) / "scratch.db", auto_init=True)))
-                        result = _run(project, args, out, synth_store, synth_only=True)
-                    if result.status != "synthesized":
-                        raise CliError(result.message or f"synth {result.status}")
-                    ir = result.ir
-                    consumed = [lock.entries[k] for k in result.synth.consumed if k in lock.entries]
-                out.progress().phase("starting providers")
-            finally:
-                if store is not None:
-                    store.close()
-            types = {str(n["type"]) for n in ir.get("resources") or []}
-            types |= {str(d["type"]) for d in rows.values() if isinstance(d.get("type"), str)}
-            types |= {str(e["kind"]).removeprefix("inventory:") for e in consumed
-                      if str(e.get("kind", "")).startswith("inventory:")}
-            kinds = {str(spec.get("kind")) for spec in (ir.get("backends") or {}).values()}
-            for data in rows.values():  # rows of backends the program dropped
-                record = data.get("backend_config")
-                if isinstance(record, Mapping) and record.get("kind"):
-                    kinds.add(str(record["kind"]))
-                elif isinstance(data.get("backend"), str) and data["backend"] not in (ir.get("backends") or {}):
-                    kinds.add(data["backend"].split(".", 1)[0])
-            with open_sources(project.providers(), project.registries, kinds, on_warning=out.warn) as sources:
-                raw, coverage = stack_requirements(stack=project.stack, ir=ir, rows=rows,
-                                                   entries=_registry_entries(project, types), sources=sources,
-                                                   store=engine_reqs, lock_entries=consumed, store_id=store_id)
-            stack, mode = project.stack, "stack"
-        doc = document(mode=mode, stack=stack, requirements=raw, coverage=coverage, phases=_phases(args),
-                       backends=args.backend or None, targets=_targets(args),
-                       exclude_contingent=args.exclude_contingent, plan_hash=plan_hash_,
-                       scope_tags=args.scope_tags is not False)
-    except PermissionsError as exc:
-        raise CliError(f"{exc.code}: {exc}") from None
+    with _permission_requirements(args, out, project, phases=_phases(args)) as (doc, _, _):
+        pass
     out.event("permissions.requirements", **doc)
     if args.format == "json":
         out.text(json.dumps(doc, indent=2, sort_keys=True, ensure_ascii=False))
     else:
         out.text(render_text(doc, verbose=out.verbose))
     return EXIT_OK
+
+
+_RENDER_FIELDS = {"name_prefix": str, "max_document_size": int, "compact": bool}
+
+
+def _render_options(project: Project, kind: str) -> tuple[dict[str, Any], dict[str, str], str | None]:
+    """``[permissions.render.<kind>]``: the render request's fields
+    (``name_prefix``, ``max_document_size``, ``compact``), ``format``, and
+    the rest as provider options (strings, passed through)."""
+    from .permissions import settings_of
+
+    table = dict(settings_of(project.settings())["render"].get(kind) or {})
+    fmt = table.pop("format", None)
+    fields: dict[str, Any] = {}
+    for key, cast in _RENDER_FIELDS.items():
+        if key in table:
+            try:
+                fields[key] = cast(table.pop(key))
+            except (TypeError, ValueError):
+                raise CliError(f"[permissions.render.{kind}] {key}: expected {cast.__name__}") from None
+    options = {str(k): json.dumps(v) if isinstance(v, (Mapping, list, bool)) else str(v) for k, v in table.items()}
+    return fields, options, None if fmt is None else str(fmt)
+
+
+def _merge_phases(reqs: list[dict[str, Any]], phases: list[str]) -> tuple[list[dict[str, Any]], str]:
+    """``--merge-phases`` (one identity for several phases, 10 § Principles):
+    the requirements re-aggregated as one phase's — the broadest of them
+    (◆ M7.3: apply > secrets > observe > resolve), so read-only phases stay
+    read-only when merged alone."""
+    from .permissions import PHASES, aggregate
+
+    order = {p: i for i, p in enumerate(PHASES)}
+    provider_phases = [p for p in phases if p in ("resolve", "observe", "secrets", "apply")] or ["apply"]
+    merged = max(provider_phases, key=order.__getitem__)
+    return aggregate([{**r, "phase": merged if r["phase"] in provider_phases else r["phase"]} for r in reqs]), merged
+
+
+def cmd_permissions_policy(args: argparse.Namespace, out: Output) -> int:
+    """``bdz permissions policy`` (18 § CLI): provider-native documents per
+    (backend, phase) through each provider's pure render (``--format
+    native``), or the neutral list (``json``); a backend whose provider
+    renders nothing gets the neutral list, said on stderr. ``--out DIR``:
+    one file per document plus ``index.json``. No credentials, no cloud
+    call."""
+    from .permissions import STORE_BACKEND, render_documents, settings_of
+
+    project = _project(args)
+    conf = settings_of(project.settings())
+    phases = _phases(args)
+    documents: list[dict[str, Any]] = []
+    not_rendered: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    with _permission_requirements(args, out, project, phases=phases) as (doc, sources, backends):
+        reqs = list(doc["requirements"])
+        merged_phase = None
+        if args.merge_phases:
+            reqs, merged_phase = _merge_phases(reqs, phases or sorted({r["phase"] for r in reqs}))
+        index = {id(r): i for i, r in enumerate(reqs)}
+        by_backend: dict[str, list[dict[str, Any]]] = {}
+        for req in reqs:
+            target = req["backend"]
+            if target == STORE_BACKEND:  # the engine's own: through a provider of their kind (18 § Engine)
+                target = next((b for b, spec in sorted(backends.items()) if spec.get("kind") == req["kind"]),
+                              STORE_BACKEND)
+            by_backend.setdefault(target, []).append(req)
+        for backend, items in sorted(by_backend.items()):
+            spec = backends.get(backend) or {"kind": items[0]["kind"], "config": {}}
+            kind = str(spec.get("kind"))
+            source = sources.get(kind)
+            fields, options, fmt = _render_options(project, kind)
+            formats = list(((source.capability if source else None) or {}).get("render_formats") or [])
+            fmt = fmt or (formats[0] if formats else None)
+            if args.format == "json" or source is None or source.client is None or fmt not in formats:
+                if args.format != "json":
+                    out.warn(f"backend {backend}: its provider renders no documents"
+                             + (f" ({fmt!r})" if fmt else "") + "; the neutral list instead")
+                for phase in sorted({r["phase"] for r in items}):
+                    picked = [r for r in items if r["phase"] == phase]
+                    content = json.dumps({"permissions_version": 1, "backend": backend, "phase": phase,
+                                          "requirements": picked}, indent=2, sort_keys=True, ensure_ascii=False)
+                    documents.append({"backend": backend, "phase": phase, "name": f"{backend}-{phase}",
+                                      "media_type": "application/json", "format": "neutral", "content": content,
+                                      "requirements": [index[id(r)] for r in picked]})
+                continue
+            rendered = render_documents(
+                source, backend, spec.get("config") or {}, items, format=fmt,
+                name_prefix=fields.get("name_prefix") or f"buldoz-{doc['stack']}",
+                scope_tags=conf["scope_tags"] if args.scope_tags is None else args.scope_tags,
+                guard_markers=conf["guard_markers"] and not args.no_guard_markers,
+                compact=bool(args.compact or fields.get("compact")),
+                max_document_size=int(fields.get("max_document_size") or 0), options=options)
+            for item in rendered["documents"]:
+                picked = [items[i] for i in item["requirement_indexes"]]
+                documents.append({"backend": backend, "phase": merged_phase or picked[0]["phase"] if picked else "",
+                                  "name": item["name"], "media_type": item["media_type"], "format": fmt,
+                                  "content": item["content"], "requirements": [index[id(r)] for r in picked]})
+            not_rendered += [{"backend": backend, "requirement": index[id(items[n["requirement_index"]])],
+                              "reason": n["reason"]} for n in rendered["not_rendered"]]
+            warnings += [{"backend": backend, "code": w["code"], "message": w["message"],
+                          "requirements": [index[id(items[i])] for i in w["requirement_indexes"]]}
+                         for w in rendered["warnings"]]
+    counts: dict[tuple[str, str], int] = {}
+    for item in documents:
+        key = (item["backend"], item["phase"])
+        counts[key] = counts.get(key, 0) + 1
+        item["file"] = f"{item['backend']}.{item['phase']}.{counts[key]}.json"
+    index_doc = {"permissions_version": 1, "mode": doc["mode"], "stack": doc["stack"],
+                 **({"plan_hash": doc["plan_hash"]} if doc.get("plan_hash") else {}),
+                 "requirements": reqs, "coverage": doc["coverage"],
+                 "documents": [{k: v for k, v in d.items() if k != "content"} for d in documents],
+                 "not_rendered": not_rendered, "warnings": warnings}
+    out.event("permissions.requirements", **doc)
+    out.event("permissions.documents", documents=documents, not_rendered=not_rendered, warnings=warnings)
+    for item in not_rendered:
+        out.warn(f"backend {item['backend']}: not rendered: {reqs[item['requirement']]['action']} — {item['reason']}")
+    for item in warnings:
+        out.warn(f"backend {item['backend']}: {item['code']}: {item['message']}")
+    if args.out:
+        root = Path(args.out)
+        root.mkdir(parents=True, exist_ok=True)
+        for item in documents:
+            (root / item["file"]).write_text(item["content"].rstrip("\n") + "\n", "utf-8")
+        (root / "index.json").write_text(json.dumps(index_doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+                                         "utf-8")
+        out.text(f"{len(documents)} document{'' if len(documents) == 1 else 's'} written to {root} (index.json)")
+        return EXIT_OK
+    for item in documents:
+        out.text(f"# {item['file']}: {item['name']} ({item['media_type']}, {len(item['requirements'])} "
+                 f"requirement{'' if len(item['requirements']) == 1 else 's'})")
+        out.text(item["content"])
+    return EXIT_OK
+
+
+def _principal_flags(args: argparse.Namespace) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in args.principal or []:
+        backend, sep, principal = item.partition("=")
+        if not sep or not backend or not principal:
+            raise CliError(f"--principal {item!r}: expected <backend>=<principal>")
+        out[backend] = principal
+    return out
+
+
+def cmd_permissions_check(args: argparse.Namespace, out: Output) -> int:
+    """``bdz permissions check`` (18 § CLI): the requirements (stack or plan
+    mode; default phases observe, secrets, apply) against the principals
+    that will run them — ``--principal``, ``permissions.principals``, an
+    ``assume_role`` source's role, else the phase's ``WhoAmI`` — through each
+    provider's check with the ``check_with`` credentials. Exit 0 nothing
+    denied, 3 a denial (``--fail-on-unknown``: or an unknown), 1 error."""
+    from .credentials import PhaseAuth
+    from .permissions import CHECK_PHASES, check, check_text, configured_principal, findings, settings_of
+
+    project = _project(args)
+    settings = project.settings()
+    conf = settings_of(settings)
+    named = _principal_flags(args)
+    phases = _phases(args) or list(CHECK_PHASES)
+    with _permission_requirements(args, out, project, phases=phases) as (doc, sources, backends):
+        clients = {kind: s.client for kind, s in sources.items() if s.checks}
+        auth = PhaseAuth(settings.get("credentials"), clients, {b: s for b, s in backends.items()
+                                                                 if str(s.get("kind")) in clients})
+        for backend in sorted(auth.backends):
+            try:
+                auth.ensure(backend, conf["check_with"])
+            except Exception as exc:  # noqa: BLE001 - the check answers unknown, said here
+                out.warn(f"backend {backend}: credentials of phase {conf['check_with']} (check_with): {exc}")
+
+        def principal_of(backend: str, phase: str) -> str | None:
+            found = named.get(backend) or configured_principal(settings, backend, phase)
+            if found:
+                return found
+            try:
+                return auth.ensure(backend, phase).get("principal") or None
+            except Exception:  # noqa: BLE001 - not this job's credentials: unknown
+                return None
+
+        result = check(doc["requirements"], sources=sources, backends=backends, principal_of=principal_of,
+                       check_with=conf["check_with"], phases=phases)
+    blocking = findings(result, fail_on_unknown=args.fail_on_unknown)
+    out.event("permissions.check", **result)
+    if args.format == "json":
+        out.text(json.dumps(result, indent=2, sort_keys=True, ensure_ascii=False))
+    else:
+        out.text(check_text(result, verbose=out.verbose))
+    return EXIT_STRICT if blocking else EXIT_OK
 
 
 # ---- state
@@ -1600,10 +1843,14 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     p.add_argument("--out", metavar="DIR", help="directory of the plan file (default .buldoz/plans)")
     p.add_argument("--no-secrets", action="store_true", help="plan without the secrets phase")
     p.add_argument("--detailed-exitcode", action="store_true", help="exit 2 when the plan has actions")
+    p.add_argument("--check-permissions", action="store_true",
+                   help="check what the plan's apply needs against the apply identities (18)")
     p = add("apply", cmd_apply, "apply a plan file, or plan + confirm + apply")
     p.add_argument("plan", nargs="?", help="plan file")
     plan_options(p)
     p.add_argument("--expect-hash", metavar="HASH")
+    p.add_argument("--permissions-check", choices=("off", "warn", "enforce"),
+                   help="the permissions pre-check for this run (default: permissions.check, warn)")
     p.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     p.add_argument("--lock-timeout", metavar="DURATION", help="lease wait before exit 5 (default PT5M)")
     p = add("destroy", cmd_destroy, "delete every resource of the stack (apply --destroy)")
@@ -1628,21 +1875,38 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     _global_options(permissions, sub=True)
     pc = permissions.add_subparsers(dest="permissions_command", metavar="COMMAND")
     pc.required = True
+    def requirement_options(p: argparse.ArgumentParser) -> None:  # show, policy, check: the same document
+        p.add_argument("--plan", metavar="FILE", help="plan mode: what applying this plan file needs")
+        p.add_argument("--ir", metavar="FILE",
+                       help="stack mode from a synthesized IR file (`bdz synth --out`) instead of running the program")
+        p.add_argument("--phase", action="append", metavar="P[,P…]",
+                       help="resolve, observe, secrets, apply, state_read, state_write (repeatable)")
+        p.add_argument("--backend", action="append", metavar="ID", help="backend instance; `store` = the state store")
+        p.add_argument("--target", action="append", metavar="PREFIX", help="address prefix (repeatable)")
+        p.add_argument("--scope-tags", dest="scope_tags", action="store_true", default=None,
+                       help="ownership conditions where the provider says the cloud enforces them (default)")
+        p.add_argument("--no-scope-tags", dest="scope_tags", action="store_false")
+        p.add_argument("--exclude-contingent", action="store_true",
+                       help="drop what only a crash, a lost response or recover needs")
+
     p = add("show", cmd_permissions_show, "what the stack (or a plan file) needs, per backend and phase", pc)
-    p.add_argument("--plan", metavar="FILE", help="plan mode: what applying this plan file needs")
-    p.add_argument("--ir", metavar="FILE",
-                   help="stack mode from a synthesized IR file (`bdz synth --out`) instead of running the program")
-    p.add_argument("--phase", action="append", metavar="P[,P…]",
-                   help="resolve, observe, secrets, apply, state_read, state_write (repeatable)")
-    p.add_argument("--backend", action="append", metavar="ID", help="backend instance; `store` = the state store")
-    p.add_argument("--target", action="append", metavar="PREFIX", help="address prefix (repeatable)")
-    p.add_argument("--scope-tags", dest="scope_tags", action="store_true", default=None,
-                   help="ownership conditions where the provider says the cloud enforces them (default)")
-    p.add_argument("--no-scope-tags", dest="scope_tags", action="store_false")
-    p.add_argument("--exclude-contingent", action="store_true",
-                   help="drop what only a crash, a lost response or recover needs")
+    requirement_options(p)
     p.add_argument("--format", choices=("text", "json"), default="text",
                    help="json: the neutral document (permissions.schema.json)")
+    p = add("policy", cmd_permissions_policy, "provider-native policy documents per backend and phase", pc)
+    requirement_options(p)
+    p.add_argument("--format", choices=("native", "json"), default="native",
+                   help="native: through each provider's render (default); json: the neutral list")
+    p.add_argument("--out", metavar="DIR", help="one file per document (<backend>.<phase>.<n>.json) + index.json")
+    p.add_argument("--no-guard-markers", action="store_true",
+                   help="no deny on the engine's ownership markers (where the provider adds one)")
+    p.add_argument("--compact", action="store_true", help="action wildcards where they widen nothing")
+    p.add_argument("--merge-phases", action="store_true", help="one document set for the phases asked")
+    p = add("check", cmd_permissions_check, "check the requirements against the identities that will run them", pc)
+    requirement_options(p)
+    p.add_argument("--principal", action="append", metavar="B=ID", help="principal to check for backend B")
+    p.add_argument("--format", choices=("text", "json"), default="text")
+    p.add_argument("--fail-on-unknown", action="store_true", help="an unknown answer is a finding (exit 3)")
 
     state = commands.add_parser("state", help="inspect and maintain the state store")
     _global_options(state, sub=True)

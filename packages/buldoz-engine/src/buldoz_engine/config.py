@@ -42,7 +42,8 @@ DEFAULT_STORE = "sqlite:.buldoz/state.db"
 _KIND = re.compile(r"^[a-z][a-z0-9]*$")
 _TEMPLATE = re.compile(r"\{([^{}]+)\}")
 _SECTIONS = {"project", "config", "store", "registries", "providers", "refresh", "synth", "credentials", "env",
-             "reconcile"}  # [reconcile]: read by the reconciler (17)
+             "reconcile",  # [reconcile]: read by the reconciler (17)
+             "permissions"}  # [permissions]: the pre-apply check, documents (18, M7.3)
 
 
 class ConfigError(ValueError):
@@ -104,6 +105,7 @@ class Project:
     credentials: dict[str, Any]
     locked: bool
     raw: dict[str, Any] = field(default_factory=dict)  # merged document
+    permissions: dict[str, Any] = field(default_factory=dict)  # [permissions] (18 § CLI, M7.3)
 
     @property
     def lock_path(self) -> Path:
@@ -130,6 +132,8 @@ class Project:
             out["encryption"] = {"allowed_keks": list(keks)}
         if self.previous_stacks:
             out["previous_stacks"] = list(self.previous_stacks)
+        if self.permissions:
+            out["permissions"] = copy.deepcopy(self.permissions)
         return out
 
     def secret_refs(self) -> list[str]:
@@ -379,8 +383,41 @@ def load_project(
         stack=stack_name, previous_stacks=previous, config=values, store_url=store_url,
         registries=registries, registry_versions=versions, provider_specs=providers, refresh=refresh,
         synth_timeout=synth_timeout, credentials=dict(merged.get("credentials") or {}), locked=bool(locked),
-        raw=merged,
+        raw=merged, permissions=_permissions(merged.get("permissions") or {}),
     )
+
+
+_PERMISSION_CHOICES = {"check": ("off", "warn", "enforce"), "unknown": ("warn", "fail"),
+                       "check_with": ("resolve", "observe", "secrets", "apply")}
+_PERMISSION_FLAGS = ("scope_tags", "guard_markers", "include_contingent")
+
+
+def _permissions(table: Mapping[str, Any]) -> dict[str, Any]:
+    """``[permissions]`` (18 § CLI, M7.3): ``check``, ``unknown``,
+    ``check_with``, the render flags, ``principals.<backend>.<phase>``
+    (provider-native identities) and ``render.<kind>`` (provider options,
+    passed through)."""
+    if not isinstance(table, Mapping):
+        raise ConfigError("[permissions] must be a table")
+    known = {*_PERMISSION_CHOICES, *_PERMISSION_FLAGS, "principals", "render"}
+    unknown = sorted(set(table) - known)
+    if unknown:
+        raise ConfigError(f"[permissions]: unknown key(s): {', '.join(unknown)}")
+    for key, choices in _PERMISSION_CHOICES.items():
+        if key in table and table[key] not in choices:
+            raise ConfigError(f"[permissions] {key} = {table[key]!r}: one of {', '.join(choices)}")
+    for key in _PERMISSION_FLAGS:
+        if key in table and not isinstance(table[key], bool):
+            raise ConfigError(f"[permissions] {key} must be true or false")
+    for backend, phases in (table.get("principals") or {}).items():
+        if not isinstance(phases, Mapping) or not all(
+                p in _PERMISSION_CHOICES["check_with"] and isinstance(v, str) and v for p, v in phases.items()):
+            raise ConfigError(f"[permissions.principals.{backend!r}]: phase = \"<principal>\" (phases resolve, "
+                              "observe, secrets, apply)")
+    for kind, options in (table.get("render") or {}).items():
+        if not isinstance(options, Mapping):
+            raise ConfigError(f"[permissions.render.{kind}] must be a table")
+    return copy.deepcopy(dict(table))
 
 
 def _absolute_store(url: str, base: Path) -> str:

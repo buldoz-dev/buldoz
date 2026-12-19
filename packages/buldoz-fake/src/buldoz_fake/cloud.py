@@ -1067,6 +1067,17 @@ class FakeCloud:
             out.add(json.dumps(c, sort_keys=True))
         return out
 
+    @staticmethod
+    def _guards_met(conditions: list[dict[str, Any]], req: dict[str, Any]) -> list[dict[str, Any]]:
+        """A statement's conditions less the marker guards (``request_tag_keys``
+        ``disjoint``: render ``guard_markers``) the requirement meets: its
+        calls set no request tag on those keys (a requirement names, as
+        ``request_tag`` conditions, every marker its calls write: 18 §
+        Ownership conditions)."""
+        written = {c.get("key") for c in req.get("conditions") or [] if c.get("kind") == "request_tag"}
+        return [c for c in conditions if not (c.get("kind") == "request_tag_keys" and c.get("op") == "disjoint"
+                                              and not written & set(c.get("keys") or []))]
+
     def simulate(self, principal: str, requirements: list[dict[str, Any]]) -> dict[str, Any]:
         """18 § check, the fake's checking API (like iam:SimulatePrincipalPolicy):
         each requirement against ``principal``'s enforced statements — allowed
@@ -1094,7 +1105,7 @@ class FakeCloud:
             wanted = self._condition_set(req.get("conditions") or [])
             match = next((n for n, s in enumerate(statements) if s["action"] == req.get("action")
                           and selector_covers(s["resource"], req.get("resource") or {"any": True})
-                          and self._condition_set(s["conditions"]) <= wanted), None)
+                          and self._condition_set(self._guards_met(s["conditions"], req)) <= wanted), None)
             if match is None:
                 results.append({"index": index, "decision": "denied", "denied_by": "not_granted",
                                 "reason": "not granted by any statement (implicit deny)"})
