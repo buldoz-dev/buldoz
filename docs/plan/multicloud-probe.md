@@ -588,13 +588,42 @@ can produce the **skeleton** (calls, identifiers, update keys from Azure
 
 ## Part 3: real-cloud runs, cost-wise
 
-Nothing here touches AWS test-infra yet. Every AWS change below (outbound
-federation, the runner's role policy, Secrets Manager entries, the nightly
-job) needs Antoine's go and goes through the buldoz-aws `test-infra/**` PR
-flow.
+### Decided (Antoine, 2026-12-19): one bootstrap and test-infra per provider
+
+Each provider repository owns its test infrastructure in its own cloud, the
+way buldoz-aws does (a small hand-deployed bootstrap that rarely changes,
+then a `test-infra/` stack applied by Buldoz itself, a scheduled runner, a
+janitor, a budget, results reported to GitHub through a GitHub App). No cloud
+depends on another cloud's runner:
+
+| Provider repo | Bootstrap (by hand, rarely) | Runner | Credentials | Reports to GitHub |
+|---|---|---|---|---|
+| buldoz-aws | CloudFormation template (exists) | CodeBuild + EventBridge Scheduler (exists) | the CodeBuild role | GitHub App key in Secrets Manager (exists) |
+| buldoz-gcp | a `gcloud` script run once in Cloud Shell (project, APIs, service account, state bucket, Cloud Build trigger + Cloud Scheduler, budget) | Cloud Build (free tier: 2,500 build-min/month) on a Cloud Scheduler job | the build's own service account; no key, no federation | GitHub App key in Secret Manager |
+| buldoz-azure | a Bicep template deployed once from Cloud Shell (resource group, managed identity, storage for state, Container Apps job on a cron, budget) | Container Apps job (monthly free grant) | its user-assigned managed identity; no secret, no federation | GitHub App key in Key Vault |
+| GitHub provider tests | the `buldoz-sandbox` org + its App (below) | GitHub Actions in a repo of `buldoz-sandbox` (that org's own free minutes, not buldoz-dev's) | the sandbox App's installation token | native |
+
+Consequences:
+- No AWS outbound identity federation, no Workload Identity Federation pool
+  trusting AWS, no Azure federated credential: each runner uses its cloud's
+  native workload identity. The subsections below on federation from the AWS
+  runner are kept as a **superseded alternative**.
+- One stored secret per cloud, the GitHub App private key used to report,
+  kept in that cloud's secret store. ◆ One App (`buldoz-ci`) with its key in
+  three stores, or one App per provider repo (rotation and blast radius
+  limited to one cloud). Recommended: one App per provider repo.
+- `test-infra/` of buldoz-gcp and buldoz-azure is applied by Buldoz too:
+  through hashicorp/google and azurerm on the plain path first (this probe
+  shows it works once natural identities are fixed, G1), then through the
+  native drivers as they land.
+- Kubernetes and PostgreSQL tests stay on local containers (kind/k3s,
+  postgres) inside whichever runner hosts them; no cloud bill.
+
+Nothing here touches AWS test-infra.
 
 ### What would run
 
+*(Superseded by the table above for where it runs; the type lists stay.)*
 Nightly, from the existing CodeBuild runner (AWS test account, eu-north-1):
 - **GCP:** network, subnetwork, firewall and bucket through tfgoogle;
   later the same types through a native driver.
@@ -803,10 +832,10 @@ Each step is one PR.
    holding the tf content first and the native driver later (proposed,
    mirrors tf-aws's open question 1), vs tf content in the engine repo until
    a native driver starts.
-4. ◆ **D4: GCP credential path.** WIF OIDC provider trusting AWS outbound JWTs,
-   the same mechanism as Azure (proposed), vs WIF's AWS provider with
-   exported session credentials (no AWS-side enablement, but credentials in
-   environment variables).
+4. ~~D4: GCP credential path~~ — superseded (Antoine, 12-19): each provider
+   has its own bootstrap and runner in its own cloud, using native workload
+   identity (§ Part 3, Decided). New ◆: one GitHub App per provider repo
+   (recommended) or `buldoz-ci`'s key copied into each cloud's secret store.
 5. ◆ **D5: Azure scope.** Dedicated subscription + Contributor (proposed;
    resource group creation needs subscription scope) vs a custom role
    limited to `Microsoft.Resources/subscriptions/resourceGroups/*`,
