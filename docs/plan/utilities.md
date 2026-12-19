@@ -1049,6 +1049,25 @@ All of ◆1–◆13 are decided (D1–D14 above), except three parts of ◆9: th
 and a declared `[build]` step (later or never). They are settled with the
 assets implementation step.
 
+## Addendum (12-19): the remaining utility providers
+
+A short pass over the utility providers the study left out, to confirm none
+needs a new primitive. Each lands in a bucket D1–D14 already defines; none
+reopens a decision.
+
+| Provider | What it does | Where it lands |
+|---|---|---|
+| hashicorp/**dns** | data sources: A/AAAA, CNAME, MX, NS, PTR, SRV, TXT lookups; resources: RFC 2136 dynamic DNS updates | **lookups** `lookup:bdz.dns.*`, lock-pinned like `http.get` ([U7](#u7-engine-lookups-pinned-in-the-lock), cap D12) — worth adding to the lookup catalog's build order (real user base); the dynamic-update resources are a real (tiny) provider, out of scope here |
+| carlpett/**sops** | decrypt sops-encrypted files (age, KMS, PGP) into values | a **lookup returning secret handles** (U7 × U3): the ciphertext file is project data, the decrypted values enter the plan as sensitive and are HMAC'd, never printed; decryption keys come from the phase's credentials. Flagged for the lookup catalog (GitOps teams) |
+| loafoe/**htpasswd** | bcrypt / apr1 password hashes, salted | **generator** ([U3](#u3-generated-secrets)): a salted hash is exactly the generated-secret case (`bdz:Password` with a `hash=` form, or a generator of its own); the salt makes it non-derivable, so never a D1 derived value |
+| scottwinkler/**shell** | CRUD through shell scripts | answered by **D3**: `bdz.Command` / project providers; nothing to add |
+| hashicorp/**assert**, testing providers | validation predicates on values | **policies (CEL)** and provider functions (D5); assertions on a plan belong to policy, not to a provider in the graph |
+| ivoronin/macaddress, jq-style, b64-style | niche value generation or parsing | derived values (D1/U2) or the language itself (D4/D5); no action |
+
+Conclusion: no new primitive. Actions kept: `bdz.dns.*` and a sops lookup go
+on the lookup catalog's list when U7 is built; htpasswd-style hashes ride the
+generator step (U3).
+
 ## Sources
 
 Provider docs (registry pages:
