@@ -60,6 +60,7 @@ from .backend import BackendClient
 from .diff import tags_to_map
 from .knowledge import mask_echoes
 from .markers import encode
+from .progress import OFF
 from .sensitive import marker_paths, registry_sensitive, scrub, strip_paths
 
 __all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observation_hash", "observe", "observe_children",
@@ -154,13 +155,16 @@ def observe(
     stale_backends: set[str] | frozenset[str] = frozenset(),
     now: _dt.datetime | None = None,
     report: dict[str, Any] | None = None,
+    progress: Any = OFF,
 ) -> dict[str, dict[str, Any]]:
     """``nodes``: IR nodes by address. ``rows``: row data by address (live
     rows only matter). ``backends``: IR backends ``{id: {kind, config}}`` plus
     the backends of rows. ``codecs``: ownership codec per backend id.
     ``max_age``: seconds, or a function of the type. ``invalidated``: pid →
     latest event time (05 § events). ``stale_backends``: backends whose event
-    history was lost (every row stale)."""
+    history was lost (every row stale). ``progress``: the status line's
+    reporter (13 § Status line): the resources read, a (backend, type)
+    group at a time."""
     if refresh not in ("full", "auto", "none"):
         raise ValueError(f"refresh mode {refresh!r}: auto, full or none")
     now = now or _dt.datetime.now(_dt.UTC)
@@ -303,8 +307,21 @@ def observe(
 
     groups = [(backend_id, type_name, addresses) for (backend_id, type_name), addresses in sorted(wanted.items())
               if backend_id in backends]
+    count = sum(len(addresses) for _, _, addresses in groups)
+    if count:
+        progress.phase(f"observing {count} resource{'' if count == 1 else 's'}", total=count)
+
+    def counted(backend_id: str, type_name: str, addresses: set[str]) -> dict[str, Any]:
+        failed = True
+        try:
+            out = one_type(backend_id, type_name, addresses)
+            failed = False
+            return out
+        finally:
+            progress.end((backend_id, type_name), failed=failed, count=len(addresses))
+
     observations: dict[str, dict[str, Any]] = {}
-    for part in _concurrently(groups, one_type, backends, clients):
+    for part in _concurrently(groups, counted, backends, clients):
         observations.update(part["observations"])
         for key in ("partial", "read", "cached"):
             report[key].extend(part[key])

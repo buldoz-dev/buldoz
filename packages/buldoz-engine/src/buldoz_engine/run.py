@@ -94,6 +94,7 @@ from .observe import DEFAULT_MAX_AGE, observe, observe_children, parse_duration
 from .plan import PlanError, plan_hash
 from .plan import plan as make_plan
 from .planfile import write_plan
+from .progress import progress_of
 from .recover import RecoverReport, recover
 from .registry_pins import RegistryNotPinned, pin_registries
 from .remote import RemoteSecretError, RemoteSecrets, StackReader, needs_bookkeeping
@@ -361,11 +362,13 @@ def _run(
     auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
 
     read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆: the executor's retry settings
+    progress = progress_of(settings)  # the CLI's status line (13 § Status line), else a no-op
 
     def ready(started_clients: Mapping[str, BackendClient]) -> None:
         for kind, client in started_clients.items():
             client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
             client.read_retry = read_retry
+            client.progress = progress
 
     starting.on_ready = ready
     starting.start()
@@ -413,6 +416,7 @@ def _run(
         synth_readers[:] = [resolver]
         if from_state:
             return rows, row_data, _state_ir(stack, rows, bundles, entry)
+        progress.phase("synthesizing")
         lock = LockFile.load(str(lock_path or entry.parent / "buldoz.lock"))
         pin_registries(lock, bundles, mode)  # 11 § Pinning: strict refuses an unpinned bundle
         with perf.phase("synth"):
@@ -439,6 +443,7 @@ def _run(
             return refused(str(exc))
         if synth_only:
             return RunResult("synthesized", {"actions": [], "summary": {}}, "", ir, synth=last_synth[0])
+        progress.phase("starting providers")
         clients = starting.wait()  # a plain dict from here on (the hot paths index it)
         all_backends.update(ir.get("backends", {}))
         if whoami_only:
@@ -470,6 +475,7 @@ def _run(
             return refused(str(exc), ir)
         # ---- observe credentials + whoami first (10): identity check + ownership codec
         codecs = {}
+        progress.phase("checking credentials")
         try:
             for backend_id in sorted(used):
                 with perf.phase("whoami"):
@@ -486,6 +492,7 @@ def _run(
         # ---- recover (03 § Recover): before planning, never for a plan
         recovery = None
         if not plan_only:
+            progress.phase("recovering")
             with perf.phase("recover"):
                 recovery = recover(store=store, stack=stack, clients=clients, backends=all_backends,
                                    registries=bundles, store_id=store_id, codecs=settings["ownership_codecs"],
@@ -507,6 +514,7 @@ def _run(
         invalidated: dict[str, _dt.datetime] = {}
         stale_backends: set[str] = set()
         if refresh == "auto":
+            progress.phase("reading change feeds")
             with perf.phase("events"):
                 cursors = _pull_events(store, stack, sorted(used), all_backends, clients, invalidated,
                                        stale_backends, initialise=not plan_only)
@@ -518,18 +526,20 @@ def _run(
                 nodes=nodes, rows=row_data, backends=all_backends, clients=clients, registries=bundles,
                 codecs=settings["ownership_codecs"], store_id=store_id, stack=stack, hmac_key=hmac_key,
                 refresh=refresh, max_age=_max_age(settings), invalidated=invalidated, stale_backends=stale_backends,
-                report=report,
+                report=report, progress=progress,
             )
         if strict and report["partial"]:
             incomplete = "; ".join(sorted({_incomplete_read(p) for p in report["partial"]}))
             return RunResult("refused", {"actions": [], "summary": {}}, "", ir, observations,
                              message=f"--strict: incomplete observation ({incomplete}): drift cannot be asserted")
+        progress.phase("reading collections")
         with perf.phase("observe.children"):
             children = observe_children(rows=row_data, backends=all_backends, clients=clients, registries=bundles,
                                         hmac_key=hmac_key, refresh=refresh)
         settings["_plain"] = {}  # hmac v → plaintext the planner hashed (15): executor, plan-file seal
         reader = synth_readers[0]
         synth_reads = {s: [r.to_wire() for r in used.values()] for s, used in reader.rows_used.items()}
+        progress.phase("planning")
         try:
             with perf.phase("plan"):
                 artifact = make_plan(
@@ -576,6 +586,7 @@ def _run(
             return RunResult("declined", artifact, digest_, ir, observations, recovery=recovery,
                              message="apply declined: nothing changed")
 
+        progress.phase("checking credentials")
         try:
             for backend_id in sorted(used):  # 10: apply credentials only now, checked before any mutation
                 auth.ensure(backend_id, "apply")
@@ -848,7 +859,9 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
                 and any(covers(s, a) for s in subtrees)}
         with perf.phase("observe"):
             observations = observe(nodes={}, rows=live, backends=backends, clients=clients, registries=registries,
-                                   codecs=codecs, store_id=store_id, stack=stack, hmac_key=hmac_key, refresh="full")
+                                   codecs=codecs, store_id=store_id, stack=stack, hmac_key=hmac_key, refresh="full",
+                                   progress=progress_of(settings))
+        progress_of(settings).phase("writing observations")
         written = 0
         for address in sorted(live):
             obs = observations.get(address)

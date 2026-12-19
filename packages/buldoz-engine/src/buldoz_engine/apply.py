@@ -47,6 +47,7 @@ from .knowledge import hmac_value
 from .migrate import MigratingStore
 from .observe import observation_hash, observe, observe_children
 from .planfile import EmbeddedRegistry, PlanFileError, check_plan_auth, load_plan
+from .progress import progress_of
 from .recover import recover
 from .remote import RemoteSecrets, exports_changed_since_plan
 from .run import _DEFAULT_HMAC, RunResult, _clients, _run_hmac_key, run_keys
@@ -165,6 +166,7 @@ def _apply_plan_in(
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
         client.read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆
+        client.progress = progress_of(settings)
     settings.setdefault("refresh_credentials", auth.refresh)
     settings["principals"] = auth.principals
     secret_values = SecretValues(secrets, auth=auth, on_value=redactor.add)
@@ -316,7 +318,8 @@ def _check_observations(executor: Executor, plan: Mapping[str, Any], *, clients,
     rows = {a: r.data for a, r in executor._rows.items()}
     codecs = executor.codecs
     observations = observe(nodes=nodes, rows=rows, backends=backends, clients=clients, registries=registries,
-                           codecs=codecs, store_id=store_id, stack=plan["stack"], hmac_key=hmac_key)
+                           codecs=codecs, store_id=store_id, stack=plan["stack"], hmac_key=hmac_key,
+                           progress=executor.progress)
     executor.observations = dict(observations)
     out.update(observations)
     children = observe_children(rows=rows, backends=backends, clients=clients, registries=registries,

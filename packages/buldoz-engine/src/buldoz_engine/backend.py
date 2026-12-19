@@ -44,6 +44,7 @@ from buldoz_provider.goplugin import PluginClient, launch
 from . import perf
 from . import plain as _plain
 from .environment import provider_env
+from .progress import OFF
 
 __all__ = [
     "BackendClient",
@@ -423,6 +424,8 @@ class BackendClient:
         # 05 § observe ◆: incomplete reads of a retryable class are read again
         # (the run sets it from its settings, ReadRetry.from_settings).
         self.read_retry = ReadRetry()
+        # 13 § Status line: the run's reporter (a re-read's pause shows as a warning)
+        self.progress: Any = OFF
 
     @property
     def binary_hash(self) -> str:
@@ -654,7 +657,11 @@ class BackendClient:
                 log.info("observe %s %s: %s; read again in %.2f s (attempt %d of %d)", backend_id,
                          _describe_read(req, requests[i]), describe_errors(out[i]["partial"]), pause,
                          attempt + 1, limit)
-            time.sleep(pause)
+            throttled = any(e.get("class") == "Throttled" for e in errors)
+            with self.progress.waiting(("observe", threading.get_ident()),
+                                       "throttled, retrying" if throttled else "read incomplete, retrying",
+                                       seconds=pause, warning=True):
+                time.sleep(pause)
             attempt += 1
             order = sorted(again)
             answers = self._observe_once(backend_id, config, [again[i][0] for i in order], phase)

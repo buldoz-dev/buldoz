@@ -67,6 +67,7 @@ from .faults import FaultyStore, faults
 from .knowledge import contains_unknown, hmac_value, interp_text
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_tag_list, source_wants
+from .progress import progress_of
 from .ratelimit import FamilyLimiter, RateLimits
 from .sensitive import (
     MISSING,
@@ -92,6 +93,10 @@ _NOT_DONE = ("failed", "blocked", "stale", "exceeded")
 _RETRIED = frozenset({"Transient", "Throttled", "OperationInProgress"})
 # Executor threads at most, whatever the providers declare (sum of max_inflight).
 _MAX_WORKERS = 256
+# 13 § Status line: what an action of each kind is doing
+_VERBS = {"create": "creating", "update": "updating", "revert": "reverting", "resume": "resuming",
+          "delete": "deleting", "release": "releasing", "record": "recording", "move": "moving",
+          "await_move": "awaiting", "adopt": "adopting", "replace.create": "replacing", "replace.delete": "deleting"}
 # Classes of a create attempt that may have created the object (its answer lost, or
 # the provider gave up waiting for it to settle): a later match may be that object.
 _MAYBE_DONE = frozenset({"Transient", "OperationInProgress"})
@@ -303,6 +308,8 @@ class Executor:
         self.refresh_credentials: Callable[..., None] | None = settings.get("refresh_credentials")
         # ◆ DX audit E5: called (on the scheduling thread) with each outcome as its action ends
         self.on_outcome: Callable[[ActionOutcome], None] | None = settings.get("_on_outcome")
+        # 13 § Status line: actions started/finished, waits (a no-op without the CLI's line)
+        self.progress = progress_of(settings)
         # 10 § Identity check: principals per phase, recorded in runs.actor.
         self.principals: Callable[[], Mapping[str, Any]] | None = settings.get("principals")
         self.limits = RateLimits()
@@ -437,11 +444,16 @@ class Executor:
         wants = [(self.stack, subtree) for subtree in subtrees] + list(foreign or [])
         # 04 § Time: the deadline counts from before the successful attempt was sent
         leases, started = acquire_ordered(self.store, wants, holder, ttl=self.lease_ttl,
-                                          lock_timeout=self.lock_timeout, clock=boottime)
+                                          lock_timeout=self.lock_timeout, clock=boottime, sleep=self._lease_pause)
         with self._lock:
             self._leases.extend(leases)
         self._lease_deadline = started + self.lease_ttl
         threading.Thread(target=self._renew_loop, name="buldoz-lease-renew", daemon=True).start()
+
+    def _lease_pause(self, seconds: float) -> None:
+        """A lease held by another run: wait (shown on the status line), then try again."""
+        with self.progress.waiting("lease", "lease held by another run, retrying", seconds=seconds):
+            time.sleep(seconds)
 
     def _renew_loop(self) -> None:
         while not self._stop_renew.wait(self.lease_ttl / 3):
@@ -539,6 +551,7 @@ class Executor:
         completed: queue.SimpleQueue[Future] = queue.SimpleQueue()
         workers = self._workers()
         aborted_swept = False
+        self.progress.phase("applying", total=len(actions))
 
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="buldoz-exec") as pool:
 
@@ -574,6 +587,7 @@ class Executor:
             def finish(action_id: str) -> list[str]:
                 """``action_id`` is finished or blocked: its dependents, in plan order."""
                 done.add(action_id)
+                self.progress.end(action_id, failed=result.outcomes[action_id].status == "failed")
                 if self.on_outcome is not None:
                     try:
                         self.on_outcome(result.outcomes[action_id])
@@ -618,6 +632,7 @@ class Executor:
         return max(1, min(_MAX_WORKERS, sum(limits)))
 
     def _timed_action(self, action: Mapping[str, Any], outcome: ActionOutcome) -> None:
+        self.progress.begin(outcome.id, outcome.address, _VERBS.get(outcome.kind, outcome.kind))
         started = time.monotonic()
         try:
             self._run_action(action, outcome)
@@ -1155,44 +1170,46 @@ class Executor:
                         raise
                 dead: ProviderError | None = None
                 retag = False
-                while isinstance(result, Pending):
-                    # the provider accepted the call: from now on, a failure (a poll that
-                    # fails, the deadline) does not say whether the operation completes
-                    lost[0] = True
-                    if result.identifier is not None:
-                        made[0] = result.identifier
-                    self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
-                                                        "outcome": {"identifier": made[0]}})
-                    if time.monotonic() > deadline:
-                        # still running in the cloud: whether it ends well is not known
-                        raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
-                                            code="DeadlineExceeded", outcome_unknown=True)
-                    time.sleep(min(max(result.retry_after, 0.02), 2.0))
-                    token_ = result.lro_token
-                    try:
-                        result = self._attempts(
-                            action, outcome, seq, "poll", deadline,
-                            lambda token_=token_: client.poll(backend_id, config, type_name=type_name,
-                                                              lro_token=token_, deadline=self._wall(deadline)))
-                    except ProviderError as exc:
-                        if op == "create" and exc.identifier is not None:
-                            # ◆ (F5) the create finished, its tag call failed: the
-                            # object is tagged by the next attempt (a definite error: kept)
-                            tagging[0] = exc.identifier
-                            if exc.error_class not in _RETRIED or time.monotonic() >= deadline:
+                # 13 § Status line: the whole operation (its polls and the pauses between them)
+                with self.progress.waiting((action["id"], "operation"), "operation running", label=address):
+                    while isinstance(result, Pending):
+                        # the provider accepted the call: from now on, a failure (a poll that
+                        # fails, the deadline) does not say whether the operation completes
+                        lost[0] = True
+                        if result.identifier is not None:
+                            made[0] = result.identifier
+                        self._journal_update(address, seq, {"status": "pending", "lro_token": result.lro_token,
+                                                            "outcome": {"identifier": made[0]}})
+                        if time.monotonic() > deadline:
+                            # still running in the cloud: whether it ends well is not known
+                            raise ProviderError("Fatal", f"{address}: operation did not finish before its deadline",
+                                                code="DeadlineExceeded", outcome_unknown=True)
+                        time.sleep(min(max(result.retry_after, 0.02), 2.0))
+                        token_ = result.lro_token
+                        try:
+                            result = self._attempts(
+                                action, outcome, seq, "poll", deadline,
+                                lambda token_=token_: client.poll(backend_id, config, type_name=type_name,
+                                                                  lro_token=token_, deadline=self._wall(deadline)))
+                        except ProviderError as exc:
+                            if op == "create" and exc.identifier is not None:
+                                # ◆ (F5) the create finished, its tag call failed: the
+                                # object is tagged by the next attempt (a definite error: kept)
+                                tagging[0] = exc.identifier
+                                if exc.error_class not in _RETRIED or time.monotonic() >= deadline:
+                                    raise
+                                retag = True
+                                break
+                            # 05 § poll ◆: a token still answering a retryable error once
+                            # its retries are spent names an operation the provider lost
+                            # (restarted) or one that failed retryably (Cloud Control's
+                            # FAILED with ErrorCode Throttling…): polling it again cannot
+                            # end. The operation is sent again, within the deadline.
+                            if exc.error_class not in _RETRIED or getattr(exc, "deadline_reached", False) \
+                                    or time.monotonic() >= deadline:
                                 raise
-                            retag = True
+                            dead = exc
                             break
-                        # 05 § poll ◆: a token still answering a retryable error once
-                        # its retries are spent names an operation the provider lost
-                        # (restarted) or one that failed retryably (Cloud Control's
-                        # FAILED with ErrorCode Throttling…): polling it again cannot
-                        # end. The operation is sent again, within the deadline.
-                        if exc.error_class not in _RETRIED or getattr(exc, "deadline_reached", False) \
-                                or time.monotonic() >= deadline:
-                            raise
-                        dead = exc
-                        break
                 if retag:
                     continue
                 if dead is None:
@@ -1307,7 +1324,11 @@ class Executor:
                 self._journal_update(address, seq, {"attempt": attempt})
             except Exception:  # noqa: BLE001 - poll of a closed entry: the counter is informative
                 pass
-            time.sleep(pause)
+            if pause > 0:
+                with self.progress.waiting((action["id"], "retry"),
+                                           "throttled, retrying" if cls == "Throttled" else f"{cls}, retrying",
+                                           label=address, seconds=pause, warning=True):
+                    time.sleep(pause)
             if before_retry is not None and cls != "Throttled":
                 found = before_retry()
                 if found is not None:
@@ -1417,7 +1438,8 @@ class Executor:
             attempt += 1
             with self._lock:
                 self._stats["lag_waits"] += 1
-            time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
+            with self.progress.waiting((action["id"], "settle"), "settling", label=action["address"]):
+                time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
 
     def _lost_create(self, action: Mapping[str, Any], desired: Mapping[str, Any] | None, token: str,
                      identifier: Any, lost: ProviderError) -> Done | None:
@@ -1683,7 +1705,8 @@ class Executor:
             attempt += 1
             with self._lock:
                 self._stats["lag_waits"] += 1
-            time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
+            with self.progress.waiting((action["id"], "settle"), "settling", label=address):
+                time.sleep(max(0.0, min(self._lag_pause(attempt), give_up - time.monotonic())))
             obs = self._observe_one(action, done.identifier)
             if obs is None:
                 continue
