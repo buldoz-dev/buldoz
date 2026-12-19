@@ -839,42 +839,36 @@ Each step is one PR.
 | 6 | **Real clouds**: the Part 3 setup, the nightly job in the AWS runner (outbound federation, two token files), janitors, budgets; then the `buldoz-sandbox` GitHub tests | buldoz-aws test-infra (Antoine's go) + the two repos | nightly green on GCP and Azure; first real run settles the Azure "Other issuer" question |
 | 7 | **Spec sync**: 05 (overlay keys `read_id_format` config, `tag_attribute` object/path, `absent_if`, `normalize`, `owner_index`), 09 (`auto` rule), 13 (default provider), mapping-format § 4/9/10/12/14/15/16 | buldoz, buldoz-aws | CF-01 |
 
-## ◆ Decisions
+## Decisions
 
-1. ◆ **D1: default identity for generated plain types.** Natural identity +
-   `read_id` (proposed; the probe shows `id` leaks objects on google and
-   breaks relationship types) vs keeping tf-aws step 4's `id` default with a
-   per-provider override.
-2. ◆ **D2: home of the mapping format spec.** Move `mapping-format.md` and the
-   family classification files to the engine repo, since the format is
-   cloud-neutral (proposed), or keep it in buldoz-aws with GCP/Azure annexes.
-3. ◆ **D3: repositories.** `buldoz-gcp` + `buldoz-azure` from step 5, each
-   holding the tf content first and the native driver later (proposed,
-   mirrors tf-aws's open question 1), vs tf content in the engine repo until
-   a native driver starts.
-4. ~~D4: GCP credential path~~ — superseded (Antoine, 12-19): each provider
-   has its own bootstrap and runner in its own cloud, using native workload
-   identity (§ Part 3, Decided). Reporting: one `buldoz-ci` App, one key per
-   cloud, repo-scoped tokens; separate sandbox App for GitHub tests.
-5. ◆ **D5: Azure scope.** Dedicated subscription + Contributor (proposed;
-   resource group creation needs subscription scope) vs a custom role
-   limited to `Microsoft.Resources/subscriptions/resourceGroups/*`,
-   `Microsoft.Network/*` and `Microsoft.Storage/*`.
-6. ◆ **D6: hard stop.** Budgets with alerts only (proposed, at < $1/month
-   expected) vs GCP's disable-billing function (risky) and nothing equivalent
-   on Azure pay-as-you-go.
-7. ◆ **D7: refresh of label-less types** (G8): re-read every row in `auto`
-   below a size threshold (proposed) vs per-type `max_age: 0` in overlays.
-8. ◆ **D8: owner index for plain providers** (G15, tf-aws ◆ 9): an optional
-   `owner_index` backend (Resource Graph, Asset Inventory, Tagging API)
-   (proposed) vs list-everything plus parent fan-out (G13) only.
-9. ◆ **D9: Kubernetes.** Plain path only, with nested tag path and SSA left to
-   the provider (proposed), vs a native driver later (schemas from the
-   cluster, resourceVersion, watch). Not before the GCP/Azure steps.
-10. ◆ **D10: GitHub.** Tests only in `buldoz-sandbox` with the App (as asked);
-    low `max_inflight` (2) for the github kind because of secondary rate
-    limits.
-11. ◆ **D11: grant-like replace-only relationships.** The planner orders
-    delete-then-create on the same natural key and flags the gap window
-    (proposed) vs refusing such replaces without an explicit
-    `allow_gap = true` on the resource.
+All decided (Antoine, 12-19):
+
+1. **D1: natural identity + `read_id`** for generated plain types (the probe
+   showed `id` leaks objects on google and breaks relationship types);
+   tf-aws step 4's `id` default is superseded.
+2. **D2: the mapping format spec moves to the engine repo** (`mapping-format.md`
+   and the family classification files): the format is cloud-neutral; providers
+   keep annexes. (Done with the driver extraction step.)
+3. **D3: `buldoz-gcp` and `buldoz-azure` get their own repositories at step 5**,
+   each holding the tf content first and the native driver later, mirroring
+   buldoz-aws.
+4. ~~D4: GCP credential path~~ — superseded (12-19): each provider has its own
+   bootstrap and runner in its own cloud, using native workload identity
+   (§ Part 3, Decided). Reporting: one `buldoz-ci` App, one key per cloud,
+   repo-scoped tokens; separate sandbox App for GitHub tests.
+5. **D5: Azure = a dedicated test subscription with Contributor** (resource
+   group creation needs subscription scope); no custom narrow role.
+6. **D6: cost guard = budgets with alerts only** (expected < $1/month); no
+   disable-billing automation.
+7. **D7: label-less types re-read every row in `auto` refresh below a size
+   threshold**; no per-type `max_age: 0` overlays.
+8. **D8: an optional `owner_index` backend capability** (Azure Resource Graph,
+   GCP Asset Inventory, AWS Tagging API); list + parent fan-out stays the
+   fallback where no inventory service exists.
+9. **D9: Kubernetes stays on the plain path**; a native driver (cluster
+   schemas, resourceVersion, watch, SSA) not before the GCP/Azure steps.
+10. **D10: GitHub tests only in `buldoz-sandbox`** with the dedicated App;
+    `max_inflight: 2` for the github kind (secondary rate limits).
+11. **D11: grant-like replace-only relationships: the planner orders
+    delete-then-create on the same natural key and flags the gap window in
+    the plan**; no `allow_gap` ceremony.
