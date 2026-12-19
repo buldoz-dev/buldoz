@@ -151,7 +151,7 @@ extension-only tests are skipped with their reason from
 | FE-15 | Plan where a `known_reads` value is changed by the same plan (attribute updated, resource replaced) → plan error naming the `apply` origin. |
 | FE-16 | Autoname: omitted name → `autoname` in IR; resolved at plan to `prefix-<7 chars>` within the type's charset and length (prefix truncated, never the suffix); same store/stack/address → same name; replace → new generation, new name, create-before-destroy succeeds; alias move keeps the applied name. |
 | FE-17 | `ResourceOptions` → IR mapping, one assertion per row of 12 § A6, including `delete_before_replace`, `replace_on_changes`, `custom_timeouts` (Go durations → ISO 8601), `import_`, `additional_secret_outputs`. |
-| FE-18 | Unsupported Pulumi features (`transformations`, `deleted_with`, `version=`, dynamic providers, provider credential arguments) → error with the hint of 12 § B9. |
+| FE-18 | Unsupported Pulumi features (`transformations`, `deleted_with`, `version=`, dynamic providers, provider credential arguments) → error with the hint of 12 § B9. (dynamic providers: to be replaced by project providers, utilities D3) |
 | FE-19 | `ComponentResource` with `parent=self` → child addresses prefixed by the component name; `register_outputs` accepted; `group()` sugar gives the same addresses. |
 | FE-20 | `Config().require/get/require_secret`, `get_stack()`, `get_project()`, `StackReference().get_output()` (known `Output`, `.apply` runs immediately) and `.get_output_details().value` (literal). |
 | FE-21 | Default replacement order: create-before-destroy for provider-assigned/autonamed identity, delete-before-replace for a literal natural-key name; `create_before_destroy=True` with a literal natural key → planner error. |

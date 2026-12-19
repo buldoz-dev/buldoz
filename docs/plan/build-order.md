@@ -162,6 +162,10 @@ M7.3 done 2026-12-19 ([18 § M7.3 as built](../specs/m0/18-permissions.md#m73-as
 | F1 ✅ | Language-neutral front-end cases (`conformance/fixtures/frontend-cases`, 69 cases; 12 § A7 error codes, § A8), copied by buldoz-python (programs + runner; its relevant tests ported) and run here against the pinned Python programs; minimal TypeScript front-end under Deno (`[project] runtime = "deno"`, two-pipe channel, sandbox flags; 67 cases pass, 2 skipped: JavaScript truthiness and `==`), its CI; `program.python` optional, `program.runtime` (done 2026-12-19) | buldoz, buldoz-python, buldoz-javascript | FE-22, FE-23 |
 | F2 | TypeScript: generated `.d.ts` per bundle (`bdz sdk stubs`), in-process `testing.synth`, data sources, CLI property display in camelCase, publish to JSR | buldoz-javascript, buldoz | — |
 
+### Utility providers (proposal)
+
+What replaces hashicorp/random, null, time, local, external, template, tls, archive, http and cloudinit (derived values, generators, the plan's clock, pinned lookups, assets), with its own build order: [utilities.md](utilities.md).
+
 ## Notes on order
 
 - Step 1 established the test conventions every later step follows:
