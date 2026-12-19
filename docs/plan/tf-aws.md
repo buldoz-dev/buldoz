@@ -5,9 +5,9 @@ layer", build-order § After M1, M5). Provider chosen by Antoine:
 **hashicorp/aws** from `registry.opentofu.org`. Role (decision of 12-14):
 a user escape hatch beside the native `aws` provider, not a tier of it.
 
-Status: **plan, measured; build-order steps 1, 2 and 3 done** (2026-12-18,
+Status: **plan, measured; build-order steps 1–4 done** (2026-12-18,
 § [Steps 1 and 3](#steps-1-and-3-done-2026-12-18); 2026-12-19,
-§ [Step 2](#step-2-done-2026-12-19)). Every number below was
+§ [Step 2](#step-2-done-2026-12-19), § [Step 4](#step-4-done-2026-12-19)). Every number below was
 measured on this machine (AMD Ryzen AI MAX+ 395, 32 threads, 121 GB,
 NVMe, Debian trixie, kernel 7.3) against hashicorp/aws **6.75.0**
 linux_amd64 and Floci 2.6.0 (`buldoz-floci`, region eu-west-1), driven
@@ -356,6 +356,83 @@ after a cache restore; `cache prune` keeps the project's lock plus
 `--keep-lock` files and refuses with none, does not touch non-hash entries
 (`k-*.plain` schemas of command providers, unknown directories).
 
+## Step 4 (done 2026-12-19)
+
+The registry tool (`packages/buldoz-registry`: `tfplugin.py`, `build.py`,
+`__main__.py`). Spec: [11 § Generated layer from tfplugin
+schemas](../specs/m0/11-registry-format.md#generated-layer-from-tfplugin-schemas),
+[05 § Plain-provider overlay](../specs/m0/05-backend.md#plain-provider-overlay);
+tests RG-11, RG-12, RG-13 ([07](../specs/m0/07-conformance.md)) in
+`conformance/plain/test_generated_layer.py`, mapping corners in
+`packages/buldoz-registry/tests/test_tfplugin.py`.
+
+- **Recording, the importer's input**: `bdz-registry record --source …
+  --version … --licence … --out f.json[.gz] -- <executable>` launches the
+  provider once (no AutoMTLS) and writes its three schema answers (proto3
+  JSON, cty types readable). Builds and tests never launch a provider.
+  `registry/upstream/tfplugin/hashicorp-random-3.6.3.json` (19.5 KB, 8
+  resource types, no identity schemas) is recorded from the WP-01 install,
+  with its `NOTICE.md` (MPL-2.0); no binary committed.
+- **Importer** (`generated:tfplugin:<recording>`, types `<kind>:<tf type>`):
+  schema from attributes, nested blocks and v6 nested attributes;
+  computed-only → `read_only`, optional+computed → `provider_computed`,
+  `sensitive`, `write_only`, `required`; identity `id`, else the identity
+  schema's `required_for_import` attributes, else skipped
+  (`random_bytes`); `tags` map(string) → tag ownership; list resource
+  schema → bulk, `by_owner`, tag filter `server`/`client`. Each type's
+  implied cty type is checked against the provider's `block_type`.
+- **Licence travels**: the bundle gets `NOTICE.md` (provider, version,
+  licence, the MPL Exhibit A text), the manifest's layer source names the
+  licence, provenance names the recording per type.
+- **Overlay from the bundle**: `bdz-registry overlay --bundle --base --out`
+  (`plain_overlay`): provider-wide keys from a hand-written base, per type
+  `tf_type`, `identity`, `global_config` (global types), tag attribute and
+  format, `list_complete: false` for listed types; curated base keys win.
+  On the fake (generated + a curated layer for what its dynamic `Tags` and
+  global types hide) it reproduces the checked-in `fake.json` type for type,
+  and runs a lifecycle; on hashicorp/random it is WP-01's hand-written
+  overlay, and runs a `random_password` create and read (RG-13).
+- No engine change (`cli.py`, `execute.py`, `plain.py` untouched); the
+  registry tool reuses `plain.ProviderSchemas`/`fetch_schemas`/`load_overlay`
+  and buldoz-python's `cty` and stubs read-only.
+
+◆ Decided (safer defaults):
+
+- **Identity = `id`** when the type has one, not the identity schema's
+  natural attributes: a natural identity needs `read_id`, which assumes
+  `id` equals the identity value — wrong for one type, every read answers
+  "gone" and the engine recreates. The curated layer moves a measured type
+  to its natural identity (+ `read_id`). The identity schema serves types
+  without `id`. `read_id` is never generated.
+- `assigned: derived` (+ `natural_key`) only when every identity attribute
+  is `required`; optional+computed names (S3 `bucket`, IAM `name`, which
+  have `*_prefix` siblings) stay `provider`.
+- `location: regional` always (a regional type wrongly global would share a
+  pid across regions; the other mistake only splits one); global is curated.
+- `list_complete: false` in the generated overlay unless the entry says
+  `true` (02: absent = each listed object is read): correct for IAM roles,
+  costs a read per object elsewhere until curated.
+- Tags only from an attribute named `tags` of type map(string) (`labels`
+  and the like: curated); `tag_on_create: true`, `tag_api: inline` (one
+  `ApplyResourceChange`).
+- **No `tf` section in entries**: `registry-entry.schema.json` forbids
+  unknown fields and its packaged copy lives in buldoz-python's
+  buldoz-core (`write_bundle` validates against it). The type name is the
+  type ref's; the implied cty type is recomputed from the schema
+  (`implied_type`; tuples and list/map blocks holding dynamic attributes
+  noted where it cannot); the schema version is not kept (the engine reads
+  it from the cached schema). Adding the section is a contract change
+  synced to buldoz-python first.
+- A recording without a licence is refused; descriptions are kept (the
+  bundle is the provider's licence anyway, [§ 3](#3-mapping-tf-resources-into-buldoz)).
+- Data sources, list resources, ephemeral resources, functions are not
+  imported (resources only).
+
+Not done (later steps): set attributes are arrays with `uniqueItems` but
+get no `set@1` binding (needs vectors): an order-only difference shows as a
+diff until step 5's no-change suppression, or a curated binding; create-only
+paths come from step 5's provider plan.
+
 ## Design
 
 ### 1. Acquisition, cache, lock
@@ -441,7 +518,10 @@ that never got `GetSchema`).
   `ownership` from the `tags` map, `names` = the attribute names (already
   snake_case), and a `tf` section (type name, schema version, implied cty
   type). 1,775 types, like the AWS bundle's ~1,700 (lazy per-type loading
-  already exists).
+  already exists). Done (step 4), **without the `tf` section**: the type
+  name is the type ref's (`tfaws:aws_sqs_queue`), the implied cty type a
+  function of the generated schema (checked against the provider's); the
+  schema version is not kept (§ [Step 4](#step-4-done-2026-12-19)).
 - **Licence**: the schema (descriptions included) is MPL-2.0 content; the
   generated bundle ships in a separate MPL package (02).
 - **Not in the schema, from `PlanResourceChange`**: ForceNew (create-only),
@@ -613,7 +693,8 @@ depends on tfaws**.
    defaults and diff suppression, instead of hand normalizers per type.
 6. ◆ **Identity**: pid on `id` (simple, stable within a provider version) or
    on a natural identity with the engine filling `id` (proposed: overlay
-   `read_id`).
+   `read_id`). Step 4: the generated layer uses `id`; a curated type moves
+   to its natural identity + `read_id` once measured.
 7. ◆ **`region` attribute**: forbid per-resource regions (proposed) or
    support them.
 8. ◆ **One process per phase** (2 × ≈ 200 MB) or shared when the phases'
@@ -641,7 +722,7 @@ follow them there.
 | 1 ✅ | **Plain-path fixes found here**, fake first: overlay `read_id` (fill `id` before read/import), per-type `list_config` (drop keys the list schema lacks, `{}` honoured), `list_complete: false` → read each listed object, empty collections for absent list/set blocks, refuse `default_tags`/`ignore_tags` on marker keys, stderr log filtering. The fake learns the matching behaviours | buldoz | new WP tests (reads by id, list without tags, per-type list config) |
 | 2 ✅ | **Acquisition**: lock `providers` section written (resolve/strict, all platforms from `packages`), signature against pinned fingerprints, install manifest + plan pin from the lock (no per-run executable hash), cache prune | buldoz (installer → buldoz-python after the split) | PL pins, offline tests on recorded registry answers |
 | 3 ✅ | **Schema cache + lean start**: cache keyed by zip sha256, plain marker (no `Describe` probe), no describe process, lazy cty types; `get_provider_schema_optional` respected | buldoz | start ≤ 0.3 s per (backend, phase) on the fake; WP-01 still green with `hashicorp/random` |
-| 4 | **Generated layer from tfplugin schemas**: `bdz-registry` importer (schema, read-only, provider-computed, sensitive, write-only, identity, list, tags, implied cty type), overlay generated from the bundle | buldoz (registry tool) | RG tests on the fake's schema + a recorded small provider schema |
+| 4 ✅ | **Generated layer from tfplugin schemas**: `bdz-registry` importer (schema, read-only, provider-computed, sensitive, write-only, identity, list, tags, implied cty type), overlay generated from the bundle | buldoz (registry tool) | RG tests on the fake's schema + a recorded small provider schema |
 | 5 | **Provider plan at plan time** for plain types: `plan_resource` → `requires_replace` (replace), planned unknowns, no-change suppression; sensitive prior values sent decrypted (SC-12) | buldoz | WP tests with a fake ForceNew-only attribute and a StateFunc-like one; SC-12 |
 | 6 | **tfaws content + Floci CI**: curated layer and overlay for the M2 type set, MPL generated bundle pinned to 6.75.0, diagnostics table, `conformance/tfaws` (contract kit, lifecycle, drift, rebuild) per push | buldoz-aws ◆ | CF-02 on a real Terraform provider (07, M5) |
 | 7 | **Real AWS**: tfaws cases in the eu-north-1 nightly, runner policy additions, side-by-side report (timings, API calls, perpetual-diff suspects) native vs tfaws | buldoz-aws | the side-by-side table, measured |

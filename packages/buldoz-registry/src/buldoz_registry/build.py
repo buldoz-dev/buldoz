@@ -5,7 +5,9 @@ Layers, merged in order (later wins): ``generated`` → ``curated`` →
 type per file (YAML or JSON, any sub-directory layout, e.g.
 ``curated/aws/AWS/S3/Bucket.yaml``), plus optional normalizer test vectors
 in ``normalizers/vectors.(json|yaml)``. The ``generated`` layer can also be
-a directory of CloudFormation resource schemas (``cfn_layer``).
+a directory of CloudFormation resource schemas (``cfn_layer``) or a
+recording of a Terraform provider's schema answers (``tfplugin_layer``; its
+licence notice is written to the bundle's ``NOTICE.md``).
 
 Merge rules (11 § Overlay files):
 
@@ -73,6 +75,7 @@ __all__ = [
     "layer_from_docs",
     "load_layer",
     "merge",
+    "tfplugin_layer",
 ]
 
 LAYER_ORDER = ("generated", "curated", "extracted", "project")
@@ -119,6 +122,7 @@ class Layer:
     source: str = ""  # where it came from (manifest.layers)
     notes: list[str] = field(default_factory=list)  # importer notes (dropped upstream data)
     skipped: dict[str, str] = field(default_factory=dict)  # importer: {type: reason} left out of the layer
+    notice: str = ""  # licence notice of upstream content (tfplugin recordings): the bundle's NOTICE.md
 
     def hash(self) -> str:
         return digest({"overlays": {o.source: o.doc for o in self.overlays}, "vectors": self.vectors})
@@ -189,6 +193,23 @@ def cfn_layer(*sources: str | FsPath, ns: str = "aws") -> Layer:
         notes += [f"{overlay['type']}: {n}" for n in type_notes]
     return Layer("generated", overlays, {}, source=" + ".join(str(FsPath(s)) for s in sources), notes=notes,
                  skipped=skipped)
+
+
+def tfplugin_layer(recording: str | FsPath, *, ns: str) -> Layer:
+    """The ``generated`` layer from a recording of a Terraform provider's
+    schema answers (``tfplugin.record``; JSON, ``.gz`` accepted). Types
+    without a usable identity are listed in ``Layer.skipped``."""
+    from .tfplugin import load_recording, notice, schemas_from_recording, tf_overlays
+
+    path = FsPath(recording)
+    doc = load_recording(path)
+    imported, skipped = tf_overlays(schemas_from_recording(doc), ns=ns)
+    overlays, notes = [], []
+    for overlay, tf_type, type_notes in imported:
+        overlays.append(Overlay(overlay, f"{path.name}#{tf_type}"))
+        notes += [f"{overlay['type']}: {n}" for n in type_notes]
+    source = f"{path.name} ({doc.get('provider')} {doc.get('version')}, {doc.get('licence')})"
+    return Layer("generated", overlays, {}, source=source, notes=notes, skipped=skipped, notice=notice(doc))
 
 
 def _merge_vectors(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
@@ -464,6 +485,9 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
     if out_dir is not None:
         root = write_bundle(out_dir, ns=ns, version=version, entries=entries.values(), vectors=vectors_doc,
                             provenance=provenance, layers=layer_meta)
+        notices = [layer.notice for layer in layers if layer.notice]
+        if notices:  # not part of the root: the licence of upstream content travels with the files
+            (FsPath(out_dir) / "NOTICE.md").write_text("\n".join(notices), "utf-8")
     else:
         root = digest(dict(sorted((t, digest(e)) for t, e in entries.items())))
     return BuildResult(root, entries, provenance, vectors_doc, layer_meta, notes, skipped)

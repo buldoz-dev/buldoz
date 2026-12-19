@@ -15,7 +15,9 @@ Fast infrastructure-as-code engine: Python front-end producing a JSON IR,
 three-way diff, inventory-driven refresh, state rebuildable from cloud tags.
 
 CLI: `buldoz` (alias `bdz`). License: Apache-2.0 (provider metadata derived
-from MPL sources ships in a separate MPL package).
+from MPL sources ships in a separate MPL package; vendored MPL-2.0 files —
+the plugin protocol protos, recorded provider schemas in
+`registry/upstream/tfplugin` — keep their licence and notices).
 
 Status: Python prototype. Contracts in [docs/specs/m0](docs/specs/m0/README.md);
 build order in [docs/plan/build-order.md](docs/plan/build-order.md): M0 and
