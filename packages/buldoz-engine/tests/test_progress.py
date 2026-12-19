@@ -410,3 +410,67 @@ def test_other_output_erases_the_line_first(monkeypatch):
         line.stop()
     assert sys.stdout is out and sys.stderr is err
     assert err.getvalue().endswith(P.ERASE + P.SHOW_CURSOR)
+
+
+def test_sigterm_and_sighup_handlers_only_while_the_line_runs(monkeypatch):
+    """13 § Status line: SIGTERM / SIGHUP would leave the cursor hidden (no
+    atexit): handlers while the line runs, the previous ones back at stop;
+    never over an ignored signal, never installed off the main thread."""
+    import signal
+    import threading
+
+    monkeypatch.setenv("COLUMNS", "80")
+    term = Terminal()
+    monkeypatch.setattr(sys, "stdout", Terminal())
+    monkeypatch.setattr(sys, "stderr", term)
+    before = {s: signal.getsignal(s) for s in (signal.SIGTERM, signal.SIGHUP)}
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    try:
+        line = StatusLine(Progress(), term, color=None, interval=3600).start()
+        try:
+            assert signal.getsignal(signal.SIGTERM) == line._on_signal
+            assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN  # nohup: left ignored
+        finally:
+            line.stop()
+        assert signal.getsignal(signal.SIGTERM) == before[signal.SIGTERM]
+
+        started: list[StatusLine] = []
+        thread = threading.Thread(target=lambda: started.append(
+            StatusLine(Progress(), term, color=None, interval=3600).start()))
+        thread.start()
+        thread.join()
+        try:
+            assert signal.getsignal(signal.SIGTERM) == before[signal.SIGTERM]
+        finally:
+            started[0].stop()
+    finally:
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
+
+
+def test_a_signal_erases_the_line_and_goes_to_the_replaced_handler(monkeypatch):
+    import signal
+
+    monkeypatch.setenv("COLUMNS", "80")
+    term = Terminal()
+    monkeypatch.setattr(sys, "stdout", Terminal())
+    monkeypatch.setattr(sys, "stderr", term)
+    got: list[int] = []
+    before = signal.signal(signal.SIGTERM, lambda signum, frame: got.append(signum))
+    try:
+        clock = Clock()
+        progress = Progress(clock=clock)
+        line = StatusLine(progress, term, color=None, clock=clock, interval=3600).start()
+        clock.now += 1
+        line.draw()
+        assert term.getvalue().startswith(P.HIDE_CURSOR)
+        signal.raise_signal(signal.SIGTERM)
+        assert got == [signal.SIGTERM]  # the replaced handler ran, once
+        assert term.getvalue().endswith(P.ERASE + P.SHOW_CURSOR)
+        assert sys.stderr is term and signal.getsignal(signal.SIGTERM) != line._on_signal
+        mark = len(term.getvalue())
+        line.draw()  # the line is over
+        line.stop()
+        assert term.getvalue()[mark:] == ""
+    finally:
+        signal.signal(signal.SIGTERM, before)

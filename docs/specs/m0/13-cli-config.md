@@ -337,7 +337,12 @@ warnings, `-v` log lines) clears the line, is printed, and the line is
 drawn again under it; a prompt (the apply confirmation, a passphrase, a
 forget confirmation) pauses it. The cursor is hidden while the line is
 drawn and shown again when the command ends, also on an error or
-Ctrl-C. The line never wraps: it is cut to the terminal's width less one
+Ctrl-C. **(proposal)** `SIGTERM` and `SIGHUP` too: while the line runs
+(handlers installed from the main thread only, never over an ignored
+signal, the previous ones put back when the line stops), the signal erases
+the line, shows the cursor, puts the previous handler back and is sent
+again: the command ends killed by it (exit status 128 + signum), its journal
+and leases as they would be without the line. The line never wraps: it is cut to the terminal's width less one
 column (`…`), re-read at each frame.
 
 **Text.** `<done>/<total> · ✖ <n> failed · <what> · <elapsed>`, the

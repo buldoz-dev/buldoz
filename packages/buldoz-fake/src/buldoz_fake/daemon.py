@@ -39,6 +39,7 @@ CONTROL_METHODS = {
     "profile", "extension", "stable_computed", "calls", "objects", "reset", "events_expire", "respell",
     "deny_credentials", "expire_credentials", "kms_restrict", "owned_types", "latency",
     "lose_operation", "calm", "settle", "returns_existing", "enforce_permissions", "permissions", "check_answer",
+    "propagation",
 }
 DAEMON_CONTROL = {"wait_event", "release", "abandon", "ping", "inflight"}
 

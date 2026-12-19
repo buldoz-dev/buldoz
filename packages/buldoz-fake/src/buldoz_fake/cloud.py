@@ -194,6 +194,9 @@ class FakeCloud:
         self.permissions_mode = "on"
         self.permissions_inject: dict[str, Any] | None = None
         self.check_answers: list[dict[str, Any]] = []
+        # (type, property) -> {seconds, error}: a create of `type` naming in
+        # `property` an object made less than `seconds` ago fails (control.propagation)
+        self.propagations: dict[tuple[str, str], dict[str, Any]] = {}
         return {}
 
     def _spec(self, type_name: str) -> TypeSpec:
@@ -325,6 +328,22 @@ class FakeCloud:
                 for o in self.objects.values()
             ):
                 raise FakeError("Invalid", "ParentNotFound", f"{prop}={parent_id!r}: no {parent_type} with that id")
+
+    def _check_propagated(self, spec: TypeSpec, props: dict[str, Any]) -> None:
+        """control.propagation: the object a property names (by an identifier
+        value or its Arn) is too new to be used — an IAM role a Lambda function
+        or a CodeBuild project cannot assume yet (real AWS, 12-15 and 12-19)."""
+        now = self.clock()
+        for (type_name, prop), rule in self.propagations.items():
+            value = props.get(prop)
+            if type_name != spec.name or value is None:
+                continue
+            for obj in self.objects.values():
+                if (value in obj.identifier.values() or obj.props.get("Arn") == value) \
+                        and now - obj.created_at < rule["seconds"]:
+                    err = rule["error"]
+                    raise FakeError(err["class"], err.get("code", "NotYetUsable"), err.get(
+                        "message", f"{prop}={value!r} cannot be used yet: created {now - obj.created_at:.1f} s ago"))
 
     def _natural_key_taken(self, spec: TypeSpec, inst: Instance, props: dict[str, Any]) -> Obj | None:
         if not spec.natural_key:
@@ -562,6 +581,8 @@ class FakeCloud:
             raise FakeError("AlreadyExists", f"{spec.short}.AlreadyExists",
                             f"{type} with {dict((k, full.get(k)) for k in spec.natural_key)} exists")
         self._check_parent(spec, inst, full)
+        if not out_of_band:
+            self._check_propagated(spec, full)
 
         self.counter += 1
         if spec.assigned == "provider":
@@ -1255,6 +1276,21 @@ class FakeCloud:
         (self.lag_results.add if results else self.lag_results.discard)(type)
         return {}
 
+    def control_propagation(self, type: str, property: str, seconds: float | None,
+                            error: str | dict[str, Any] = "Invalid") -> dict[str, Any]:
+        """A create of ``type`` whose ``property`` names an object (an
+        identifier value or its Arn) created less than ``seconds`` ago fails
+        with ``error``, however many times it is sent; ``seconds: null`` clears."""
+        self._spec(type)
+        if seconds is None:
+            self.propagations.pop((type, property), None)
+            return {}
+        err = {"class": error} if isinstance(error, str) else dict(error)
+        if err.get("class") not in ERROR_CLASSES:
+            raise FakeError("Invalid", "BadErrorClass", f"unknown error class {err.get('class')!r}")
+        self.propagations[(type, property)] = {"seconds": float(seconds), "error": err}
+        return {}
+
     def control_list_lag(self, type: str, lists: int, lookups: bool = True) -> dict[str, Any]:
         """A created (or retagged) object of ``type`` is missing from the next
         ``lists`` list calls (every selector but ``by_ids``) while reads by
@@ -1392,7 +1428,7 @@ class FakeCloud:
         throttles, latencies and ``lro`` lengths are cleared."""
         self.fail_rules, self.lose_rules, self.crash_rules = [], [], []
         self.lag_reads, self.lag_results, self.list_lags, self.list_lag_lookups = {}, set(), {}, set()
-        self.throttles, self.lro_polls, self.latency = {}, {}, {}
+        self.throttles, self.lro_polls, self.latency, self.propagations = {}, {}, {}, {}
         return self.control_settle()
 
     def control_calls(self, since: int = 0) -> list[dict[str, Any]]:

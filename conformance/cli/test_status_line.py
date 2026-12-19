@@ -1,13 +1,15 @@
-"""CL-09, CL-10 (07 § CLI): the status line (13 § Status line) of the real
+"""CL-09, CL-10, CL-11 (07 § CLI): the status line (13 § Status line) of the real
 `bdz`, on a pseudo-terminal: drawn on stderr while a command works, erased
 at the end (the screen is the output of a run without a terminal), never
-drawn where the rules disable it."""
+drawn where the rules disable it, the cursor shown again after SIGTERM / SIGHUP."""
 
 from __future__ import annotations
 
 import os
 import re
+import signal
 import subprocess
+import time
 
 import pytest
 
@@ -165,3 +167,60 @@ def test_cl10_no_status_line_where_the_rules_say_so(project, control, switch):
         code, raw = proc.returncode, proc.stdout + proc.stderr
     assert code == 0, raw
     assert "\x1b" not in raw and "Bdz" not in raw, raw
+
+
+def signalled_on_a_terminal(project, *args: str, signum: int, env: dict[str, str]) -> tuple[int, str]:
+    """``bdz`` on a pseudo-terminal, sent ``signum`` once it has hidden the
+    cursor (the line drawn). Returns its exit code (negative: killed by a
+    signal) and what the terminal received. Its own session: the providers it
+    leaves behind when killed are killed with the group afterwards."""
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+
+    master, slave = pty.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+    proc = subprocess.Popen([str(BDZ), *args], cwd=project.root, env=env, stdin=subprocess.DEVNULL,
+                            stdout=slave, stderr=slave, start_new_session=True)
+    os.close(slave)
+    raw, sent, deadline = b"", False, time.monotonic() + 120
+    try:
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.2)
+            if ready:
+                try:
+                    chunk = os.read(master, 65536)
+                except OSError:  # EIO: the last writer closed the terminal
+                    break
+                if not chunk:
+                    break
+                raw += chunk
+            elif proc.poll() is not None:
+                break
+            if not sent and HIDE.encode() in raw:
+                proc.send_signal(signum)
+                sent = True
+        code = proc.wait(timeout=60)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        os.close(master)
+    assert sent, raw
+    return code, raw.decode(errors="replace")
+
+
+@pytest.mark.parametrize("signum", [signal.SIGTERM, signal.SIGHUP], ids=["SIGTERM", "SIGHUP"])
+def test_cl11_a_signal_erases_the_line_and_shows_the_cursor(project, control, signum):
+    """CL-11: `bdz apply` killed by SIGTERM or SIGHUP while the line is drawn
+    erases it and shows the cursor, then ends killed by that signal (exit
+    status 128 + signum in a shell), as without the line."""
+    control.control("latency", op="create", seconds=3)
+    code, raw = signalled_on_a_terminal(project, "apply", "--yes", signum=signum, env=_env())
+    assert code == -signum, (code, raw)
+    shown, cursor = screen(raw)
+    assert cursor and raw.rindex(SHOW) > raw.rindex(HIDE), raw
+    assert "Bdz" not in shown, shown

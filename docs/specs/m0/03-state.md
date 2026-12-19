@@ -135,7 +135,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `applied_inputs` | Value map | Inputs last **successfully** sent, **as sent** (not normalized: normalization happens at diff time, [11](11-registry-format.md#normalization)), refs resolved. Secret and write-only values replaced by `{"$t":"hmac","k":key_id,"v":hex,"ref"?}`; generated secrets by `{"$t":"enc",…}` ([15](15-secrets.md#storage-classes)). |
 | `applied_hash` | hash | Hash of `applied_inputs`. |
 | `applied_unknown` | bool | True after a rebuild: `applied_inputs` and `applied_hash` are null, the next plan diffs desired vs observed only ([§ Rebuild](#rebuild)). |
-| `applied_at`, `applied_run` | | |
+| `applied_at`, `applied_run` | | Time and run of the last apply that wrote the row. **(proposal, EN-56)** `applied_at` also opens a consistency pair's window for the resources referencing this one in later runs ([05 § Executor details](05-backend.md#error-taxonomy)). |
 | `registry` | hash | Root of the namespace's registry bundle the row was last written under by an apply. `bdz plan` prints a banner when the pinned registry differs ([11 § Pinning](11-registry-format.md#pinning-and-distribution)). **(proposal)** |
 | `observed` | object? | Last observed properties **as received**, tags included — except sensitive attributes, persisted as `hmac`/`enc` per [15](15-secrets.md#storage-classes), at their full path (◆ review of 12-18, DX audit E1: a secret in a map or a list, [15 § Sensitivity](15-secrets.md#sensitivity)). |
 | `observed_at` | timestamp? | Freshness. |

@@ -1385,23 +1385,45 @@ class Executor:
 
     def _consistency_retry(self, action: Mapping[str, Any], error_class: str) -> bool:
         """EN-32: a property of the action declares a consistency pair with the
-        type it references, that resource was created in this run within the
-        pair's window, and the error class is one the pair retries."""
+        type it references, that resource was written within the pair's
+        window, and the error class is one the pair retries."""
         refs = (self.nodes.get(action["address"]) or {}).get("refs") or {}
         meta_by_path = self._entry(action["type"]).get("properties") or {}
-        now = time.monotonic()
         for pointer, meta in meta_by_path.items():
             pair = (meta or {}).get("consistency")
             if not pair or error_class not in pair.get("retry", []):
                 continue
             name = pointer.strip("/").split("/")[0]
             for target in refs.get(name, []):
-                created = self._created_at.get(target)
-                target_type = (self.nodes.get(target) or {}).get("type")
-                if created is not None and target_type == pair.get("after") \
-                        and now - created <= _iso_duration(pair.get("for", "PT1M")):
+                age = self._written_age(target, pair.get("after"))
+                if age is not None and age <= _iso_duration(pair.get("for", "PT1M")):
                     return True
         return False
+
+    def _written_age(self, address: str, type_name: str | None) -> float | None:
+        """Seconds since the resource at ``address``, of type ``type_name``, was
+        created by this run (monotonic) or last written by an apply, this run's
+        or an earlier one's (its live row's ``applied_at``; second precision,
+        the writer's clock). EN-56: real AWS (12-19) refused a Lambda replaced
+        37 s after the previous run created its role. None: neither known, or
+        another type."""
+        row = self._row(address)
+        data = row.data if row is not None else {}
+        known = (self.nodes.get(address) or {}).get("type") or data.get("type")
+        if known != type_name:
+            return None
+        ages = []
+        created = self._created_at.get(address)
+        if created is not None:
+            ages.append(time.monotonic() - created)
+        if data.get("status") in _LIVE and data.get("applied_at"):
+            try:
+                written = _dt.datetime.fromisoformat(str(data["applied_at"]).replace("Z", "+00:00"))
+            except ValueError:
+                written = None  # an unreadable timestamp gives no retry, as no timestamp
+            if written is not None:
+                ages.append(max(0.0, time.time() - written.timestamp()))
+        return min(ages) if ages else None
 
     def _lag(self, type_name: str) -> float:
         return observe_lag(self._entry(type_name))
