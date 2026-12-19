@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FE-04"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.unknown_in_name",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Tagged `src` (name `src`).",
+    "A component of type 'acme:index:X' named (interpolation 'c-<src.id>')."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A component name cannot depend on a value known only at apply."
+}

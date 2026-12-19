@@ -1,0 +1,22 @@
+{
+  "covers": [
+    "FE-10"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Declare provider fake `paris`: region eu-west-3, account 000000000001.",
+    "fake:Tagged `t` (name `t`) without a provider option."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "One declared provider of a namespace and no default config: resources without a provider use it."
+}

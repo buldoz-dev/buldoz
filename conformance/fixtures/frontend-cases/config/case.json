@@ -1,0 +1,32 @@
+{
+  "covers": [
+    "FE-20"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "count": "41",
+      "db_password": {
+        "secret": "env:DB_PASSWORD"
+      },
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3",
+      "flag": "true",
+      "stage": "dev"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Parent `p` with description '<project>/<stack>/<config stage>/<config absent, default 'dflt'>/<config count as an integer, plus 1>/<config flag as a boolean>/<config fake:region (namespace fake)>'.",
+    "Booleans are written as the IR writes JSON: `true`.",
+    "Export `password` = the secret config value `db_password` (require secret)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Config values, stack and project names from hello; a secret config value is a secret ref."
+}

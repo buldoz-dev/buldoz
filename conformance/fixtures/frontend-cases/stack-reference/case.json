@@ -1,0 +1,65 @@
+{
+  "answers": {
+    "stack_read": [
+      {
+        "params": {
+          "export": "vpc_id",
+          "stack": "net"
+        },
+        "result": {
+          "value": "vpc-123"
+        }
+      },
+      {
+        "params": {
+          "export": "db_password",
+          "stack": "net"
+        },
+        "result": {
+          "handle": {
+            "$t": "secret",
+            "ref": "buldoz-export:net/db_password"
+          }
+        }
+      },
+      {
+        "params": {
+          "address": "net/vpc",
+          "path": [],
+          "stack": "net"
+        },
+        "result": {
+          "value": {
+            "CidrBlock": "10.0.0.0/16",
+            "VpcId": "vpc-123"
+          }
+        }
+      }
+    ]
+  },
+  "covers": [
+    "FE-20"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "StackReference 'acme/network/net' (Pulumi's org/project/stack: the stack is the last segment, `net`).",
+    "Read export `vpc_id` (a plain value), the details of export `db_password` (a secret value) and the resource `net/vpc` (attribute map).",
+    "fake:Tagged `app`: name = apply on vpc_id: 'app-' + value (runs at once: the value is known); labels = [<the remote resource's CidrBlock attribute, by its program spelling>].",
+    "fake:Secretive `db`: password = the secret value of db_password."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Another stack's exports and resources, read live through stack_read and recorded in stack_reads; sensitive exports stay secret handles."
+}

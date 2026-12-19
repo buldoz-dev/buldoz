@@ -1,0 +1,27 @@
+{
+  "covers": [
+    "FE-06"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.missing_required",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Rule `r` with parent id 'p' and cidr '10.0.0.0/8' (port, required, missing)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A missing required property is refused at construction."
+}

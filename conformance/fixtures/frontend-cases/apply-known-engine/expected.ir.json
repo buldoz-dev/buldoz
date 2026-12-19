@@ -1,0 +1,72 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "known_reads": [
+    {
+      "address": "src",
+      "path": [
+        "Id"
+      ],
+      "value_hash": "sha256:b3118dd7a6d2f8c8c720363898dc09455447ba1afbf11ed20402c849ce0bbc00"
+    },
+    {
+      "address": "auto",
+      "path": [
+        "Name"
+      ],
+      "value_hash": "sha256:aa3f9beb51d8f24d46ea886ef640b599c57e798d6130bda830d6ddb6b662e3eb"
+    }
+  ],
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "auto",
+      "backend": "fake.default",
+      "properties": {
+        "Name": {
+          "$t": "autoname",
+          "prefix": "auto",
+          "suffix_len": 7
+        }
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "dst",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "tg"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "role",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "AUTO-K3F9A2Q"
+      },
+      "type": "fake:Named"
+    },
+    {
+      "address": "src",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "alpha"
+      },
+      "type": "fake:Tagged"
+    }
+  ],
+  "stack": "demo"
+}

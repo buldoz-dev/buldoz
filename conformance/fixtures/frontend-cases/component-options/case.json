@@ -1,0 +1,29 @@
+{
+  "covers": [
+    "FE-19"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Component 'acme:index:Net'(name): fake:Tagged `b` (name `b`, parent = component) and nested component 'acme:index:Inner' `in` (parent = component).",
+    "Component 'acme:index:Inner'(name): fake:Tagged `c` (name `c`, parent = component, protect = false explicitly).",
+    "fake:Tagged `dep` (name `dep`).",
+    "Net('prod2') with options protect, retain on delete, depends on [dep], aliases [name 'prod'] and [stack 'legacy'].",
+    "group 'svc' with options protect and aliases ['old/svc']: fake:Parent `p` (name `p`).",
+    "group 'svc' with key 'a': fake:Parent `p` (name `q`)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A component's protect, retain on delete, depends on and aliases reach its children recursively, unless a child sets its own; keyed groups are distinct."
+}

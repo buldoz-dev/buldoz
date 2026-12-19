@@ -1,0 +1,31 @@
+{
+  "covers": [
+    "FE-01",
+    "FE-10"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3",
+      "stage": "dev"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Read config `stage` (required).",
+    "Declare fake:Tagged `orders-dlq` with name `<stage>-orders-dlq` (string interpolation).",
+    "Declare fake:Tagged `orders` with name `<stage>-orders`, size 5, tags {team: core}, option protect = (stage == 'prod').",
+    "Declare fake:Named `orders-policy` with name `<stage>-orders-policy`, policy {Version: '2012-10-17', Statement: [{Effect: Allow, Action: 'queue:Send', Resource: <orders-dlq.arn>}]} and target = concat('https://', <orders.endpoint>, '/hook').",
+    "Export `orders_arn` = <orders.arn>.",
+    "No provider declared: the default provider comes from config fake:region / fake:account."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "The program of 12 § B1 on fake types, default provider from config."
+}

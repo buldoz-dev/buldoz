@@ -1,0 +1,27 @@
+{
+  "covers": [
+    "FE-18"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.invalid_name",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Parent named 'bad name'."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A name outside the address charset is refused, never mangled."
+}

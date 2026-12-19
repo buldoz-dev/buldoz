@@ -1,0 +1,90 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "outputs": {
+    "orders_arn": {
+      "$t": "ref",
+      "address": "orders",
+      "path": [
+        "Arn"
+      ]
+    }
+  },
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "orders",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "dev-orders",
+        "Size": 5,
+        "Tags": [
+          {
+            "Key": "team",
+            "Value": "core"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "orders-dlq",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "dev-orders-dlq"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "orders-policy",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "dev-orders-policy",
+        "Policy": {
+          "Statement": [
+            {
+              "Action": "queue:Send",
+              "Effect": "Allow",
+              "Resource": {
+                "$t": "ref",
+                "address": "orders-dlq",
+                "path": [
+                  "Arn"
+                ]
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        },
+        "Target": {
+          "$t": "interp",
+          "parts": [
+            "https://",
+            {
+              "$t": "ref",
+              "address": "orders",
+              "path": [
+                "Endpoint"
+              ]
+            },
+            "/hook"
+          ]
+        }
+      },
+      "type": "fake:Named"
+    }
+  ],
+  "stack": "demo"
+}

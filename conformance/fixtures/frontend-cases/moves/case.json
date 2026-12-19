@@ -1,0 +1,30 @@
+{
+  "covers": [
+    "FE-19"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "previous_stacks": [
+      "demo-old"
+    ],
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "group 'net' moved from stack 'legacy', prefix 'network': fake:Tagged `vpc` (name `vpc`).",
+    "fake:Tagged `plain` (name `plain`).",
+    "moved_out('old/db', 'data').",
+    "hello.previous_stacks is ['demo-old']: every node gets the alias {stack: demo-old, address: <same>} after its explicit ones."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Moves declared in the program: a group moved from another stack's prefix, a source-side moved_out, and the engine's previous_stacks (a stack rename) as implicit aliases."
+}

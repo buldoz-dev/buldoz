@@ -1,0 +1,24 @@
+{
+  "covers": [
+    "FE-10"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.no_provider",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Parent `p` (no provider, config without fake:region / fake:account)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "No provider declared and no default provider config."
+}

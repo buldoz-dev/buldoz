@@ -1,0 +1,29 @@
+{
+  "covers": [
+    "FE-02"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Tagged `src`: name `src`, labels ['a'], tags {k: v}.",
+    "fake:Composite `comp`: name `comp-1` (its primary identifier is Name).",
+    "fake:Parent `id`: description = <src.id>. fake:Parent `comp-id`: description = <comp.id>.",
+    "fake:Parent `lifted`: description = <src.tags>[0].value (the first tag's value, program spelling).",
+    "fake:Named `list`: name `list`, policy = {labels: <src.labels>}.",
+    "fake:Parent `deps`: name `deps`, depends on [src, comp]."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Attribute reads are refs: `id` is the primary identifier, attribute paths lift through lists and maps in program spelling, a list attribute stays one value."
+}

@@ -6,7 +6,11 @@ front-end only builds the graph: it never talks to a cloud and never writes
 state; everything it learns from outside comes through the synth RPC.
 
 - **Part A** is the **language-neutral contract** every front-end follows
-  (Python first, TypeScript likely next). The engine enforces it on the IR.
+  (Python first, TypeScript next). The engine enforces it on the IR, and the
+  language-neutral cases of [A8](#a8-language-neutral-cases) check each
+  front-end against it.
+- **Part C** is the **TypeScript/JavaScript binding** (Deno), in
+  buldoz-dev/buldoz-javascript.
 - **Part B** is the **Python binding**. **Decided:** its surface follows
   Pulumi's (names, options object, components, `Output`), because that is
   what people and AI models already write; property names follow
@@ -22,15 +26,18 @@ marked ◆.
 ## A1. Runtimes
 
 `[project] runtime` in `buldoz.toml` ([13](13-cli-config.md)) selects the
-front-end: `python` (M0), later `deno` (TypeScript). One program per stack;
-stacks in different languages read each other through
-[16](16-remote-values.md).
+front-end: `python` or `deno` (TypeScript and JavaScript, [Part C](#part-c--typescript-and-javascript-binding)).
+The synth host picks the process from the entry's suffix (`.py`; `.ts`,
+`.mts`, `.js`, `.mjs`), so both stay one command line away from each other.
+One program per stack; stacks in different languages read each other
+through [16](16-remote-values.md).
 
-| Concern | Python | TypeScript (later) | Compiled languages (later) |
+| Concern | Python | TypeScript / JavaScript (Deno) | Compiled languages (later) |
 |---|---|---|---|
-| Synth guard | PEP 578 audit hook | Deno permissions (`--deny-net`, `--allow-write=<tmp>`) | OS isolation (Landlock + seccomp) |
-| Resource classes | built from the registry bundle at import | generated from the bundle | generated |
-| Origin | stack inspection | `Error().stack` | `runtime.Caller` and equivalents |
+| Synth guard | PEP 578 audit hook | Deno permissions ([06 § Process model, Deno](06-synth-rpc.md#process-model-deno)) | OS isolation (Landlock + seccomp) |
+| Channel | inherited socket, fd 3 | two inherited pipes, named by `BULDOZ_SYNTH_IN` / `BULDOZ_SYNTH_OUT` | inherited socket |
+| Resource classes | built from the registry bundle at import | built from the registry bundle at run time (a Proxy per namespace) | generated |
+| Origin | stack inspection | `Error().stack` (V8 frames, TypeScript lines) | `runtime.Caller` and equivalents |
 
 The guard is a determinism aid in every language, not a security boundary
 ([06 § Sandbox](06-synth-rpc.md#sandbox)).
@@ -171,6 +178,77 @@ the plan says which and why.
 Every error carries the origin (file, line, column, user stack) and, when a
 construct exists elsewhere but not in Buldoz, a hint naming the Buldoz
 way ([B9](#b9-differences-from-pulumi)).
+
+Every user error also carries a **code**, the same in every language, sent
+as `code` on the `log` record of the failure ([06](06-synth-rpc.md#methods-synth--engine);
+the message stays the language's own). The cases of [A8](#a8-language-neutral-cases)
+expect these codes:
+
+| Code | The program… |
+|---|---|
+| `fe.invalid_name` | gave an invalid resource / component / stack name or key, or an address longer than 256 |
+| `fe.unknown_in_name` | built a name, key, component name, provider config or tag key from a value known only at apply |
+| `fe.token_in_map_key` | used such a value as a map key |
+| `fe.mangled_token` | altered a token (case change, slicing, encoding) |
+| `fe.not_a_string` | turned a combination of values (`all`) or a structure holding unknowns into text |
+| `fe.unknown_at_synth` | inspected a value known only at apply outside `apply` (truth value, comparison, length, iteration, number) |
+| `fe.apply_inspected` | inspected such a value inside a traced `apply` ([A4](#a4-deferred-functions-apply)) |
+| `fe.unknown_property` | named a property, attribute or nested key the type does not have |
+| `fe.missing_required` | omitted a required property (or the source of a derived identifier) |
+| `fe.invalid_value` | gave a literal the schema refuses (type, enum, pattern, length, bounds) |
+| `fe.read_only` | set a read-only property |
+| `fe.unordered_collection` | gave a set where the IR needs an ordered list |
+| `fe.ownership_tag` | set a `buldoz:` / `buldoz-` tag |
+| `fe.no_provider`, `fe.ambiguous_provider`, `fe.wrong_provider`, `fe.duplicate_provider` | left the backend of a resource undecidable or wrong |
+| `fe.unsupported` | used a Pulumi construct Buldoz does not have (option, credentials in the program, remote component, async `apply`) |
+| `fe.invalid_option` | gave an unknown or ill-formed option, or a node-only option to a component |
+| `fe.duplicate_address`, `fe.duplicate_component` | declared an address or a component twice |
+| `fe.invalid_export` | gave an invalid or duplicate export name |
+| `fe.sensitive_literal` | put a sensitive literal where it would be stored in clear (export, replacement trigger) |
+| `fe.config_missing`, `fe.config_type` | read a missing configuration key, or one of the wrong type |
+| `fe.no_registry`, `fe.invalid_data_source`, `fe.invalid_move`, `fe.not_in_synth` | used a namespace without a bundle, a malformed data source, a malformed `moved_out`, or the API outside synth |
+| `fe.error` | anything else a front-end diagnoses |
+
+Errors the engine answers ([06](06-synth-rpc.md#methods-synth--engine): `LockMiss`,
+`LookupFailed`, `InvalidIR`) keep their code; a program that returns
+without declaring anything is `NoEmit`. An exception the front-end did not
+diagnose (a bug in the program) has no code.
+
+## A8. Language-neutral cases
+
+`conformance/fixtures/frontend-cases/<case>/` (◆ canonical here, in the
+engine repository) states, once for every language, what a front-end must
+produce:
+
+- `case.json`: `summary`, `covers` (07 ids), `program` (what the program
+  declares, in prose, step by step: each front-end writes it in its
+  language), `hello` (`stack`, `project`, `config`, `previous_stacks`: what
+  the engine sends), `registries` (`["fake"]`: the fake bundle of
+  `docs/specs/m0/fake-registry`), `mode`, `answers` (the engine's answers to
+  `known` and `stack_read`, in `StaticResolver` form), `lock` (a lock file
+  answering lookups), `repeat` (runs that must give byte-identical IRs) and
+  `expect`: `{"ir": "expected.ir.json"}` or `{"error": {"code", "origin":
+  "entry"}}` (an [A7](#a7-errors) or 06 code; the failure's origin is in the
+  entry file).
+- `expected.ir.json`: the IR without `program`, `diagnostics` and node
+  `origin` (all language-specific), compared as JSON values.
+- JSON is written with sorted keys, 2-space indent and a trailing newline.
+
+Each front-end repository copies the cases byte for byte (its
+`vendor/SOURCES.json`, `CONTRACTS_REV`), holds one program per case
+(`conformance/<case>/main.<ext>` there) and a runner that synthesizes each
+and compares; a case a language cannot express is listed as a skip with the
+reason. The engine's own suite runs the pinned buldoz-python programs
+through its real synth host (07 § B′), and the buldoz-javascript programs
+when Deno and a checkout are at hand.
+
+What stays out of the cases because it is language-specific: the text of a
+known non-string value inside a string (01 fixes it, but JavaScript's own
+`JSON.stringify` spacing differs from Python's `json.dumps`, so a JSON
+helper's output is not compared), the integer/float distinction of
+JavaScript numbers (`1.0` is `1`), error messages, origins, and the
+`program` block.
+
 
 ---
 
@@ -402,3 +480,113 @@ shipped with the SDK.
   `RpcError("LockMiss")`), `known` values and other stacks' values supplied
   by the test, `autoname` left unresolved; the IR is validated (01) and
   returned for the user's unit tests.
+
+---
+
+# Part C — TypeScript and JavaScript binding
+
+**(proposal, minimal)** buldoz-dev/buldoz-javascript, package
+`@buldoz-dev/buldoz` (not published), synth under Deno
+([06 § Process model, Deno](06-synth-rpc.md#process-model-deno)). Same
+surface as Part B where JavaScript allows it, in Pulumi's TypeScript
+spelling.
+
+## C1. A program
+
+```ts
+import * as b from "@buldoz-dev/buldoz";
+const { fake } = b.providers; // b.providers.aws.s3.Bucket, …
+
+const stage = new b.Config().require("stage");
+const dlq = new fake.Tagged("orders-dlq", { name: `${stage}-orders-dlq` });
+const orders = new fake.Tagged("orders", { name: `${stage}-orders`, size: 5, tags: { team: "core" } }, {
+  protect: stage === "prod",
+});
+new fake.Named("orders-policy", {
+  name: `${stage}-orders-policy`,
+  policy: { Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: "queue:Send", Resource: dlq.arn }] },
+  target: b.concat("https://", orders.endpoint, "/hook"),
+});
+b.export("orders_arn", orders.arn);
+```
+
+The IR is emitted when the program is done (the event loop is empty); a
+program that declares nothing is `NoEmit`.
+
+## C2. Names
+
+- `new ns.Type(name, args?, opts?)`. Classes are built at run time from the
+  bundle (as in Python, [B2](#b2-modules-and-classes)): `providers.<ns>` is
+  a Proxy, `ns:Name` → `ns.Name`, `ns:Org::Service::Name` →
+  `ns.<service>.Name` with the service lowercased (`aws.s3.Bucket`,
+  `aws.lambda.Function`: no keyword suffix in JavaScript). Each namespace
+  has a `Provider` class: `new aws.Provider("paris", {region: …})`.
+- ◆ Property and attribute names are **camelCase**: the bundle's `names`
+  (the Python spelling, [02](02-registry.md)) with a trailing `_` dropped
+  and `_x` → `X` (`queue_name` → `queueName`, `key_` → `key`). The registry
+  names (`QueueName`) are accepted too. Typing is loose for now (attributes
+  and namespace members are `any`); generated `.d.ts` stubs, like `bdz sdk
+  stubs` for Python, are the next step.
+- `addressOf(resource)` gives the address (01); `resource.id` is the primary
+  identifier, as in Python.
+- Options ([A6](#a6-resource-options--ir)) in camelCase: `protect`,
+  `retainOnDelete`, `ignoreChanges`, `replaceOnChanges`,
+  `replacementTrigger`, `deleteBeforeReplace`, `dependsOn`,
+  `customTimeouts`, `aliases` (`{name, parent, stack, key}` or address
+  strings), `import` (an identifier, or `adopt(id, {ifMissing, takeover})`),
+  `parent`, `provider`, `providers`, `additionalSecretOutputs`; and Buldoz's
+  `key` (address `name:key`) and `sinks`, which Python passes as keyword
+  arguments. Paths in options are dotted program paths (`"tags.0.value"`).
+- Provider configuration keys are camelCase or snake_case
+  (`allowedAccountIds`, `defaultTags`), written snake_case in the IR.
+- `Config`: `get`, `require`, `getNumber`, `getBoolean`, `getObject`,
+  `getSecret` and their `require*`; `getStack()`, `getProject()`.
+  `StackReference`: `getOutput`, `requireOutput`, `getOutputDetails`
+  (`{value}` or `{secretValue}`), `resource(address)`.
+- `b.export(name, value)` (also `exportValue`); module-level `export`s are
+  not read. `b.group(name, {key, opts, movedFrom}?, fn)` is the anonymous
+  component (`fn` runs synchronously); `ComponentResource` as in Pulumi.
+  `lookup(kind, args, {provider})`, `inventory`, `movedOut`, `Stack`.
+
+## C3. `Output`
+
+- Template literals, `String()` and `+` with a string turn an `Output` into
+  a token ([A3](#a3-tokens)); `interpolate` (tagged template), `concat` and
+  `all([…])` / `all({…})` as in Pulumi; `jsonStringify` is Python's
+  `Output.json_dumps` with JavaScript's spacing. A JSON text for an object
+  property is decoded, as in Python (`policy: JSON.stringify({…})`).
+- Lifting through a Proxy: `bucket.tags[0].value` is a longer `ref`.
+- ◆ JavaScript cannot intercept an object's truth value or `==`/`===`
+  with a string: `if (output)` is always true and `output == "x"` compares a
+  token. These are the two language-neutral cases this front-end skips
+  (`err-unknown-bool`, `err-unknown-eq`); `cel()` and `apply()` are the way.
+  `Number()`, iteration and `.length` of an unknown `Output` raise
+  `fe.unknown_at_synth`.
+- `apply(fn)`: synchronous functions only (a promise is `fe.unsupported`).
+- A known `Output` converts to its value (`Number(output(1)) + 1`).
+
+## C4. Determinism and testing
+
+- `--seed=1` (06): `Math.random` repeats. Resources, backends and exports
+  are emitted sorted; object keys keep insertion order but the IR is
+  compared as JCS. A `Set` given as a property is `fe.unordered_collection`.
+- No in-process `testing.synth` yet; buldoz-javascript's `tests/host.ts`
+  is a stand-in for the engine's synth host (the real sandbox flags, FIFOs
+  for the channel) that answers from a case file.
+
+## C5. Contract notes from the second front-end
+
+Python-isms the TypeScript front-end found, and what became of them:
+
+- `program.python` was required in the IR schema → optional, with
+  `program.runtime` beside it (01).
+- The inherited socket of 06 cannot be used by Deno → two pipes
+  (06 § Process model, Deno).
+- The text of a non-string `interp` part was defined as `json.dumps` →
+  defined by its separators and escapes (01); reproduced by hand in
+  JavaScript, where `JSON.stringify` differs.
+- The bundle's `names` carry the Python binding (keyword suffix `_`) → each
+  front-end derives its spelling from them (C2); a language-neutral
+  spelling in the registry would be cleaner (02, later).
+- Error identity was the Python exception class → codes (A7).
+- CLI property display uses the Python spelling (13).

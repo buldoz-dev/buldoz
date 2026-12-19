@@ -1,0 +1,76 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    },
+    "fake.second": {
+      "config": {
+        "account": "000000000002",
+        "partition": "fake",
+        "region": "us-east-1"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "dr/dr-vpc",
+      "backend": "fake.second",
+      "properties": {
+        "Name": "dr-vpc"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "dr/subnets/a",
+      "backend": "fake.second",
+      "properties": {
+        "Name": "subnet-a"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "prod/prod-vpc",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "prod-vpc"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "prod/subnets/a",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "subnet-a"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "region:eu/bucket",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "eu-bucket"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "region:eu/inner/deep",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "deep-one"
+      },
+      "type": "fake:Tagged"
+    }
+  ],
+  "stack": "demo"
+}

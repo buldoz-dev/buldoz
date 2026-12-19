@@ -1,0 +1,26 @@
+{
+  "covers": [
+    "SY-09"
+  ],
+  "expect": {
+    "error": {
+      "code": "NoEmit"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Import the front-end and declare nothing."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A program that declares nothing and does not emit fails with NoEmit."
+}

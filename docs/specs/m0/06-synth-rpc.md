@@ -1,6 +1,7 @@
 # 06 — Synth ↔ engine RPC
 
-Synth runs the user's Python program in a **subprocess** and returns an IR.
+Synth runs the user's program (Python, or TypeScript/JavaScript under Deno,
+[12 § A1](12-frontend.md#a1-runtimes)) in a **subprocess** and returns an IR.
 The only way out of the subprocess is one RPC channel to the engine. Every
 answer the program can get from the outside world goes through it, which is
 what makes synth deterministic given the lock file.
@@ -32,6 +33,52 @@ engine ──spawn──► synth (python -P -s -m buldoz.synth <entry>)
 - Implementation: engine side `packages/buldoz-engine` (`synth.py`),
   program side buldoz-python's `packages/buldoz-frontend` (`buldoz.synth`).
 
+## Process model, Deno
+
+For an entry ending in `.ts`, `.mts`, `.js` or `.mjs` (`[project] runtime =
+"deno"`, [13](13-cli-config.md)) ◆:
+
+```
+engine ──spawn──► deno run <flags> --preload @buldoz-dev/buldoz/synth <entry>
+   ▲   pipe /dev/fd/<in>  ──►│  the preloaded runtime sends hello, then the
+   └── pipe /dev/fd/<out> ◄──┘  entry runs as the main module
+```
+
+- **Channel: two inherited pipes**, not the socketpair: Deno has no API that
+  opens a file descriptor by number, and opening `/dev/fd/<n>` of a socket
+  fails (`ENXIO` on Linux). The engine passes the program's ends of two pipes
+  and names them `BULDOZ_SYNTH_IN` (engine → program) and
+  `BULDOZ_SYNTH_OUT` (program → engine) as `/dev/fd/<n>` paths; the runtime
+  opens them synchronously (the API stays synchronous, as in Python).
+  Framing and methods are unchanged. A test host may pass FIFOs.
+- **Flags** (the sandbox):
+  `--quiet --no-prompt --cached-only --no-lock --seed=1 --deny-net --deny-run
+  --deny-ffi --deny-sys --allow-read=<root>,<tmp>,<registry bundle dirs>,/dev/fd/<in>
+  --allow-write=<tmp>,/dev/fd/<out>
+  --allow-env=BULDOZ_SYNTH_IN,BULDOZ_SYNTH_OUT,BULDOZ_SYNTH_TMP,BULDOZ_SYNTH_TRACEBACK`.
+  Reads of the program root (templates, the sources hash) and of the bundles
+  the engine verified; nothing else. The entry and its static imports are
+  Deno's main module graph, which Deno loads without a read permission (a
+  dynamic `import()` outside the root is refused). `--cached-only`: the
+  program's dependencies come from `DENO_DIR` and are never downloaded during
+  synth (◆ the lock file of 06 pins answers, not code; `deno install` or `deno
+  cache` belongs before synth). `--no-lock`: synth never writes `deno.lock`
+  into the project. A path with a comma cannot be expressed in Deno's
+  permission lists: refused (`InvalidArgs`).
+- **Executable**: `BULDOZ_DENO` in the engine's environment, else `deno` on
+  `PATH`; missing → `RuntimeNotFound`. The program's `deno.json` maps
+  `@buldoz-dev/buldoz` and `@buldoz-dev/buldoz/synth` to the front-end.
+- **Environment**: `LANG`, `LC_*`, `PATH`, `DENO_DIR` (the engine's, else
+  Deno's default cache directory), `DENO_NO_UPDATE_CHECK=1`, `NO_COLOR=1`,
+  `BULDOZ_SYNTH_TMP` and the two channel paths; cwd = the program root.
+- **End**: the IR is emitted when the event loop is empty (`beforeunload`,
+  after any top-level `await`); an uncaught error (an `unhandledrejection` for
+  module code) is logged with its code and exits 1. A program Deno cannot
+  load (syntax error, missing module) exits 1 before the runtime runs: no
+  `hello`, Deno's message on stderr (`ProgramFailed`).
+- Implementation: engine side `synth.py` (`deno_flags`, `_deno_launch`),
+  program side buldoz-javascript's `src/synth.ts`.
+
 ## Framing
 
 4-byte big-endian length + UTF-8 JSON. Request/response correlated by `id`;
@@ -55,7 +102,7 @@ answer out of order in the future but M0 doesn't need it.
 | `inventory` | `{backend, type, filter}` | `{items: [{pid, properties, tags}]}` | Existing unowned resources, from the preloaded snapshot. Lock-file backed.  Result also carries `lock_key`. `backend` may carry the backend `id` (the engine reads through that backend's provider, `ObserveBatch` with the `inventory` selector, `resolve`-phase credentials; the lock key keeps identity fields only — step 12). |
 | `data` | `{name, args}` | `{value}` | User-written Python data source, run by the engine in a worker process. Lock-file backed.  Result also carries `lock_key`. |
 | `secret` | `{ref}` | `{handle: {"$t":"secret","ref":…}}` | Never returns the value. Lets the program validate that a ref exists. |
-| `log` | `{level, message, origin}` | `null` | Becomes an IR diagnostic or console output. ◆ **(DX audit E10)** The CLI shows the records of a synth that succeeded (`info` and up, `debug` under `-v`) and the program's stdout/stderr, as `synth:` lines on stderr ([13 § Commands](13-cli-config.md#commands)). |
+| `log` | `{level, message, origin, code?}` | `null` | Becomes an IR diagnostic or console output. `code`: on the `error` record of a failed program, the language-neutral error code of [12 § A7](12-frontend.md#a7-errors). ◆ **(DX audit E10)** The CLI shows the records of a synth that succeeded (`info` and up, `debug` under `-v`) and the program's stdout/stderr, as `synth:` lines on stderr ([13 § Commands](13-cli-config.md#commands)). |
 | `emit` | `{ir}` | `{ir_hash}` | Final. The engine validates (shape + graph) before acknowledging. |
 
 Errors: `LockMiss` (strict mode), `LookupFailed` (resolution error, with raw
@@ -63,7 +110,7 @@ provider error), `Forbidden` (sandbox: should not reach here, see below),
 `InvalidArgs`, `InvalidIR` (on `emit`; data: the diagnostics, including the
 engine's cross-checks `synth.lock_hash_mismatch`, `synth.stack_reads_mismatch`,
 `synth.known_reads_mismatch`), `Timeout`; process-level outcomes `NoEmit`,
-`ProgramFailed`. Every method may carry an optional `origin`, echoed in
+`ProgramFailed`, `RuntimeNotFound` (the runtime's executable is missing). Every method may carry an optional `origin`, echoed in
 `LockMiss` data.
 
 ## Lock file
@@ -183,6 +230,13 @@ Installed with `sys.addaudithook` before user imports. Blocks (raises
   widen the temp dir by editing module globals. Deeper monkeypatching remains possible: this is still
   not a security boundary (below).
 
+Under Deno the guard is Deno's permission system, set by the engine's flags
+([Process model, Deno](#process-model-deno)): network, processes, FFI,
+system information, environment variables (but the synth ones) and files
+outside the root, the temp dir and the bundles are refused by Deno itself
+(`NotCapable`), with no front-end code to bypass. It is a sturdier guard
+than the audit hook, still not the OS isolation below.
+
 **(proposal, important)** PEP 578 audit hooks are documented as *not* a
 security boundary: native extensions and ctypes tricks can bypass them. The
 sandbox exists to make synth **deterministic and side-effect free by
@@ -196,7 +250,10 @@ later milestone, the RPC design doesn't change.
   `stack_read` and `known` (recorded as `stack_reads` / `known_reads` in the IR) → byte-identical IR
   (JCS). Dict ordering, `set` iteration and `random` without a seed are the
   usual culprits; the front-end sorts what it emits.
-- `PYTHONHASHSEED=0` is set for the subprocess.
+- `PYTHONHASHSEED=0` is set for the subprocess; Deno runs with `--seed=1`
+  (`Math.random` and `crypto.getRandomValues` repeat; the token run key of
+  12 § A3 is then repeatable too, which costs nothing: it guards against
+  accidents, not against the program).
 - Time: `time.time()` and `datetime.now()` are allowed but produce a warning
   diagnostic if their result flows into the IR (front-end taint tracking —
   optional in M0).

@@ -1,0 +1,116 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "all",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "r3",
+        "Target": {
+          "$t": "interp",
+          "parts": [
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Id"
+              ]
+            },
+            "/alpha"
+          ]
+        }
+      },
+      "type": "fake:Named"
+    },
+    {
+      "address": "all-named",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "r4",
+        "Target": {
+          "$t": "interp",
+          "parts": [
+            "alpha:",
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Id"
+              ]
+            }
+          ]
+        }
+      },
+      "type": "fake:Named"
+    },
+    {
+      "address": "json",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "r2",
+        "Policy": {
+          "Statement": [
+            {
+              "Action": "q:Send",
+              "Effect": "Allow",
+              "Resource": {
+                "$t": "ref",
+                "address": "src",
+                "path": [
+                  "Arn"
+                ]
+              }
+            }
+          ],
+          "Version": "2012-10-17"
+        }
+      },
+      "type": "fake:Named"
+    },
+    {
+      "address": "src",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "alpha"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "string",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "r1",
+        "Target": {
+          "$t": "interp",
+          "parts": [
+            "https://",
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Id"
+              ]
+            },
+            ".example/hook"
+          ]
+        }
+      },
+      "type": "fake:Named"
+    }
+  ],
+  "stack": "demo"
+}

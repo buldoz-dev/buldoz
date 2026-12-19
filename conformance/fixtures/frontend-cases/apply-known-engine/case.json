@@ -1,0 +1,54 @@
+{
+  "answers": {
+    "known": [
+      {
+        "params": {
+          "address": "src",
+          "path": [
+            "Id"
+          ]
+        },
+        "result": {
+          "value": "tg-00000001"
+        }
+      },
+      {
+        "params": {
+          "address": "auto",
+          "path": [
+            "Name"
+          ]
+        },
+        "result": {
+          "value": "auto-k3f9a2q"
+        }
+      }
+    ]
+  },
+  "covers": [
+    "FE-13",
+    "FE-16"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Tagged `src` with name `alpha`; fake:Tagged `auto` without name (autoname).",
+    "fake:Tagged `dst` with name = apply on <src.id>: the part of the value before the first '-'.",
+    "fake:Named `role` with name = apply on <auto.name>: the value in upper case.",
+    "The engine answers `known` for src Id ('tg-00000001') and auto Name ('auto-k3f9a2q'); the IR keeps auto's autoname value."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "apply on values the engine knows at plan (a read-only attribute of an existing row, an autoname) runs for real; each answer is recorded in known_reads."
+}

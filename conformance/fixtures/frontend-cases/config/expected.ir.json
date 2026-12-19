@@ -1,0 +1,34 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "outputs": {
+    "password": {
+      "$t": "secret",
+      "ref": "env:DB_PASSWORD"
+    }
+  },
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "p",
+      "backend": "fake.default",
+      "properties": {
+        "Description": "shop/demo/dev/dflt/42/true/eu-west-3"
+      },
+      "type": "fake:Parent"
+    }
+  ],
+  "stack": "demo"
+}

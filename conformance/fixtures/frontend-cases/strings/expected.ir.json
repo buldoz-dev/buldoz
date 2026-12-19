@@ -1,0 +1,172 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "concat",
+      "backend": "fake.default",
+      "properties": {
+        "Description": {
+          "$t": "interp",
+          "parts": [
+            "a",
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Arn"
+              ]
+            },
+            "b"
+          ]
+        }
+      },
+      "type": "fake:Parent"
+    },
+    {
+      "address": "format",
+      "backend": "fake.default",
+      "properties": {
+        "Description": {
+          "$t": "interp",
+          "parts": [
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Arn"
+              ]
+            },
+            ":7"
+          ]
+        }
+      },
+      "type": "fake:Parent"
+    },
+    {
+      "address": "named",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "named",
+        "Policy": {
+          "arn": {
+            "$t": "ref",
+            "address": "src",
+            "path": [
+              "Arn"
+            ]
+          },
+          "k": {
+            "x": 1
+          }
+        }
+      },
+      "type": "fake:Named"
+    },
+    {
+      "address": "plus",
+      "backend": "fake.default",
+      "properties": {
+        "Description": {
+          "$t": "interp",
+          "parts": [
+            "pre-",
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Arn"
+              ]
+            },
+            "-post"
+          ]
+        }
+      },
+      "type": "fake:Parent"
+    },
+    {
+      "address": "src",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "src"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "template",
+      "backend": "fake.default",
+      "properties": {
+        "Description": {
+          "$t": "interp",
+          "parts": [
+            "arn=",
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Arn"
+              ]
+            },
+            "!"
+          ]
+        }
+      },
+      "type": "fake:Parent"
+    },
+    {
+      "address": "two-refs",
+      "backend": "fake.default",
+      "properties": {
+        "Description": {
+          "$t": "interp",
+          "parts": [
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Arn"
+              ]
+            },
+            "-",
+            {
+              "$t": "ref",
+              "address": "src",
+              "path": [
+                "Id"
+              ]
+            }
+          ]
+        }
+      },
+      "type": "fake:Parent"
+    },
+    {
+      "address": "whole",
+      "backend": "fake.default",
+      "properties": {
+        "Description": {
+          "$t": "ref",
+          "address": "src",
+          "path": [
+            "Arn"
+          ]
+        }
+      },
+      "type": "fake:Parent"
+    }
+  ],
+  "stack": "demo"
+}

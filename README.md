@@ -11,7 +11,7 @@
 
 # Buldoz
 
-Fast infrastructure-as-code engine: Python front-end producing a JSON IR,
+Fast infrastructure-as-code engine: Python (and, in progress, TypeScript) front-ends producing a JSON IR,
 three-way diff, inventory-driven refresh, state rebuildable from cloud tags.
 
 CLI: `buldoz` (alias `bdz`). License: Apache-2.0 (provider metadata derived
@@ -55,6 +55,11 @@ or checking out this repository ([spec index](docs/specs/m0/README.md)).
 `conformance/test_python_copies.py` fails when the copies of the pinned
 commit no longer match. A contract change: change it here, sync it there
 (`scripts/sync_contracts.py --from ../buldoz`), then bump `BULDOZ_PYTHON_REV`.
+[buldoz-dev/buldoz-javascript](https://github.com/buldoz-dev/buldoz-javascript)
+(the TypeScript front-end, under Deno) copies its contracts the same way
+(`deno task sync --from ../buldoz`); ◆ this repository does not pin it: its
+programs for the front-end cases run here only when Deno and a checkout are
+at hand (`conformance/frontend/test_deno.py`, `BULDOZ_JAVASCRIPT`).
 
 | Path | What |
 |---|---|
@@ -64,7 +69,8 @@ commit no longer match. A contract change: change it here, sync it there
 | `packages/buldoz-registry` | registry build tool (layers, CloudFormation import) |
 | `registry/upstream/cloudformation` | vendored CloudFormation schemas, input of the registry tool's tests |
 | `conformance/` | the suite every implementation must pass; reaches code only via `adapter.py` |
-| `conformance/fixtures/` | language-neutral test data (RFC 8785 vectors, IR cases) |
+| `conformance/fixtures/` | language-neutral test data (RFC 8785 vectors, IR cases, front-end cases) |
+| `conformance/fixtures/frontend-cases` | what every front-end must produce: one scenario per case, expected IR or error code ([12 § A8](docs/specs/m0/12-frontend.md#a8-language-neutral-cases)) |
 | `docs/specs/m0` | the contracts |
 | `bench/` | benchmark harness, not shipped: `uv run python -m bench` ([docs/plan/perf.md](docs/plan/perf.md)) |
 

@@ -22,6 +22,21 @@ Process
   the resolver's resolve-phase credentials.
 - Wall-clock ``timeout`` (default 120 s): the child is killed.
 
+Deno runtime (an entry ending in ``.ts``, ``.mts``, ``.js`` or ``.mjs``; 06 §
+Process model, Deno; 12 § A1)
+-----------------------------------------------------------------------------
+- Deno cannot use an inherited socket descriptor: the channel is two pipes
+  (engine → program, program → engine), inherited (``pass_fds``) and named
+  by ``BULDOZ_SYNTH_IN`` / ``BULDOZ_SYNTH_OUT`` as ``/dev/fd/<n>`` paths the
+  runtime opens; framing and protocol are unchanged.
+- Command: ``<deno> run`` + ``deno_flags()`` + ``--preload
+  @buldoz-dev/buldoz/synth <entry>`` (the program's ``deno.json`` maps the
+  package). ``<deno>``: ``BULDOZ_DENO`` from the engine's environment, else
+  ``deno`` on ``PATH``; missing → ``RuntimeNotFound``.
+- Environment: ``LANG``, ``LC_*``, ``PATH``, ``DENO_DIR`` (the engine's, else
+  Deno's default cache dir), ``DENO_NO_UPDATE_CHECK=1``, ``NO_COLOR=1``,
+  ``BULDOZ_SYNTH_TMP`` and the two channel paths.
+
 Protocol details settled here
 -----------------------------
 - Only the child sends requests; each is answered in order.
@@ -49,6 +64,7 @@ import ast
 import json
 import os
 import re
+import select as _select
 import shutil
 import socket
 import struct
@@ -100,6 +116,80 @@ class SynthResult:
     stdout: str = ""
     stderr: str = ""
     lock_written: bool = False
+
+
+DENO_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
+DENO_SYNTH_MODULE = "@buldoz-dev/buldoz/synth"
+DENO_ENV_ALLOWED = ("BULDOZ_SYNTH_IN", "BULDOZ_SYNTH_OUT", "BULDOZ_SYNTH_TMP", "BULDOZ_SYNTH_TRACEBACK")
+
+
+def runtime_of(entry: str | Path) -> str:
+    """``deno`` for a TypeScript/JavaScript entry, ``python`` otherwise (12 § A1)."""
+    return "deno" if str(entry).endswith(DENO_SUFFIXES) else "python"
+
+
+def deno_flags(*, root: Path, tmp: str, reads: list[str], channel_in: str, channel_out: str) -> list[str]:
+    """The Deno sandbox of synth (06 § Sandbox, Deno): no network, processes,
+    FFI or system information; reads of the program root, the synth temp dir,
+    the registry bundles and the channel's input; writes to the temp dir and
+    the channel's output; only the synth variables of the environment.
+    ``--cached-only``: dependencies come from ``DENO_DIR``, never downloaded
+    during synth. ``--no-lock``: no ``deno.lock`` written into the project.
+    ``--seed=1``: ``Math.random`` and ``crypto.getRandomValues`` repeat (06 §
+    Determinism)."""
+    read = [str(root), tmp, *reads, channel_in]
+    write = [tmp, channel_out]
+    for path in read + write:
+        if "," in path:  # Deno's permission lists are comma-separated, with no escape
+            raise SynthError("InvalidArgs", f"a path with a comma cannot be given to Deno: {path}")
+    return ["--quiet", "--no-prompt", "--cached-only", "--no-lock", "--seed=1",
+            "--deny-net", "--deny-run", "--deny-ffi", "--deny-sys",
+            f"--allow-read={','.join(read)}", f"--allow-write={','.join(write)}",
+            f"--allow-env={','.join(DENO_ENV_ALLOWED)}"]
+
+
+def _deno_executable() -> str:
+    explicit = os.environ.get("BULDOZ_DENO")
+    found = explicit or shutil.which("deno")
+    if not found or not os.access(found, os.X_OK):
+        raise SynthError("RuntimeNotFound", f"deno not found ({'BULDOZ_DENO=' + explicit if explicit else 'PATH'}): "
+                         "install Deno 2.9+ or set BULDOZ_DENO (12 § A1)")
+    return found
+
+
+def _deno_dir() -> str:
+    if os.environ.get("DENO_DIR"):
+        return os.environ["DENO_DIR"]
+    cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(cache, "deno")
+
+
+class _PipeChannel:
+    """The Deno channel (two pipes) with the socket methods the host uses."""
+
+    def __init__(self, read_fd: int, write_fd: int):
+        self.read_fd, self.write_fd, self.timeout = read_fd, write_fd, None
+
+    def settimeout(self, timeout: float | None) -> None:
+        self.timeout = timeout
+
+    def recv(self, n: int) -> bytes:
+        ready, _, _ = _select.select([self.read_fd], [], [], self.timeout)
+        if not ready:
+            raise TimeoutError
+        return os.read(self.read_fd, n)
+
+    def sendall(self, data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(self.write_fd, view):]
+
+    def close(self) -> None:
+        for fd in (self.read_fd, self.write_fd):
+            try:
+                os.close(fd)
+            except OSError:
+                pass
 
 
 class _RpcError(Exception):
@@ -179,8 +269,11 @@ class _Session:
         return {**self.hello, "mode": self.mode}
 
     def _log(self, params: dict[str, Any]) -> None:
-        self.logs.append({"level": params.get("level", "info"), "message": str(params.get("message", "")),
-                          "origin": params.get("origin")})
+        record = {"level": params.get("level", "info"), "message": str(params.get("message", "")),
+                  "origin": params.get("origin")}
+        if isinstance(params.get("code"), str):  # an error record's 12 § A7 code
+            record["code"] = params["code"]
+        self.logs.append(record)
         return None
 
     # ------------------------------------------------------------------ lock-backed
@@ -374,14 +467,23 @@ def _run_synth(entry: Path, root: Path, tmp: str, deadline: float, *, hello: dic
     session = _Session(hello={"synth_version": SYNTH_VERSION, **hello}, resolver=resolver, lock=lock, mode=mode,
                        root=root, deadline=deadline, env=child_env)
 
-    parent_sock, child_sock = socket.socketpair()
-    child_fd = child_sock.fileno()
-    child_env["BULDOZ_SYNTH_FD"] = str(child_fd)
-
-    argv = (command or [sys.executable, "-P", "-s", "-m", "buldoz.synth"]) + [str(entry)]
-    proc = subprocess.Popen(argv, cwd=root, env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, pass_fds=(child_fd,))
-    child_sock.close()
+    parent_sock: Any
+    if runtime_of(entry) == "deno":
+        parent_sock, child_fds, argv = _deno_launch(entry, root, tmp, hello, child_env, command)
+    else:
+        parent_sock, child_sock = socket.socketpair()
+        child_fds = (child_sock.detach(),)  # closed below, by number
+        child_env["BULDOZ_SYNTH_FD"] = str(child_fds[0])
+        argv = (command or [sys.executable, "-P", "-s", "-m", "buldoz.synth"]) + [str(entry)]
+    try:
+        proc = subprocess.Popen(argv, cwd=root, env=child_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, pass_fds=child_fds)
+    except OSError as exc:
+        parent_sock.close()
+        raise SynthError("RuntimeNotFound", f"cannot start {argv[0]}: {exc}") from None
+    finally:
+        for fd in child_fds:  # the child's copies: EOF reaches the engine when the child exits
+            os.close(fd)
     out: dict[str, bytes] = {}
     readers = [threading.Thread(target=lambda n=n, s=s: out.__setitem__(n, s.read()), daemon=True)
                for n, s in (("stdout", proc.stdout), ("stderr", proc.stderr))]
@@ -441,6 +543,32 @@ def _run_synth(entry: Path, root: Path, tmp: str, deadline: float, *, hello: dic
         raise fail("NoEmit", "the program exited 0 without emitting an IR")
     raise fail("ProgramFailed", f"the program exited with code {proc.returncode}",
                {"returncode": proc.returncode})
+
+
+def _deno_launch(entry: Path, root: Path, tmp: str, hello: dict[str, Any], child_env: dict[str, str],
+                 command: list[str] | None) -> tuple[_PipeChannel, tuple[int, int], list[str]]:
+    """The Deno synth process (06 § Process model, Deno): the channel's two
+    pipes, the child's ends of them, and the command line."""
+    head = command or [_deno_executable(), "run"]
+    reads = sorted({str(spec["path"]) for spec in (hello.get("registries") or {}).values()
+                    if isinstance(spec, Mapping) and spec.get("path")})
+    to_child_r, to_child_w = os.pipe()  # engine -> program
+    from_child_r, from_child_w = os.pipe()  # program -> engine
+    for fd in (to_child_w, from_child_r):
+        os.set_inheritable(fd, False)
+    channel_in, channel_out = f"/dev/fd/{to_child_r}", f"/dev/fd/{from_child_w}"
+    try:
+        flags = deno_flags(root=root, tmp=tmp, reads=reads, channel_in=channel_in, channel_out=channel_out)
+    except SynthError:
+        for fd in (to_child_r, to_child_w, from_child_r, from_child_w):
+            os.close(fd)
+        raise
+    for name in [k for k in child_env if k.startswith("PYTHON")]:
+        del child_env[name]
+    child_env.update({"DENO_DIR": _deno_dir(), "DENO_NO_UPDATE_CHECK": "1", "NO_COLOR": "1",
+                      "BULDOZ_SYNTH_IN": channel_in, "BULDOZ_SYNTH_OUT": channel_out})
+    argv = [*head, *flags, "--preload", DENO_SYNTH_MODULE, str(entry)]
+    return _PipeChannel(from_child_r, to_child_w), (to_child_r, from_child_w), argv
 
 
 def _check_data_source(path: Path, text: bytes, name: str) -> None:

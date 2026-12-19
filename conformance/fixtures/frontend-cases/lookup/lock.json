@@ -1,0 +1,37 @@
+{
+  "entries": {
+    "sha256:00f158cf3688471ce6d7ec23916d8f65cd397c0e8ed851d6b4bdbc5f5cec0807": {
+      "args": {
+        "env": "dev"
+      },
+      "backend": {
+        "account": "000000000001",
+        "kind": "fake",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "lookup:fake.get_config",
+      "resolved_at": "2026-12-19T00:00:00Z",
+      "value": {
+        "size": 3
+      }
+    },
+    "sha256:c2225d98ecdc6e71f07cf059fc6340bf2cb87bd73bc8ad368fd9657d041aea24": {
+      "args": {
+        "env": "prod"
+      },
+      "backend": {
+        "account": "000000000001",
+        "kind": "fake",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "lookup:fake.get_config",
+      "resolved_at": "2026-12-19T00:00:00Z",
+      "value": {
+        "size": 9
+      }
+    }
+  },
+  "lock_version": 1
+}

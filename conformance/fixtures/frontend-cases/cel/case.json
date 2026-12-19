@@ -1,0 +1,26 @@
+{
+  "covers": [
+    "FE-02"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Tagged `src` (name `src`, size 2).",
+    "fake:Parent `p`: description = cel(\"a + '-x'\", env {a: <src.arn>}).",
+    "fake:Named `n`: name `n`, target = cel('string(size * 2)', env {size: <src.size>})."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "cel() is a lazy expression the engine evaluates: src plus env bindings (refs)."
+}
