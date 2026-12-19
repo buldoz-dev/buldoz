@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FE-17",
+    "FE-09"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Declare provider fake `paris`: region eu-west-3, allowed account ids ['000000000001'], default tags {stage: dev, team: infra}.",
+    "Every resource below passes provider paris and is a fake:Tagged named like its address, except `imported`.",
+    "`base`: no other option. `protect`: protect. `retain`: retain on delete. `ignore`: ignore changes of `size` and of the first tag's `value` (program spelling, dotted).",
+    "`roc`: replace on changes of `name`. `trigger`: replacement trigger <base.arn>. `dbr`: delete before replace. `deps`: depends on base.",
+    "`timeouts`: custom timeouts create 30m, delete 1h (Go durations). `aliased`: aliases [name 'old'], [name 'aliased', stack 'legacy'], and the raw address 'raw/addr'.",
+    "`imported`: a fake:Composite with name `imported-bucket` and import (adopt) of id 'imported-bucket'.",
+    "`secretout`: additional secret outputs ['endpoint']. `tagged`: tags {team: app}. `keyed`: key 'eu-west-3a', name `keyed`."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Resource options → IR, one row of 12 § A6 per resource; provider default tags merged, resource tags win."
+}

@@ -1,0 +1,27 @@
+{
+  "covers": [
+    "FE-16"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Tagged `Orders_Queue.v2` without name (Tagged: lower case, [a-z0-9-], max 63, suffix 7).",
+    "fake:Tagged whose name is 80 times 'x', without name (prefix cut to 63 - 7 - 1 = 55).",
+    "fake:Named `Role.Main` without name (Named: any case, [A-Za-z0-9_-], max 64).",
+    "fake:Tagged `given` with name `explicit-name` (no autoname)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "An omitted naming property becomes an autoname value: prefix sanitized to the registry's charset and case, cut to fit, never the suffix."
+}

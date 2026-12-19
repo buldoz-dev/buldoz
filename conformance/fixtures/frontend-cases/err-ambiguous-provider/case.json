@@ -1,0 +1,25 @@
+{
+  "covers": [
+    "FE-10"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.ambiguous_provider",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Providers fake `a` (eu-west-1, account 1) and `b` (eu-west-2, account 1).",
+    "fake:Parent `p` without a provider option."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Two providers of one kind, no default config, a resource without a provider."
+}

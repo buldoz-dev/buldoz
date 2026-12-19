@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FE-05"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.unknown_at_synth",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Tagged `src` (name `src`).",
+    "Take the length of <src.arn> (len(), .length)."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "The length of an unknown value cannot be taken."
+}

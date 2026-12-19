@@ -1,0 +1,29 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:47ef78c44bad25f7f070ed8bda2d2fef2f20617419c33fb19ae8c85d6ccf81ee",
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "sized",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "sized",
+        "Size": 3
+      },
+      "type": "fake:Tagged"
+    }
+  ],
+  "stack": "demo"
+}

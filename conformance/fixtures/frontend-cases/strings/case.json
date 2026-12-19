@@ -1,0 +1,31 @@
+{
+  "covers": [
+    "FE-02"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Declare fake:Tagged `src` with name `src`.",
+    "fake:Parent `template`: description = the language's string interpolation 'arn=<src.arn>!' (f-string, template literal).",
+    "fake:Parent `whole`: description = <src.arn> converted to a string by the language (str(), String()): a string that is exactly one reference.",
+    "fake:Parent `two-refs`: description = interpolation '<src.arn>-<src.id>'.",
+    "fake:Parent `concat`: description = the concat helper ('a', <src.arn>, 'b').",
+    "fake:Parent `format`: description = the front-end's formatting helper with <src.arn> and the number 7, giving '<src.arn>:7' (Output.format('{0}:{1}', …), interpolate`…`).",
+    "fake:Parent `plus`: description = 'pre-' + <src.arn> + '-post' with the language's + operator.",
+    "fake:Named `named`: name `named`, policy = a literal map {k: {x: 1}, arn: <src.arn>}."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Every way a reference travels through the language's strings ends as an interp (a string that is exactly one reference: the bare ref)."
+}

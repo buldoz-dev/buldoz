@@ -64,7 +64,8 @@ commit no longer match. A contract change: change it here, sync it there
 | `packages/buldoz-registry` | registry build tool (layers, CloudFormation import) |
 | `registry/upstream/cloudformation` | vendored CloudFormation schemas, input of the registry tool's tests |
 | `conformance/` | the suite every implementation must pass; reaches code only via `adapter.py` |
-| `conformance/fixtures/` | language-neutral test data (RFC 8785 vectors, IR cases) |
+| `conformance/fixtures/` | language-neutral test data (RFC 8785 vectors, IR cases, front-end cases) |
+| `conformance/fixtures/frontend-cases` | what every front-end must produce: one scenario per case, expected IR or error code ([12 § A8](docs/specs/m0/12-frontend.md#a8-language-neutral-cases)) |
 | `docs/specs/m0` | the contracts |
 | `bench/` | benchmark harness, not shipped: `uv run python -m bench` ([docs/plan/perf.md](docs/plan/perf.md)) |
 

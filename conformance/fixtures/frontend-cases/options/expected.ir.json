@@ -1,0 +1,344 @@
+{
+  "backends": {
+    "fake.paris": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "aliased",
+      "aliases": [
+        {
+          "address": "old"
+        },
+        {
+          "address": "aliased",
+          "stack": "legacy"
+        },
+        {
+          "address": "raw/addr"
+        }
+      ],
+      "backend": "fake.paris",
+      "properties": {
+        "Name": "aliased",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "base",
+      "backend": "fake.paris",
+      "properties": {
+        "Name": "base",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "dbr",
+      "backend": "fake.paris",
+      "lifecycle": {
+        "create_before_destroy": false
+      },
+      "properties": {
+        "Name": "dbr",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "deps",
+      "backend": "fake.paris",
+      "lifecycle": {
+        "depends_on": [
+          "base"
+        ]
+      },
+      "properties": {
+        "Name": "deps",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "ignore",
+      "backend": "fake.paris",
+      "lifecycle": {
+        "ignore_changes": [
+          [
+            "Size"
+          ],
+          [
+            "Tags",
+            0,
+            "Value"
+          ]
+        ]
+      },
+      "properties": {
+        "Name": "ignore",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "imported",
+      "adopt": {
+        "identifier": {
+          "Name": "imported-bucket"
+        }
+      },
+      "backend": "fake.paris",
+      "properties": {
+        "Name": "imported-bucket",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Composite"
+    },
+    {
+      "address": "keyed:eu-west-3a",
+      "backend": "fake.paris",
+      "properties": {
+        "Name": "keyed",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "protect",
+      "backend": "fake.paris",
+      "lifecycle": {
+        "protect": true
+      },
+      "properties": {
+        "Name": "protect",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "retain",
+      "backend": "fake.paris",
+      "lifecycle": {
+        "retain_on_delete": true
+      },
+      "properties": {
+        "Name": "retain",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "roc",
+      "backend": "fake.paris",
+      "lifecycle": {
+        "replace_on_paths": [
+          [
+            "Name"
+          ]
+        ]
+      },
+      "properties": {
+        "Name": "roc",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "secretout",
+      "backend": "fake.paris",
+      "properties": {
+        "Name": "secretout",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "sensitive_paths": [
+        [
+          "Endpoint"
+        ]
+      ],
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "tagged",
+      "backend": "fake.paris",
+      "properties": {
+        "Name": "tagged",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "app"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "timeouts",
+      "backend": "fake.paris",
+      "lifecycle": {
+        "timeouts": {
+          "create": "PT30M",
+          "delete": "PT1H"
+        }
+      },
+      "properties": {
+        "Name": "timeouts",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "trigger",
+      "backend": "fake.paris",
+      "lifecycle": {
+        "replace_on": [
+          {
+            "$t": "ref",
+            "address": "base",
+            "path": [
+              "Arn"
+            ]
+          }
+        ]
+      },
+      "properties": {
+        "Name": "trigger",
+        "Tags": [
+          {
+            "Key": "stage",
+            "Value": "dev"
+          },
+          {
+            "Key": "team",
+            "Value": "infra"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    }
+  ],
+  "stack": "demo"
+}

@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "SY-01",
+    "FE-08"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "For each (region, size) of the map {eu-west-3: 2, us-east-1: 1, ap-south-1: 3}, in that order: fake:Tagged `bucket` with key = region, name `b-<region>`, size, tags {z: '1', a: '2', m: '3'} (given in that order).",
+    "fake:Named `doc` with name `doc` and policy {z: [3, 1, 2], a: {y: 1, b: 2}}: list order is kept.",
+    "The runner synthesizes twice and compares the JCS bytes."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "repeat": 2,
+  "summary": "Two runs give byte-identical IR (JCS); maps given in any order come out sorted; keyed resources from a loop."
+}

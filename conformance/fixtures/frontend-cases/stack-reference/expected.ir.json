@@ -1,0 +1,65 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "app",
+      "backend": "fake.default",
+      "properties": {
+        "Labels": [
+          "10.0.0.0/16"
+        ],
+        "Name": "app-vpc-123"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "db",
+      "backend": "fake.default",
+      "properties": {
+        "Password": {
+          "$t": "secret",
+          "ref": "buldoz-export:net/db_password"
+        }
+      },
+      "sensitive_paths": [
+        [
+          "Password"
+        ]
+      ],
+      "type": "fake:Secretive"
+    }
+  ],
+  "stack": "demo",
+  "stack_reads": [
+    {
+      "export": "vpc_id",
+      "stack": "net",
+      "value_hash": "sha256:57e4fcb19f5bea9140191ee4f406d066021ced725568d2a6098842b4684765cf"
+    },
+    {
+      "export": "db_password",
+      "stack": "net",
+      "value_hash": "sha256:203822d5b5911ff57502090047e9029430a3beb784d3c428ff4efdb5d57b1b75"
+    },
+    {
+      "address": "net/vpc",
+      "path": [],
+      "stack": "net",
+      "value_hash": "sha256:80e8eea59d0f5fe01c1a70af8669f78c81a78e8719d1b0409066f9f23da6fe05"
+    }
+  ]
+}

@@ -1,0 +1,25 @@
+{
+  "covers": [
+    "FE-20"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Tagged `src` (name `src`).",
+    "Export `arn` = <src.arn>; `literal` = 42; `url` = interpolation 'https://<src.endpoint>/x'; `nested` = {a: [1, <src.id>]}."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Exports are definitions: refs, literals, interps and structures holding refs."
+}

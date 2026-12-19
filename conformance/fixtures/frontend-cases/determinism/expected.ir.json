@@ -1,0 +1,108 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:844cd5a265fcc75a46a295bd27b65a0a1a236a3161e129fa902c2f881b268a46"
+  },
+  "resources": [
+    {
+      "address": "bucket:ap-south-1",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "b-ap-south-1",
+        "Size": 3,
+        "Tags": [
+          {
+            "Key": "a",
+            "Value": "2"
+          },
+          {
+            "Key": "m",
+            "Value": "3"
+          },
+          {
+            "Key": "z",
+            "Value": "1"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "bucket:eu-west-3",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "b-eu-west-3",
+        "Size": 2,
+        "Tags": [
+          {
+            "Key": "a",
+            "Value": "2"
+          },
+          {
+            "Key": "m",
+            "Value": "3"
+          },
+          {
+            "Key": "z",
+            "Value": "1"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "bucket:us-east-1",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "b-us-east-1",
+        "Size": 1,
+        "Tags": [
+          {
+            "Key": "a",
+            "Value": "2"
+          },
+          {
+            "Key": "m",
+            "Value": "3"
+          },
+          {
+            "Key": "z",
+            "Value": "1"
+          }
+        ]
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "doc",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "doc",
+        "Policy": {
+          "a": {
+            "b": 2,
+            "y": 1
+          },
+          "z": [
+            3,
+            1,
+            2
+          ]
+        }
+      },
+      "type": "fake:Named"
+    }
+  ],
+  "stack": "demo"
+}

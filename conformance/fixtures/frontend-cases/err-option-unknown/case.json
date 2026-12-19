@@ -1,0 +1,27 @@
+{
+  "covers": [
+    "FE-17"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.invalid_option",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Parent `p` with the misspelled option protekt = true."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "An unknown resource option is refused (with a suggestion)."
+}

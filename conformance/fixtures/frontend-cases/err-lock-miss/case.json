@@ -1,0 +1,26 @@
+{
+  "covers": [
+    "SY-05"
+  ],
+  "expect": {
+    "error": {
+      "code": "LockMiss"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Lookup of kind 'fake.get_config' with args {env: dev}; the lock file is empty, mode strict."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A lookup missing from the lock file in strict mode fails with LockMiss."
+}

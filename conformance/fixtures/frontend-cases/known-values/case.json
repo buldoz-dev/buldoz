@@ -1,0 +1,27 @@
+{
+  "covers": [
+    "FE-05"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Tagged `sum`: name `sum`, size = known value 1 + known value 2 (the language's + on two known values).",
+    "fake:Parent `text`: description = known value 'a' + 'b'.",
+    "fake:Parent `parts`: description = concat('n=', 7, '/', true, '/', null).",
+    "fake:Parent `checked`: description = known value 'abc', after checking with the language that it equals 'abc' and has length 3."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "Known values behave like values: they combine with the language's operators, non-text parts of a concat are written as JSON."
+}

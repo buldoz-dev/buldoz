@@ -6,7 +6,9 @@ front-end only builds the graph: it never talks to a cloud and never writes
 state; everything it learns from outside comes through the synth RPC.
 
 - **Part A** is the **language-neutral contract** every front-end follows
-  (Python first, TypeScript likely next). The engine enforces it on the IR.
+  (Python first, TypeScript likely next). The engine enforces it on the IR, and the
+  language-neutral cases of [A8](#a8-language-neutral-cases) check each
+  front-end against it.
 - **Part B** is the **Python binding**. **Decided:** its surface follows
   Pulumi's (names, options object, components, `Output`), because that is
   what people and AI models already write; property names follow
@@ -171,6 +173,76 @@ the plan says which and why.
 Every error carries the origin (file, line, column, user stack) and, when a
 construct exists elsewhere but not in Buldoz, a hint naming the Buldoz
 way ([B9](#b9-differences-from-pulumi)).
+
+Every user error also carries a **code**, the same in every language, sent
+as `code` on the `log` record of the failure ([06](06-synth-rpc.md#methods-synth--engine);
+the message stays the language's own). The cases of [A8](#a8-language-neutral-cases)
+expect these codes:
+
+| Code | The program… |
+|---|---|
+| `fe.invalid_name` | gave an invalid resource / component / stack name or key, or an address longer than 256 |
+| `fe.unknown_in_name` | built a name, key, component name, provider config or tag key from a value known only at apply |
+| `fe.token_in_map_key` | used such a value as a map key |
+| `fe.mangled_token` | altered a token (case change, slicing, encoding) |
+| `fe.not_a_string` | turned a combination of values (`all`) or a structure holding unknowns into text |
+| `fe.unknown_at_synth` | inspected a value known only at apply outside `apply` (truth value, comparison, length, iteration, number) |
+| `fe.apply_inspected` | inspected such a value inside a traced `apply` ([A4](#a4-deferred-functions-apply)) |
+| `fe.unknown_property` | named a property, attribute or nested key the type does not have |
+| `fe.missing_required` | omitted a required property (or the source of a derived identifier) |
+| `fe.invalid_value` | gave a literal the schema refuses (type, enum, pattern, length, bounds) |
+| `fe.read_only` | set a read-only property |
+| `fe.unordered_collection` | gave a set where the IR needs an ordered list |
+| `fe.ownership_tag` | set a `buldoz:` / `buldoz-` tag |
+| `fe.no_provider`, `fe.ambiguous_provider`, `fe.wrong_provider`, `fe.duplicate_provider` | left the backend of a resource undecidable or wrong |
+| `fe.unsupported` | used a Pulumi construct Buldoz does not have (option, credentials in the program, remote component, async `apply`) |
+| `fe.invalid_option` | gave an unknown or ill-formed option, or a node-only option to a component |
+| `fe.duplicate_address`, `fe.duplicate_component` | declared an address or a component twice |
+| `fe.invalid_export` | gave an invalid or duplicate export name |
+| `fe.sensitive_literal` | put a sensitive literal where it would be stored in clear (export, replacement trigger) |
+| `fe.config_missing`, `fe.config_type` | read a missing configuration key, or one of the wrong type |
+| `fe.no_registry`, `fe.invalid_data_source`, `fe.invalid_move`, `fe.not_in_synth` | used a namespace without a bundle, a malformed data source, a malformed `moved_out`, or the API outside synth |
+| `fe.error` | anything else a front-end diagnoses |
+
+Errors the engine answers ([06](06-synth-rpc.md#methods-synth--engine): `LockMiss`,
+`LookupFailed`, `InvalidIR`) keep their code; a program that returns
+without declaring anything is `NoEmit`. An exception the front-end did not
+diagnose (a bug in the program) has no code.
+
+## A8. Language-neutral cases
+
+`conformance/fixtures/frontend-cases/<case>/` (◆ canonical here, in the
+engine repository) states, once for every language, what a front-end must
+produce:
+
+- `case.json`: `summary`, `covers` (07 ids), `program` (what the program
+  declares, in prose, step by step: each front-end writes it in its
+  language), `hello` (`stack`, `project`, `config`, `previous_stacks`: what
+  the engine sends), `registries` (`["fake"]`: the fake bundle of
+  `docs/specs/m0/fake-registry`), `mode`, `answers` (the engine's answers to
+  `known` and `stack_read`, in `StaticResolver` form), `lock` (a lock file
+  answering lookups), `repeat` (runs that must give byte-identical IRs) and
+  `expect`: `{"ir": "expected.ir.json"}` or `{"error": {"code", "origin":
+  "entry"}}` (an [A7](#a7-errors) or 06 code; the failure's origin is in the
+  entry file).
+- `expected.ir.json`: the IR without `program`, `diagnostics` and node
+  `origin` (all language-specific), compared as JSON values.
+- JSON is written with sorted keys, 2-space indent and a trailing newline.
+
+Each front-end repository copies the cases byte for byte (its
+`vendor/SOURCES.json`, `CONTRACTS_REV`), holds one program per case
+(`conformance/<case>/main.<ext>` there) and a runner that synthesizes each
+and compares; a case a language cannot express is listed as a skip with the
+reason. The engine's own suite runs the pinned buldoz-python programs
+through its real synth host (07 § B′).
+
+What stays out of the cases because it is language-specific: the text of a
+known non-string value inside a string (01 fixes it, but JavaScript's own
+`JSON.stringify` spacing differs from Python's `json.dumps`, so a JSON
+helper's output is not compared), the integer/float distinction of
+JavaScript numbers (`1.0` is `1`), error messages, origins, and the
+`program` block.
+
 
 ---
 

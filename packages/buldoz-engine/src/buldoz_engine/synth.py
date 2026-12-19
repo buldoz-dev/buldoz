@@ -179,8 +179,11 @@ class _Session:
         return {**self.hello, "mode": self.mode}
 
     def _log(self, params: dict[str, Any]) -> None:
-        self.logs.append({"level": params.get("level", "info"), "message": str(params.get("message", "")),
-                          "origin": params.get("origin")})
+        record = {"level": params.get("level", "info"), "message": str(params.get("message", "")),
+                  "origin": params.get("origin")}
+        if isinstance(params.get("code"), str):  # an error record's 12 § A7 code
+            record["code"] = params["code"]
+        self.logs.append(record)
         return None
 
     # ------------------------------------------------------------------ lock-backed
