@@ -162,7 +162,18 @@ def test_derived_methods_that_collide_are_left_out():
 @pytest.mark.parametrize("name,expected", [
     ("rules", "rule"), ("policies", "policy"), ("addresses", "address"), ("statuses", "status"),
     ("ingress", "ingress"), ("status", "status"), ("analysis", "analysis"), ("cors_rules", "cors_rule"),
-    ("matches", "match"), ("boxes", "box"),
+    ("matches", "match"), ("boxes", "box"), ("access", "access"), ("meshes", "mesh"), ("prefixes", "prefix"),
+    ("categories", "category"), ("ties", "tie"), ("buses", "bus"), ("uses", "use"), ("causes", "cause"),
+    ("warehouses", "warehouse"), ("responses", "response"), ("licenses", "license"), ("databases", "database"),
+    ("analyses", "analysis"), ("bases", "base"), ("sizes", "size"), ("schemas", "schema"), ("data", "data"),
+    # irregular and kept words, by table
+    ("aliases", "alias"), ("distribution_config_aliases", "distribution_config_alias"), ("criteria", "criterion"),
+    ("match_criteria", "match_criterion"), ("lenses", "lens"), ("children", "child"), ("indices", "index"),
+    ("axes", "axis"), ("caches", "cache"), ("cookies", "cookie"), ("country_rule_set_sms", "country_rule_set_sms"),
+    ("dns", "dns"), ("chatbot_sns", "chatbot_sns"), ("ddos", "ddos"), ("series", "series"), ("alias", "alias"),
+    # plural acronyms, one word since snake_case's rule
+    ("notification_arns", "notification_arn"), ("vpcs", "vpc"), ("cnames", "cname"), ("callback_urls", "callback_url"),
+    ("ids", "id"), ("ips", "ip"),
 ])
 def test_singular(name, expected):
     from buldoz_registry.methods import singular

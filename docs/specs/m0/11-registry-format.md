@@ -194,9 +194,23 @@ keyed by JSON Pointer, the stem in the Python spelling of `names`:
 
 - None for read-only paths, the ownership tag property, map types
   (`additionalProperties` only), free-form JSON objects, or deeper paths.
-- Singular, by rule (`buldoz_registry.methods.singular`): `-ies` → `-y`;
-  `-sses`, `-xes`, `-ches`, `-shes`, `-uses` lose `-es`; a final `-s` is
-  dropped except after `s`, `u`, `i` (`ingress`, `status`, `analysis` stay).
+- Singular (`buldoz_registry.methods.singular`), of the last word of the
+  joined names, first by table, then by rule:
+  - `IRREGULAR` plurals: `aliases` → `alias`, `criteria` → `criterion`,
+    `lenses` → `lens`, `children` → `child`, `indices` → `index`, `axes`
+    → `axis`, `caches` → `cache`…; `UNCHANGED` words ending in `s` that are
+    not plurals: `dns`, `sms`, `sns`, `ddos`, `cors`, `iops`, `series`,
+    `alias`…;
+  - words ending in `ss`, `us` or `is` stay (`access`, `ingress`,
+    `status`, `analysis`), as do words not ending in `s`;
+  - `-ies` → `-y` (`policies` → `policy`; `ties` → `tie`); `-yses` →
+    `-ysis`; `-sses`, `-xes`, `-ches`, `-shes` lose `-es` (`addresses`,
+    `boxes`, `matches`, `meshes`); `-uses` loses `-es` after a consonant
+    (`statuses`, `buses`) and `-s` after a vowel (`causes`, `warehouses`);
+  - otherwise a final `-s` is dropped (`rules`, `responses`, `databases`,
+    `arns`: plural acronyms are one word, [Names](#names)).
+
+  Other irregular words are naming-overlay exceptions.
 - **Naming overlay**: a layer's `methods` names the exceptions, keyed like
   `names` — the short name (`/VersioningConfiguration: versioning`, so
   `set_versioning`), an item name the path does not give

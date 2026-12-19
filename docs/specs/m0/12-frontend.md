@@ -289,7 +289,9 @@ lists them, keyed by JSON Pointer, alongside `names`:
 
 The registry build derives every stem: a `set_` stem is the property's name
 (`encryption`), an `add_` stem the singular of the path's names joined by
-`_` (`/CorsRules` → `cors_rule`). Where that reads badly, the **naming
+`_` (`/CorsRules` → `cors_rule`, `/Aliases` → `alias`, `/NotificationARNs`
+→ `notification_arn`; rules and tables in
+[11 § Front-end methods](11-registry-format.md#front-end-methods)). Where that reads badly, the **naming
 overlay** names it: an exception in a registry layer's `methods`, keyed like
 `names` (`/VersioningConfiguration: versioning`,
 `/LifecycleConfiguration/Rules: lifecycle_rule`; `null` removes a method).
