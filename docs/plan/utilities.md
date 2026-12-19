@@ -33,17 +33,17 @@ vanished" during refresh, and HTTP fetches and programs run on every plan.
 |---|---|---|
 | random (non-secret: id, pet, integer, shuffle, uuid, string-as-name) | **redesigned** as derived values | `{"$t":"unique"}` resolved at plan, like autonames ([U2](#u2-derived-unique-values)) |
 | random (secret: password, bytes, string-as-secret) | **redesigned** as generators | `bdz:Password` / `bdz:Bytes`: sealed or written to a sink ([U3](#u3-generated-secrets)) |
-| null, `terraform_data` | **disappears** (triggers); provisioners ◆ | `lifecycle.replace_on` (exists); `bdz:Command` ◆ ([U6](#u6-command-)) |
+| null, `terraform_data` | **disappears** (triggers); provisioners → inline providers | `lifecycle.replace_on` (exists); `bdz.Command`, a ready-made inline provider ([D3 amended](#decided-antoine-2026-12-19)) |
 | time: sleep | **disappears** | registry `consistency` pairs, provider `wait`, `observe.lag` (exist) |
 | time: static, rotating, offset | **redesigned** | the plan's clock ([U5](#u5-the-plans-clock-timestamp-and-rotation)): `bdz:Timestamp`, `lifecycle.rotate`, CEL timestamps |
 | local | **dropped** as resources | reading files at synth (allowed); `bdz output --raw` writes files ([U9](#u9-output-files)) |
 | external | **disappears** (data sources exist); a command lookup ◆ | `@buldoz.data_source`, lock-pinned ([U7](#u7-engine-lookups-pinned-in-the-lock)) |
-| template | **disappears** | Python + `buldoz.fn.templatefile` (unknowns become `interp`) ([U1](#u1-deterministic-function-library)) |
+| template | **disappears** | native templating (D4); `templatefile@1` from the built-in functions provider as migration aid ([D5](#decided-antoine-2026-12-19)) |
 | tls: keys and certs | **redesigned** as generators | `bdz:PrivateKey`, `bdz:SelfSignedCert`, `bdz:CertRequest`, `bdz:LocallySignedCert` ([U3](#u3-generated-secrets)) |
 | tls: `tls_certificate` data source | **kept** as a lookup | `lookup:bdz.tls.certificate`, lock-pinned |
 | archive | **redesigned** as a build artifact | `{"$t":"asset"}`, content-addressed by source manifest ([U8](#u8-content-addressed-assets)) |
 | http | **kept** as a lookup | `lookup:bdz.http.get`, lock-pinned, never re-fetched by a plan |
-| cloudinit | **becomes a function** | `buldoz.fn.cloudinit(...)`, byte-compatible with hashicorp/cloudinit |
+| cloudinit | **becomes a function, outside the built-in set** | a separate opt-in function provider (e.g. `buldoz-cloudinit`), byte-compatible with hashicorp/cloudinit; or the language's MIME library ([D5](#decided-antoine-2026-12-19)) |
 
 ---
 
@@ -615,6 +615,10 @@ user data can stop or replace instances.
 | [#396](https://github.com/hashicorp/terraform-provider-cloudinit/issues/396) ephemeral | 2 | open | sensitive parts are HMAC'd, not stored |
 | [#254](https://github.com/hashicorp/terraform-provider-cloudinit/issues/254) `templatefile` in a part causes spurious changes | 1 | open | solved by design: rendered at synth, a literal |
 
+> **12-19, [D5](#decided-antoine-2026-12-19):** cloudinit is **not** a built-in
+> function: it becomes a separate opt-in function provider (or the language's
+> own MIME library). The design below still holds for that provider.
+
 **Buldoz answer: a deterministic front-end function**
 ([U1](#u1-deterministic-function-library)):
 `buldoz.fn.cloudinit(parts=[...], gzip=False, base64=True,
@@ -644,6 +648,10 @@ Eight primitives plus one optional (U6). Each says where it lives and how it
 fits the IR, state, plan and lock.
 
 ### U1. Deterministic function library
+
+> **Superseded by [D5](#decided-antoine-2026-12-19)** (12-19): functions come
+> from providers, with a small built-in `buldoz` functions provider; cloudinit
+> is not part of it. The table below is the original proposal.
 
 `buldoz.fn.*` in the front-end, plus a small versioned CEL extension in the
 engine.
@@ -767,6 +775,9 @@ Built-in types of the `bdz` local backend (U4): `bdz:Password`, `bdz:Bytes`,
 - Test hook: `BULDOZ_NOW` (test-only, like `BULDOZ_FAULT`) fixes the clock.
 
 ### U6. Command ◆
+
+> **12-19:** back as `bdz.Command`, a ready-made inline provider in the SDK
+> ([D3 amended](#decided-antoine-2026-12-19)).
 
 Only if provisioners are wanted. `bdz:Command(create=[argv], update=[argv]?,
 delete=[argv]?, env={k: value | secret ref}, triggers via replace_on)`:
@@ -937,6 +948,62 @@ Each step is usable on its own; none blocks the M6/M7 work.
   (Buldoz's f-string tokens already carry unknowns through), and
   `buldoz.fn.templatefile@1` with full Terraform syntax as a migration aid.
   Agreed by Antoine.
+- **D3 amended (Antoine, 12-19): `bdz.Command` ships as a ready-made inline
+  provider** in the provider SDK, not as an engine feature: one mechanism
+  (D3's inline providers) with the familiar entry point (Pulumi's
+  `command.local.Command`, Terraform's `null_resource` + `local-exec`).
+  - Inputs `create=`, `update=`, `delete=` (commands or Python/TS callables),
+    `triggers=` (any change → replace), `environment=`, `dir=`; outputs
+    `stdout` / `stderr`, hashed in state, sensitive on request.
+  - The plan says what it is: **not observable** (no read, no drift, no
+    rebuild from the cloud); created once, run again only when its inputs or
+    triggers change.
+  - It runs in the inline-provider worker, the only place allowed to spawn
+    processes; the synth sandbox stays strict. The lock pins the command text
+    and the provider's code fingerprint, as for any inline provider.
+  - Its docs point to the next step: a script that manages something with
+    state becomes a custom provider with a real read.
+  - It is the first built-in example of the inline-provider design (U6 comes
+    back in that form).
+- **D5 (Antoine, 12-19): functions come from providers; a small built-in
+  `buldoz` functions provider, behind a strict line.** Supersedes U1's
+  per-SDK `buldoz.fn.*` library.
+  - **Contract:** a provider declares **pure** functions in its schema (name,
+    typed parameters, return type), as Terraform providers do since 1.8
+    (`GetFunctions` / `CallFunction`; so Terraform providers' functions, e.g.
+    `provider::aws::arn_parse`, come for free). The contract kit checks
+    purity (same arguments, same result; no I/O).
+  - **Front-ends** generate typed stubs (`aws.fn.arn_parse(...)`,
+    `buldoz.fn.cidrsubnet(...)`); a call is an IR expression node
+    `{fn: "aws::arn_parse", args: [...]}`, not a value. **The engine
+    evaluates calls at plan time**, batched and cached by argument hash; an
+    unknown argument gives an unknown result (the existing partial
+    evaluation). No provider round-trip per call during synth, no heavy
+    provider started just to compute a string.
+  - A result needed **during synth** (to branch on) goes through the existing
+    synchronous lookup channel, pinned in the lock like lookups.
+  - **The line.** A function is built in only if all hold: (1) pure and
+    deterministic (no I/O, clock or randomness); (2) cloud- and OS-neutral;
+    (3) its exact output matters across languages (byte-identical whatever
+    the front-end: the reason to centralize it); (4) stable, defined by an
+    RFC or a standard format; (5) small.
+  - **Built in:** base64; canonical JSON and YAML encode/decode; sha256 /
+    sha1 / md5 and HMAC; CIDR math (`cidrsubnet`, `cidrhost`,
+    `cidrnetmask`); `templatefile@1` (Terraform syntax, the D4 migration
+    aid); date arithmetic on explicit inputs (`timeadd`, `formatdate`; never
+    "now"). **Not gzip:** its bytes depend on the zlib version (fails rule 4,
+    and U1's "no compression" rule stands).
+  - **Outside:** cloudinit (tied to Linux images and the cloud-init format,
+    which evolves: fails rule 2) becomes a separate opt-in function provider
+    (e.g. `buldoz-cloudinit`), or users use their language's own libraries
+    (Python's `email.mime` builds the multipart); cloud-specific helpers
+    (`arn_parse`, GCP resource names) are functions of the cloud's provider;
+    TLS keys and passwords are generators (U3), `http` / `external` lookups
+    (U7), `archive` assets (U8); derived IDs stay engine-level (D1, U2).
+  - SDKs keep only what is native to the language: f-strings, JSON, the
+    language's templating (D4).
+  - Specs to change: 05 (functions in the backend contract), 12 (stubs and
+    the IR node), 01 (the node), 08 (evaluation at plan time).
 
 ## ◆ Decisions for Antoine (remaining)
 
