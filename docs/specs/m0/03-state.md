@@ -537,7 +537,7 @@ applied, `O` observed; `·` = absent.
 | ≠ | ≠ | = | converged outside | record `A := D`, no call |
 | ≠ | ≠ | ≠ | change + drift | update, report the drift |
 | D=· A=· | | O≠· | owned by others | ignore |
-| D=· A≠· | | | removed from config | reset to registry default if declared; **◆** a key of a map the program still sends (an owned tag, a nested key) → update without it, which removes it (proposal, review of 12-18); else stop managing (drop from `A`) |
+| D=· A≠· | | | removed from config | reset to registry default if declared; **◆** a top-level property covered by a composite step that declares a `reset` call → update: the step runs without it and the provider calls the reset ([02 § Composites](02-registry.md#composites); proposal, buldoz-aws#25 finding, 12-19); **◆** a key of a map the program still sends (an owned tag, a nested key) → update without it, which removes it (proposal, review of 12-18); else stop managing (drop from `A`) |
 | path in `ignore_changes` | | | ignored | none (create still sends it) |
 | `create_only` path in "update" | | | | replace |
 | write-only path | compared as `HMAC(D)` vs `A` | | | update if different; never drift |

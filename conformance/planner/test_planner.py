@@ -166,6 +166,46 @@ def test_en02_removed_property_without_default_stops_managing():
     assert action["kind"] == "record"
 
 
+ENCRYPTED = ir(node("c", "Composite", {"Name": "c1", "Encryption": {"Algorithm": "AES256"},
+                                       "CorsRules": [{"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}]}))
+
+
+def test_en02_removed_property_of_a_step_with_a_reset_is_reset():
+    """02 § Composite: the step runs without the property (its reset call);
+    03: we applied it, so removing it from the program removes it."""
+    rows = baseline(ENCRYPTED)
+    without = ir(node("c", "Composite", {"Name": "c1",
+                                         "CorsRules": [{"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}]}))
+    [action] = plan(without, rows)["actions"]
+    assert action["kind"] == "update" and action["steps"] == ["encryption"]
+    assert action["diff"] == [{"path": ["Encryption", "Algorithm"], "class": "reset", "before": "AES256"}]
+    assert plan(without, simulate_apply(plan(without, rows), rows, without))["actions"] == []
+
+
+def test_en02_removed_property_of_a_step_without_reset_stops_managing():
+    rows = baseline(ENCRYPTED)
+    without = ir(node("c", "Composite", {"Name": "c1", "Encryption": {"Algorithm": "AES256"}}))
+    [action] = plan(without, rows)["actions"]
+    assert action["kind"] == "record" and "steps" not in action
+
+
+def test_en02_step_property_set_by_others_and_never_applied_is_left_alone():
+    rows = baseline(ir(node("c", "Composite", {"Name": "c1"})))
+    obs = observed_from(rows, "c", Encryption={"Algorithm": "KMS", "KeyId": "k1"})
+    assert plan(ir(node("c", "Composite", {"Name": "c1"})), rows, observations=obs)["actions"] == []
+
+
+def test_en02_step_property_removed_outside_too_is_recorded():
+    """D = ·, A ≠ ·, O = ·: converged outside, no reset call."""
+    rows = baseline(ENCRYPTED)
+    obs = observed_from(rows, "c")
+    obs["c"]["properties"].pop("Encryption")
+    without = ir(node("c", "Composite", {"Name": "c1",
+                                         "CorsRules": [{"AllowedMethods": ["GET"], "AllowedOrigins": ["*"]}]}))
+    [action] = plan(without, rows, observations=obs)["actions"]
+    assert action["kind"] == "record" and "steps" not in action
+
+
 def test_en02_ignore_changes():
     rows = baseline(SINGLE)
     ignored = ir(node("s", "Single", {"Name": "s1", "Value": "v1"}, lifecycle={"ignore_changes": [["Value"]]}))
