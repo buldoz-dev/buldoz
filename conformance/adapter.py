@@ -498,3 +498,46 @@ def aggregate_permissions(requirements: list[dict[str, Any]], *, exclude_conting
         return aggregate(requirements, exclude_contingent=exclude_contingent)
     except PermissionsError as exc:
         raise Rejected(f"{exc.code}: {exc}") from exc
+
+
+def render_permissions(requirements: list[dict[str, Any]], *, backends: dict[str, Any], providers: dict[str, Any],
+                       registries: dict[str, str], format: str, **options: Any) -> dict[str, dict[str, Any]]:
+    """18 § render through each backend's provider (the pure
+    ``RenderPermissionDocuments``): backend id → ``{documents, not_rendered,
+    warnings}`` for the aggregated requirements of that backend (the
+    engine's own, ``store``, are not rendered). ``backends``: id → ``{kind,
+    config}`` (a plan artifact's). A refusal raises Rejected."""
+    from buldoz_engine.permissions import PermissionsError, open_sources, render_documents
+
+    by_backend: dict[str, list[dict[str, Any]]] = {}
+    for req in requirements:
+        if req["backend"] != "store":
+            by_backend.setdefault(req["backend"], []).append(req)
+    kinds = {str(backends[b]["kind"]) for b in by_backend}
+    try:
+        with open_sources(providers, registries, kinds) as sources:
+            return {b: render_documents(sources[str(backends[b]["kind"])], b, backends[b].get("config") or {},
+                                        reqs, format=format, **options)
+                    for b, reqs in sorted(by_backend.items())}
+    except PermissionsError as exc:
+        raise Rejected(f"{exc.code}: {exc}") from exc
+
+
+def check_permissions(requirements: list[dict[str, Any]], principal: str, *, backend: str,
+                      backends: dict[str, Any], providers: dict[str, Any], registries: dict[str, str],
+                      phase: str = "observe") -> dict[str, Any]:
+    """18 § check through the backend's provider (``CheckPermissions``, with
+    the credentials ``providers`` give it): ``{principal, results}``."""
+    from buldoz_engine.permissions import check_requirements, open_sources
+
+    kind = str(backends[backend]["kind"])
+    with open_sources(providers, registries, {kind}) as sources:
+        return check_requirements(sources[kind], backend, backends[backend].get("config") or {}, principal,
+                                  requirements, phase=phase)
+
+
+def plan_artifact(path: str) -> dict[str, Any]:
+    """A plan file's artifact (its MAC and hash checked)."""
+    from buldoz_engine.planfile import load_plan
+
+    return load_plan(path)[0]

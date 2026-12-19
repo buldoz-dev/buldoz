@@ -177,8 +177,12 @@ class Extension(_RegistryExtension):
         return out
 
     def render_permission_documents(self, requirements, request):
+        guard: list[str] = []
+        if request.guard_markers:  # the ownership marker keys of this instance's codec
+            keys = self._codec(self._instance(request.backend)).keys
+            guard = [keys.managed_by, keys.stack]
         rendered = perm.render(requirements, name_prefix=request.name_prefix, scope_tags=request.scope_tags,
-                               max_size=request.max_document_size)
+                               max_size=request.max_document_size, guard_keys=guard)
         return pb.RenderPermissionDocumentsResponse(
             documents=[pb.PermissionDocument(name=d["name"], media_type=d["media_type"],
                                              content=d["content"].encode("utf-8"),

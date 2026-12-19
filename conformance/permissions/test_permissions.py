@@ -143,8 +143,9 @@ def test_pm02_plan_mode_exactly_the_planned_operations(project):
     assert doc["mode"] == "plan" and doc["plan_hash"] == event["plan_hash"]
     assert _whys(doc) == {
         ("tagged", "create", ids["tagged"]), ("tagged", "identify:recover", ids["tagged"]),
-        ("tagged", "observe:by_ids", ids["tagged"]),
+        ("tagged", "observe:by_ids", ids["tagged"]), ("tagged", "observe:by_owner", ids["tagged"]),
         ("comp", "update:versioning", ids["comp"]), ("comp", "observe:by_ids", ids["comp"]),
+        ("comp", "observe:by_owner", ids["comp"]),
         ("opaque", "delete", ids["opaque"]), ("opaque", "observe:by_ids", ids["opaque"]),
     }
     # no update:encryption, no delete:empty: only the planned operations' actions
@@ -394,3 +395,34 @@ def test_pm20_store_requirements(project):
     assert {r["action"] for r in read_only["requirements"]} == {"s3:GetObject", "s3:ListBucket"}
     text = project.bdz("permissions", "show", "--plan", plan_path, "--store", url, env=ENV)
     assert text.code == 0 and "backend store (aws, engine)" in text.stdout
+
+
+# --------------------------------------------------------------------------- before `bdz state init` (M7.2)
+
+
+def test_show_before_the_store_exists_and_from_an_ir_file(project, tmp_path):
+    """Stack mode works before the store exists (no rows, no store made, a
+    warning) and from a synthesized IR file (`--ir`: the program is not
+    run)."""
+    _write_toml(project, "change.py")
+    store = Path(project.store_path)
+    assert not store.exists()
+    result = project.bdz("permissions", "show", "--json", env=ENV)
+    assert result.code == 0, result.stderr + result.stdout
+    assert not store.exists()  # read-only: no store made
+    assert "does not exist yet" in result.stdout + result.stderr
+    doc = result.event("permissions.requirements")
+    assert {w["address"] for r in doc["requirements"] for w in r["why"]} == {"comp", "opaque"}
+    if not EXTENSION_OFF:  # no store id: the conditions name the stack marker only
+        keys = {c["key"] for r in doc["requirements"] for c in r["conditions"]}
+        assert "buldoz:stack" in keys and "buldoz:managed-by" not in keys
+
+    synth = project.bdz("synth", "--out", str(tmp_path / "ir.json"), env=ENV)
+    assert synth.code == 0, synth.stderr
+    for made in store.parent.glob("state.db*"):  # `bdz synth` made the store: back to none
+        made.unlink()
+    (project.root / "change.py").write_text("raise SystemExit('the program must not run')\n", "utf-8")
+    from_ir = project.bdz("permissions", "show", "--json", "--ir", str(tmp_path / "ir.json"), env=ENV)
+    assert from_ir.code == 0, from_ir.stderr + from_ir.stdout
+    other = dict(from_ir.event("permissions.requirements"))
+    assert other["requirements"] == doc["requirements"] and other["coverage"] == doc["coverage"]

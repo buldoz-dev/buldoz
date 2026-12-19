@@ -798,11 +798,12 @@ def _stack_rows(project: Project, store: Store, args: argparse.Namespace, out: O
 
 
 def _existing_store(project: Project, out: Output) -> Store | None:
-    """The project's store, or None when it does not exist yet (an S3 store
-    before ``bdz state init``): ``bdz permissions`` then knows no rows (◆
-    M7.2). A local SQLite store is made on first use, as ``bdz synth`` does."""
+    """The project's store, or None when it does not exist yet (before ``bdz
+    state init`` or a first ``bdz apply``): ``bdz permissions`` then knows no
+    rows and makes no store (◆ M7.2: read-only, a local SQLite file
+    included)."""
     try:
-        return _with_store(project, create=project.store_url.startswith("sqlite:"))
+        return _with_store(project, create=False)
     except CliError as exc:
         out.warn(f"store {project.store_url} does not exist yet ({exc}): no rows, no store id "
                  "(conditions name the stack marker only)")
@@ -863,6 +864,8 @@ def cmd_permissions_show(args: argparse.Namespace, out: Output) -> int:
         store_requirements,
     )
 
+    if args.plan and args.ir:
+        raise CliError("--ir is for stack mode; a plan file already holds what it applies")
     project = _project(args)
     try:
         engine_reqs = store_requirements(project.store_url)

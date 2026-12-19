@@ -803,8 +803,19 @@ def _action_ops(action: Mapping[str, Any], entry: Mapping[str, Any], table: Mapp
         ops += [("update:tags" if composite else "tag", False)] if tagged else []
     elif kind == "release" and tagged:
         ops.append(("update:tags" if composite else "untag", False))
-    ops.append(("observe:by_ids", False))  # every action: the step 5 re-observation
+    ops += [(op, False) for op in _reobserve_ops(entry)]  # every action: the re-observation
     return _unique(ops)
+
+
+def _reobserve_ops(entry: Mapping[str, Any]) -> list[str]:
+    """The selectors applying a plan re-observes a type with (observe.py):
+    ``by_owner`` when its markers are tags it lists in bulk by owner (◆ M7.2:
+    the plan refresh's path, not ``by_ids`` alone), and ``by_ids`` for the
+    rest."""
+    observe = entry.get("observe") or {}
+    owner = (_ownership(entry).get("strategy") in ("tags", "natural_key") and _tagged(entry)
+             and observe.get("bulk") and "by_owner" in (observe.get("selectors") or []))
+    return ["observe:by_owner", "observe:by_ids"] if owner else ["observe:by_ids"]
 
 
 def _plan_identifier(artifact: Mapping[str, Any], action: Mapping[str, Any],
@@ -859,8 +870,33 @@ def plan_requirements(artifact: Mapping[str, Any], *, sources: Mapping[str, Kind
                     why={"type": type_ref, "address": str(action.get("address", "")), "operation": op,
                          "action_id": str(action.get("id", ""))},
                     action_kind=str(action.get("kind", "")), identifier=identifier, source_stack=source_stack)
+    _reobservation(col, artifact, embedded)
     col.reqs.extend(dict(r) for r in store)
     return col.reqs, col.finish()
+
+
+def _reobservation(col: _Collector, artifact: Mapping[str, Any], embedded: Mapping[str, Any]) -> None:
+    """◆ M7.2: applying a plan re-observes the whole stack, not only the
+    types acted on — every type the artifact embeds (actions, rows, the child
+    types of their collections: plan.py ``_embed_registry``), with its
+    refresh's selectors. A type no action names is asked of every backend of
+    its kind (the artifact does not say which holds it: read-only lists)."""
+    acted = {(str(a.get("backend", "")), str(a.get("type", ""))) for a in artifact.get("actions") or []}
+    children = {str(c.get("child")) for item in embedded.values()
+                for c in ((item.get("entry") or {}).get("collections") or {}).values()}
+    for type_ref in sorted(embedded):
+        entry = embedded[type_ref].get("entry") or {}
+        kind = type_ref.split(":", 1)[0]
+        selectors = (entry.get("observe") or {}).get("selectors") or []
+        for backend in sorted(col.backends):
+            if col.kind_of(backend) != kind:
+                continue
+            ops = [] if (backend, type_ref) in acted else _reobserve_ops(entry)
+            if type_ref in children and "children_of" in selectors:
+                ops.append("observe:children_of")
+            for op in ops:
+                col.add(backend, type_ref, entry, op, contingent=False, values=None,
+                        why={"type": type_ref, "operation": op})
 
 
 # --------------------------------------------------------------------------- document

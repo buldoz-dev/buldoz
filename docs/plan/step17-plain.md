@@ -201,7 +201,7 @@ Source of truth: `conformance/plain_skips.py`.
 |---|---|
 | SC-10, RV-06 (decrypt rights) | stack keys wrapped by a backend KMS: kms wrap/unwrap have no tfplugin fallback |
 | SC-04, RV-10 | secret sinks: put_secret / secret_meta have no tfplugin fallback |
-| CF-02 extension mode, WP-06 | they test the extension itself |
+| CF-02 extension mode (permissions check too), WP-06 | they test the extension itself |
 | EN-10, DR-01 `exclusive_extra_child`, RB-06 | no `children_of` fallback: exclusive collections are not listed through their parent |
 | DR-07, RB-01 (with and without IR), RB-02, DR-05 | same (their stacks hold rules to rebuild or list); WP-05 rebuilds the other types |
 | EN-15 `[gcp]`, EN-16, RB-07, RB-08 | one ownership codec per plain provider (the overlay's): no per-instance codec from `WhoAmI` (gcp-profile hashed addresses) |
@@ -223,6 +223,7 @@ Source of truth: `conformance/plain_skips.py`.
 | sink write failing after the create, F9, F13 | secret sinks need a Buldoz provider |
 | create whose polls fail | no LRO token: Pending and polls happen inside the provider's call |
 | F15 | no etag precondition: the lost update's retry is not refused |
+| PM-03, PM-04, PM-06, PM-07, PM-16, PM-19 | the permissions capability is a buldoz.v1 service: a plain provider is taken at overlay level (PM-11), nothing renders or enforces |
 | finding 6 (partial composite converged outside) | no composite steps |
 | finding 13 (store consistency error stops running actions) | a plain provider waits inside its call: an abort cannot stop the call already running |
 | EN-47 lost create of a tagless type | a tagless type whose identity the provider generates: found by markers or identity only, not by natural key |

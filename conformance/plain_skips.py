@@ -36,6 +36,8 @@ READ_BACK = ("a plain provider reads the object back after its update (as Terraf
 SIM = ("every seed draws extension-only features (secret sinks of fake:Secretive, LRO polls and C3 crashes of "
        "fake:Slow, composite steps, client tokens), judged by the extension's invariants. Plain mode: WP-* and "
        "the engine suites")
+PERMISSIONS = ("the permissions capability (Permissions, RenderPermissionDocuments, CheckPermissions) is a "
+               "buldoz.v1 service: a plain provider is taken at overlay level (PM-11), nothing renders or enforces")
 ENTRY_HASH = ("a plain provider reports no registry entry hash (the engine builds its entries): nothing to "
               "compare (05 § describe)")
 
@@ -81,6 +83,8 @@ SKIPS: dict[str, str] = {
         "it (the provider's own LRO limit does)",
     "conformance/crash/test_crash.py::test_en29_": SINKS,
     "conformance/backend/test_contract_kit.py::test_cf02_extension_mode": "tests the extension itself (CF-02)",
+    "conformance/backend/test_contract_kit.py::test_cf02_permissions_check_catches_a_write_for_observe":
+        "tests the extension itself (CF-02, the permissions capability)",
     "conformance/backend/test_contract_kit.py::test_extension_off_makes_every_extension_rpc_unimplemented":
         "switches the extension off itself (WP-06)",
     "conformance/sensitive/test_secrets.py::test_sc04_sink_written_before_row": SINKS,
@@ -88,6 +92,7 @@ SKIPS: dict[str, str] = {
     "conformance/remote/test_remote.py::test_rv06_generated_secret_needs_decrypt_rights_on_the_producer_key": KMS,
     "conformance/remote/test_remote.py::test_rv10_publishing_through_a_secret_store": SINKS,
     "conformance/engine/test_registry_match.py::test_en54_provider_serving_another_entry": ENTRY_HASH,
+    "conformance/permissions/test_provider_level.py::": PERMISSIONS,
     "conformance/engine/test_registry_match.py::test_en54_rows_of_removed_resources_count": ENTRY_HASH,
     "conformance/planfile/test_planfile.py::test_en54_": ENTRY_HASH,
     "conformance/rebuild/test_rebuild.py::test_en54_": ENTRY_HASH,

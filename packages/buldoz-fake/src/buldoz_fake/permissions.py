@@ -134,15 +134,40 @@ def statement(req: Mapping[str, Any], *, scope_tags: bool = True) -> dict[str, A
             "conditions": conditions}
 
 
+def guarded(stmt: dict[str, Any], labels: Sequence[str], guard_keys: Sequence[str]) -> list[dict[str, Any]]:
+    """The marker guard (18 § Ownership conditions, render ``guard_markers``)
+    on one statement: a tagging statement with nothing on the request side
+    (an ordinary tag diff: not a create, adopt, move or release) may touch
+    the ownership marker keys (``guard_keys``: managed-by and stack; the
+    address marker is no boundary) only to write the values the object
+    already has. The fake's documents only allow, so the guard is two
+    allows: the request's keys disjoint from the marker keys, or the request
+    carrying the object's own marker values."""
+    conditions = stmt["conditions"]
+    if not guard_keys or "tagging" not in labels or any(
+            c.get("kind") in ("request_tag", "request_tag_keys") for c in conditions):
+        return [stmt]
+    out = [{**stmt, "conditions": [*conditions, {"kind": "request_tag_keys", "keys": sorted(guard_keys),
+                                                 "op": "disjoint"}]}]
+    own = {c["key"]: c["values"] for c in conditions if c.get("kind") == "resource_tag"
+           and c.get("op", "equals") == "equals" and c.get("key") in guard_keys}
+    if set(own) == set(guard_keys):
+        out.append({**stmt, "conditions": [*conditions, *({"kind": "request_tag", "key": k, "values": list(v)}
+                                                          for k, v in sorted(own.items()))]})
+    return out
+
+
 def _size(value: Any) -> int:
     return len(json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
 
 
 def render(requirements: Sequence[Mapping[str, Any]], *, name_prefix: str = "", scope_tags: bool = True,
-           max_size: int = 0) -> dict[str, Any]:
+           max_size: int = 0, guard_keys: Sequence[str] = ()) -> dict[str, Any]:
     """``fake-document`` documents, one set per phase, statements bin-packed
     in order into documents of at most ``max_size`` characters (0: no
-    limit); a statement larger than that alone is ``not_rendered``."""
+    limit); a statement larger than that alone is ``not_rendered``.
+    ``guard_keys``: the marker keys to guard (``guarded``), with
+    ``scope_tags`` only."""
     empty = _size({"version": 1, "statements": []})
     by_phase: dict[str, list[int]] = {}
     for index, req in enumerate(requirements):
@@ -154,8 +179,10 @@ def render(requirements: Sequence[Mapping[str, Any]], *, name_prefix: str = "", 
     for phase in sorted(by_phase, key=lambda p: (order.get(p, len(order)), p)):
         bins: list[tuple[list[dict[str, Any]], list[int], int]] = []
         for index in by_phase[phase]:
-            stmt = statement(requirements[index], scope_tags=scope_tags)
-            size = _size(stmt) + 1
+            req = requirements[index]
+            stmt = guarded(statement(req, scope_tags=scope_tags), req.get("labels") or [],
+                           guard_keys if scope_tags else ())
+            size = sum(_size(s) + 1 for s in stmt)
             if max_size and empty + size > max_size:
                 not_rendered.append({"requirement_index": index, "reason": (
                     f"statement of {size + empty} characters exceeds max_document_size {max_size}")})
@@ -163,7 +190,7 @@ def render(requirements: Sequence[Mapping[str, Any]], *, name_prefix: str = "", 
             if not bins or (max_size and bins[-1][2] + size > max_size):
                 bins.append(([], [], empty))
             stmts, indexes, used = bins[-1]
-            stmts.append(stmt)
+            stmts.extend(stmt)
             indexes.append(index)
             bins[-1] = (stmts, indexes, used + size)
         prefix = name_prefix or "fake"
