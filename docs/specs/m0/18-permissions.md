@@ -15,7 +15,8 @@ level 3: [§ M7.2 as built](#m72-as-built). M7.3 built — the plan
 artifact's `permissions`, `plan --check-permissions`, the pre-apply check
 (08 step 4b), runtime `Forbidden` enrichment, `bdz permissions policy` /
 `check`, the `[permissions]` section: [§ M7.3 as built](#m73-as-built).
-M7.4–M7.5 not started.
+M7.4 built in buldoz-aws (derivation, render, check): [§ M7.4 as built](#m74-as-built).
+M7.5 not started.
 
 Terraform's pain point: nothing tells you which permissions a plan needs, so
 people run it as administrator. Buldoz already knows most of the answer —
@@ -919,7 +920,7 @@ document for that role: `render` returns two documents with different
   `*:UntagResource`-style actions present in the set, with
   `ForAnyValue:StringEquals aws:TagKeys` on the marker keys, except when
   `aws:ResourceTag/<stack key>` is the stack and the requirement came from
-  `release` or `move`. ◆ Exact statement shape to settle in M7.4.
+  `release` or `move`. Statement shape settled in M7.4: [§ M7.4 as built](#m74-as-built).
 - **The guard protects the managed-by and stack marker keys only**, never
   the address key (owner default, 12-19, from M7.2): the address marker is
   no ownership boundary, and a move within the stack rewrites only it with
@@ -1076,7 +1077,7 @@ Milestone **M7** ([build-order.md](../../plan/build-order.md#m7--permissions-pro
 | M7.1 ✅ | Neutral model + `permissions.schema.json`, aggregation, stack and plan mode from registry `api_calls` and plain overlays, engine requirements (S3 store), `bdz permissions show` | buldoz | PM-01, PM-02 (registry level), PM-11, PM-12, PM-18, PM-20 |
 | M7.2 ✅ | Proto additions; provider SDK surface (`permissions`, `render`, `check` handlers, contract-kit checks: phase rules, pure RPCs make no call); fake capability + `enforce_permissions` | buldoz (proto, fake), buldoz-python (SDK copies, kit) | PM-03, PM-04, PM-06, PM-07, PM-16, PM-19, CF-01/CF-02 additions |
 | M7.3 ✅ | `bdz permissions policy` / `check`, plan artifact field, `plan --check-permissions`, apply step 4b, `Forbidden` enrichment, config keys | buldoz (buldoz-python: schema copies) | PM-05, PM-08…10, PM-13…15, PM-17, PM-11's `check`, PM-18's `policy` |
-| M7.4 | AWS: service-reference snapshot + sync script, derivation from mappings, `x-permissions` (classification, extras, ARN bindings), hook declarations, CloudFormation cross-check, Cloud Control types, `aws-iam-policy` render with splitting and guards, `SimulatePrincipalPolicy` check | buldoz-aws | provider tests above |
+| M7.4 ✅ | AWS: service-reference snapshot + sync script, derivation from mappings, `x-permissions` (classification, extras, ARN bindings), hook declarations, CloudFormation cross-check, Cloud Control types, `aws-iam-policy` render with splitting and guards, `SimulatePrincipalPolicy` check | buldoz-aws | provider tests above |
 | M7.5 | test-infra: generated runner allows next to the hand-written ones (diff test), nightly under the generated documents, then the hand-written allows removed | buldoz-aws | nightly green under generated documents |
 | later | GCP and Azure providers' capability; recorded-calls mode on Floci | providers | |
 
@@ -1357,6 +1358,84 @@ the doc left a choice (◆):
   `unknown` warn|fail, `check_with` a provider phase, booleans (`record`,
   `scope_tags`, `guard_markers`, `include_contingent`),
   `principals.<backend>.<phase>` non-empty strings, `render.<kind>` tables.
+
+## M7.4 as built
+
+**(2026-12-19, buldoz-dev/buldoz-aws#21)** Details in buldoz-aws
+`docs/plan/m7-aws-permissions.md`.
+Where the doc left a choice (◆):
+
+- **The marker guard's statement shape** (§ Rendering ◆):
+  per-key `Deny` on `aws:TagKeys` + `StringNotEquals aws:RequestTag/<key>`
+  the set's values; a removal `Deny` with `Null aws:RequestTag/<key>`; a
+  release exception on `aws:ResourceTag/<stack key>`; only on actions taking
+  `aws:TagKeys` (others: warning `unguarded`); managed-by and stack keys
+  only; in the phase's first document:
+
+```json
+{"Sid": "ApplyGuardMarkersBuldozStack", "Effect": "Deny", "Resource": "*",
+ "Action": ["sqs:TagQueue"],
+ "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": ["buldoz:stack"]},
+               "StringNotEquals": {"aws:RequestTag/buldoz:stack": ["app"]}}}
+{"Sid": "ApplyGuardMarkersRemoval", "Effect": "Deny", "Resource": "*",
+ "Action": ["sqs:UntagQueue", …],
+ "Condition": {"ForAnyValue:StringEquals": {"aws:TagKeys": ["buldoz:managed-by", "buldoz:stack"]},
+               "Null": {"aws:RequestTag/buldoz:managed-by": "true", "aws:RequestTag/buldoz:stack": "true"}}}
+```
+
+- **`x-permissions` is a top-level mapping key**, not per call (spec §
+  Derivation 4 showed it under `create.call`): one overlay per type,
+  classifications keyed by API operation (`calls.<Op>`), so a call used by
+  several parts (a read in `read` and in `list`) is classified once; the
+  mapping schema already leaves `x-*` free, the derivation validates it.
+  `extra` entries name their operation (`op`).
+- **`derived.json` ships in the package**, not in the registry bundle
+  (spec § Derivation: "`permissions.json` next to the registry"): it derives
+  from the mappings and the snapshot, both in this repository, not from the
+  bundle's inputs; checked in and verified by `derive --check` like the
+  registry report. It records the snapshot and mapping hashes.
+- **Cloud Control handler permissions** (§ Cloud Control types): resource
+  `any`, `possible`, no region condition (a handler may call a global
+  service), no tag condition; write-labelled actions of a read handler are
+  dropped in read-only phases. The caller's Cloud Control actions carry the
+  region. ◆ still open: whether Cloud Control evaluates type-level
+  conditions.
+- **S3 buckets carry no `resource_tag`** (`resource_tag_off`): bucket tags
+  are only evaluated with ABAC enabled on the bucket, which the provider
+  does not do; names (and the `bdzt` prefix on the nightly) scope them.
+- **Overlay choices worth knowing**: S3 `CreateBucket`'s
+  `PutBucketOwnershipControls` `never` (the mapping sends no
+  `x-amz-object-ownership` header; `OwnershipControls` is its own
+  `PutBucketOwnershipControls` call after the create: the spec's ◆
+  "verify" made moot by the mapping);
+  Budgets' `aws-portal:*` dependent actions `never` (legacy billing
+  actions, superseded); CloudWatch Logs `TagLogGroup` `possible` (the
+  legacy action `CreateLogGroup` with tags still authorizes); an extra
+  `s3:TagResource` on `CreateBucket` with tags; Lambda `kms:CreateGrant`
+  (`kms:ViaService`), `s3:GetObject` for S3-sourced code and the EC2
+  describes of a VPC config as `extra`.
+- **Related resources take no marker condition**: a passed role, the VPC of
+  a subnet, a security group of a rule do not carry this object's markers.
+- **The check's own requirements**: `iam:SimulatePrincipalPolicy` on
+  `role/*` and `user/*` (any path), `iam:GetRole` `conditional` (an
+  assumed-role session only).
+- **Hook declarations** live in `native/hooks.py` `CALLS` (a dict beside
+  `HOOKS`), not in the mapping next to the hook name: the hook's code and
+  its calls change together.
+- **Not served, left open**: another stack's `buldoz:` secret handles
+  (M7.3 left them for M7.4: the AWS provider serves no `kms_wrap` /
+  `kms_unwrap`, so `wrap_key` / `unwrap_key` answer unsupported and the
+  engine lists them missing); an SSM SecureString parameter's customer
+  key (`kms:Decrypt` on a CMK) for `get_secret` is not listed (the
+  provider cannot know the key from the URI); IAM Access Analyzer
+  `ValidatePolicy` on the rendered documents (nightly, spec ◆); the
+  simulator's wildcard handling in `ResourceArns` on real AWS (spec ◆);
+  sufficiency on real AWS under generated documents (M7.5).
+
+Performance (this laptop): `derived.json` load + imports ~0.2 s once per
+process; 1,000 `Permissions` queries across the 18 native and 2 Cloud
+Control sample types ~0.23 s (~0.2 ms each, ~5,900 requirements); render of
+a ~500-requirement stack ~7 ms; check batching ~4 ms (68 simulator calls).
 
 ## ◆ Open questions for the owner
 
