@@ -33,11 +33,11 @@ vanished" during refresh, and HTTP fetches and programs run on every plan.
 |---|---|---|
 | random (non-secret: id, pet, integer, shuffle, uuid, string-as-name) | **redesigned** as derived values | `{"$t":"unique"}` resolved at plan, like autonames ([U2](#u2-derived-unique-values)) |
 | random (secret: password, bytes, string-as-secret) | **redesigned** as generators | `bdz:Password` / `bdz:Bytes`: sealed or written to a sink ([U3](#u3-generated-secrets)) |
-| null, `terraform_data` | **disappears** (triggers); provisioners → inline providers | `lifecycle.replace_on` (exists); `bdz.Command`, a ready-made inline provider ([D3 amended](#decided-antoine-2026-12-19)) |
+| null, `terraform_data` | **disappears** (triggers); provisioners → project providers | `lifecycle.replace_on` (exists); `bdz.Command`, a ready-made project provider ([D3 amended](#decided-antoine-2026-12-19)) |
 | time: sleep | **disappears** | registry `consistency` pairs, provider `wait`, `observe.lag` (exist) |
 | time: static, rotating, offset | **redesigned** | the plan's clock ([U5](#u5-the-plans-clock-timestamp-and-rotation)): `bdz:Timestamp`, `lifecycle.rotate`, CEL timestamps |
 | local | **dropped** as resources | reading files at synth (allowed); `bdz output --raw` writes files ([U9](#u9-output-files)) |
-| external | **disappears** (data sources exist); a command lookup ◆ | `@buldoz.data_source`, lock-pinned ([U7](#u7-engine-lookups-pinned-in-the-lock)) |
+| external | **disappears** (data sources exist; no command lookup, D6) | `@buldoz.data_source`, lock-pinned ([U7](#u7-engine-lookups-pinned-in-the-lock)) |
 | template | **disappears** | native templating (D4); `templatefile@1` from the built-in functions provider as migration aid ([D5](#decided-antoine-2026-12-19)) |
 | tls: keys and certs | **redesigned** as generators | `bdz:PrivateKey`, `bdz:SelfSignedCert`, `bdz:CertRequest`, `bdz:LocallySignedCert` ([U3](#u3-generated-secrets)) |
 | tls: `tls_certificate` data source | **kept** as a lookup | `lookup:bdz.tls.certificate`, lock-pinned |
@@ -349,8 +349,8 @@ Consequences Terraform cannot offer:
   calling `subprocess` (the worker allows it). Recommendation: ship it;
   it is the migration target for `external` and `local_command`.
 
-**Migration.** `data "external"` → `buldoz.command([...], input=query)`
-(◆) or a generated `@data_source` wrapper. The first resolve writes the
+**Migration.** `data "external"` → a generated `@data_source` wrapper (D6: no
+built-in `buldoz.command`). The first resolve writes the
 lock entry.
 
 ## 6. template (archived) → `templatefile`
@@ -776,7 +776,7 @@ Built-in types of the `bdz` local backend (U4): `bdz:Password`, `bdz:Bytes`,
 
 ### U6. Command ◆
 
-> **12-19:** back as `bdz.Command`, a ready-made inline provider in the SDK
+> **12-19:** back as `bdz.Command`, a ready-made project provider in the SDK
 > ([D3 amended](#decided-antoine-2026-12-19)).
 
 Only if provisioners are wanted. `bdz:Command(create=[argv], update=[argv]?,
@@ -872,7 +872,7 @@ secret read from tfstate.
 | `time_static`/`time_rotating`/`time_offset` | `bdz:Timestamp` / `lifecycle.rotate` / expression | timestamp / `rotated_at` = `rfc3339` |
 | `local_file` | export + `bdz output --raw` | none |
 | data `local_file` | `open()` | none |
-| data `external` | `buldoz.command` ◆ / `@data_source` | lock written at first resolve |
+| data `external` | a front-end `@data_source` (D6) | lock written at first resolve |
 | `template_file`, `templatefile()` | `buldoz.fn.templatefile` | none |
 | `tls_*` | `bdz:` generators | private parts to sink/`enc`; public parts and `not_after` copied |
 | data `tls_certificate` | `lookup:bdz.tls.certificate` | lock |
@@ -932,13 +932,13 @@ Each step is usable on its own; none blocks the M6/M7 work.
   is opt-in per resource. The sink-backed rebuild path is only needed for
   resources that opt in.
 - **D3 (was ◆3):** **no `bdz:Command`** (U6 dropped). The answer to
-  provisioners and `null_resource` + `local-exec` is **inline providers**:
+  provisioners and `null_resource` + `local-exec` is **project providers**:
   the provider SDK in a scripting language (Python now, TypeScript later)
   lets users write their own resource type next to their program, run by the
   engine like a provider (create/read/update/delete, diffable, journaled),
   instead of untracked commands. This reverses spec 12's "dynamic providers:
   not supported" (§ B9, FE-18) and needs its own design (worker lifecycle,
-  sandbox, how the IR names an inline type, rebuild/ownership).
+  sandbox, how the IR names a project provider type, rebuild/ownership).
 - **D4 (was ◆7):** templates follow Pulumi. After looking at Pulumi: Pulumi
   ships no `templatefile` in its SDKs; programs use the language's own
   templating (f-strings, `string.Template`, Jinja2 in Python; template literals
@@ -948,9 +948,9 @@ Each step is usable on its own; none blocks the M6/M7 work.
   (Buldoz's f-string tokens already carry unknowns through), and
   `buldoz.fn.templatefile@1` with full Terraform syntax as a migration aid.
   Agreed by Antoine.
-- **D3 amended (Antoine, 12-19): `bdz.Command` ships as a ready-made inline
+- **D3 amended (Antoine, 12-19): `bdz.Command` ships as a ready-made project
   provider** in the provider SDK, not as an engine feature: one mechanism
-  (D3's inline providers) with the familiar entry point (Pulumi's
+  (D3's project providers) with the familiar entry point (Pulumi's
   `command.local.Command`, Terraform's `null_resource` + `local-exec`).
   - Inputs `create=`, `update=`, `delete=` (commands or Python/TS callables),
     `triggers=` (any change → replace), `environment=`, `dir=`; outputs
@@ -958,12 +958,12 @@ Each step is usable on its own; none blocks the M6/M7 work.
   - The plan says what it is: **not observable** (no read, no drift, no
     rebuild from the cloud); created once, run again only when its inputs or
     triggers change.
-  - It runs in the inline-provider worker, the only place allowed to spawn
+  - It runs in the project-provider worker, the only place allowed to spawn
     processes; the synth sandbox stays strict. The lock pins the command text
-    and the provider's code fingerprint, as for any inline provider.
+    and the provider's code fingerprint, as for any project provider.
   - Its docs point to the next step: a script that manages something with
     state becomes a custom provider with a real read.
-  - It is the first built-in example of the inline-provider design (U6 comes
+  - It is the first built-in example of the project-provider design (U6 comes
     back in that form).
 - **D5 (Antoine, 12-19): functions come from providers; a small built-in
   `buldoz` functions provider, behind a strict line.** Supersedes U1's
@@ -1005,29 +1005,49 @@ Each step is usable on its own; none blocks the M6/M7 work.
   - Specs to change: 05 (functions in the backend contract), 12 (stubs and
     the IR node), 01 (the node), 08 (evaluation at plan time).
 
+- **Name (Antoine, 12-19): "project providers"**, not "inline": a provider
+  written in the project's own code, next to the program, pinned by its code
+  fingerprint, as opposed to installed (registry) providers. "Inline" was
+  ambiguous in IaC (inline IAM policies, Lambda inline code, Pulumi's inline
+  Automation programs).
+- **D6 (was ◆4): no built-in `buldoz.command` lookup.** Each front-end's
+  data sources (`@data_source` in Python, the TypeScript equivalent) can run
+  any script in a few lines (subprocess in the worker), pinned in the lock
+  the same way; that is the migration target for `data "external"`.
+- **D7 (was ◆5): the `Settle(...)` edge is allowed**:
+  `depends_on=[Settle(role, retry="Invalid", for_="PT2M")]` adds a
+  consistency pair on one edge, retry-based (never a sleep), reported with
+  `-v` as a registry gap so it gets upstreamed.
+- **D8 (was ◆6): one `lifecycle.rotate` shape on any node**: `{every, early}`
+  or `{before_expiry}`; the planner plans a replace with reason `rotation due`
+  from the plan's clock. Replaces `time_rotating`.
+- **D9 (was ◆8): cloudinit** (the opt-in function provider, D5): `gzip=False`
+  by default (opt-in, suggested above the 16 KB user-data limit), plus a
+  `gzip_base64@1` normalizer equating values whose decompressed bytes are
+  equal, so Terraform users migrate without replacing instances.
+- **D10 (was ◆9, compression only): assets use deflate at a fixed level**;
+  zip bytes may differ between engines, harmless since identity is the source
+  manifest hash. Still open from ◆9: the `put_asset` backend capability,
+  archive transport between plan and apply, and a `[build]` step.
+- **D11 (was ◆10): names as proposed**: type refs `bdz:Password`,
+  `bdz:PrivateKey`, `bdz:Timestamp`…; front-end modules `buldoz.gen`,
+  `buldoz.tls`, `buldoz.unique`, `buldoz.fn`; `bdz:PrivateKey` defaults to
+  ED25519.
+- **D12 (was ◆11): lookup bodies capped at 1 MiB**, bigger responses refused
+  with a clear error, so the lock stays reviewable.
+- **D13 (was ◆12): `bdz import terraform` is its own design**; it keeps
+  existing values by default, warns about secrets read from plaintext
+  tfstate, and offers to rotate them.
+- **D14 (was ◆13): `[outputs] files`** in `buldoz.toml`, written by
+  `bdz apply` / `bdz output --write`, mode 0600 for sensitive values, never
+  state and never a resource; `bdz output NAME --raw` stays.
+
 ## ◆ Decisions for Antoine (remaining)
 
-1. ~~Derived `unique` values~~ (D1).
-2. ~~Sink by default~~ (D2).
-3. ~~Provisioners~~ (D3).
-4. **`buldoz.command` lookup** for non-Python escape hatches (§ 5), or
-   `@data_source` only.
-5. **`Settle(...)` edge** as the program-side consistency override (§ 3), or
-   registry-only.
-6. **One `lifecycle.rotate` shape** (`every` / `before_expiry`, `early`) on
-   any node (U5).
-7. ~~Template subset~~ (D4).
-8. **cloudinit**: `gzip=False` default and the `gzip_base64@1` normalizer
-   (§ 10).
-9. **Assets**: deflate vs stored; `put_asset` capability; archive transport
-   between plan and apply (U8); a `[build]` step later or never (§ 8).
-10. **Names**: `bdz:` type refs and front-end modules (`buldoz.gen`,
-    `buldoz.tls`, `buldoz.unique`, `buldoz.fn`); `bdz:PrivateKey` default
-    algorithm ED25519.
-11. **Sizes**: lookup body cap (1 MiB proposed).
-12. **Terraform importer** (`bdz import terraform`) as its own design; warn
-    and offer rotation for secrets read from plaintext tfstate.
-13. **`[outputs] files`** in `buldoz.toml`, or `bdz output --raw` alone (U9).
+All of ◆1–◆13 are decided (D1–D14 above), except three parts of ◆9: the
+`put_asset` backend capability, archive transport between plan and apply,
+and a declared `[build]` step (later or never). They are settled with the
+assets implementation step.
 
 ## Sources
 
