@@ -22,6 +22,7 @@ WRITES = {"write", "tagging", "permission_management"}
 SECRET_CONFIG = '[config]\ndb_password = { secret = "env:DB_PASSWORD" }\n'
 ENV = {"DB_PASSWORD": "pm-password-0123456789"}
 BACKEND = "fake.default"
+UNTYPED_ACTIONS = {"fake:GetResources", "fake:ListEvents", "fake:TagResource", "fake:UntagResource"}
 
 
 def _write_toml(project, entry: str, extra: str = "") -> None:
@@ -64,8 +65,9 @@ def _ops_of_key(key: str, entry: dict) -> set[str] | None:
 # --------------------------------------------------------------------------- PM-01
 
 
-def test_pm01_stack_mode_every_fake_type(project):
+def test_pm01_stack_mode_every_fake_type(project, control):
     _write_toml(project, "all_types.py")
+    control.control("permissions", mode="off")  # a Buldoz provider without the capability (M7.1)
     before = _show(project)
     reqs = before["requirements"]
     assert reqs and before["mode"] == "stack" and before["stack"] == "demo-dev"
@@ -97,12 +99,31 @@ def test_pm01_stack_mode_every_fake_type(project):
     assert set(coverage["types"].values()) == {level}
     assert before["summary"]["requirements"] == len(reqs)
 
+    # the capability (M7.2): every operation still answered, by the provider, never more than api_calls
+    control.control("permissions", mode="on")
+    provided = _show(project)
+    coverage = provided["coverage"][BACKEND]
+    if EXTENSION_OFF:  # plain: the provider is not asked
+        assert provided == before
+    else:
+        assert (coverage["level"], coverage["codec"], set(coverage["types"].values())) == (
+            "provider", "default", {"provider"})
+        assert {r["source"] for r in provided["requirements"]} == {"provider"}
+        assert {(w["type"], w["operation"]) for r in provided["requirements"] for w in r["why"]} == used
+        for r in provided["requirements"]:
+            for w in r["why"]:  # typed actions come from the entry's api_calls (untyped: the fake's own;
+                # an update api_calls does not list: the fake's Update<Type>, ◆ M7.2)
+                listed = {a for v in bundle.entry(w["type"])["api_calls"].values() for a in v}
+                listed.add("fake:Update" + w["type"].split(":", 1)[1])
+                assert r["action"] in listed or r["action"] in UNTYPED_ACTIONS, (w, r["action"])
+
     # the same program with its rows: the same document, byte for byte (--format json)
     assert project.bdz("apply", "--yes", env=ENV).code == 0
     first = project.bdz("permissions", "show", "--format", "json", env=ENV)
     second = project.bdz("permissions", "show", "--format", "json", env=ENV)
     assert first.code == second.code == 0 and first.stdout == second.stdout
-    assert json.loads(first.stdout) == before
+    after = json.loads(first.stdout)
+    assert after == provided or not EXTENSION_OFF and _whys(after) == _whys(provided)
 
 
 # --------------------------------------------------------------------------- PM-02
@@ -133,8 +154,19 @@ def test_pm02_plan_mode_exactly_the_planned_operations(project):
         resources = {r["action"]: r["resource"] for r in doc["requirements"]}
         assert resources["fake:PutVersioning"] == {"exact": "fake:000000000001:Composite/pm-bucket"}
         assert resources["fake:CreateTagged"] == {"pattern": "fake:000000000001:Tagged/*"}
-    else:
-        assert {json.dumps(r["resource"]) for r in doc["requirements"]} == {'{"any": true}'}
+    else:  # the provider (M7.2): the objects acted on, from the store's rows; ownership conditions
+        by_action = {r["action"]: r for r in doc["requirements"]}
+        assert {r["source"] for r in doc["requirements"]} == {"provider"}
+        assert by_action["fake:PutVersioning"]["resource"] == {"exact": "fake:000000000001:Composite/pm-bucket"}
+        assert by_action["fake:DeleteOpaque"]["resource"] == {"exact": "fake:000000000001:Opaque/opaque-00000001"}
+        assert by_action["fake:CreateTagged"]["resource"] == {"pattern": "fake:000000000001:Tagged/*"}
+        assert {(c["kind"], c["key"]) for c in by_action["fake:CreateTagged"]["conditions"]} == {
+            ("request_tag", "buldoz:stack"), ("request_tag", "buldoz:managed-by")}
+        assert {(c["kind"], c["key"]) for c in by_action["fake:PutVersioning"]["conditions"]} == {
+            ("resource_tag", "buldoz:stack"), ("resource_tag", "buldoz:managed-by")}
+        assert by_action["fake:DeleteOpaque"]["conditions"] == []  # untagged: no ownership condition
+        lists = [r for r in doc["requirements"] if r["action"].startswith("fake:List")]
+        assert lists and all(r["resource"] == {"any": True} and r["conditions"] == [] for r in lists)
 
     # filters: a phase, a target, contingent requirements
     only = _show(project, "--plan", event["plan_path"], "--phase", "apply", "--target", "comp")
@@ -174,6 +206,7 @@ def test_pm11_registry_overlay_and_unknown_fallbacks(project, control, tmp_path)
 
     # a Buldoz provider without the capability: the registry's api_calls
     control.control("extension", on=True)
+    control.control("permissions", mode="off")
     doc = _show(project)
     coverage = doc["coverage"][BACKEND]
     assert (coverage["level"], coverage["plain"]) == ("registry", False)

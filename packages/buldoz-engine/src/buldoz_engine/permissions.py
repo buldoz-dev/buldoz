@@ -10,11 +10,15 @@ without any cloud call:
   needs, from its actions and the registry entries it embeds (08).
 
 Sources, per backend kind and type (18 § Where requirements come from): the
-provider's ``permissions`` capability (level 3, M7.2: not served yet); a
-plain provider's overlay ``permissions`` section (level 2, 05 § Plain-provider
-overlay); the registry's ``api_calls`` (level 1: every resource ``any``, no
-condition, certainty ``possible``); else the type is listed unknown (level 0).
-A plain Terraform provider makes its own calls, not the ones a Buldoz
+provider's ``permissions`` capability (level 3, M7.2: one ``Permissions``
+call per backend instance, every (type, operation) a query carrying the
+values the IR or the plan knows, the identifier when the store's row has
+one, and the stack's encoded markers — the provider's ``Describe`` codec:
+offline, no ``WhoAmI``); a plain provider's overlay ``permissions`` section
+(level 2, 05 § Plain-provider overlay); the registry's ``api_calls`` (level
+1: every resource ``any``, no condition, certainty ``possible``; also what a
+provider answers ``unsupported``); else the type is listed unknown (level
+0). A plain Terraform provider makes its own calls, not the ones a Buldoz
 provider's registry lists: in plain mode only the overlay counts.
 
 Actions, resources and condition keys are **opaque** strings here: compared
@@ -26,16 +30,19 @@ The document shape: ``docs/specs/m0/permissions.schema.json``.
 
 from __future__ import annotations
 
+import contextlib
+import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from buldoz_core import canonicalize
 
 __all__ = [
-    "PHASES", "KindSource", "PermissionsError", "aggregate", "document", "plan_requirements", "provider_sources",
-    "render_text", "selector_covers", "stack_requirements", "store_requirements",
+    "PHASES", "KindSource", "PermissionsError", "aggregate", "check_requirements", "document", "open_sources",
+    "plan_requirements", "provider_sources", "render_documents", "render_text", "selector_covers",
+    "stack_requirements", "store_requirements",
 ]
 
 PHASES = ("resolve", "observe", "secrets", "apply", "state_read", "state_write")
@@ -189,44 +196,80 @@ def aggregate(reqs: Iterable[Mapping[str, Any]], *, exclude_contingent: bool = F
 class KindSource:
     """What a backend kind's provider can say. ``plain``: it runs as a plain
     Terraform provider (its overlay's ``permissions`` section is the only
-    source); ``capability``: it serves the ``permissions`` RPC (M7.2)."""
+    source); ``capability``: what it serves of the permissions capability
+    (18 § describe addition: ``requirements``, ``render_formats``,
+    ``check``), with ``client`` the running provider to ask (M7.2);
+    ``codec``: its ``Describe`` ownership codec (offline: the default)."""
 
     kind: str
     plain: bool = False
     overlay: Mapping[str, Any] | None = None
-    capability: bool = False
+    capability: Mapping[str, Any] | None = None
+    codec: Mapping[str, Any] | None = None
+    types: frozenset[str] = frozenset()  # the types the provider serves (Describe)
+    client: Any = field(default=None, repr=False)
     error: str = ""  # the provider could not start: registry level assumed
+
+    @property
+    def answers(self) -> bool:
+        """Level 3: the running provider serves ``Permissions``."""
+        return bool(self.client is not None and not self.plain and (self.capability or {}).get("requirements"))
+
+
+@contextlib.contextmanager
+def open_sources(providers: Mapping[str, Any], registries: Mapping[str, Any] | None,
+                 kinds: Iterable[str], *, on_warning: Any = None) -> Iterator[dict[str, KindSource]]:
+    """Start each kind's provider (``Describe``, or a plain provider's schema
+    calls: pure, no credentials) to learn whether it runs plain, what its
+    overlay says and what it serves of the permissions capability; a
+    provider serving it stays up for the pure ``Permissions`` /
+    ``RenderPermissionDocuments`` calls until the block ends, the others are
+    stopped at once. A kind without a configured provider, or whose provider
+    fails to start, is taken at registry level (warned)."""
+    from .run import _clients
+
+    out: dict[str, KindSource] = {}
+    running: list[Any] = []
+    try:
+        for kind in sorted(set(kinds)):
+            if kind not in providers:
+                out[kind] = KindSource(kind, error="no provider configured")
+            else:
+                try:
+                    clients, started = _clients({kind: providers[kind]}, registries)
+                except Exception as exc:  # noqa: BLE001 - reported, registry level assumed
+                    out[kind] = KindSource(kind, error=f"{exc.__class__.__name__}: {exc}")
+                else:
+                    client = clients[kind]
+                    overlay = client.plain_overlay
+                    description = client.description or {}
+                    source = KindSource(kind, plain=client.plain,
+                                        overlay=dict(overlay) if overlay is not None else None,
+                                        capability=(description.get("capabilities") or {}).get("permissions"),
+                                        codec=description.get("ownership_codec"),
+                                        types=frozenset(description.get("types") or ()), client=client)
+                    if source.answers or (source.capability or {}).get("render_formats"):
+                        running.extend(started)
+                    else:
+                        source.client = None
+                        for c in started:
+                            c.close()
+                    out[kind] = source
+            if out[kind].error and on_warning is not None:
+                on_warning(f"provider {kind}: {out[kind].error}; permissions taken from the registry's api_calls")
+        yield out
+    finally:
+        for c in running:
+            c.close()
 
 
 def provider_sources(providers: Mapping[str, Any], registries: Mapping[str, Any] | None,
                      kinds: Iterable[str], *, on_warning: Any = None) -> dict[str, KindSource]:
-    """Start each kind's provider (``Describe``, or a plain provider's schema
-    calls: pure, no credentials) to learn whether it runs plain and what its
-    overlay says; stop it again. A kind without a configured provider, or
-    whose provider fails to start, is taken at registry level (warned)."""
-    from .run import _clients
-
-    out: dict[str, KindSource] = {}
-    for kind in sorted(set(kinds)):
-        if kind not in providers:
-            out[kind] = KindSource(kind, error="no provider configured")
-        else:
-            try:
-                clients, started = _clients({kind: providers[kind]}, registries)
-            except Exception as exc:  # noqa: BLE001 - reported, registry level assumed
-                out[kind] = KindSource(kind, error=f"{exc.__class__.__name__}: {exc}")
-            else:
-                try:
-                    client = clients[kind]
-                    overlay = client.plain_overlay
-                    out[kind] = KindSource(kind, plain=client.plain,
-                                           overlay=dict(overlay) if overlay is not None else None)
-                finally:
-                    for c in started:
-                        c.close()
-        if out[kind].error and on_warning is not None:
-            on_warning(f"provider {kind}: {out[kind].error}; permissions taken from the registry's api_calls")
-    return out
+    """``open_sources`` without the providers kept up: plain mode and
+    overlays only (levels 0–2)."""
+    with open_sources(providers, registries, kinds, on_warning=on_warning) as sources:
+        return {k: KindSource(s.kind, plain=s.plain, overlay=s.overlay, codec=s.codec, error=s.error)
+                for k, s in sources.items()}
 
 
 def _type_table(type_ref: str, entry: Mapping[str, Any] | None, source: KindSource
@@ -312,15 +355,38 @@ def render_resource(template: str, config: Mapping[str, Any], values: Mapping[st
     return {"pattern": text} if "*" in text else {"exact": text}
 
 
-class _Collector:
-    """Raw requirements and coverage, before aggregation."""
+@dataclass
+class _Job:
+    """One (type, operation) a provider is asked about (level 3)."""
 
-    def __init__(self, sources: Mapping[str, KindSource], backends: Mapping[str, Mapping[str, Any]]):
+    backend: str
+    type_ref: str
+    entry: Mapping[str, Any] | None
+    op: str
+    contingent: bool
+    values: Mapping[str, Any] | None
+    why: Mapping[str, Any]
+    action_kind: str = ""
+    identifier: Mapping[str, Any] | None = None
+    source_stack: str = ""
+
+
+class _Collector:
+    """Raw requirements and coverage, before aggregation. ``stack`` and
+    ``store_id`` make the markers a level-3 query carries (``store_id`` None:
+    a store not made yet, only the stack marker)."""
+
+    def __init__(self, sources: Mapping[str, KindSource], backends: Mapping[str, Mapping[str, Any]], *,
+                 stack: str = "", store_id: str | None = None):
         self.sources = sources
         self.backends = backends
+        self.stack = stack
+        self.store_id = store_id
         self.reqs: list[dict[str, Any]] = []
         self.coverage: dict[str, dict[str, Any]] = {}
         self._unknown: dict[tuple[str, str], set[str]] = {}
+        self._jobs: dict[str, list[_Job]] = {}
+        self._levels: dict[tuple[str, str], set[str]] = {}
 
     def kind_of(self, backend: str) -> str:
         spec = self.backends.get(backend) or {}
@@ -339,12 +405,25 @@ class _Collector:
             cov["missing"].append(item)
 
     def add(self, backend: str, type_ref: str, entry: Mapping[str, Any] | None, op: str, *,
-            contingent: bool = False, values: Mapping[str, Any] | None = None, why: Mapping[str, Any]) -> None:
+            contingent: bool = False, values: Mapping[str, Any] | None = None, why: Mapping[str, Any],
+            action_kind: str = "", identifier: Mapping[str, Any] | None = None, source_stack: str = "") -> None:
+        kind = self.kind_of(backend)
+        source = self.sources.get(kind) or KindSource(kind)
+        if source.answers and type_ref in source.types:  # level 3: asked in one batch (resolve)
+            self._cov(backend)
+            self._jobs.setdefault(backend, []).append(_Job(backend, type_ref, entry, op, contingent, values, why,
+                                                           action_kind, identifier, source_stack))
+            return
+        self._add_table(backend, type_ref, entry, op, contingent=contingent, values=values, why=why)
+
+    def _add_table(self, backend: str, type_ref: str, entry: Mapping[str, Any] | None, op: str, *,
+                   contingent: bool, values: Mapping[str, Any] | None, why: Mapping[str, Any]) -> None:
+        """Levels 0–2: the overlay or the registry's ``api_calls``."""
         kind = self.kind_of(backend)
         source = self.sources.get(kind) or KindSource(kind)
         level, table = _type_table(type_ref, entry, source)
-        cov = self._cov(backend)
-        cov["types"][type_ref] = level
+        self._cov(backend)
+        self._levels.setdefault((backend, type_ref), set()).add(level)
         if level == "none":
             self._unknown.setdefault((backend, type_ref), set()).add(op)
             return
@@ -366,10 +445,90 @@ class _Collector:
                     "labels": _labels(op), "source": level, "why": [dict(why)],
                 })
 
+    # -- level 3 -------------------------------------------------------------------
+
+    def _markers(self, backend: str, stack: str) -> dict[str, str]:
+        """The encoded markers a query carries: managed-by (when the store
+        exists) and stack, never the address (18 § Ownership conditions)."""
+        from .markers import DEFAULT_CODEC, encode
+
+        source = self.sources.get(self.kind_of(backend)) or KindSource(self.kind_of(backend))
+        codec = source.codec or DEFAULT_CODEC
+        keys = codec.get("keys") or DEFAULT_CODEC["keys"]
+        out = {keys["stack"]: encode(stack, codec)}
+        if self.store_id:
+            out[keys["managed_by"]] = encode(self.store_id, codec)
+        return out
+
+    def _query(self, n: int, job: _Job) -> Any:
+        from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
+
+        phases = {"resolve": pb.PHASE_RESOLVE, "observe": pb.PHASE_OBSERVE, "secrets": pb.PHASE_SECRETS,
+                  "apply": pb.PHASE_APPLY}
+        query = pb.PermissionQuery(query_id=n, phase=phases[phase_of(job.op)], type=job.type_ref,
+                                   operation=job.op, action_kind=job.action_kind,
+                                   ownership_tags=self._markers(job.backend, self.stack))
+        if job.values is not None:
+            query.desired.json = json.dumps(dict(job.values), ensure_ascii=False, default=str).encode("utf-8")
+        if job.identifier is not None:
+            query.identifier.json = json.dumps(dict(job.identifier), ensure_ascii=False).encode("utf-8")
+        if job.source_stack:
+            query.source_ownership_tags.update(self._markers(job.backend, job.source_stack))
+        return query
+
+    def resolve(self) -> None:
+        """Ask each level-3 backend instance once (``Permissions``, pure);
+        answers become requirements with the job's ``why``, ``unsupported``
+        falls back to the registry for that (type, operation), an error
+        stops the command (``permissions.provider_error``)."""
+        from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
+        from buldoz_provider.permissions import requirement_from_pb
+
+        from .backend import _backend
+
+        for backend, jobs in sorted(self._jobs.items()):
+            source = self.sources[self.kind_of(backend)]
+            config = (self.backends.get(backend) or {}).get("config") or {}
+            queries = [self._query(n, job) for n, job in enumerate(jobs, 1)]
+            try:
+                answer = source.client.stub.Permissions(pb.PermissionsRequest(
+                    backend=_backend(backend, config), queries=queries), timeout=60)
+            except Exception as exc:  # noqa: BLE001 - a gRPC failure: named
+                raise PermissionsError("permissions.provider_error",
+                                       f"{backend}: Permissions failed: {exc}") from None
+            answers = {a.query_id: a for a in answer.answers}
+            for n, job in enumerate(jobs, 1):
+                got = answers.get(n)
+                what = f"{backend}: {job.type_ref} {job.op}"
+                if got is None:
+                    raise PermissionsError("permissions.provider_error", f"{what}: no answer from the provider")
+                if got.HasField("error"):
+                    raise PermissionsError("permissions.provider_error", f"{what}: {got.error.message}")
+                if got.unsupported:
+                    self._add_table(backend, job.type_ref, job.entry, job.op, contingent=job.contingent,
+                                    values=None if job.op.startswith("observe:") else job.values, why=job.why)
+                    continue
+                self._levels.setdefault((backend, job.type_ref), set()).add("provider")
+                for msg in got.requirements:
+                    req = requirement_from_pb(msg)
+                    note = req.pop("note", "")
+                    why = dict(job.why)
+                    if note:
+                        why["note"] = f"{why['note']}: {note}" if why.get("note") else note
+                    self.reqs.append({**req, "phase": req["phase"] or phase_of(job.op), "backend": backend,
+                                      "kind": source.kind, "contingent": bool(req["contingent"] or job.contingent),
+                                      "source": "provider", "why": [why]})
+        self._jobs.clear()
+
     def finish(self) -> dict[str, dict[str, Any]]:
+        self.resolve()
+        for (backend, type_ref), levels in self._levels.items():
+            self._cov(backend)["types"][type_ref] = min(levels, key=_LEVELS.__getitem__)
         for (backend, type_ref), ops in sorted(self._unknown.items()):
             self._cov(backend)["unknown_types"].append({"type": type_ref, "operations": sorted(ops)})
         for cov in self.coverage.values():
+            if "provider" in cov["types"].values():  # markers encoded offline: the Describe codec (18)
+                cov["codec"] = "default"
             levels = list(cov["types"].values())
             cov["level"] = min(levels, key=_LEVELS.__getitem__) if levels else (
                 "none" if cov["missing"] else "registry")
@@ -482,17 +641,18 @@ def _match_backend(identity: Mapping[str, Any], backends: Mapping[str, Mapping[s
 def stack_requirements(*, stack: str, ir: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]],
                        entries: Mapping[str, Mapping[str, Any] | None], sources: Mapping[str, KindSource],
                        store: Sequence[Mapping[str, Any]] = (), lock_entries: Sequence[Mapping[str, Any]] = (),
-                       ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+                       store_id: str | None = None) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Raw requirements and coverage of a stack (stack mode). ``rows``:
     address → row data; ``entries``: type → registry entry (None: unknown
-    type); ``lock_entries``: the lock entries synth consumed."""
+    type); ``lock_entries``: the lock entries synth consumed; ``store_id``:
+    the store's (None: not made yet, queries carry the stack marker only)."""
     backends: dict[str, Mapping[str, Any]] = {}
     for data in rows.values():  # rows of backends the program dropped: the instance they recorded
         record = data.get("backend_config")
         if isinstance(data.get("backend"), str) and isinstance(record, Mapping):
             backends.setdefault(data["backend"], record)
     backends.update(ir.get("backends") or {})
-    col = _Collector(sources, backends)
+    col = _Collector(sources, backends, stack=stack, store_id=store_id)
     declared: set[str] = set()
     for node in ir.get("resources") or []:
         address, type_ref, backend = str(node["address"]), str(node["type"]), str(node["backend"])
@@ -502,28 +662,36 @@ def stack_requirements(*, stack: str, ir: Mapping[str, Any], rows: Mapping[str, 
         # the values the IR knows, not the live row's identifier: a stack-mode
         # document outlives the object (a replace makes one with another id)
         values = _node_values(node)
+        adopt = node.get("adopt") if isinstance(node.get("adopt"), Mapping) else None
         for op, contingent in _lifecycle_ops(entry or {}, table, adopt=bool(node.get("adopt"))):
             col.add(backend, type_ref, entry, op, contingent=contingent, values=values,
                     why={"type": type_ref, "address": address, "operation": op})
+        if adopt is not None and _tagged(entry or {}):  # the import's object: not ours until its markers
+            identifier = adopt.get("identifier") if isinstance(adopt.get("identifier"), Mapping) else None
+            for op in ("import", "update:tags" if (entry or {}).get("composite") else "tag"):
+                col.add(backend, type_ref, entry, op, values=values, identifier=identifier, action_kind="adopt",
+                        why={"type": type_ref, "address": address, "operation": op, "note": "adoption"})
     for address, data in sorted(rows.items()):
         type_ref, backend = data.get("type"), data.get("backend")
         if not isinstance(type_ref, str) or not isinstance(backend, str):
             continue
         entry = entries.get(type_ref) or {}
         # these objects exist: their identifiers narrow what acts on them
-        objects: list[tuple[Any, list[str], str]] = []
+        objects: list[tuple[Any, list[str], str, str]] = []
         if address not in declared and data.get("status") in _ROW_LIVE:
             release = (data.get("lifecycle") or {}).get("retain_on_delete")
             untag = "update:tags" if entry.get("composite") else "untag"
-            objects.append((data.get("identifier"), ["observe:by_ids", *([untag] if release else _delete_ops(entry))],
-                            "removed from the program"))
+            released = [untag] if _tagged(entry) else []  # an untagged object is released without a call
+            objects.append((data.get("identifier"), ["observe:by_ids", *(released if release else _delete_ops(entry))],
+                            "removed from the program", "release" if release else ""))
         for old in data.get("deposed") or []:
             objects.append((old.get("identifier") if isinstance(old, Mapping) else None,
-                            ["observe:by_ids", *_delete_ops(entry)], "deposed object"))
-        for identifier, ops, note in objects:
+                            ["observe:by_ids", *_delete_ops(entry)], "deposed object", ""))
+        for identifier, ops, note, kind in objects:
+            ident = identifier if isinstance(identifier, Mapping) else None
             for op in dict.fromkeys(ops):
-                col.add(backend, type_ref, entries.get(type_ref), op,
-                        values=identifier if isinstance(identifier, Mapping) else None,
+                col.add(backend, type_ref, entries.get(type_ref), op, values=ident, identifier=ident,
+                        action_kind=kind if op in ("untag", "update:tags") else "",
                         why={"type": type_ref, "address": address, "operation": op, "note": note})
     for item in lock_entries:
         kind = str(item.get("kind", ""))
@@ -554,11 +722,49 @@ def _set_in(after: Mapping[str, Any], props: set[str]) -> bool:
     return any(after.get(p) is not None for p in props)
 
 
+def _tag_map(value: Any) -> dict[str, Any] | None:
+    """A tag property's plan value as a map; None when unknown."""
+    if isinstance(value, Mapping) and "$t" in value:
+        return None
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, list):
+        out: dict[str, Any] = {}
+        for item in value:
+            if not isinstance(item, Mapping) or "$t" in item or "Key" not in item:
+                return None
+            out[str(item["Key"])] = item.get("Value")
+        return out
+    return {} if value is None else None
+
+
+def _tag_ops(action: Mapping[str, Any], tag_prop: str) -> list[str]:
+    """``tag`` and/or ``untag`` for a tag diff (◆ M7.2): ``tag`` when a key is
+    added or changes value, ``untag`` when one goes; both when the diff does
+    not tell."""
+    ops: set[str] = set()
+    for d in action.get("diff") or []:
+        path = d.get("path") or [""]
+        if str(path[0]) != tag_prop:
+            continue
+        if len(path) > 1:  # a member path: not decidable here
+            return ["tag", "untag"]
+        before, after = _tag_map(d.get("before")), _tag_map(d.get("after"))
+        if before is None or after is None:
+            return ["tag", "untag"]
+        if any(before.get(k) != v or k not in before for k, v in after.items()):
+            ops.add("tag")
+        if set(before) - set(after):
+            ops.add("untag")
+    return sorted(ops) or ["tag", "untag"]
+
+
 def _action_ops(action: Mapping[str, Any], entry: Mapping[str, Any], table: Mapping[str, Any]
                 ) -> list[tuple[str, bool]]:
     """(operation, contingent) of one plan action (18 § Stack mode and plan mode)."""
     kind = str(action.get("kind"))
     composite = entry.get("composite") or {}
+    tagged = _tagged(entry)
     ops: list[tuple[str, bool]] = []
     if kind in ("create", "replace.create"):
         ops.append(("create", False))
@@ -581,7 +787,7 @@ def _action_ops(action: Mapping[str, Any], entry: Mapping[str, Any], table: Mapp
             tag_prop = (_ownership(entry).get("tag_property") or [None])[0]
             paths = {str((d.get("path") or [""])[0]) for d in action.get("diff") or []}
             if tag_prop is not None and tag_prop in paths:
-                ops += [("tag", False), ("untag", False)]
+                ops += [(op, False) for op in _tag_ops(action, tag_prop)]
             if paths - {tag_prop}:
                 updates = _update_ops(entry, table)
                 ops += [(op, False) for op in updates] or [("update", False)]
@@ -591,36 +797,68 @@ def _action_ops(action: Mapping[str, Any], entry: Mapping[str, Any], table: Mapp
         ops += [("create" if s == "create" else f"update:{s}", False) for s in action.get("steps") or []]
     elif kind in ("delete", "replace.delete"):
         ops += [(op, False) for op in _delete_ops(entry)]
-    elif kind == "adopt":
-        ops += [("import", False), ("update:tags" if composite else "tag", False)]
-    elif kind == "move":
-        ops += [("update:tags", False)] if composite else [("tag", False), ("untag", False)]
-    elif kind == "release":
+    elif kind == "adopt":  # import, then the update with the markers (untagged types: no marker write)
+        ops += [("import", False)] + ([("update:tags" if composite else "tag", False)] if tagged else [])
+    elif kind == "move":  # the markers' values change, never their keys: a tag call (◆ M7.2)
+        ops += [("update:tags" if composite else "tag", False)] if tagged else []
+    elif kind == "release" and tagged:
         ops.append(("update:tags" if composite else "untag", False))
     ops.append(("observe:by_ids", False))  # every action: the step 5 re-observation
     return _unique(ops)
 
 
+def _plan_identifier(artifact: Mapping[str, Any], action: Mapping[str, Any],
+                     rows: Mapping[tuple[str, str], Mapping[str, Any]],
+                     by_pid: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Any] | None:
+    """The identifier of the object an action acts on, when known: an adopt's
+    from its node, an existing object's from the store's rows (a move: the
+    source row; a replace's old object: by pid), none for a new object."""
+    kind = str(action.get("kind"))
+    address = str(action.get("address", ""))
+    if kind in ("create", "replace.create"):
+        return None
+    if kind == "adopt":
+        adopt = ((artifact.get("nodes") or {}).get(address) or {}).get("adopt") or {}
+        return adopt.get("identifier") if isinstance(adopt.get("identifier"), Mapping) else None
+    if action.get("pid") and action["pid"] in by_pid:
+        return by_pid[action["pid"]]
+    if kind == "move":
+        src = action.get("from") or {}
+        return rows.get((str(src.get("stack") or artifact.get("stack")), str(src.get("address"))))
+    return rows.get((str(artifact.get("stack")), address))
+
+
 def plan_requirements(artifact: Mapping[str, Any], *, sources: Mapping[str, KindSource],
-                      store: Sequence[Mapping[str, Any]] = ()
+                      store: Sequence[Mapping[str, Any]] = (),
+                      rows: Mapping[tuple[str, str], Mapping[str, Any]] | None = None,
+                      by_pid: Mapping[str, Mapping[str, Any]] | None = None,
                       ) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Raw requirements and coverage of applying ``artifact`` (plan mode):
-    from its actions only, with the registry entries it embeds."""
+    from its actions only, with the registry entries it embeds. ``rows``
+    ((stack, address) → identifier) and ``by_pid`` (pid → identifier): what
+    the store says of the objects acted on (◆ M7.2: they narrow updates and
+    deletes of provider-assigned identities to the object), when read."""
     backends = dict(artifact.get("backends") or {})
-    col = _Collector(sources, backends)
+    stack = str(artifact.get("stack") or "")
+    col = _Collector(sources, backends, stack=stack, store_id=artifact.get("store_id") or None)
     embedded = artifact.get("registry") or {}
     for action in artifact.get("actions") or []:
         type_ref, backend = str(action.get("type", "")), str(action.get("backend", ""))
         entry = (embedded.get(type_ref) or {}).get("entry")
         kind = col.kind_of(backend)
         _, table = _type_table(type_ref, entry, sources.get(kind) or KindSource(kind))
+        identifier = _plan_identifier(artifact, action, rows or {}, by_pid or {})
+        source_stack = ""
+        if action.get("kind") == "move":
+            source_stack = str((action.get("from") or {}).get("stack") or stack)
         for op, contingent in _action_ops(action, entry or {}, table):
             if op == "update":  # a non-composite update its source lists no update:<key> for
                 col.missing(backend, op, type_ref)
                 continue
             col.add(backend, type_ref, entry, op, contingent=contingent, values=action.get("after"),
                     why={"type": type_ref, "address": str(action.get("address", "")), "operation": op,
-                         "action_id": str(action.get("id", ""))})
+                         "action_id": str(action.get("id", ""))},
+                    action_kind=str(action.get("kind", "")), identifier=identifier, source_stack=source_stack)
     col.reqs.extend(dict(r) for r in store)
     return col.reqs, col.finish()
 
@@ -632,14 +870,20 @@ def _covers_address(target: str, address: str) -> bool:
     return not target or address == target or address.startswith(target.rstrip("/") + "/")
 
 
+TAG_CONDITIONS = frozenset({"request_tag", "resource_tag", "request_tag_keys"})
+
+
 def document(*, mode: str, stack: str, requirements: Iterable[Mapping[str, Any]],
              coverage: Mapping[str, Mapping[str, Any]], phases: Sequence[str] | None = None,
              backends: Sequence[str] | None = None, targets: Sequence[str] | None = None,
-             exclude_contingent: bool = False, plan_hash: str | None = None) -> dict[str, Any]:
+             exclude_contingent: bool = False, plan_hash: str | None = None,
+             scope_tags: bool = True) -> dict[str, Any]:
     """The aggregated document (``permissions.schema.json``). Filters apply to
     the raw requirements: ``phases``, ``backends`` (``store`` = the engine's),
     ``targets`` (address prefixes; requirements without an address, the
-    store's, stay)."""
+    store's, stay). ``scope_tags`` False drops the tag conditions (◆ M7.2:
+    the ownership conditions; they are the only tag conditions providers
+    give) before aggregating."""
     for phase in phases or []:
         if phase not in PHASES:
             raise PermissionsError("permissions.bad_phase", f"unknown phase {phase!r} (one of {', '.join(PHASES)})")
@@ -652,7 +896,10 @@ def document(*, mode: str, stack: str, requirements: Iterable[Mapping[str, Any]]
         whys = [w for w in req["why"] if not targets or "address" not in w
                 or any(_covers_address(t, w["address"]) for t in targets)]
         if whys:
-            raw.append({**req, "why": whys})
+            item = {**req, "why": whys}
+            if not scope_tags:
+                item["conditions"] = [c for c in req.get("conditions") or [] if c.get("kind") not in TAG_CONDITIONS]
+            raw.append(item)
     reqs = aggregate(raw, exclude_contingent=exclude_contingent)
     cov = {b: dict(c) for b, c in sorted(coverage.items()) if not backends or b in backends}
     doc: dict[str, Any] = {
@@ -670,6 +917,102 @@ def document(*, mode: str, stack: str, requirements: Iterable[Mapping[str, Any]]
         },
     }
     return doc
+
+
+# --------------------------------------------------------------------------- render, check (level 3)
+
+
+def render_documents(source: KindSource, backend_id: str, config: Mapping[str, Any],
+                     requirements: Sequence[Mapping[str, Any]], *, format: str, name_prefix: str = "",
+                     scope_tags: bool = True, guard_markers: bool = True, compact: bool = False,
+                     max_document_size: int = 0, options: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """18 § render through the provider (pure): ``{documents: [{name,
+    media_type, content, requirement_indexes}], not_rendered, warnings}`` for
+    aggregated requirements of one backend instance. Every requirement is in
+    a document or ``not_rendered`` (checked: a provider dropping one is an
+    error, never a silent widening)."""
+    from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
+    from buldoz_provider.permissions import requirement_pb
+
+    from .backend import _backend
+
+    if source.client is None or format not in ((source.capability or {}).get("render_formats") or []):
+        raise PermissionsError("permissions.no_render",
+                               f"{backend_id}: the provider renders no {format!r} documents")
+    try:
+        answer = source.client.stub.RenderPermissionDocuments(pb.RenderPermissionDocumentsRequest(
+            backend=_backend(backend_id, config),
+            requirements=[requirement_pb({**r, "note": ""}) for r in requirements], format=format,
+            name_prefix=name_prefix, scope_tags=scope_tags, guard_markers=guard_markers, compact=compact,
+            max_document_size=max_document_size, options=dict(options or {})), timeout=60)
+    except Exception as exc:  # noqa: BLE001 - a gRPC failure: named
+        raise PermissionsError("permissions.provider_error", f"{backend_id}: render failed: {exc}") from None
+    if answer.HasField("error"):
+        raise PermissionsError("permissions.provider_error", f"{backend_id}: render: {answer.error.message}")
+    out = {
+        "documents": [{"name": d.name, "media_type": d.media_type, "content": d.content.decode("utf-8"),
+                       "requirement_indexes": list(d.requirement_indexes)} for d in answer.documents],
+        "not_rendered": [{"requirement_index": n.requirement_index, "reason": n.reason}
+                         for n in answer.not_rendered],
+        "warnings": [{"code": w.code, "message": w.message, "requirement_indexes": list(w.requirement_indexes)}
+                     for w in answer.warnings],
+    }
+    covered = {i for d in out["documents"] for i in d["requirement_indexes"]}
+    covered |= {n["requirement_index"] for n in out["not_rendered"]}
+    lost = sorted(set(range(len(requirements))) - covered)
+    if lost:
+        raise PermissionsError("permissions.provider_error",
+                               f"{backend_id}: render dropped requirement(s) {lost} silently")
+    return out
+
+
+def check_requirements(source: KindSource, backend_id: str, config: Mapping[str, Any], principal: str,
+                       requirements: Sequence[Mapping[str, Any]], *, phase: str = "observe") -> dict[str, Any]:
+    """18 § check through the provider, with ``phase``'s credentials (the
+    provider must have them): ``{principal, results: [{index, decision,
+    denied_by?, reason, matched?, missing_context}]}``, one per requirement;
+    a provider without the check, or a check that could not run, answers
+    ``unknown`` for each (never ``allowed``)."""
+    from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
+    from buldoz_provider.permissions import requirement_pb
+
+    from .backend import _backend
+
+    def unknown(reason: str) -> dict[str, Any]:
+        return {"principal": principal, "results": [
+            {"index": i, "decision": "unknown", "reason": reason, "missing_context": []}
+            for i in range(len(requirements))]}
+
+    if source.client is None or not (source.capability or {}).get("check"):
+        return unknown(f"unknown for backend {backend_id} (provider has no permission check)")
+    phases = {"resolve": pb.PHASE_RESOLVE, "observe": pb.PHASE_OBSERVE, "secrets": pb.PHASE_SECRETS,
+              "apply": pb.PHASE_APPLY}
+    try:
+        answer = source.client.stub.CheckPermissions(pb.CheckPermissionsRequest(
+            phase=phases[phase], backend=_backend(backend_id, config), principal=principal,
+            requirements=[requirement_pb({**r, "note": ""}) for r in requirements]), timeout=120)
+    except Exception as exc:  # noqa: BLE001 - reported per requirement
+        return unknown(f"check failed: {exc}")
+    if answer.HasField("error"):
+        return unknown(f"check could not run: {answer.error.message}")
+    result = pb.CheckPermissionsResponse.Result
+    names = {result.ALLOWED: "allowed", result.DENIED: "denied", result.UNKNOWN: "unknown"}
+    denied = {result.NOT_GRANTED: "not_granted", result.EXPLICIT_DENY: "explicit_deny",
+              result.BOUNDARY: "boundary", result.ORGANIZATION: "organization",
+              result.RESOURCE_POLICY: "resource_policy"}
+    out = unknown("no answer for this requirement")
+    for r in answer.results:
+        if r.requirement_index >= len(requirements):
+            continue
+        item: dict[str, Any] = {"index": r.requirement_index, "decision": names.get(r.decision, "unknown"),
+                                "reason": r.reason, "missing_context": list(r.missing_context)}
+        if r.decision == result.DENIED:
+            item["denied_by"] = denied.get(r.denied_by, "not_granted")
+        if r.matched:
+            item["matched"] = r.matched
+        out["results"][r.requirement_index] = item
+    out["principal"] = answer.evaluated_principal or principal
+    return out
 
 
 # --------------------------------------------------------------------------- text
@@ -731,7 +1074,8 @@ def render_text(doc: Mapping[str, Any], *, verbose: int = 0) -> str:
                 shown.add(backend)
                 if cov is not None:
                     plain = ", plain provider" if cov.get("plain") else ""
-                    lines.append(f"backend {backend} ({cov['kind']}{plain}, coverage: {cov['level']})")
+                    codec = f", codec: {cov['codec']}" if cov.get("codec") else ""
+                    lines.append(f"backend {backend} ({cov['kind']}{plain}, coverage: {cov['level']}{codec})")
                     if cov["level"] in ("registry", "overlay"):
                         lines.append(f"  ({cov['level']} level: no ownership conditions, certainty possible"
                                      + (", every resource any)" if cov["level"] == "registry" else ")"))
