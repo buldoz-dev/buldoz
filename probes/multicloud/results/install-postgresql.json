@@ -1,0 +1,23 @@
+{
+ "source": "registry.opentofu.org/cyrilgdn/postgresql",
+ "version": "1.27.0",
+ "executable": "~/.cache/buldoz/providers/1c962ce9e73d96b368354607fd30dc55313c39f03f7ca5f3dea64e143b4f7c06/terraform-provider-postgresql_v1.27.0",
+ "executable_bytes": 28192930,
+ "install_s": 1.17,
+ "cached_install_ms": 0.13,
+ "fetch_schemas_s": 0.03,
+ "provider_schema_bytes": 18189,
+ "resource_types": 15,
+ "data_sources": 3,
+ "list_resources": 0,
+ "identity_schemas": 0,
+ "server_capabilities": {
+  "get_provider_schema_optional": true,
+  "generate_resource_config": true
+ },
+ "protocol": 5,
+ "pin_platforms": 13,
+ "signing_keys_tofu": [
+  "3F2775D8EBF631141A8353BD418F268A88A6D481"
+ ]
+}

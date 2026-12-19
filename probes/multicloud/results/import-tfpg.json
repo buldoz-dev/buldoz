@@ -1,0 +1,14 @@
+{
+ "import_s": 0.01,
+ "build_s": 0.0,
+ "types": 15,
+ "skipped": 0,
+ "skipped_examples": {},
+ "notes": 0,
+ "notes_examples": [],
+ "ownership": {
+  "state_only": 15
+ },
+ "identity_id": 15,
+ "bulk": 0
+}

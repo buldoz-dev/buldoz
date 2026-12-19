@@ -1,0 +1,742 @@
+[
+ {
+  "type": "-",
+  "step": "start",
+  "ok": true,
+  "ms": 1.0
+ },
+ {
+  "type": "-",
+  "step": "whoami",
+  "ok": false,
+  "error": "IdentityUnavailable: plain provider tfpg: the overlay names no identity data source, so the identity of backend tfpg.probe (phase observe) cannot be checked (10 \u00a7 Identity check)",
+  "ms": 0.0
+ },
+ {
+  "type": "postgresql_role",
+  "step": "plan create",
+  "ok": true,
+  "ms": 24.7,
+  "notes": {
+   "planned unknowns": [
+    "id"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "create",
+  "ok": true,
+  "ms": 51.8,
+  "notes": {
+   "identifier": {
+    "name": "bdz_app"
+   },
+   "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_role/{\"name\":\"bdz_app\"}"
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 33.8,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "plan update",
+  "ok": true,
+  "ms": 2.6,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "update",
+  "ok": true,
+  "ms": 27.3
+ },
+ {
+  "type": "postgresql_role",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 72.4
+ },
+ {
+  "type": "postgresql_role",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 22.5,
+  "notes": {
+   "observed changes": {
+    "connection_limit": [
+     20,
+     5
+    ]
+   }
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 3.0,
+  "notes": {
+   "revert requires_replace": []
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "revert",
+  "ok": true,
+  "ms": 29.3,
+  "notes": {
+   "after revert (drifted keys: drifted \u2192 now)": {
+    "connection_limit": [
+     5,
+     20
+    ]
+   }
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "postgresql_role",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 21.0,
+  "notes": {
+   "natural key pids": [
+    "tfpg/127.0.0.1/15432/tfpg:postgresql_role/{\"name\":\"bdz_app\"}"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 28.0,
+  "notes": {
+   "recover": {
+    "found": {
+     "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_role/{\"name\":\"bdz_app\"}",
+     "identifier": {
+      "name": "bdz_app"
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "import",
+  "ok": true,
+  "ms": 21.6,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 1.8,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "plan create",
+  "ok": true,
+  "ms": 1.3,
+  "notes": {
+   "planned unknowns": [
+    "encoding",
+    "id",
+    "is_template",
+    "lc_collate",
+    "lc_ctype",
+    "tablespace_name",
+    "template"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "create",
+  "ok": true,
+  "ms": 158.2,
+  "notes": {
+   "identifier": {
+    "name": "bdz_db"
+   },
+   "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_database/{\"name\":\"bdz_db\"}"
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 51.0,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "plan update",
+  "ok": true,
+  "ms": 2.4,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "update",
+  "ok": true,
+  "ms": 44.2
+ },
+ {
+  "type": "postgresql_database",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "postgresql_database",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 41.2,
+  "notes": {
+   "natural key pids": [
+    "tfpg/127.0.0.1/15432/tfpg:postgresql_database/{\"name\":\"bdz_db\"}"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 37.8,
+  "notes": {
+   "recover": {
+    "found": {
+     "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_database/{\"name\":\"bdz_db\"}",
+     "identifier": {
+      "name": "bdz_db"
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "import",
+  "ok": true,
+  "ms": 37.0,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 2.4,
+  "notes": {
+   "requires_replace": [
+    [
+     "template"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "plan create",
+  "ok": true,
+  "ms": 1.6,
+  "notes": {
+   "planned unknowns": [
+    "id",
+    "policy"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "create",
+  "ok": true,
+  "ms": 52.6,
+  "notes": {
+   "identifier": {
+    "database": "bdz_db",
+    "name": "app"
+   },
+   "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_schema/{\"database\":\"bdz_db\",\"name\":\"app\"}"
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 37.7,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "plan update",
+  "ok": true,
+  "ms": 2.0,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "update",
+  "ok": true,
+  "ms": 20.8
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 27.2,
+  "notes": {
+   "natural key pids": [
+    "tfpg/127.0.0.1/15432/tfpg:postgresql_schema/{\"database\":\"bdz_db\",\"name\":\"app\"}"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 23.1,
+  "notes": {
+   "recover": {
+    "found": {
+     "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_schema/{\"database\":\"bdz_db\",\"name\":\"app\"}",
+     "identifier": {
+      "database": "bdz_db",
+      "name": "app"
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "import",
+  "ok": true,
+  "ms": 22.9,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 1.8,
+  "notes": {
+   "requires_replace": [
+    [
+     "database"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "plan create",
+  "ok": true,
+  "ms": 1.6,
+  "notes": {
+   "planned unknowns": [
+    "id"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "create",
+  "ok": true,
+  "ms": 38.1,
+  "notes": {
+   "identifier": {
+    "role": "bdz_app",
+    "database": "bdz_db",
+    "schema": "app",
+    "object_type": "schema"
+   },
+   "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_grant/{\"database\":\"bdz_db\",\"object_type\":\"schema\",\"role\":\"bdz_app\",\"schema\":\"app\"}"
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 28.4,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "plan update",
+  "ok": true,
+  "ms": 2.0,
+  "notes": {
+   "requires_replace": [
+    [
+     "with_grant_option"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "update",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfpg:postgresql_grant: the provider requires replacing the resource for [['with_grant_option'], ['id']], which the plan does not show",
+  "ms": 2.4
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 79.7
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 45.5,
+  "notes": {
+   "observed changes": {}
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 2.9,
+  "notes": {
+   "revert requires_replace": [
+    [
+     "with_grant_option"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "revert",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfpg:postgresql_grant: the provider requires replacing the resource for [['with_grant_option'], ['id']], which the plan does not show",
+  "ms": 2.2
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 31.5,
+  "notes": {
+   "natural key pids": [
+    "tfpg/127.0.0.1/15432/tfpg:postgresql_grant/{\"database\":\"bdz_db\",\"object_type\":\"schema\",\"role\":\"bdz_app\",\"schema\":\"app\"}"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 42.1,
+  "notes": {
+   "recover": {
+    "found": {
+     "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_grant/{\"database\":\"bdz_db\",\"object_type\":\"schema\",\"role\":\"bdz_app\",\"schema\":\"app\"}",
+     "identifier": {
+      "role": "bdz_app",
+      "database": "bdz_db",
+      "schema": "app",
+      "object_type": "schema"
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "import",
+  "ok": false,
+  "error": "ProviderError: Fatal: resource postgresql_grant doesn't support import: resource postgresql_grant doesn't support import",
+  "ms": 3.1
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 2.2,
+  "notes": {
+   "requires_replace": [
+    [
+     "object_type"
+    ],
+    [
+     "with_grant_option"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "plan create",
+  "ok": true,
+  "ms": 1.8,
+  "notes": {
+   "planned unknowns": [
+    "id"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "create",
+  "ok": true,
+  "ms": 44.5,
+  "notes": {
+   "identifier": {
+    "role": "bdz_app",
+    "database": "bdz_db",
+    "schema": "app",
+    "owner": "postgres",
+    "object_type": "table"
+   },
+   "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_default_privileges/{\"database\":\"bdz_db\",\"object_type\":\"table\",\"owner\":\"postgres\",\"role\":\"bdz_app\",\"schema\":\"app\"}"
+  }
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 32.8,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "plan update",
+  "ok": true,
+  "ms": 2.6,
+  "notes": {
+   "requires_replace": [
+    [
+     "with_grant_option"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "update",
+  "ok": false,
+  "error": "ProviderError: Invalid: RequiresReplace: tfpg:postgresql_default_privileges: the provider requires replacing the resource for [['with_grant_option'], ['id']], which the plan does not show",
+  "ms": 1.6
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 30.4,
+  "notes": {
+   "natural key pids": [
+    "tfpg/127.0.0.1/15432/tfpg:postgresql_default_privileges/{\"database\":\"bdz_db\",\"object_type\":\"table\",\"owner\":\"postgres\",\"role\":\"bdz_app\",\"schema\":\"app\"}"
+   ]
+  }
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 31.5,
+  "notes": {
+   "recover": {
+    "found": {
+     "pid": "tfpg/127.0.0.1/15432/tfpg:postgresql_default_privileges/{\"database\":\"bdz_db\",\"object_type\":\"table\",\"owner\":\"postgres\",\"role\":\"bdz_app\",\"schema\":\"app\"}",
+     "identifier": {
+      "role": "bdz_app",
+      "database": "bdz_db",
+      "schema": "app",
+      "owner": "postgres",
+      "object_type": "table"
+     }
+    }
+   }
+  }
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "import",
+  "ok": false,
+  "error": "ProviderError: Fatal: resource postgresql_default_privileges doesn't support import: resource postgresql_default_privileges doesn't support import",
+  "ms": 1.3
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 1.8,
+  "notes": {
+   "requires_replace": [
+    [
+     "with_grant_option"
+    ],
+    [
+     "owner"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "delete",
+  "ok": true,
+  "ms": 18.3
+ },
+ {
+  "type": "postgresql_default_privileges",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 34.7,
+  "notes": {
+   "absent": false
+  }
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "delete",
+  "ok": true,
+  "ms": 18.3
+ },
+ {
+  "type": "postgresql_grant",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 30.9,
+  "notes": {
+   "absent": false
+  }
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "delete",
+  "ok": true,
+  "ms": 16.4
+ },
+ {
+  "type": "postgresql_schema",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 17.7,
+  "notes": {
+   "absent": true
+  }
+ },
+ {
+  "type": "postgresql_database",
+  "step": "delete",
+  "ok": true,
+  "ms": 123.2
+ },
+ {
+  "type": "postgresql_database",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 9.1,
+  "notes": {
+   "absent": true
+  }
+ },
+ {
+  "type": "postgresql_role",
+  "step": "delete",
+  "ok": true,
+  "ms": 15.4
+ },
+ {
+  "type": "postgresql_role",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 8.8,
+  "notes": {
+   "absent": true,
+   "rpc counts": {
+    "ApplyResourceChange": 14,
+    "Configure": 2,
+    "ImportResourceState": 5,
+    "PlanResourceChange": 34,
+    "ReadResource": 30
+   }
+  }
+ }
+]

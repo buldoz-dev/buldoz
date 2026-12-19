@@ -1,0 +1,22 @@
+{
+ "source": "registry.opentofu.org/hashicorp/kubernetes",
+ "version": "3.6.0",
+ "executable": "~/.cache/buldoz/providers/b4166b0d00a41cd86e84ef6ef9c9979b401f7d0cdf328f846d28b285dd1d0b45/terraform-provider-kubernetes",
+ "executable_bytes": 65786018,
+ "install_s": 1.03,
+ "cached_install_ms": 0.13,
+ "fetch_schemas_s": 0.08,
+ "provider_schema_bytes": 2193141,
+ "resource_types": 81,
+ "data_sources": 27,
+ "list_resources": 0,
+ "identity_schemas": 42,
+ "server_capabilities": {
+  "plan_destroy": true,
+  "get_provider_schema_optional": true,
+  "move_resource_state": true
+ },
+ "protocol": 6,
+ "pin_platforms": 15,
+ "signing_keys_tofu": []
+}

@@ -1,0 +1,23 @@
+{
+ "source": "registry.opentofu.org/integrations/github",
+ "version": "6.13.0",
+ "executable": "~/.cache/buldoz/providers/5dd05dee677f6ebdbed00cbb1b9be444ab2d1062d345cbc9ec50a47cb41b8622/terraform-provider-github_v6.13.0",
+ "executable_bytes": 26538146,
+ "install_s": 1.37,
+ "cached_install_ms": 0.13,
+ "fetch_schemas_s": 0.03,
+ "provider_schema_bytes": 128056,
+ "resource_types": 88,
+ "data_sources": 75,
+ "list_resources": 0,
+ "identity_schemas": 0,
+ "server_capabilities": {
+  "get_provider_schema_optional": true,
+  "generate_resource_config": true
+ },
+ "protocol": 5,
+ "pin_platforms": 13,
+ "signing_keys_tofu": [
+  "F31928FACE52F1A13A6C60EA38027F80D7FD5FB2"
+ ]
+}
