@@ -1,0 +1,56 @@
+{
+ "identity": {
+  "data_source": "github_user",
+  "fields": {},
+  "principal": "login"
+ },
+ "identity_config": [
+  "owner"
+ ],
+ "kind": "tfgithub",
+ "launch": {
+  "auto_mtls": false
+ },
+ "max_inflight": 4,
+ "ownership_codec": {
+  "case_sensitive": true,
+  "keys": {
+   "address": "buldoz:address",
+   "managed_by": "buldoz:managed-by",
+   "stack": "buldoz:stack"
+  },
+  "value_charset": "[\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]",
+  "value_max": 256
+ },
+ "provider": "registry.opentofu.org/integrations/github",
+ "provider_config": {
+  "owner": "config.owner",
+  "token": "credentials.token"
+ },
+ "types": {
+  "tfgithub:github_actions_secret": {
+   "identity": [
+    "id"
+   ],
+   "tf_type": "github_actions_secret"
+  },
+  "tfgithub:github_branch_protection": {
+   "identity": [
+    "id"
+   ],
+   "tf_type": "github_branch_protection"
+  },
+  "tfgithub:github_issue_label": {
+   "identity": [
+    "id"
+   ],
+   "tf_type": "github_issue_label"
+  },
+  "tfgithub:github_repository": {
+   "identity": [
+    "id"
+   ],
+   "tf_type": "github_repository"
+  }
+ }
+}

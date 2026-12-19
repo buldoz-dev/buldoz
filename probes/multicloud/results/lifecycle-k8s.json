@@ -1,0 +1,1117 @@
+[
+ {
+  "type": "-",
+  "step": "start",
+  "ok": true,
+  "ms": 211.6
+ },
+ {
+  "type": "-",
+  "step": "whoami",
+  "ok": true,
+  "ms": 11.5,
+  "notes": {
+   "identity": {
+    "principal": "1.34.2+k3s1",
+    "identity": {}
+   }
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "plan create",
+  "ok": true,
+  "ms": 4.3,
+  "notes": {
+   "planned unknowns": [
+    "id"
+   ]
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "create",
+  "ok": true,
+  "ms": 63.3,
+  "notes": {
+   "identifier": {
+    "id": "bdz-probe"
+   },
+   "pid": "tfk8s/k3s-probe/tfk8s:kubernetes_namespace_v1/{\"id\":\"bdz-probe\"}"
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 7.6,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "plan update",
+  "ok": true,
+  "ms": 4.0,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "update",
+  "ok": true,
+  "ms": 11.4
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 218.2
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 10.0,
+  "notes": {
+   "observed changes": {
+    "metadata": [
+     [
+      {
+       "annotations": null,
+       "generate_name": null,
+       "generation": 0,
+       "labels": {
+        "team": "platform"
+       },
+       "name": "bdz-probe",
+       "resource_version": "366",
+       "uid": "fab2bc90-8e96-4be0-97c4-46eecacd6800"
+      }
+     ],
+     [
+      {
+       "annotations": null,
+       "generate_name": null,
+       "generation": 0,
+       "labels": {
+        "team": "hacked",
+        "foreign": "x"
+       },
+       "name": "bdz-probe",
+       "resource_version": "367",
+       "uid": "fab2bc90-8e96-4be0-97c4-46eecacd6800"
+      }
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 4.2,
+  "notes": {
+   "revert requires_replace": []
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "revert",
+  "ok": true,
+  "ms": 11.7,
+  "notes": {
+   "after revert (drifted keys: drifted \u2192 now)": {
+    "metadata": [
+     [
+      {
+       "annotations": null,
+       "generate_name": null,
+       "generation": 0,
+       "labels": {
+        "team": "hacked",
+        "foreign": "x"
+       },
+       "name": "bdz-probe",
+       "resource_version": "367",
+       "uid": "fab2bc90-8e96-4be0-97c4-46eecacd6800"
+      }
+     ],
+     [
+      {
+       "annotations": null,
+       "generate_name": null,
+       "generation": 0,
+       "labels": {
+        "team": "platform"
+       },
+       "name": "bdz-probe",
+       "resource_version": "368",
+       "uid": "fab2bc90-8e96-4be0-97c4-46eecacd6800"
+      }
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.1,
+  "notes": {
+   "natural key pids": []
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 0.0,
+  "notes": {
+   "recover": {
+    "not_found": true
+   }
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "import",
+  "ok": true,
+  "ms": 7.3,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 4.6,
+  "notes": {
+   "requires_replace": [
+    [
+     "metadata",
+     0,
+     "name"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "plan create",
+  "ok": true,
+  "ms": 2.9,
+  "notes": {
+   "planned unknowns": [
+    "id"
+   ]
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "create",
+  "ok": true,
+  "ms": 14.1,
+  "notes": {
+   "identifier": {
+    "id": "bdz-probe/cfg"
+   },
+   "pid": "tfk8s/k3s-probe/tfk8s:kubernetes_config_map_v1/{\"id\":\"bdz-probe/cfg\"}"
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 14.9,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "plan update",
+  "ok": true,
+  "ms": 3.1,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "update",
+  "ok": true,
+  "ms": 14.9
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 204.0
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 12.6,
+  "notes": {
+   "observed changes": {
+    "data": [
+     {
+      "mode": "b"
+     },
+     {
+      "added": "by-kubectl",
+      "mode": "hacked"
+     }
+    ],
+    "metadata": [
+     [
+      {
+       "annotations": {},
+       "generate_name": "",
+       "generation": 0,
+       "labels": {},
+       "name": "cfg",
+       "namespace": "bdz-probe",
+       "resource_version": "370",
+       "uid": "687f6c99-71c3-4c4a-90bf-7e67d73e926b"
+      }
+     ],
+     [
+      {
+       "annotations": {},
+       "generate_name": "",
+       "generation": 0,
+       "labels": {},
+       "name": "cfg",
+       "namespace": "bdz-probe",
+       "resource_version": "371",
+       "uid": "687f6c99-71c3-4c4a-90bf-7e67d73e926b"
+      }
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 3.4,
+  "notes": {
+   "revert requires_replace": []
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "revert",
+  "ok": true,
+  "ms": 18.2,
+  "notes": {
+   "after revert (drifted keys: drifted \u2192 now)": {
+    "data": [
+     {
+      "added": "by-kubectl",
+      "mode": "hacked"
+     },
+     {
+      "mode": "b"
+     }
+    ],
+    "metadata": [
+     [
+      {
+       "annotations": {},
+       "generate_name": "",
+       "generation": 0,
+       "labels": {},
+       "name": "cfg",
+       "namespace": "bdz-probe",
+       "resource_version": "371",
+       "uid": "687f6c99-71c3-4c4a-90bf-7e67d73e926b"
+      }
+     ],
+     [
+      {
+       "annotations": {},
+       "generate_name": "",
+       "generation": 0,
+       "labels": {},
+       "name": "cfg",
+       "namespace": "bdz-probe",
+       "resource_version": "372",
+       "uid": "687f6c99-71c3-4c4a-90bf-7e67d73e926b"
+      }
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.1,
+  "notes": {
+   "natural key pids": []
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 0.0,
+  "notes": {
+   "recover": {
+    "not_found": true
+   }
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "import",
+  "ok": true,
+  "ms": 8.4,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 3.6,
+  "notes": {
+   "requires_replace": [
+    [
+     "metadata",
+     0,
+     "namespace"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "plan create",
+  "ok": true,
+  "ms": 20.7,
+  "notes": {
+   "planned unknowns": [
+    "id"
+   ]
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "create",
+  "ok": true,
+  "ms": 47.5,
+  "notes": {
+   "identifier": {
+    "id": "bdz-probe/web"
+   },
+   "pid": "tfk8s/k3s-probe/tfk8s:kubernetes_deployment_v1/{\"id\":\"bdz-probe/web\"}"
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "read by_ids",
+  "ok": true,
+  "ms": 18.6,
+  "notes": {
+   "found": true
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "plan update",
+  "ok": true,
+  "ms": 18.4,
+  "notes": {
+   "requires_replace": []
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "update",
+  "ok": true,
+  "ms": 47.1
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "drift (emulator REST)",
+  "ok": true,
+  "ms": 206.7
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "read after drift",
+  "ok": true,
+  "ms": 15.7,
+  "notes": {
+   "observed changes": {
+    "spec": [
+     [
+      {
+       "min_ready_seconds": 0,
+       "paused": false,
+       "progress_deadline_seconds": 600,
+       "replicas": "2",
+       "revision_history_limit": 10,
+       "selector": [
+        {
+         "match_expressions": [],
+         "match_labels": {
+          "app": "web"
+         }
+        }
+       ],
+       "strategy": [
+        {
+         "rolling_update": [
+          {
+           "max_surge": "25%",
+           "max_unavailable": "25%"
+          }
+         ],
+         "type": "RollingUpdate"
+        }
+       ],
+       "template": [
+        {
+         "metadata": [
+          {
+           "annotations": {},
+           "generate_name": "",
+           "generation": 0,
+           "labels": {
+            "app": "web"
+           },
+           "name": "",
+           "namespace": "",
+           "resource_version": "",
+           "uid": ""
+          }
+         ],
+         "spec": [
+          {
+           "active_deadline_seconds": 0,
+           "affinity": [],
+           "automount_service_account_token": true,
+           "container": [
+            {
+             "args": [],
+             "command": [],
+             "env": [],
+             "env_from": [],
+             "image": "nginx:1.27",
+             "image_pull_policy": "IfNotPresent",
+             "lifecycle": [],
+             "liveness_probe": [],
+             "name": "web",
+             "port": [],
+             "readiness_probe": [],
+             "resources": [
+              {
+               "limits": {},
+               "requests": {}
+              }
+             ],
+             "restart_policy": "",
+             "security_context": [],
+             "startup_probe": [],
+             "stdin": false,
+             "stdin_once": false,
+             "termination_message_path": "/dev/termination-log",
+             "termination_message_policy": "File",
+             "tty": false,
+             "volume_device": [],
+             "volume_mount": [],
+             "working_dir": ""
+            }
+           ],
+           "dns_config": [],
+           "dns_policy": "ClusterFirst",
+           "enable_service_links": true,
+           "host_aliases": [],
+           "host_ipc": false,
+           "host_network": false,
+           "host_pid": false,
+           "hostname": "",
+           "image_pull_secrets": [],
+           "init_container": [],
+           "node_name": "",
+           "node_selector": {},
+           "os": [],
+           "priority_class_name": "",
+           "readiness_gate": [],
+           "restart_policy": "Always",
+           "runtime_class_name": "",
+           "scheduler_name": "default-scheduler",
+           "security_context": [],
+           "service_account_name": "",
+           "share_process_namespace": false,
+           "subdomain": "",
+           "termination_grace_period_seconds": 30,
+           "toleration": [],
+           "topology_spread_constraint": [],
+           "volume": []
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     [
+      {
+       "min_ready_seconds": 0,
+       "paused": false,
+       "progress_deadline_seconds": 600,
+       "replicas": "5",
+       "revision_history_limit": 10,
+       "selector": [
+        {
+         "match_expressions": [],
+         "match_labels": {
+          "app": "web"
+         }
+        }
+       ],
+       "strategy": [
+        {
+         "rolling_update": [
+          {
+           "max_surge": "25%",
+           "max_unavailable": "25%"
+          }
+         ],
+         "type": "RollingUpdate"
+        }
+       ],
+       "template": [
+        {
+         "metadata": [
+          {
+           "annotations": {},
+           "generate_name": "",
+           "generation": 0,
+           "labels": {
+            "app": "web"
+           },
+           "name": "",
+           "namespace": "",
+           "resource_version": "",
+           "uid": ""
+          }
+         ],
+         "spec": [
+          {
+           "active_deadline_seconds": 0,
+           "affinity": [],
+           "automount_service_account_token": true,
+           "container": [
+            {
+             "args": [],
+             "command": [],
+             "env": [],
+             "env_from": [],
+             "image": "nginx:1.27",
+             "image_pull_policy": "IfNotPresent",
+             "lifecycle": [],
+             "liveness_probe": [],
+             "name": "web",
+             "port": [],
+             "readiness_probe": [],
+             "resources": [
+              {
+               "limits": {},
+               "requests": {}
+              }
+             ],
+             "restart_policy": "",
+             "security_context": [],
+             "startup_probe": [],
+             "stdin": false,
+             "stdin_once": false,
+             "termination_message_path": "/dev/termination-log",
+             "termination_message_policy": "File",
+             "tty": false,
+             "volume_device": [],
+             "volume_mount": [],
+             "working_dir": ""
+            }
+           ],
+           "dns_config": [],
+           "dns_policy": "ClusterFirst",
+           "enable_service_links": true,
+           "host_aliases": [],
+           "host_ipc": false,
+           "host_network": false,
+           "host_pid": false,
+           "hostname": "",
+           "image_pull_secrets": [],
+           "init_container": [],
+           "node_name": "",
+           "node_selector": {},
+           "os": [],
+           "priority_class_name": "",
+           "readiness_gate": [],
+           "restart_policy": "Always",
+           "runtime_class_name": "",
+           "scheduler_name": "default-scheduler",
+           "security_context": [],
+           "service_account_name": "",
+           "share_process_namespace": false,
+           "subdomain": "",
+           "termination_grace_period_seconds": 30,
+           "toleration": [],
+           "topology_spread_constraint": [],
+           "volume": []
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    ],
+    "wait_for_rollout": [
+     false,
+     null
+    ],
+    "metadata": [
+     [
+      {
+       "annotations": {},
+       "generate_name": "",
+       "generation": 2,
+       "labels": {},
+       "name": "web",
+       "namespace": "bdz-probe",
+       "resource_version": "383",
+       "uid": "a4949743-0006-4d3e-be4c-c053678380a0"
+      }
+     ],
+     [
+      {
+       "annotations": {},
+       "generate_name": "",
+       "generation": 3,
+       "labels": {},
+       "name": "web",
+       "namespace": "bdz-probe",
+       "resource_version": "402",
+       "uid": "a4949743-0006-4d3e-be4c-c053678380a0"
+      }
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "plan revert",
+  "ok": true,
+  "ms": 15.0,
+  "notes": {
+   "revert requires_replace": []
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "revert",
+  "ok": true,
+  "ms": 49.2,
+  "notes": {
+   "after revert (drifted keys: drifted \u2192 now)": {
+    "spec": [
+     [
+      {
+       "min_ready_seconds": 0,
+       "paused": false,
+       "progress_deadline_seconds": 600,
+       "replicas": "5",
+       "revision_history_limit": 10,
+       "selector": [
+        {
+         "match_expressions": [],
+         "match_labels": {
+          "app": "web"
+         }
+        }
+       ],
+       "strategy": [
+        {
+         "rolling_update": [
+          {
+           "max_surge": "25%",
+           "max_unavailable": "25%"
+          }
+         ],
+         "type": "RollingUpdate"
+        }
+       ],
+       "template": [
+        {
+         "metadata": [
+          {
+           "annotations": {},
+           "generate_name": "",
+           "generation": 0,
+           "labels": {
+            "app": "web"
+           },
+           "name": "",
+           "namespace": "",
+           "resource_version": "",
+           "uid": ""
+          }
+         ],
+         "spec": [
+          {
+           "active_deadline_seconds": 0,
+           "affinity": [],
+           "automount_service_account_token": true,
+           "container": [
+            {
+             "args": [],
+             "command": [],
+             "env": [],
+             "env_from": [],
+             "image": "nginx:1.27",
+             "image_pull_policy": "IfNotPresent",
+             "lifecycle": [],
+             "liveness_probe": [],
+             "name": "web",
+             "port": [],
+             "readiness_probe": [],
+             "resources": [
+              {
+               "limits": {},
+               "requests": {}
+              }
+             ],
+             "restart_policy": "",
+             "security_context": [],
+             "startup_probe": [],
+             "stdin": false,
+             "stdin_once": false,
+             "termination_message_path": "/dev/termination-log",
+             "termination_message_policy": "File",
+             "tty": false,
+             "volume_device": [],
+             "volume_mount": [],
+             "working_dir": ""
+            }
+           ],
+           "dns_config": [],
+           "dns_policy": "ClusterFirst",
+           "enable_service_links": true,
+           "host_aliases": [],
+           "host_ipc": false,
+           "host_network": false,
+           "host_pid": false,
+           "hostname": "",
+           "image_pull_secrets": [],
+           "init_container": [],
+           "node_name": "",
+           "node_selector": {},
+           "os": [],
+           "priority_class_name": "",
+           "readiness_gate": [],
+           "restart_policy": "Always",
+           "runtime_class_name": "",
+           "scheduler_name": "default-scheduler",
+           "security_context": [],
+           "service_account_name": "",
+           "share_process_namespace": false,
+           "subdomain": "",
+           "termination_grace_period_seconds": 30,
+           "toleration": [],
+           "topology_spread_constraint": [],
+           "volume": []
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     [
+      {
+       "min_ready_seconds": 0,
+       "paused": false,
+       "progress_deadline_seconds": 600,
+       "replicas": "2",
+       "revision_history_limit": 10,
+       "selector": [
+        {
+         "match_expressions": [],
+         "match_labels": {
+          "app": "web"
+         }
+        }
+       ],
+       "strategy": [
+        {
+         "rolling_update": [
+          {
+           "max_surge": "25%",
+           "max_unavailable": "25%"
+          }
+         ],
+         "type": "RollingUpdate"
+        }
+       ],
+       "template": [
+        {
+         "metadata": [
+          {
+           "annotations": {},
+           "generate_name": "",
+           "generation": 0,
+           "labels": {
+            "app": "web"
+           },
+           "name": "",
+           "namespace": "",
+           "resource_version": "",
+           "uid": ""
+          }
+         ],
+         "spec": [
+          {
+           "active_deadline_seconds": 0,
+           "affinity": [],
+           "automount_service_account_token": true,
+           "container": [
+            {
+             "args": [],
+             "command": [],
+             "env": [],
+             "env_from": [],
+             "image": "nginx:1.27",
+             "image_pull_policy": "IfNotPresent",
+             "lifecycle": [],
+             "liveness_probe": [],
+             "name": "web",
+             "port": [],
+             "readiness_probe": [],
+             "resources": [
+              {
+               "limits": {},
+               "requests": {}
+              }
+             ],
+             "restart_policy": "",
+             "security_context": [],
+             "startup_probe": [],
+             "stdin": false,
+             "stdin_once": false,
+             "termination_message_path": "/dev/termination-log",
+             "termination_message_policy": "File",
+             "tty": false,
+             "volume_device": [],
+             "volume_mount": [],
+             "working_dir": ""
+            }
+           ],
+           "dns_config": [],
+           "dns_policy": "ClusterFirst",
+           "enable_service_links": true,
+           "host_aliases": [],
+           "host_ipc": false,
+           "host_network": false,
+           "host_pid": false,
+           "hostname": "",
+           "image_pull_secrets": [],
+           "init_container": [],
+           "node_name": "",
+           "node_selector": {},
+           "os": [],
+           "priority_class_name": "",
+           "readiness_gate": [],
+           "restart_policy": "Always",
+           "runtime_class_name": "",
+           "scheduler_name": "default-scheduler",
+           "security_context": [],
+           "service_account_name": "",
+           "share_process_namespace": false,
+           "subdomain": "",
+           "termination_grace_period_seconds": 30,
+           "toleration": [],
+           "topology_spread_constraint": [],
+           "volume": []
+          }
+         ]
+        }
+       ]
+      }
+     ]
+    ],
+    "wait_for_rollout": [
+     null,
+     false
+    ],
+    "metadata": [
+     [
+      {
+       "annotations": {},
+       "generate_name": "",
+       "generation": 3,
+       "labels": {},
+       "name": "web",
+       "namespace": "bdz-probe",
+       "resource_version": "402",
+       "uid": "a4949743-0006-4d3e-be4c-c053678380a0"
+      }
+     ],
+     [
+      {
+       "annotations": {},
+       "generate_name": "",
+       "generation": 4,
+       "labels": {},
+       "name": "web",
+       "namespace": "bdz-probe",
+       "resource_version": "407",
+       "uid": "a4949743-0006-4d3e-be4c-c053678380a0"
+      }
+     ]
+    ]
+   }
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "by_owner",
+  "ok": false,
+  "ms": 0,
+  "error": "not supported (no list resource or no tag attribute)"
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "by_natural_key",
+  "ok": true,
+  "ms": 0.1,
+  "notes": {
+   "natural key pids": []
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "identify recover",
+  "ok": true,
+  "ms": 0.0,
+  "notes": {
+   "recover": {
+    "not_found": true
+   }
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "import",
+  "ok": true,
+  "ms": 18.5,
+  "notes": {
+   "import pid == create pid": true
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "plan create-only change",
+  "ok": true,
+  "ms": 20.8,
+  "notes": {
+   "requires_replace": [
+    [
+     "metadata",
+     0,
+     "namespace"
+    ],
+    [
+     "id"
+    ]
+   ]
+  }
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "delete",
+  "ok": true,
+  "ms": 15.8
+ },
+ {
+  "type": "kubernetes_deployment_v1",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 9.6,
+  "notes": {
+   "absent": true
+  }
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "delete",
+  "ok": true,
+  "ms": 7.5
+ },
+ {
+  "type": "kubernetes_config_map_v1",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 9.2,
+  "notes": {
+   "absent": true
+  }
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "delete",
+  "ok": true,
+  "ms": 6240.1
+ },
+ {
+  "type": "kubernetes_namespace_v1",
+  "step": "read after delete",
+  "ok": true,
+  "ms": 7.8,
+  "notes": {
+   "absent": false,
+   "rpc counts": {
+    "ApplyResourceChange": 12,
+    "ConfigureProvider": 2,
+    "GetMetadata": 1,
+    "GetProviderSchema": 1,
+    "GetResourceIdentitySchemas": 1,
+    "ImportResourceState": 3,
+    "PlanResourceChange": 24,
+    "ReadDataSource": 1,
+    "ReadResource": 15
+   }
+  }
+ }
+]

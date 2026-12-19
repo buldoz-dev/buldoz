@@ -1,0 +1,273 @@
+[
+ {
+  "step": "state init",
+  "args": [
+   "state",
+   "init"
+  ],
+  "exit": 0,
+  "ms": 310,
+  "tail": [
+   "Store initialized: sqlite:<worktree>/probes/multicloud/out/cli-azure/.buldoz/state.db (store id pl7kjfxkh7ciqrb4mpmlzlbh7e)"
+  ]
+ },
+ {
+  "step": "plan (create)",
+  "args": [
+   "plan"
+  ],
+  "exit": 0,
+  "ms": 1569,
+  "tail": [
+   "      location: \"westeurope\"",
+   "      name: \"bdz-cli-vnet\"",
+   "      resource_group_name: \"bdz-probe-rg-cli\"",
+   "  + create          network/subnet  (tfazurerm:azurerm_subnet)",
+   "      reason: new resource",
+   "      address_prefixes: [\"10.40.1.0/24\"]",
+   "      name: \"bdz-cli-sub\"",
+   "      resource_group_name: \"bdz-probe-rg-cli\"",
+   "      virtual_network_name: \"bdz-cli-vnet\"",
+   "Plan: 4 create.",
+   "Plan hash: sha256:24ef7fe9907da42289a249cdb90482b18026699355d2baac796998e5727186c7",
+   "Plan file: <worktree>/probes/multicloud/out/cli-azure/.buldoz/plans/probe-azure.24ef7fe9907d.bdz-plan"
+  ]
+ },
+ {
+  "step": "apply (create)",
+  "args": [
+   "apply",
+   "--yes"
+  ],
+  "exit": 0,
+  "ms": 41058,
+  "tail": [
+   "      reason: new resource",
+   "      address_prefixes: [\"10.40.1.0/24\"]",
+   "      name: \"bdz-cli-sub\"",
+   "      resource_group_name: \"bdz-probe-rg-cli\"",
+   "      virtual_network_name: \"bdz-cli-vnet\"",
+   "Plan: 4 create.",
+   "Plan hash: sha256:1d666832e00d06705464fa2757a317a83353dd48e1dc3d49b88739247825bbb7",
+   "  done      create rg (20.1 s)",
+   "  done      create network/nsg (10.0 s)",
+   "  done      create network/vnet (10.0 s)",
+   "  done      create network/subnet (10.1 s)",
+   "Apply finished."
+  ]
+ },
+ {
+  "step": "plan (no change)",
+  "args": [
+   "plan"
+  ],
+  "exit": 0,
+  "ms": 705,
+  "tail": [
+   "Stack probe-azure",
+   "No changes.",
+   "Plan hash: sha256:cf96d9a8370cb23ee7d9ab3c5b6d5959ed94cd8b0f84d8a32bbfac14588a3356",
+   "Plan file: <worktree>/probes/multicloud/out/cli-azure/.buldoz/plans/probe-azure.cf96d9a8370c.bdz-plan"
+  ]
+ },
+ {
+  "step": "drift (emulator REST)",
+  "exit": 0,
+  "ms": 50
+ },
+ {
+  "step": "plan (after drift)",
+  "args": [
+   "plan"
+  ],
+  "exit": 0,
+  "ms": 696,
+  "tail": [
+   "      tags.team: \"infra\" \u2192 \"infra\" (observed \"hacked\") [drift]",
+   "  ~ revert          network/nsg  (tfazurerm:azurerm_network_security_group)",
+   "      reason: drift",
+   "      tags.buldoz:address: \"network/nsg\" \u2192 \"network/nsg\" [drift]",
+   "      tags.buldoz:managed-by: \"pl7kjfxkh7ciqrb4mpmlzlbh7e\" \u2192 \"pl7kjfxkh7ciqrb4mpmlzlbh7e\" [drift]",
+   "      tags.buldoz:stack: \"probe-azure\" \u2192 \"probe-azure\" [drift]",
+   "      tags.v: \"1\" \u2192 \"1\" (observed \"hacked\") [drift]",
+   "  strict: drift: rg drifted",
+   "  strict: drift: network/nsg drifted",
+   "Plan: 2 revert.",
+   "Plan hash: sha256:ee3bc13b7ffe719f494189ba87e332cccec05e2e35795513f09d36324d9ed533",
+   "Plan file: <worktree>/probes/multicloud/out/cli-azure/.buldoz/plans/probe-azure.ee3bc13b7ffe.bdz-plan"
+  ]
+ },
+ {
+  "step": "apply (revert drift)",
+  "args": [
+   "apply",
+   "--yes"
+  ],
+  "exit": 0,
+  "ms": 10735,
+  "tail": [
+   "      reason: drift",
+   "      tags.buldoz:address: \"network/nsg\" \u2192 \"network/nsg\" [drift]",
+   "      tags.buldoz:managed-by: \"pl7kjfxkh7ciqrb4mpmlzlbh7e\" \u2192 \"pl7kjfxkh7ciqrb4mpmlzlbh7e\" [drift]",
+   "      tags.buldoz:stack: \"probe-azure\" \u2192 \"probe-azure\" [drift]",
+   "      tags.v: \"1\" \u2192 \"1\" (observed \"hacked\") [drift]",
+   "  strict: drift: rg drifted",
+   "  strict: drift: network/nsg drifted",
+   "Plan: 2 revert.",
+   "Plan hash: sha256:765ce023bbb895705e0e7f95bbfdaeddab8b27a030978d3de589cdd5b0ba22f0",
+   "  done      revert rg (26 ms)",
+   "  done      revert network/nsg (10.0 s)",
+   "Apply finished."
+  ]
+ },
+ {
+  "step": "apply v=2 (update)",
+  "args": [
+   "apply",
+   "--yes",
+   "-c",
+   "v=2"
+  ],
+  "exit": 0,
+  "ms": 10918,
+  "tail": [
+   "Stack probe-azure",
+   "  ~ update          network/nsg  (tfazurerm:azurerm_network_security_group)",
+   "      reason: config change",
+   "      tags.v: \"1\" \u2192 \"2\"",
+   "Plan: 1 update.",
+   "Plan hash: sha256:57420ec244883300f5436cc7ca9f012d825d44dd90ec58e4236d6698b0604a7e",
+   "  done      update network/nsg (10.1 s)",
+   "Apply finished."
+  ]
+ },
+ {
+  "step": "state init (empty, same id)",
+  "args": [
+   "state",
+   "init",
+   "--store-id",
+   "pl7kjfxkh7ciqrb4mpmlzlbh7e"
+  ],
+  "exit": 0,
+  "ms": 844,
+  "tail": [
+   "Store initialized: sqlite:<worktree>/probes/multicloud/out/cli-azure/.buldoz/state.db (store id pl7kjfxkh7ciqrb4mpmlzlbh7e)"
+  ]
+ },
+ {
+  "step": "rebuild (program)",
+  "args": [
+   "state",
+   "rebuild",
+   "-c",
+   "v=2"
+  ],
+  "exit": 0,
+  "ms": 665,
+  "tail": [
+   "Rebuild rebuilt: 2 row(s) written, 0 kept, 0 conflict(s), 0 vanished"
+  ]
+ },
+ {
+  "step": "state list (rebuilt)",
+  "args": [
+   "state",
+   "list"
+  ],
+  "exit": 0,
+  "ms": 332,
+  "tail": [
+   "network/nsg                              live      tfazurerm:azurerm_network_security_group  tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_network_security_group/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg-cli/providers/Microsoft.Network/networkSecurityGroups/bdz-cli-nsg\"}",
+   "  rg                                       live      tfazurerm:azurerm_resource_group  tfazurerm/00000000-0000-0000-0000-000000000001/tfazurerm:azurerm_resource_group/{\"id\":\"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/bdz-probe-rg-cli\"}"
+  ]
+ },
+ {
+  "step": "plan after rebuild",
+  "args": [
+   "plan",
+   "-c",
+   "v=2"
+  ],
+  "exit": 0,
+  "ms": 649,
+  "tail": [
+   "      location: \"westeurope\"",
+   "      name: \"bdz-cli-vnet\"",
+   "      resource_group_name: \"bdz-probe-rg-cli\"",
+   "  + create          network/subnet  (tfazurerm:azurerm_subnet)",
+   "      reason: new resource",
+   "      address_prefixes: [\"10.40.1.0/24\"]",
+   "      name: \"bdz-cli-sub\"",
+   "      resource_group_name: \"bdz-probe-rg-cli\"",
+   "      virtual_network_name: \"bdz-cli-vnet\"",
+   "Plan: 2 create.",
+   "Plan hash: sha256:88644a874b9bb453ccd63f36c103cb4a5c349f9b87967090d343c376acec94d0",
+   "Plan file: <worktree>/probes/multicloud/out/cli-azure/.buldoz/plans/probe-azure.88644a874b9b.bdz-plan"
+  ]
+ },
+ {
+  "step": "state init (empty 2)",
+  "args": [
+   "state",
+   "init",
+   "--store-id",
+   "pl7kjfxkh7ciqrb4mpmlzlbh7e"
+  ],
+  "exit": 0,
+  "ms": 313,
+  "tail": [
+   "Store initialized: sqlite:<worktree>/probes/multicloud/out/cli-azure/.buldoz/state.db (store id pl7kjfxkh7ciqrb4mpmlzlbh7e)"
+  ]
+ },
+ {
+  "step": "rebuild --no-program",
+  "args": [
+   "state",
+   "rebuild",
+   "--no-program"
+  ],
+  "exit": 1,
+  "ms": 370,
+  "tail": [
+   "error: no backend to search: give the program, or `backends=`"
+  ]
+ },
+ {
+  "step": "state list (no-program)",
+  "args": [
+   "state",
+   "list"
+  ],
+  "exit": 0,
+  "ms": 311,
+  "tail": [
+   "Stack probe-azure has no rows."
+  ]
+ },
+ {
+  "step": "destroy",
+  "args": [
+   "destroy",
+   "--yes",
+   "-c",
+   "v=2"
+  ],
+  "exit": 0,
+  "ms": 40950,
+  "tail": [
+   "      reason: destroy",
+   "  - delete          network/vnet  (tfazurerm:azurerm_virtual_network)",
+   "      reason: destroy",
+   "  - delete          rg  (tfazurerm:azurerm_resource_group)",
+   "      reason: destroy",
+   "Plan: 4 delete.",
+   "Plan hash: sha256:fa1627147f2e6cdb1c60c25cd25676c2e70e511ff389e43c265f889e1b1c4b67",
+   "  done      delete network/subnet (10.1 s)",
+   "  done      delete network/nsg (10.1 s)",
+   "  done      delete network/vnet (10.0 s)",
+   "  done      delete rg (20.0 s)",
+   "Apply finished."
+  ]
+ }
+]

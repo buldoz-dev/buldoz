@@ -1,0 +1,90 @@
+{
+ "identity": {
+  "data_source": "google_client_config",
+  "fields": {
+   "project": "project"
+  },
+  "principal": "project"
+ },
+ "identity_config": [
+  "project",
+  "region"
+ ],
+ "kind": "tfgoogle",
+ "launch": {
+  "auto_mtls": false
+ },
+ "list_config": {
+  "project": "config.project",
+  "region": "config.region"
+ },
+ "max_inflight": 8,
+ "ownership_codec": {
+  "case_sensitive": true,
+  "keys": {
+   "address": "buldoz-address",
+   "managed_by": "buldoz-managed-by",
+   "stack": "buldoz-stack"
+  },
+  "value_charset": "[a-z0-9_-]",
+  "value_max": 63
+ },
+ "provider": "registry.opentofu.org/hashicorp/google",
+ "provider_config": {
+  "access_token": "credentials.access_token",
+  "add_terraform_attribution_label": false,
+  "compute_custom_endpoint": "http://127.0.0.1:19588/compute/v1/",
+  "project": "config.project",
+  "region": "config.region",
+  "resource_manager_custom_endpoint": "http://127.0.0.1:19588/v1/",
+  "storage_custom_endpoint": "http://127.0.0.1:19588/storage/v1/",
+  "user_project_override": false
+ },
+ "types": {
+  "tfgoogle:google_compute_firewall": {
+   "global_config": [
+    "region"
+   ],
+   "identity": [
+    "name"
+   ],
+   "list_complete": false,
+   "read_id": "id",
+   "read_id_format": "projects/bdz-probe/global/firewalls/{name}",
+   "tf_type": "google_compute_firewall"
+  },
+  "tfgoogle:google_compute_network": {
+   "global_config": [
+    "region"
+   ],
+   "identity": [
+    "name"
+   ],
+   "read_id": "id",
+   "read_id_format": "projects/bdz-probe/global/networks/{name}",
+   "tf_type": "google_compute_network"
+  },
+  "tfgoogle:google_compute_subnetwork": {
+   "identity": [
+    "name"
+   ],
+   "list_complete": false,
+   "read_id": "id",
+   "read_id_format": "projects/bdz-probe/regions/europe-west1/subnetworks/{name}",
+   "tf_type": "google_compute_subnetwork"
+  },
+  "tfgoogle:google_storage_bucket": {
+   "global_config": [
+    "region"
+   ],
+   "identity": [
+    "name"
+   ],
+   "list_complete": false,
+   "read_id": "id",
+   "tag_attribute": "labels",
+   "tag_format": "map",
+   "tf_type": "google_storage_bucket"
+  }
+ }
+}

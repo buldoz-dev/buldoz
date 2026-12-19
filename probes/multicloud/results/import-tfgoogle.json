@@ -1,0 +1,15 @@
+{
+ "import_s": 1.16,
+ "build_s": 0.85,
+ "types": 1423,
+ "skipped": 0,
+ "skipped_examples": {},
+ "notes": 0,
+ "notes_examples": [],
+ "ownership": {
+  "state_only": 1403,
+  "tags": 20
+ },
+ "identity_id": 1423,
+ "bulk": 154
+}
