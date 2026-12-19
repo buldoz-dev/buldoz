@@ -7,6 +7,7 @@ from __future__ import annotations
 import itertools
 import json
 import random
+import re
 import shutil
 from pathlib import Path
 
@@ -166,7 +167,11 @@ def test_pm02_plan_mode_exactly_the_planned_operations(project):
         by_action = {r["action"]: r for r in doc["requirements"]}
         assert {r["source"] for r in doc["requirements"]} == {"provider"}
         assert by_action["fake:PutVersioning"]["resource"] == {"exact": "fake:000000000001:Composite/pm-bucket"}
-        assert by_action["fake:DeleteOpaque"]["resource"] == {"exact": "fake:000000000001:Opaque/opaque-00000001"}
+        # the fake numbers objects from one counter shared by concurrent creates: the exact
+        # object, whatever its number
+        opaque = by_action["fake:DeleteOpaque"]["resource"]
+        assert set(opaque) == {"exact"} and re.fullmatch(
+            r"fake:000000000001:Opaque/opaque-[0-9a-f]{8}", opaque["exact"]), opaque
         assert by_action["fake:CreateTagged"]["resource"] == {"pattern": "fake:000000000001:Tagged/*"}
         assert {(c["kind"], c["key"]) for c in by_action["fake:CreateTagged"]["conditions"]} == {
             ("request_tag", "buldoz:stack"), ("request_tag", "buldoz:managed-by")}
