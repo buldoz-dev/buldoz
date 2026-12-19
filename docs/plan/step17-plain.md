@@ -230,6 +230,7 @@ Source of truth: `conformance/plain_skips.py`.
 | EN-47 lost create of a tagless type | a tagless type whose identity the provider generates: found by markers or identity only, not by natural key |
 | EN-44 (both), RB-15 `[True]` | the overlay's identity of `fake:Named` / `fake:Composite` is their natural key: read by identity at once, no search to lag (the tests' premise) |
 | EN-45 without the declaration | a plain provider reads the object back after its update: the lagging update result never reaches the engine |
+| EN-57 stale read after an update (run and plan), after a create, outside the window, `bdz refresh` | a plain provider reads the object back after its write: that read and the apply's settle reads (EN-45) take the fake's lagging reads before the next run (the change within the window, the counter-case and the agreeing read run) |
 | RB-10, RB-13 | no `owned_types` index: rebuild lists every type |
 | MV-14 | one ownership codec per plain provider (gcp-profile digest markers) |
 | the simulation (`conformance/sim`) | every seed draws extension-only features (sinks, LRO polls and C3 crashes, composite steps, client tokens). Seeds 23 and 40 (a create whose read-back failed: buldoz-python answered a null state, then the engine dropped the object an error named on a `tag_on_create` type) run clean in plain mode since buldoz-python ed23a21 and the engine fix of 12-18 |

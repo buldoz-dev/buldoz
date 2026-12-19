@@ -47,6 +47,20 @@ The (backend instance, type) groups are observed concurrently, at most the
 backend kind's ``max_inflight`` at a time (05 § Describe), and merged in
 (backend, type) order: the result and the report do not depend on timing.
 
+Lagging reads (02 § observe ``lag``, 09 § Freshness, EN-57): a type whose
+reads may trail a write keeps doing so after the apply that wrote it ends —
+a run started seconds later can read a stale replica (S3 lifecycle rules,
+real AWS 12-19) and would revert it as drift. A row of such a type whose
+``applied_at`` is within the type's lag of now, read (not served from the
+cache) and found the way a stale replica shows it (``_looks_stale``: absent,
+or a property the row applied read with neither the applied value nor the
+row's own observation after that write), is read again by identifier with
+the executor's settle backoff (``retry_base`` · 2^attempt, capped by
+``consistency_cap``) until it agrees or ``applied_at`` + lag passes; the last
+read is the observation. Rows outside their window, and types without a lag,
+cost nothing more. A real change made out of band within the window is seen
+at most a lag later (the engine cannot tell it from a stale replica).
+
 ``observe_children`` (step 8c) reads, for every owned parent whose type
 declares collections (02 § Collections), its children through the
 ``children_of`` selector; the planner decides (exclusive → extra children are
@@ -59,17 +73,19 @@ import datetime as _dt
 import json
 import re
 import threading
+import time
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
-from buldoz_core import digest
+from buldoz_core import canonicalize, digest
 from buldoz_core.registry import Bundle
 
-from .backend import BackendClient
+from .backend import BackendClient, ProviderError
 from .diff import tags_to_map
 from .knowledge import mask_echoes
 from .markers import encode
+from .normalize import nested_defaults, normalize_property
 from .progress import OFF
 from .sensitive import is_marker, marker_paths, registry_sensitive, scrub, strip_paths
 
@@ -167,6 +183,8 @@ def observe(
     report: dict[str, Any] | None = None,
     progress: Any = OFF,
     priors: Callable[[str, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
+    retry_base: float = 0.05,
+    consistency_cap: float = 5.0,
 ) -> dict[str, dict[str, Any]]:
     """``nodes``: IR nodes by address. ``rows``: row data by address (live
     rows only matter). ``backends``: IR backends ``{id: {kind, config}}`` plus
@@ -176,7 +194,11 @@ def observe(
     history was lost (every row stale). ``progress``: the status line's
     reporter (13 § Status line): the resources read, a (backend, type)
     group at a time. ``priors``: a row's last provider state for plain
-    providers' reads (module docstring)."""
+    providers' reads (module docstring). ``retry_base``, ``consistency_cap``:
+    the pauses between the reads of a lagging row (the executor's settings
+    of the same names, module docstring). ``report["lagging"]``: the
+    addresses read again for their type's lag, ``report["lag_waits"]`` the
+    pauses taken."""
     if refresh not in ("full", "auto", "none"):
         raise ValueError(f"refresh mode {refresh!r}: auto, full or none")
     now = now or _dt.datetime.now(_dt.UTC)
@@ -185,6 +207,8 @@ def observe(
     report.setdefault("partial", [])
     report.setdefault("read", [])
     report.setdefault("cached", [])
+    report.setdefault("lagging", [])
+    report.setdefault("lag_waits", 0)
     age_of = max_age if callable(max_age) else (lambda _type, _v=float(max_age): _v)
 
     def fresh(row: Mapping[str, Any], backend_id: str, type_name: str) -> bool:
@@ -211,7 +235,7 @@ def observe(
         """Observe one (backend instance, type): its own observations and
         report entries, merged by the caller in (backend, type) order."""
         observations: dict[str, dict[str, Any]] = {}
-        part: dict[str, list[Any]] = {"partial": [], "read": [], "cached": []}
+        part: dict[str, Any] = {"partial": [], "read": [], "cached": [], "lagging": [], "lag_waits": 0}
         spec = backends[backend_id]
         client = clients[spec["kind"]]
         config = spec.get("config", {})
@@ -249,9 +273,10 @@ def observe(
             }
             if obs.get("etag"):
                 item["etag"] = obs["etag"]
+            if address not in observations or observations[address].get("cached"):
+                part["read"].append(address)  # a lagging row read again counts once
             observations[address] = item
             found.add(address)
-            part["read"].append(address)
 
         prior_of = (_prior_lookup(addresses, rows, priors) if priors is not None and getattr(client, "plain", False)
                     else None)
@@ -324,7 +349,69 @@ def observe(
                     for address in by_identifier.get(_identifier_key(absent), ()):
                         if address not in found:
                             observations[address] = {"absent": True, "at": _iso(None), "via": "read"}
+        lag = _lag_of(entry)
+        if lag:
+            settle(backend_id, type_name, entry, lag, observations, part, record, prior_of)
         return out
+
+    def settle(backend_id: str, type_name: str, entry: Mapping[str, Any], lag: float,
+               observations: dict[str, dict[str, Any]], part: dict[str, Any],
+               record: Callable[[str, Mapping[str, Any]], None],
+               prior_of: Callable[[Any], Mapping[str, Any] | None] | None) -> None:
+        """EN-57 (module docstring): the rows of a lagging type read within
+        their window the way a stale replica shows them are read again until
+        they agree or the window closes. Only rows actually read here (not
+        served from the cache) and holding an identifier."""
+        spec = backends[backend_id]
+        config = spec.get("config", {})
+        ctx = {k: config.get(k, "") for k in ("partition", "account", "region")}
+        wall = time.time()
+        until: dict[str, float] = {}  # address -> end of its window (epoch seconds)
+        for address, obs in observations.items():
+            row = rows.get(address) or {}
+            if obs.get("cached") or row.get("status") not in _LIVE or row.get("identifier") is None:
+                continue
+            end = _window_end(row, lag, wall)
+            if end is not None and _looks_stale(row, obs, entry, ctx):
+                until[address] = end
+        if not until:
+            return
+        part["lagging"].extend(sorted(until))
+        client = clients[spec["kind"]]
+        attempt = 0
+        while until:
+            attempt += 1
+            pause = min(consistency_cap, retry_base * (2 ** attempt))
+            left = max(until.values()) - time.time()
+            if left <= 0:
+                return
+            part["lag_waits"] += 1
+            with progress.waiting((backend_id, type_name, "settle"), "settling",
+                                  label=f"{type_name} ({len(until)})"):
+                time.sleep(max(0.0, min(pause, left)))
+            pending = sorted(until)
+            by_identifier = {_identifier_key(rows[a]["identifier"]): a for a in pending}
+            by_pid = {rows[a].get("pid"): a for a in pending if rows[a].get("pid")}
+            request: dict[str, Any] = {"type": type_name, "by_ids": [rows[a]["identifier"] for a in pending]}
+            if prior_of is not None:
+                request["prior_of"] = prior_of
+            try:
+                [result] = client.observe(backend_id, config, [request])
+            except ProviderError:
+                return  # the read that started the wait stands (it succeeded)
+            for obs in result["observations"]:
+                address = by_pid.get(obs["pid"]) or by_identifier.get(_identifier_key(obs["identifier"]))
+                if address is not None:
+                    record(address, obs)
+            if not result["partial"] and result["done"]:
+                for absent in result["absent"]:
+                    address = by_identifier.get(_identifier_key(absent))
+                    if address is not None:
+                        observations[address] = {"absent": True, "at": _iso(None), "via": "read"}
+            now_s = time.time()
+            for address in pending:
+                if now_s >= until[address] or not _looks_stale(rows[address], observations[address], entry, ctx):
+                    del until[address]  # agrees, or its window closed: the last read stands
 
     groups = [(backend_id, type_name, addresses) for (backend_id, type_name), addresses in sorted(wanted.items())
               if backend_id in backends]
@@ -344,8 +431,9 @@ def observe(
     observations: dict[str, dict[str, Any]] = {}
     for part in _concurrently(groups, counted, backends, clients):
         observations.update(part["observations"])
-        for key in ("partial", "read", "cached"):
+        for key in ("partial", "read", "cached", "lagging"):
             report[key].extend(part[key])
+        report["lag_waits"] += part["lag_waits"]
     return observations
 
 
@@ -382,6 +470,93 @@ def _lacks_applied(row: Mapping[str, Any], obs: Mapping[str, Any]) -> bool:
             continue
         held = stored.get(name)
         if held is not None and not is_marker(held):
+            return True
+    return False
+
+
+def _lag_of(entry: Mapping[str, Any]) -> float:
+    """Registry ``observe.lag`` in seconds (0: reads are current, or unreadable)."""
+    lag = (entry.get("observe") or {}).get("lag")
+    if not lag:
+        return 0.0
+    try:
+        return parse_duration(lag)
+    except ValueError:
+        return 0.0
+
+
+def _window_end(row: Mapping[str, Any], lag: float, wall: float) -> float | None:
+    """The end (epoch seconds) of the lag window the row's last write opened,
+    None once closed or without ``applied_at``. A timestamp ahead of this
+    clock (another writer's) never opens more than one lag from now."""
+    at = _parse_ts(row.get("applied_at"))
+    if at is None:
+        return None
+    end = min(at.timestamp() + lag, wall + lag)
+    return end if wall < end else None
+
+
+_ABSENT = object()
+
+
+def _looks_stale(row: Mapping[str, Any], obs: Mapping[str, Any], entry: Mapping[str, Any],
+                 ctx: Mapping[str, Any]) -> bool:
+    """A read of a row within its lag window that a stale replica would give
+    (EN-57): the object absent, or a property the row's last write sent
+    (``applied_inputs``) read with neither the value sent nor the value the
+    row observed after that write (``observed``, its read-back), both
+    normalized as the diff does; an absent property counts as its registry
+    default. The value before the write is not kept, so a real change made
+    out of band reads the same: it waits the window out. Sensitive and
+    write-only properties (never compared, 15) and ignored ones are skipped;
+    for the tag property only the keys the row applied. A row after a
+    rebuild (``applied_unknown``) has no write to lag behind."""
+    if obs.get("absent"):
+        return True
+    applied = row.get("applied_inputs")
+    if not applied or row.get("applied_unknown"):
+        return False
+    ignore = (row.get("lifecycle") or {}).get("ignore_changes") or []
+    if ignore == "all":
+        return False
+    ignored = {str(p[0]) for p in ignore if isinstance(p, list) and len(p) == 1}  # whole properties
+    meta_of = entry.get("properties") or {}
+    skip = ({str(p[0]) for p in entry.get("write_only") or []} | {str(p[0]) for p in entry.get("read_only") or []}
+            | {k[1:] for k, m in meta_of.items() if isinstance(m, Mapping) and m.get("sensitive")} | ignored)
+    tag_prop = ((entry.get("ownership") or {}).get("tag_property") or [None])[0]
+    tag_fmt = (entry.get("ownership") or {}).get("tag_format") or (entry.get("tags") or {}).get("format")
+    fresh, stored = obs.get("properties") or {}, row.get("observed") or {}
+    for prop, sent in applied.items():
+        if sent is None or prop in skip or is_marker(sent):
+            continue
+        if prop == tag_prop:
+            sent_map = tags_to_map(sent, tag_fmt)
+            if not isinstance(sent_map, Mapping):
+                continue
+            fresh_map = tags_to_map(fresh.get(prop), tag_fmt)
+            stored_map = tags_to_map(stored.get(prop), tag_fmt)
+            fresh_map = fresh_map if isinstance(fresh_map, Mapping) else {}
+            stored_map = stored_map if isinstance(stored_map, Mapping) else {}
+            for key, value in sent_map.items():
+                now = fresh_map.get(key, _ABSENT)
+                if now != value and now != stored_map.get(key, _ABSENT):
+                    return True
+            continue
+        meta = meta_of.get(f"/{prop}") or {}
+        default = meta.get("default", _ABSENT)
+
+        def norm(value: Any, prop: str = prop, meta: Mapping[str, Any] = meta, default: Any = default) -> Any:
+            if value is _ABSENT:
+                value = default
+            if value is _ABSENT or value is None:
+                return value
+            try:
+                return canonicalize(normalize_property(nested_defaults(prop, value, meta_of), meta, ctx))
+            except Exception:  # noqa: BLE001 - a value a normalizer refuses compares as it is
+                return canonicalize(value)
+
+        now = norm(fresh.get(prop, _ABSENT))
+        if now != norm(sent) and now != norm(stored.get(prop, _ABSENT)):
             return True
     return False
 

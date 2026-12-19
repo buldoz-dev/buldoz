@@ -110,6 +110,26 @@ default leans on bulk reads, which cost per type, not per resource.
   and writes the observations back as observation-only writes
   (`content_version` unchanged, so approved plans stay valid); an object
   found absent is left to the next plan.
+- **◆ (proposal, real AWS 12-19)** A type whose reads lag (registry
+  `observe.lag`, [02](02-registry.md)) may still answer from a stale
+  replica when the next run starts (an S3 bucket's lifecycle rules read
+  old, new or absent for a while after a write: a no-op run right after an
+  update re-sent the lifecycle step). In every mode that reads (`auto`,
+  `full`, `bdz refresh`, apply's step 5), a row of such a type whose
+  `applied_at` is within the lag of now and whose read looks stale is read
+  again by identifier, with the executor's settle pauses (`retry_base` ·
+  2^n, capped by `consistency_cap`), until it no longer looks stale or
+  `applied_at` + lag passes; the plan uses the last read. A read **looks
+  stale** when the object is absent, or when a property the row's last
+  write sent (`applied_inputs`) reads with neither the value sent nor the
+  row's own observation after that write (`observed`, the read-back),
+  normalized as the diff does (an absent property counts as its default;
+  for the tag property, the keys the row applied; sensitive, write-only and
+  ignored paths are skipped). The value before the write is not kept, so
+  a change made out of band within the window looks the same: it is
+  reverted (or fails `--strict`) at most one lag late. A read served from
+  the cache, a row outside its window and a type without a lag cost
+  nothing more (07 EN-57).
 - Apply always re-observes the resources it touches (step 5 of
   [08](08-plan.md#apply)), whatever the mode.
 - The plan records, per observation used, `observed_at` and `via`, so a

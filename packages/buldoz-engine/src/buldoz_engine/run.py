@@ -548,6 +548,7 @@ def _run(
                 refresh=refresh, max_age=_max_age(settings), invalidated=invalidated, stale_backends=stale_backends,
                 report=report, progress=progress,
                 priors=provider_plans.read_prior if provider_plans is not None else None,
+                **_settle_backoff(settings),
             )
         if strict and report["partial"]:
             incomplete = "; ".join(sorted({_incomplete_read(p) for p in report["partial"]}))
@@ -843,6 +844,13 @@ def _incomplete_read(item: Mapping[str, Any]) -> str:
     return f"{item['backend']} {item['type']} {item['selector']}{_errors_of(item)}"
 
 
+def _settle_backoff(settings: Mapping[str, Any]) -> dict[str, float]:
+    """The executor's settle pauses (``retry_base``, ``consistency_cap``), for
+    the reads of a lagging row at observe (EN-57)."""
+    return {"retry_base": float(settings.get("retry_base", 0.05)),
+            "consistency_cap": float(settings.get("consistency_cap", 5.0))}
+
+
 def _max_age(settings: Mapping[str, Any]):
     """``settings["refresh"]``: ``{max_age, types: {type: {max_age}}}`` (13 ``[refresh]``)."""
     conf = settings.get("refresh") or {}
@@ -950,7 +958,7 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
         with perf.phase("observe"):
             observations = observe(nodes={}, rows=live, backends=backends, clients=clients, registries=registries,
                                    codecs=codecs, store_id=store_id, stack=stack, hmac_key=hmac_key, refresh="full",
-                                   progress=progress_of(settings), priors=priors)
+                                   progress=progress_of(settings), priors=priors, **_settle_backoff(settings))
         progress_of(settings).phase("writing observations")
         written = 0
         for address in sorted(live):
