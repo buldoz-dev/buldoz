@@ -49,7 +49,7 @@ import random
 import socket
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -1058,6 +1058,23 @@ class Executor:
         self.redactor.add(value)
         return value
 
+    def read_prior(self, address: str, row: Mapping[str, Any]) -> dict[str, Any] | None:
+        """A plain provider's read of ``address``'s object starts from its
+        row's last provider state (05 § observe, ``provider_plan.refresh_prior``:
+        the plan's rule, so a plan file's observations compare)."""
+        from .crypto import EncryptionError
+        from .provider_plan import refresh_prior
+
+        def decrypt(path: Sequence[Any], item: Mapping[str, Any]) -> Any:
+            if self.keys is None:
+                return None
+            try:
+                return self._decrypt_field(address, list(path), item)
+            except EncryptionError:
+                return None
+
+        return refresh_prior(row, decrypt)
+
     def _plain_prior(self, address: str, prior: Mapping[str, Any]) -> dict[str, Any]:
         """SC-12 (tf-aws step 5): a plain provider plans an update from the
         prior state as it stored it — its sensitive values in plaintext — and
@@ -1653,8 +1670,12 @@ class Executor:
         # 05 § observe ◆: a retried read pauses no later than the lease allows (04 § Time)
         deadline = (time.monotonic() + self._lease_deadline - self.lease_margin - boottime()
                     if self._leases else None)
-        [slot] = client.observe(backend_id, config, [{"type": action["type"], "by_ids": [identifier]}],
-                                deadline=deadline)
+        request: dict[str, Any] = {"type": action["type"], "by_ids": [identifier]}
+        row = self._row(action["address"])
+        if getattr(client, "plain", False) and row is not None and row.data.get("identifier") == identifier:
+            # the row's own object (a settle read, a re-read): from its last provider state
+            request["prior_of"] = lambda _identifier, data=dict(row.data): self.read_prior(action["address"], data)
+        [slot] = client.observe(backend_id, config, [request], deadline=deadline)
         return slot["observations"][0] if slot["observations"] else None
 
     def _reobserve(self, action: Mapping[str, Any], identifier: Any) -> dict[str, Any] | None:
@@ -2339,6 +2360,10 @@ class Executor:
         data = dict(row.data)
         data.update({"applied_inputs": applied, "applied_hash": digest(applied), "applied_at": _iso(),
                      "applied_run": self.run_id, "status": "live"})
+        # what is applied is known from now on, as after a write (_row_data): a
+        # rebuilt row's ``applied_unknown`` would keep the next plans two-way and
+        # plan the same provider-planned no-change again (WP-14)
+        data.pop("applied_unknown", None)
         node = self.nodes.get(address)
         if node is not None:  # lifecycle-only changes are recorded here (fix-lifecycle-only)
             data["lifecycle"] = copy.deepcopy(node.get("lifecycle") or {})

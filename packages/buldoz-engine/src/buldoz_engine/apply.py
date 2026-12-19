@@ -328,7 +328,7 @@ def _check_observations(executor: Executor, plan: Mapping[str, Any], *, clients,
     codecs = executor.codecs
     observations = observe(nodes=nodes, rows=rows, backends=backends, clients=clients, registries=registries,
                            codecs=codecs, store_id=store_id, stack=plan["stack"], hmac_key=hmac_key,
-                           progress=executor.progress)
+                           progress=executor.progress, priors=executor.read_prior)
     executor.observations = dict(observations)
     out.update(observations)
     children = observe_children(rows=rows, backends=backends, clients=clients, registries=registries,

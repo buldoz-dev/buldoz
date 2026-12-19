@@ -77,6 +77,11 @@ class FakeDriver:
     def provider_config(self) -> dict:
         return dict(INSTANCE)
 
+    def invalid_provider_config(self) -> dict:
+        """A configuration the fake refuses (its attributes are required):
+        every attribute null (plain_check_configure's refusal step)."""
+        return dict.fromkeys(INSTANCE)
+
     def tf_type(self, type_name: str) -> str:
         from buldoz_fake.plain import tf_type_name
 

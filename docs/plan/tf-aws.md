@@ -8,7 +8,9 @@ a user escape hatch beside the native `aws` provider, not a tier of it.
 Status: **plan, measured; build-order steps 1–5 done** (2026-12-18,
 § [Steps 1 and 3](#steps-1-and-3-done-2026-12-18); 2026-12-19,
 § [Step 2](#step-2-done-2026-12-19), § [Step 4](#step-4-done-2026-12-19),
-§ [Step 5](#step-5-done-2026-12-19)). Every number below was
+§ [Step 5](#step-5-done-2026-12-19)); step 6 built in buldoz-aws
+(#18, 2026-12-19), its engine findings in § [Step 6](#step-6-built-2026-12-19-in-buldoz-aws).
+Every number below was
 measured on this machine (AMD Ryzen AI MAX+ 395, 32 threads, 121 GB,
 NVMe, Debian trixie, kernel 7.3) against hashicorp/aws **6.75.0**
 linux_amd64 and Floci 2.6.0 (`buldoz-floci`, region eu-west-1), driven
@@ -234,7 +236,16 @@ fails. So **`aws_s3_bucket` cannot run Floci-only** until Floci answers S3
 Control on a host the provider can build (or the provider takes a
 path-style S3 Control endpoint); the tfaws Floci CI (step 6) must set
 `s3control` and keep S3 cases out, or route `*.127.0.0.1` names. The
-2026-12-18 check below leaves S3 out.
+2026-12-18 check below leaves S3 out. **No longer holds** (step 6,
+2026-12-19): the provider (AWS SDK for Go v2) honours `AWS_ENDPOINT_URL`
+and `AWS_ENDPOINT_URL_<SERVICE>`, and with **`localhost`** for S3 and S3
+Control (`AWS_ENDPOINT_URL_S3`, `AWS_ENDPOINT_URL_S3_CONTROL`) the
+virtual-host names it builds (`<bucket>.localhost`, `<account>.localhost`)
+resolve to the loopback (Go and glibc treat `*.localhost` so; `<x>.127.0.0.1`
+did not): `aws_s3_bucket` runs on Floci — create, read (with its S3
+Control `ListTagsForResource`), list, import, delete — with no `endpoints`
+block and no `s3_use_path_style`. The overlay stays the real-AWS one; the
+tests route by environment.
 
 ## Steps 1 and 3 (done 2026-12-18)
 
@@ -525,6 +536,50 @@ Owner questions:
   observe role lacks would refuse the plan; none seen (hashicorp/aws plans
   offline).
 
+## Step 6 (built 2026-12-19, in buldoz-aws)
+
+buldoz-aws #18 (`docs/plan/tfaws.md` there): the tfaws curated layer and
+overlay for the M2 type set, the MPL bundle of 6.75.0, the diagnostics
+table, `conformance/tfaws` on Floci (contract kit, backend operations,
+lifecycle, drift, rebuild) and its CI workflow. Engine and contract-kit
+changes it found, made here and in buldoz-python:
+
+- **A record kept a rebuilt row's `applied_unknown`** (`Executor._do_record`;
+  the write path drops it): after a rebuild, a provider-planned no-change
+  (the IAM trust policy IAM answers in its own spelling) was a `record` on
+  every run. Fixed: the record drops it (WP-14).
+- **`ReadResource` was sent a state built from the identity alone**, with
+  an empty private. Terraform sends the prior state; SDKv2 resources keep
+  from it what no API returns — config-only attributes (`force_destroy` on
+  `aws_s3_bucket`, `force_detach_policies` on `aws_iam_role`,
+  `revoke_rules_on_delete` on `aws_security_group`: a program setting one
+  had a `revert` on every run), `timeouts`, the equivalent-policy spelling
+  (`PolicyToSet(old, new)`). Fixed ([05 § observe](../specs/m0/05-backend.md#observerequests--stream-of-observation),
+  WP-15): a refresh of a row's object (the planner's `by_ids` reads and
+  reads of incompletely listed objects, `bdz refresh`, a plan file's
+  observation check, the executor's re-read after a write) sends the row's
+  last provider state and `private` — stored secrets as SC-12, one rule at
+  plan and apply (`enc` decrypted with the store keys, HMACs null); a listed
+  object lacking a value the row applied and holds is read again by
+  identifier from that state. Rebuild, import, `identify` and adopt targets
+  still read from the identity. The prior is engine-internal (`prior_of` in
+  the observe request): nothing on the buldoz.v1 wire. It should also
+  spare the per-plan provider call of a role whose observation kept IAM's
+  spelling (roles are listed incompletely, so each is read, now from its
+  prior, where the provider keeps the applied spelling; buldoz-aws to
+  measure). The fake learnt `config_only:<Attr>`.
+- **Contract kit** (buldoz-python `contract_kit`, `PlainKit`): identity
+  schemas checked for the driver's sample types only (hashicorp/aws has
+  594 of 1,775); the refusal step of `configure` from the driver's
+  `invalid_provider_config()` (skipped without it: every hashicorp/aws
+  provider attribute is optional); `lifecycle` takes the identity from the
+  answer's `new_identity`, reads after `ImportResourceState` as Terraform
+  does before comparing, and lists with the driver's `list_config()` (or
+  skips the list step when the list schema has no `tags`); a tfplugin5
+  adapter in the kit (`contract_kit.v5`), so a v5 provider's driver needs
+  none of its own.
+- **S3 on Floci** through `localhost` endpoints (§ Stray calls above).
+
 ## Design
 
 ### 1. Acquisition, cache, lock
@@ -678,7 +733,8 @@ that never got `GetSchema`).
 ### 6. Drift
 
 `ReadResource` per row (parallel, ≤ 8 per backend today; 35 ms per S3 read
-through the engine on Floci, 16 API calls each), then the engine's
+through the engine on Floci, 16 API calls each), sent the row's last
+provider state and private as Terraform does (step 6), then the engine's
 three-way diff as for native rows. A provider no-change plan (§ 3) filters
 provider-side normalisations; the post-apply perpetual-diff check compares
 against the provider's planned values rather than the raw desired ones.
@@ -725,7 +781,8 @@ depends on tfaws**.
   as gone), list objects without tags for one type, list configs without a
   tag filter and different per type, `requires_replace` only through
   `PlanResourceChange` (no create-only in the schema), a state-normalised
-  attribute (StateFunc-like), empty collections for absent blocks, import by
+  attribute (StateFunc-like), an attribute only the provider's state holds
+  (config-only, step 6), empty collections for absent blocks, import by
   identity refused without an account, a blocking internal wait. New WP
   tests cover each, plus the schema cache, the lock `providers` section and
   the signature check (on recorded registry answers, offline).
@@ -820,6 +877,6 @@ follow them there.
 | 3 ✅ | **Schema cache + lean start**: cache keyed by zip sha256, plain marker (no `Describe` probe), no describe process, lazy cty types; `get_provider_schema_optional` respected | buldoz | start ≤ 0.3 s per (backend, phase) on the fake; WP-01 still green with `hashicorp/random` |
 | 4 ✅ | **Generated layer from tfplugin schemas**: `bdz-registry` importer (schema, read-only, provider-computed, sensitive, write-only, identity, list, tags, implied cty type), overlay generated from the bundle | buldoz (registry tool) | RG tests on the fake's schema + a recorded small provider schema |
 | 5 ✅ | **Provider plan at plan time** for plain types: `plan_resource` → `requires_replace` (replace), planned unknowns, no-change suppression; sensitive prior values sent decrypted (SC-12) | buldoz | WP tests with a fake ForceNew-only attribute and a StateFunc-like one; SC-12 |
-| 6 | **tfaws content + Floci CI**: curated layer and overlay for the M2 type set, MPL generated bundle pinned to 6.75.0, diagnostics table, `conformance/tfaws` (contract kit, lifecycle, drift, rebuild) per push | buldoz-aws ◆ | CF-02 on a real Terraform provider (07, M5) |
+| 6 ✅ | **tfaws content + Floci CI** (buldoz-aws #18; engine findings: WP-14, WP-15, contract-kit changes in buldoz-python): curated layer and overlay for the M2 type set, MPL generated bundle pinned to 6.75.0, diagnostics table, `conformance/tfaws` (contract kit, lifecycle, drift, rebuild) per push | buldoz-aws ◆ | CF-02 on a real Terraform provider (07, M5) |
 | 7 | **Real AWS**: tfaws cases in the eu-north-1 nightly, runner policy additions, side-by-side report (timings, API calls, perpetual-diff suspects) native vs tfaws | buldoz-aws | the side-by-side table, measured |
 | 8 | **Spec sync**: 05 (overlay keys, schema cache), 11 (tfplugin generated layer), 13/06 (lock `providers` hashes), build-order status | buldoz | CF-01 |

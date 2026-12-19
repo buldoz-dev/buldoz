@@ -20,6 +20,16 @@ like with like (15).
    adopt identifier (01 § Adopt), so the planner can check the object exists
    and whose ownership markers it carries.
 
+Plain providers (05 § observe, tf-aws step 6): ``priors`` (``(address, row)
+→ {observed, private} | None``) gives a row's last provider state, which the
+fallback layer sends as ``ReadResource``'s current state, as Terraform does
+(SDKv2 resources keep from it what no API returns). It travels inside the
+engine only (``prior_of`` in the request, keyed by the row's identifier),
+for live rows; adopt targets, rebuild, import and owner searches read from
+the identity alone. A listed object (complete list objects start from no
+state) that lacks a value the row applied and its last state holds is read
+again by identifier, with that state.
+
 Result: ``{address: {"properties", "pid", "identifier", "tags", "at", "via",
 "etag"?} | {"absent": True}}`` — the ``observations`` input of ``plan()``.
 
@@ -61,7 +71,7 @@ from .diff import tags_to_map
 from .knowledge import mask_echoes
 from .markers import encode
 from .progress import OFF
-from .sensitive import marker_paths, registry_sensitive, scrub, strip_paths
+from .sensitive import is_marker, marker_paths, registry_sensitive, scrub, strip_paths
 
 __all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observation_hash", "observe", "observe_children",
            "parse_duration"]
@@ -156,6 +166,7 @@ def observe(
     now: _dt.datetime | None = None,
     report: dict[str, Any] | None = None,
     progress: Any = OFF,
+    priors: Callable[[str, Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """``nodes``: IR nodes by address. ``rows``: row data by address (live
     rows only matter). ``backends``: IR backends ``{id: {kind, config}}`` plus
@@ -164,7 +175,8 @@ def observe(
     latest event time (05 § events). ``stale_backends``: backends whose event
     history was lost (every row stale). ``progress``: the status line's
     reporter (13 § Status line): the resources read, a (backend, type)
-    group at a time."""
+    group at a time. ``priors``: a row's last provider state for plain
+    providers' reads (module docstring)."""
     if refresh not in ("full", "auto", "none"):
         raise ValueError(f"refresh mode {refresh!r}: auto, full or none")
     now = now or _dt.datetime.now(_dt.UTC)
@@ -241,14 +253,18 @@ def observe(
             found.add(address)
             part["read"].append(address)
 
+        prior_of = (_prior_lookup(addresses, rows, priors) if priors is not None and getattr(client, "plain", False)
+                    else None)
         owner_path = bool(ownership.get("strategy") in ("tags", "natural_key") and ownership.get("tag_property")
                           and observe_meta.get("bulk") and "by_owner" in (observe_meta.get("selectors") or [])
                           and client.supports(type_name, "by_owner"))  # plain providers: ListResource only
         if owner_path:
             keys = codec.get("keys") or {}
-            [result] = client.observe(backend_id, config, [{
-                "type": type_name, "by_owner": {"store": encode(store_id, codec), "stack": encode(stack, codec)},
-            }])
+            request: dict[str, Any] = {
+                "type": type_name, "by_owner": {"store": encode(store_id, codec), "stack": encode(stack, codec)}}
+            if prior_of is not None:
+                request["prior_of"] = prior_of
+            [result] = client.observe(backend_id, config, [request])
             if result["partial"]:
                 part["partial"].append({"backend": backend_id, "type": type_name, "selector": "by_owner",
                                         "errors": result["partial"]})
@@ -260,6 +276,8 @@ def observe(
                 known_pid = (rows.get(address) or {}).get("pid") if address is not None else None
                 if address is not None and (known_pid is None or known_pid == obs["pid"]
                                             or rows[address].get("status") not in _LIVE):
+                    if prior_of is not None and known_pid == obs["pid"] and _lacks_applied(rows[address], obs):
+                        continue  # read by identifier below, from its last provider state
                     record(address, obs)
 
         # rows not seen through their markers: read by identifier; adopt
@@ -287,7 +305,10 @@ def observe(
                     by_identifier[key] = []
                     ids.append(identifier)
                 by_identifier[key].append(address)
-            [result] = client.observe(backend_id, config, [{"type": type_name, "by_ids": ids}])
+            request = {"type": type_name, "by_ids": ids}
+            if prior_of is not None:
+                request["prior_of"] = prior_of
+            [result] = client.observe(backend_id, config, [request])
             if result["partial"]:
                 part["partial"].append({"backend": backend_id, "type": type_name, "selector": "by_ids",
                                         "errors": result["partial"]})
@@ -326,6 +347,43 @@ def observe(
         for key in ("partial", "read", "cached"):
             report[key].extend(part[key])
     return observations
+
+
+def _prior_lookup(addresses: set[str], rows: Mapping[str, Mapping[str, Any]],
+                  priors: Callable[[str, Mapping[str, Any]], Mapping[str, Any] | None]
+                  ) -> Callable[[Any], Mapping[str, Any] | None]:
+    """identifier → the last provider state of the live row it names (the
+    index and the prior built when the plain backend first reads an object,
+    not before: a complete listing reads none)."""
+    index: dict[str, str] = {}
+    lock = threading.Lock()
+
+    def prior_of(identifier: Any) -> Mapping[str, Any] | None:
+        with lock:  # the backend reads in parallel
+            if not index:
+                index.update({_identifier_key(rows[a]["identifier"]): a for a in addresses
+                              if a in rows and rows[a].get("status") in _LIVE
+                              and rows[a].get("identifier") is not None and rows[a].get("observed")})
+                index.setdefault("", "")  # built (a group whose rows hold no prior)
+        address = index.get(_identifier_key(identifier))
+        return priors(address, rows[address]) if address else None
+
+    return prior_of
+
+
+def _lacks_applied(row: Mapping[str, Any], obs: Mapping[str, Any]) -> bool:
+    """A listed object without a value the row applied and its last provider
+    state holds (an attribute only the provider's state keeps: a listed
+    object starts from no state)."""
+    props = obs.get("properties") or {}
+    stored = row.get("observed") or {}
+    for name, value in (row.get("applied_inputs") or {}).items():
+        if value is None or props.get(name) is not None or is_marker(value):
+            continue
+        held = stored.get(name)
+        if held is not None and not is_marker(held):
+            return True
+    return False
 
 
 def _identifier_key(identifier: Any) -> str:

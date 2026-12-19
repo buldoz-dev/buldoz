@@ -18,7 +18,10 @@ whoami             ``ReadDataSource`` of the overlay's identity data source
 update_credentials one provider instance per (backend, phase), configured
                    with that phase's credentials; restarted on refresh
 observe            ``by_owner``: ``ListResource`` (types the provider lists);
-                   ``by_ids``: parallel ``ReadResource``; nothing else
+                   ``by_ids``: parallel ``ReadResource``; nothing else. A
+                   read of a row's object sends its last provider state
+                   and private (the engine's ``prior_of``, tf-aws step 6),
+                   any other read a state built from the identity
 identify           plan: identity attributes present in the desired state;
                    recover: ``ListResource`` filtered by the owner markers
 plan_resource      ``PlanResourceChange`` on the ``observe`` instance, the
@@ -751,11 +754,19 @@ class PlainBackend:
 
     def _cty(self, kind: str, name: str) -> cty.ObjectType | None:
         """The implied type of a data source (``data``), list resource
-        (``list``) or the provider configuration (``provider``); None when
-        the provider has no such schema."""
+        (``list``), resource identity (``identity``: built once, not per
+        read) or the provider configuration (``provider``); None when the
+        provider has no such schema."""
         key = (kind, name)
         t = self._cty_cache.get(key)
         if t is None:
+            if kind == "identity":
+                schema = self._identity_schemas.get(name)
+                if schema is None:
+                    return None
+                t = cty.object_type({a.name: cty.parse_type(a.type) for a in schema.identity_attributes})
+                with self._lock:
+                    return self._cty_cache.setdefault(key, t)
             if kind == "provider":
                 block = self._schema.provider.block
             else:
@@ -977,10 +988,9 @@ class PlainBackend:
         return {self._identity_attrs(type_name)[0]: identifier}
 
     def _identity_bytes(self, tf_type: str, identity: Mapping[str, Any] | None) -> bytes | None:
-        schema = self._identity_schemas.get(tf_type)
-        if schema is None or not identity:
+        t = self._cty("identity", tf_type) if identity else None
+        if t is None:
             return None
-        t = cty.object_type({a.name: cty.parse_type(a.type) for a in schema.identity_attributes})
         if any(identity.get(k) is None for k in t.attrs):
             return None
         return cty.encode_msgpack({k: identity.get(k) for k in t.attrs}, t)
@@ -1113,24 +1123,44 @@ class PlainBackend:
                 "observed_at": _dt.datetime.now(_dt.UTC)}
 
     def _decode_identity(self, tf_type: str, data: Any) -> dict[str, Any] | None:
-        schema = self._identity_schemas.get(tf_type)
-        if schema is None or not (data.msgpack or data.json):
+        t = self._cty("identity", tf_type) if (data.msgpack or data.json) else None
+        if t is None:
             return None
-        t = cty.object_type({a.name: cty.parse_type(a.type) for a in schema.identity_attributes})
         value = cty.decode_msgpack(data.msgpack, t) if data.msgpack else cty.decode_json(data.json, t)
         return _jsonable(value)
 
     # ------------------------------------------------------------------ observe
 
+    def _current(self, type_name: str, identifier: Mapping[str, Any],
+                 prior: Mapping[str, Any] | None) -> tuple[bytes, bytes]:
+        """``(current_state, private)`` of a ``ReadResource``: the object's
+        last provider state and private blob when the engine has them (a
+        refresh of a row, 05 § observe: SDKv2 resources keep from it what no
+        API returns — config-only attributes, ``timeouts``, an equivalent
+        policy's spelling), else a state built from the identity alone
+        (rebuild, import, owner search). A prior the current schema cannot
+        encode (a provider upgrade changed an attribute's type) is dropped."""
+        tf_type = self._spec(type_name)["tf_type"]
+        t = self._facts(tf_type).type
+        if prior and prior.get("observed"):
+            # refresh_prior (provider_plan.py) has resolved every stored marker
+            values = {**prior["observed"], **identifier}
+            try:
+                state = cty.encode_msgpack(self._with_read_id(type_name, self._full(tf_type, values), identifier), t)
+                return state, bytes(prior.get("private") or b"")
+            except (TypeError, ValueError, KeyError, OverflowError):
+                pass
+        current = self._with_read_id(type_name, self._full(tf_type, identifier), identifier)
+        return cty.encode_msgpack(current, t), b""
+
     def _read(self, inst: _Instance, type_name: str, config: Mapping[str, Any],
-              identifier: Mapping[str, Any]) -> dict[str, Any] | None:
+              identifier: Mapping[str, Any], prior: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
         spec = self._spec(type_name)
         tf_type = spec["tf_type"]
         t = self._facts(tf_type).type
         identifier = self._ident(type_name, identifier)
-        current = self._with_read_id(type_name, self._full(tf_type, identifier), identifier)
-        resp = inst.tf.read(tf_type, cty.encode_msgpack(current, t), b"", self._timeout,
-                            self._identity_bytes(tf_type, identifier))
+        current, private = self._current(type_name, identifier, prior)
+        resp = inst.tf.read(tf_type, current, private, self._timeout, self._identity_bytes(tf_type, identifier))
         self._raise(resp.diagnostics, inst)
         state = cty.decode_msgpack(resp.new_state.msgpack, t) if resp.new_state.msgpack else None
         if not state:
@@ -1140,11 +1170,13 @@ class PlainBackend:
         return self._observation(type_name, config, state, identity or identifier, "read")
 
     def _list(self, inst: _Instance, type_name: str, config: Mapping[str, Any],
-              tags: Mapping[str, str]) -> list[dict[str, Any]]:
+              tags: Mapping[str, str], prior_of: Any = None) -> list[dict[str, Any]]:
         """``ListResource``, results filtered by ``tags`` (no list config has a
         tag filter on hashicorp/aws: every object of the type comes back). A
         type whose list objects are incomplete (``list_complete: false``: IAM
-        roles are listed without their tags) has each listed object read."""
+        roles are listed without their tags) has each listed object read —
+        from its row's last provider state when ``prior_of`` (identity → the
+        prior, or None) has one (a refresh, as ``by_ids``)."""
         from .backend import ProviderError
 
         spec = self._spec(type_name)
@@ -1175,7 +1207,8 @@ class PlainBackend:
         if to_read:
             def one(ident: dict[str, Any]) -> dict[str, Any] | None:
                 try:
-                    return self._read(inst, type_name, config, ident)
+                    return self._read(inst, type_name, config, ident,
+                                      prior_of(ident) if prior_of is not None else None)
                 except ProviderError as exc:
                     if exc.error_class == "NotFound":  # deleted since it was listed
                         return None
@@ -1225,6 +1258,7 @@ class PlainBackend:
                 inst = self._instance(backend_id, config, phase)
                 if "by_ids" in req or "by_natural_key" in req:
                     ids = list(req.get("by_ids") or [])
+                    prior_of = req.get("prior_of")
                     if "by_natural_key" in req:  # a key holding the identity attributes reads directly
                         attrs = self._identity_attrs(type_name)
                         for key in req["by_natural_key"]:
@@ -1234,9 +1268,11 @@ class PlainBackend:
                                                     code="NoFallback")
                             ids.append({a: key[a] for a in attrs})
 
-                    def one(identifier: Any, inst: _Instance = inst, type_name: str = type_name) -> Any:
+                    def one(identifier: Any, inst: _Instance = inst, type_name: str = type_name,
+                            prior_of: Any = prior_of) -> Any:
+                        prior = prior_of(identifier) if prior_of is not None else None
                         try:
-                            return identifier, self._read(inst, type_name, config, identifier), None
+                            return identifier, self._read(inst, type_name, config, identifier, prior), None
                         except ProviderError as err:
                             return identifier, None, err
 
@@ -1252,7 +1288,7 @@ class PlainBackend:
                 elif "by_owner" in req and self.supports(type_name, "by_owner"):
                     codec = self.overlay["ownership_codec"]["keys"]
                     tags = {codec["managed_by"]: req["by_owner"]["store"], codec["stack"]: req["by_owner"]["stack"]}
-                    slot["observations"] = self._list(inst, type_name, config, tags)
+                    slot["observations"] = self._list(inst, type_name, config, tags, req.get("prior_of"))
                 elif "inventory" in req and self.supports(type_name, "inventory"):
                     # 06 `inventory`: objects no stack manages (no managed-by
                     # marker), filtered by tags and/or identifiers
