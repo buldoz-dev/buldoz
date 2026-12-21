@@ -317,3 +317,23 @@ def test_rv06_sensitive_literal_export_is_refused(tmp_path):
         testing.synth(prog)
     prog.write_text("from buldoz import export, secret_ref\nexport('token', secret_ref('env:TOKEN'))\n")
     assert testing.synth(prog)["outputs"]["token"] == {"$t": "secret", "ref": "env:TOKEN"}
+
+
+# --------------------------------------------------------------------------- FN5
+
+
+def test_function_calls_in_exports_are_evaluated_for_the_reader(rv):
+    """20 (FN5): an export definition may hold function calls; a reader gets
+    their results — provider functions through the reader's run's provider,
+    at plan and at synth (``apply`` on the read value) alike."""
+    import hashlib
+
+    assert rv.net(with_fn=1)["status"] == "finished"
+    exports, _ = rv.exports(NET)
+    assert exports["joined"]["definition"]["$t"] == "fn" and exports["joined"]["definition"]["fn"] == "fake::concat"
+    assert exports["digest"]["definition"]["fn"] == "buldoz::sha256@1"
+    r = rv.app(reads="fn")
+    assert r["status"] == "finished", r["message"]
+    assert _single(rv, "rv-a-joined")["Value"] == "net-rv-vpc"
+    assert _single(rv, "rv-a-joined-synth")["Value"] == "NET-RV-VPC"
+    assert _single(rv, "rv-a-digest")["Value"] == hashlib.sha256(b"rv-vpc").hexdigest()

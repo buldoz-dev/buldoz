@@ -311,11 +311,46 @@ class _Session:
 
     def _lookup(self, params: dict[str, Any]) -> dict[str, Any]:
         kind = params["kind"]
+        if kind.startswith("fn:"):
+            return self._function(kind, params)
         kind = kind if kind.startswith("lookup:") else f"lookup:{kind}"
         backend = params["backend"]
         args = params.get("args", {})
         return self._locked(kind, self._identity(backend), args, params.get("origin"),
                             lambda: self.resolver.lookup(kind, backend, args))
+
+    def _function(self, kind: str, params: dict[str, Any]) -> dict[str, Any]:
+        """20 § Synth-time results: a function result the program inspects,
+        lock-pinned under ``fn:<pinned ref>`` with no backend (functions are
+        instance-independent) and ``args: {"args": [...]}``. Strict mode
+        answers from the lock or fails ``LockMiss`` before anything starts;
+        resolve mode evaluates a miss once — built-ins in the engine,
+        provider functions through their provider — and writes the entry."""
+        from .function_entries import BUILTIN_NS, FN_REF
+
+        ref = kind[len("fn:"):]
+        if not FN_REF.fullmatch(ref):
+            raise _RpcError("InvalidArgs", f"{kind}: not a function ref (<ns>::<name>[@<v>], 20)")
+        if (ref.split("::", 1)[0] == BUILTIN_NS) != ("@" in ref):  # one key per call: the ref as the IR pins it
+            raise _RpcError("InvalidArgs", f"{kind}: a built-in ref carries its version (@<v>), a provider "
+                                           "function's none (20 § Function refs)")
+        if params.get("backend") is not None:
+            raise _RpcError("InvalidArgs", f"{kind}: a function call takes no backend (20 § Synth-time results)")
+        args = params.get("args")
+        if not isinstance(args, Mapping) or set(args) != {"args"} or not isinstance(args["args"], list):
+            raise _RpcError("InvalidArgs", f'{kind}: args must be {{"args": [ … ]}} (20 § Synth-time results)')
+
+        def resolve():
+            from .resolver import Resolved
+
+            resolved = self.resolver.call_function(ref, list(args["args"]))
+            value = resolved.value if isinstance(resolved, Resolved) else resolved
+            if _has_tag(value):  # the lock's values hold no tagged object but secret refs
+                raise ResolveFailed(f"{ref}: a result holding a \"$t\" key cannot be locked; inspect it with "
+                                    "cel() at apply instead")
+            return Resolved(value)
+
+        return self._locked(kind, None, {"args": list(args["args"])}, params.get("origin"), resolve)
 
     def _inventory(self, params: dict[str, Any]) -> dict[str, Any]:
         type_ref, backend = params["type"], params["backend"]
@@ -451,6 +486,15 @@ class _Session:
             out.append({"code": "synth.known_reads_mismatch", "path": ["known_reads"],
                         "message": "known_reads differ from the known answers given"})
         return out
+
+
+def _has_tag(value: Any) -> bool:
+    """A ``$t`` key at any depth (the lock's values hold none but secret refs)."""
+    if isinstance(value, Mapping):
+        return "$t" in value or any(_has_tag(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_tag(v) for v in value)
+    return False
 
 
 def run_synth(

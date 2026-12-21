@@ -4,10 +4,13 @@ front-end passes, canonical here, copied by the language repositories.
 ``conformance/fixtures/frontend-cases/<case>/`` holds ``case.json`` (the
 scenario: what the program declares, in prose; the ``hello`` the engine
 sends; the engine's answers; the expected outcome), ``expected.ir.json`` (the
-IR without ``program``, ``diagnostics`` and origins) or an expected error
-code, and optionally ``lock.json`` (a lock file answering lookups). Each
-front-end repository holds one program per case in its language and a runner
-comparing its synth to the expectation.
+IR without ``program``, ``diagnostics`` and origins — nodes' and ``fn``
+call sites') or an expected error code, and optionally ``lock.json`` (a lock
+file answering lookups). Each front-end repository holds one program per
+case in its language and a runner comparing its synth to the expectation.
+``registries`` lists the bundles the case's ``hello`` carries: the fake
+bundle, and the engine's built-in ``buldoz`` functions bundle for cases
+calling ``buldoz.fn.*`` (20).
 
 Here: every fixture is well formed and its expected IR passes the engine's
 validation (shape + graph); then the pinned buldoz-python checkout's Python
@@ -27,11 +30,13 @@ import pytest
 
 import adapter
 import buldoz_core
+from buldoz_engine.functions import builtin_hello
 from conftest import FIXTURES, SPECS, load_json
 
 CASES_DIR = FIXTURES / "frontend-cases"
 CASES = sorted(p.name for p in CASES_DIR.iterdir() if (p / "case.json").is_file())
 FAKE_BUNDLE = (SPECS / "fake-registry").resolve()
+BUNDLES = {"fake": FAKE_BUNDLE, "buldoz": Path(builtin_hello()["path"])}
 CASE_KEYS = {"covers", "summary", "program", "hello", "registries", "mode", "answers", "lock", "repeat", "expect"}
 ERROR_CODES = {"LockMiss", "LookupFailed", "InvalidIR", "NoEmit"}  # 06 codes a case may expect besides fe.*
 
@@ -45,10 +50,27 @@ PYTHON_REPO = _python_repo()
 
 
 def semantic(ir: dict) -> dict:
-    """The IR as a case states it: no ``program``, ``diagnostics`` or origins."""
+    """The IR as a case states it: no ``program``, ``diagnostics`` or origins
+    (nodes', and the call sites of ``fn`` values: 20)."""
     out = {k: v for k, v in ir.items() if k not in ("program", "diagnostics")}
     out["resources"] = [{k: v for k, v in n.items() if k != "origin"} for n in ir.get("resources", [])]
-    return out
+    return strip_call_origins(out)
+
+
+def strip_call_origins(value):
+    if isinstance(value, dict):
+        if value.get("$t") == "lit":
+            return value
+        return {k: strip_call_origins(v) for k, v in value.items() if not (k == "origin" and value.get("$t") == "fn")}
+    if isinstance(value, list):
+        return [strip_call_origins(v) for v in value]
+    return value
+
+
+def hello_registries(case: dict) -> dict:
+    """``hello.registries`` of a case: the bundles it lists (11, 20)."""
+    return {ns: {"root": load_json(BUNDLES[ns] / "manifest.json")["root"], "path": str(BUNDLES[ns])}
+            for ns in case["registries"]}
 
 
 def test_cases_exist():
@@ -61,7 +83,7 @@ def test_case_is_well_formed(name):
     assert set(case) <= CASE_KEYS, set(case) - CASE_KEYS
     assert case["covers"] and case["summary"] and case["program"]
     assert set(case["hello"]) <= {"stack", "project", "config", "previous_stacks"}
-    assert case["registries"] == ["fake"]
+    assert case["registries"] in (["fake"], ["buldoz", "fake"])
     assert case["mode"] in ("strict", "resolve")
     assert set(case.get("answers", {})) <= {"known", "stack_read", "lookup", "inventory", "secrets"}
     if "lock" in case:
@@ -86,8 +108,10 @@ def test_expected_ir_is_valid(name):
     for node in ir["resources"]:
         node["origin"] = {"file": "main", "line": 1}
     assert adapter.validate_ir(ir) == []
-    root = load_json(FAKE_BUNDLE / "manifest.json")["root"]
-    assert ir["registries"] == {"fake": root}
+    case = load_json(CASES_DIR / name / "case.json")
+    roots = {ns: spec["root"] for ns, spec in hello_registries(case).items()}
+    assert ir["registries"]["fake"] == roots["fake"]
+    assert set(ir["registries"]) <= set(roots) and all(ir["registries"][ns] == roots[ns] for ns in ir["registries"])
 
 
 @pytest.mark.parametrize("name", CASES)
@@ -101,8 +125,7 @@ def test_python_program_through_the_engine_host(name, tmp_path):
     lock = tmp_path / "buldoz.lock"
     if "lock" in case:
         shutil.copyfile(CASES_DIR / name / case["lock"], lock)
-    root = load_json(FAKE_BUNDLE / "manifest.json")["root"]
-    hello = {"backends": {}, **case["hello"], "registries": {"fake": {"root": root, "path": str(FAKE_BUNDLE)}}}
+    hello = {"backends": {}, **case["hello"], "registries": hello_registries(case)}
     expect = case["expect"]
     runs = []
     for _ in range(case.get("repeat", 1)):
@@ -130,3 +153,16 @@ def test_case_json_is_deterministic_pretty_json():
         for path in (CASES_DIR / name).glob("*.json"):
             text = path.read_text("utf-8")
             assert text == json.dumps(json.loads(text), indent=2, sort_keys=True, ensure_ascii=False) + "\n", path
+
+
+def test_fn_inspect_case_consumes_the_inspected_calls_only():
+    """FN-06 seen from the fixtures: of the three ``fn:`` entries of
+    `fn-inspect`'s lock file, the two calls the program inspects count in
+    lock_hash; the lazy call's entry does not."""
+    from buldoz_core.hashing import digest
+
+    lock = load_json(CASES_DIR / "fn-inspect" / "lock.json")
+    expected = load_json(CASES_DIR / "fn-inspect" / "expected.ir.json")
+    consumed = {k: e["value"] for k, e in lock["entries"].items() if e["args"]["args"][-1] != 6}
+    assert expected["lock_hash"] == digest(consumed) and len(consumed) == 2
+    assert all(e["kind"].startswith("fn:") and "backend" not in e for e in lock["entries"].values())

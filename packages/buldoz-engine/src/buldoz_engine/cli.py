@@ -1778,17 +1778,23 @@ def cmd_sdk_stubs(args: argparse.Namespace, out: Output) -> int:
     (``ts_stubs``): their output depends only on the bundles."""
     import subprocess
 
+    from .function_entries import BUILTIN_NS
+    from .functions import builtin_hello
+
     project = _project(args)
     target = Path(args.out) if args.out else project.root / "typings"
+    # the built-in functions (`buldoz.fn.*`, spec 20 § 3) come from the
+    # engine's own bundle, typed like any registry's; no provider involved
+    registries = {**project.registries, BUILTIN_NS: builtin_hello()["path"]}
     if project.runtime == "deno":
         from .ts_stubs import write_ts_stubs
 
-        written = [str(p) for p in write_ts_stubs(project.registries, target)]
+        written = [str(p) for p in write_ts_stubs(registries, target)]
         out.event("stubs", files=written)
         out.text(f"Wrote {len(written)} stub file(s) under {target}")
         return EXIT_OK
     argv = [sys.executable, "-m", "buldoz.stubs", "--out", str(target),
-            *(f"{ns}={path}" for ns, path in sorted(project.registries.items()))]
+            *(f"{ns}={path}" for ns, path in sorted(registries.items()))]
     proc = subprocess.run(argv, capture_output=True, text=True)
     if proc.returncode != 0:
         lines = proc.stderr.strip().splitlines()

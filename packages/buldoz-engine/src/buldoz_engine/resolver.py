@@ -43,6 +43,10 @@ class Resolver(Protocol):
     def secret_exists(self, ref: str) -> bool: ...
     def stack_read(self, params: Mapping[str, Any]) -> dict[str, Any]: ...
     def known(self, params: Mapping[str, Any]) -> dict[str, Any]: ...
+    def call_function(self, ref: str, args: list[Any]) -> Resolved:
+        """A function result a program inspects at synth (20 § Synth-time
+        results): the pinned ``ref`` over plain ``args``."""
+        ...
     def datasource_env(self) -> dict[str, str]:
         """Extra environment for the data-source worker (resolve-phase credentials, 10)."""
         ...
@@ -58,7 +62,11 @@ class StaticResolver:
       "secrets":    ["ssm:/…", …],                               # refs that exist
       "stack_read": [{"params", "result"}],
       "known":      [{"params", "result"}],
+      "function":   [{"fn", "args", "value"} | {"fn", "args", "error"}],  # matched on fn + args
     }
+    A function call with no answer is evaluated: built-ins (``buldoz::``) in
+    the engine (``functions.Functions``), provider functions refused (no
+    provider here).
     ``calls`` records every resolution (tests assert "no resolver call")."""
 
     answers: dict[str, Any] = field(default_factory=dict)
@@ -102,6 +110,20 @@ class StaticResolver:
             if want.get("address") == address and list(want.get("path", [])) == list(params.get("path", [])):
                 return copy.deepcopy(item["result"])
         return {"unknown": "no known answer in StaticResolver"}
+
+    def call_function(self, ref: str, args: list[Any]) -> Resolved:
+        self.calls.append(("function", {"fn": ref, "args": args}))
+        for item in self.answers.get("function", []):
+            if item.get("fn") == ref and item.get("args") == args:
+                if "error" in item:
+                    raise ResolveFailed(f"{ref}: {item['error']}")
+                return Resolved(copy.deepcopy(item["value"]))
+        from .functions import FunctionFailed, Functions
+
+        try:
+            return Resolved(Functions().call(ref, list(args)))
+        except FunctionFailed as exc:
+            raise ResolveFailed(f"{ref}: {exc}") from None
 
     def datasource_env(self) -> dict[str, str]:
         return {}

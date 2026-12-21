@@ -88,7 +88,8 @@ from .crypto import (
 )
 from .environment import passphrase, registry_env
 from .execute import ExecutionResult, Executor, new_run_id
-from .functions import Functions, provider_function_refs
+from .function_entries import BUILTIN_NS
+from .functions import FunctionResolver, Functions, builtin_hello, provider_function_refs
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
 from .migrate import MigratingStore
@@ -384,6 +385,9 @@ def _run(
                             **(project_mark(providers[ns]) if ns in project_ns else {})}
                        for ns, p in registries.items()},
     }
+    # 20 § The built-in provider (FN5): the engine's own `buldoz` functions
+    # bundle, for `buldoz.fn.*` stubs; a program calling one pins its root
+    hello["registries"][BUILTIN_NS] = builtin_hello()
     known_stacks = store.list_stacks()
     # 14 § Declaring a move (proposal): a stack rename — previous names that
     # exist in this store; the front-end aliases every node to each of them.
@@ -453,11 +457,20 @@ def _run(
         with perf.phase("synth.rows"):
             rows = store.list_resources(stack, include_gone=True)
             row_data = {r.address: r.data for r in rows}
+        # 20 (FN5): function calls met during synth — results the program
+        # inspects (`fn:` lookups), `known` answers, other stacks' exports —
+        # built-ins in the engine, provider functions through the run's
+        # providers (started on first use), hash-checked before their first call
+        functions = Functions(bundles, providers=starting.get)
+        functions.verify = lambda refs: check_function_entries(
+            starting, {ref: functions.entry_hash(ref) for ref in refs})
         knowledge = _SynthKnowledge(bundles, rows=row_data, store_id=store_id, stack=stack, secrets=secret_values,
-                                    hmac_key=None if settings["hmac_key"] is None else hmac_key)
-        base = ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients, auth=auth)
+                                    hmac_key=None if settings["hmac_key"] is None else hmac_key,
+                                    functions=functions)
+        base = FunctionResolver(ProviderResolver(StaticResolver(answers=dict(answers or {})), clients=clients,
+                                                 auth=auth), functions)
         resolver = StackReader(KnowledgeResolver(base, knowledge), store=store, stack=stack, bundles=bundles,
-                               remote=None if secret_values is None else remote)
+                               remote=None if secret_values is None else remote, functions=functions)
         synth_readers[:] = [resolver]
         if from_state:
             return rows, row_data, _state_ir(stack, rows, bundles, entry)
