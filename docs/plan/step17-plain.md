@@ -220,6 +220,8 @@ Source of truth: `conformance/plain_skips.py`.
 | EN-29 (both) | secret sinks need a Buldoz provider |
 | EN-54 (refusals, plan file too) | a plain provider reports no registry entry hash (the engine builds its entries): nothing to compare |
 | CF-02 lagging / throttled / cleanup, `check_*` variants | the contract kit's extension checks drive buldoz.v1 RPCs (the `plain_check_*` variants run) |
+| FN-09 extension variants, FN-11, FN-09 hash variant | the kit's `check_functions` drives `CallFunctions`; a plain provider lists no function entry hash (`plain_check_functions` and FN-10 run) |
+| FN-10 extension comparison | compares the plain path with the extension's `CallFunctions` |
 | F5 unfindable type made then failed | no `unowned_since` selector: no orphan-suspect listing |
 | sink write failing after the create, F9, F13 | secret sinks need a Buldoz provider |
 | create whose polls fail | no LRO token: Pending and polls happen inside the provider's call |

@@ -31,6 +31,10 @@ apply              ``PlanResourceChange`` + ``ApplyResourceChange``, always
                    ``requires_replace`` on an update → ``RequiresReplace``,
                    nothing sent
 import             ``ImportResourceState`` + ``ReadResource``
+call_function      one ``CallFunction`` per call, on a process never
+                   configured (20 § Plain mapping row): msgpack values typed
+                   by the function entry's signature; ``FunctionError`` →
+                   the call's refusal
 events, poll,      none
 secrets
 =================  ==========================================================
@@ -327,6 +331,11 @@ class _TF:
             yield from stream
         except grpc.RpcError as exc:
             raise _rpc_error("ListResource", exc, self.client) from None
+
+    def call_function(self, name: str, arguments: list[bytes], timeout: float):
+        """tfplugin ``CallFunction`` (5.5 / 6.5: the same message in both)."""
+        return self._rpc("CallFunction")(self.pb.CallFunction.Request(
+            name=name, arguments=[self.pb.DynamicValue(msgpack=a) for a in arguments]), timeout=timeout)
 
     def read_data_source(self, type_name: str, config: bytes, timeout: float):
         return self._rpc("ReadDataSource")(self.pb.ReadDataSource.Request(
@@ -828,6 +837,7 @@ class PlainBackend:
             "protocol_version": self.protocol_version,
             "identity_config": list(self.overlay["identity_config"]),
             "types": {name: "" for name in sorted(self._types)},
+            "functions": {},  # 20 § Hash check: the engine built the entries itself (generated layer)
             "capabilities": {"events": False, "lro": False, "unowned_since": False, "put_secret": False,
                              "steps": False, "client_token": False},
             "ownership_codec": dict(self.overlay["ownership_codec"]),
@@ -861,6 +871,78 @@ class PlainBackend:
                 inst.close()
             except Exception:  # noqa: BLE001 - best effort on shutdown
                 pass
+
+    def _function_instance(self) -> _Instance:
+        """The process serving function calls (20 § No credentials, no
+        phase): never configured, as Terraform calls provider functions —
+        the process that answered the schema when it is still unused, else
+        one launched for them (asked its schema first when the provider
+        does not announce ``get_provider_schema_optional``)."""
+        key = ("", "functions")
+        with self._lock:
+            inst = self._instances.get(key)
+            starting = self._starting.setdefault(key, threading.Lock())
+        if inst is not None and inst.client.process.poll() is None:
+            return inst
+        with starting:
+            with self._lock:
+                inst = self._instances.get(key)
+                if inst is not None and inst.client.process.poll() is None:
+                    return inst
+                spare, self._spare = self._spare, None
+            if spare is not None and spare.client.process.poll() is None:
+                inst = spare
+            else:
+                if spare is not None:
+                    spare.close()
+                socket_dir = tempfile.mkdtemp(prefix="trp-", dir="/tmp")
+                os.chmod(socket_dir, 0o700)
+                try:
+                    client = launch(self.owner._command, env=provider_env(self.owner._env),
+                                    auto_mtls=self.owner._auto_mtls, versions=(5, 6), socket_dir=socket_dir,
+                                    timeout=self._launch_timeout)
+                except BaseException:
+                    shutil.rmtree(socket_dir, ignore_errors=True)
+                    raise
+                inst = _Instance(client, socket_dir)
+                try:
+                    if not self._schema_optional:
+                        inst.tf.schema_raw(self._timeout)
+                except BaseException:
+                    inst.close()
+                    raise
+            with self._lock:
+                self._instances[key] = inst
+            return inst
+
+    def call_functions(self, calls: Sequence[tuple[str, Mapping[str, Any], list[Any]]]) -> list[tuple[bool, Any]]:
+        """20 § Plain mapping row: one ``CallFunction`` per call on the
+        unconfigured function process, arguments and result as msgpack
+        ``DynamicValue``s typed by the entry's signature (the generated layer
+        built it from the recorded ``GetFunctions``); a ``FunctionError`` is
+        the call's refusal (``Invalid``, deterministic)."""
+        from buldoz_provider.functions import FunctionError, decode_result, encode_arguments
+
+        inst = self._function_instance()
+        out: list[tuple[bool, Any]] = []
+        try:
+            for ref, entry, args in calls:
+                try:
+                    arguments = encode_arguments(entry, args)
+                except (FunctionError, cty.CtyError) as exc:
+                    out.append((False, str(exc)))
+                    continue
+                resp = inst.tf.call_function(ref.split("::", 1)[1], arguments, self._timeout)
+                if resp.HasField("error") and resp.error.text:
+                    out.append((False, resp.error.text))
+                    continue
+                try:
+                    out.append((True, decode_result(entry, resp.result.msgpack)))
+                except (cty.CtyError, ValueError) as exc:
+                    out.append((False, f"the provider's result does not decode as the return type: {exc}"))
+        finally:
+            self._log(inst)
+        return out
 
     def _instance(self, backend_id: str, config: Mapping[str, Any], phase: str) -> _Instance:
         key = (backend_id, phase)

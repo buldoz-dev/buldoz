@@ -18,6 +18,15 @@ When the daemon's ``extension`` flag is off, every Extension RPC answers gRPC
 (07 § Plain-provider mode). The plain tfplugin6 surface (plain.py) always
 works, whatever the flag says.
 
+Functions (20, FN3): the fake's declared functions (functions.py) are
+served on both surfaces — ``Describe.functions`` with each entry's hash (or
+the ``control.functions`` override), ``CallFunctions`` — before and without
+any credentials; the ``impure`` control makes the named ones answer
+differently at every call. ``BULDOZ_FAKE_PLAIN_PROTOCOL=5``: the plain
+surface is served as tfplugin5 (``buldoz_provider.tfplugin5.v5_servicer``),
+the handshake offers protocol 5 only — a protocol-5 Terraform provider
+(FN-10).
+
 Permissions (18, proposal; M7.2): the capability is served unless
 ``control.permissions`` hides it (or its render / check); the answers map
 each call the SDK makes to the fake's actions and resources (permissions.py),
@@ -46,19 +55,23 @@ from buldoz_provider.extension import (  # noqa: F401 - re-exported for tests an
     jv,
 )
 from buldoz_provider.extension import Extension as _RegistryExtension
+from buldoz_provider.functions import Function
 from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_provider.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
+from buldoz_provider.gen.tfplugin5 import tfplugin5_pb2_grpc
 from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2_grpc
 from buldoz_provider.goplugin import serve
 from buldoz_provider.permissions import CONDITION_KINDS_PB, marker_conditions
 
 from . import permissions as perm
 from .client import FakeCloudClient
+from .functions import fake_functions, impure
 from .plain import Provider, tf_schema, tf_type_name  # noqa: F401 - plain tfplugin6 surface (4b)
 from .registry import FakeRegistry, TypeSpec
 
 SOCKET_ENV = "BULDOZ_FAKE_SOCKET"
 REGISTRY_ENV = "BULDOZ_FAKE_REGISTRY"
+PLAIN_PROTOCOL_ENV = "BULDOZ_FAKE_PLAIN_PROTOCOL"  # "5": the plain surface speaks tfplugin5 only (FN-10)
 # Benchmarks (bench/): JSON overriding the declared concurrency, e.g.
 # {"max_inflight": 64, "rates_per_second": {}} (no rate limit).
 CONCURRENCY_ENV = "BULDOZ_FAKE_CONCURRENCY"
@@ -84,7 +97,7 @@ class Extension(_RegistryExtension):
     default_partition = "fake"
 
     def __init__(self, socket_path: str, registry: FakeRegistry, index: dict[str, str]):
-        super().__init__(registry, index)
+        super().__init__(registry, index, functions=fake_functions())
         self._socket = socket_path
         self._local = threading.local()
         self._per_call = threading.local()  # what one Permissions call reads once (config, codecs)
@@ -124,7 +137,31 @@ class Extension(_RegistryExtension):
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
             pid_format="fake/<partition>/<account>/<region|->/<type>/<JCS of the primary identifier>",
             concurrency=pb.Concurrency(**_concurrency(), op_family={name: families for name in self._index}),
+            functions=self._functions_of(config),
         )
+
+    # -- functions (20, FN3) --------------------------------------------------------------
+
+    def _functions_of(self, config: dict[str, Any]) -> dict[str, pb.FunctionInfo]:
+        """Each declared function with its entry's hash, or the one
+        ``control.functions(hashes=…)`` names (FN-11)."""
+        out = self.describe_functions()
+        for ref, other in (config.get("function_hashes") or {}).items():
+            if ref in out:
+                out[ref] = pb.FunctionInfo(registry_entry_hash=other)
+        return out
+
+    def CallFunctions(self, request, context):  # noqa: N802
+        self._per_call.functions = self._cloud().cloud("config")  # the impure control, read once per batch
+        try:
+            return super().CallFunctions(request, context)
+        finally:
+            self._per_call.functions = None
+
+    def call_function(self, function: Function, args: list[Any]) -> Any:
+        result = super().call_function(function, args)
+        names = (getattr(self._per_call, "functions", None) or {}).get("impure_functions") or []
+        return impure(result) if function.ref.split("::", 1)[1] in names else result
 
 
     # -- permissions (18, M7.2) -------------------------------------------------------
@@ -248,13 +285,20 @@ def main() -> int:
     bundle = Path(os.environ.get(REGISTRY_ENV) or DEFAULT_REGISTRY)
     registry = FakeRegistry(bundle)
     index = json.loads((bundle / "index.json").read_text("utf-8"))
-    index = index.get("types", index)
+    index = {k: v for k, v in index.get("types", index).items() if k in registry.types}  # no function refs (20)
+    protocol = 5 if os.environ.get(PLAIN_PROTOCOL_ENV) == "5" else 6
 
     def register(server: grpc.Server) -> None:
         pb_grpc.add_ExtensionServicer_to_server(Extension(socket_path, registry, index), server)
-        tfplugin6_pb2_grpc.add_ProviderServicer_to_server(Provider(registry, socket_path), server)
+        plain = Provider(registry, socket_path)
+        if protocol == 5:
+            from buldoz_provider.tfplugin5 import v5_servicer
 
-    return serve(register)
+            tfplugin5_pb2_grpc.add_ProviderServicer_to_server(v5_servicer(plain), server)
+        else:
+            tfplugin6_pb2_grpc.add_ProviderServicer_to_server(plain, server)
+
+    return serve(register, versions=(protocol,))
 
 
 if __name__ == "__main__":

@@ -42,6 +42,9 @@ PERMISSIONS = ("the permissions capability (Permissions, RenderPermissionDocumen
                "buldoz.v1 service: a plain provider is taken at overlay level (PM-11), nothing renders or enforces")
 ENTRY_HASH = ("a plain provider reports no registry entry hash (the engine builds its entries): nothing to "
               "compare (05 § describe)")
+FUNCTION_HASH = ("a plain provider lists no function entry hash (the engine builds its entries from the "
+                 "recording): nothing to compare (20 § Hash check)")
+FUNCTION_EXTENSION = "compares the plain path with the extension's CallFunctions (FN-10)"
 
 SKIPS: dict[str, str] = {
     "conformance/engine/test_adopt.py::test_en10_exclusive_collection_extra_child_is_drift": CHILDREN,
@@ -145,6 +148,12 @@ SKIPS: dict[str, str] = {
         TOKEN + ": a state_only object has no markers to be found by (WP-09: EN-20)",
     "conformance/crash/test_en20.py::test_en20[C4-create-opaque]":
         TOKEN + ": a state_only object has no markers to be found by (WP-09: EN-20)",
+    "conformance/backend/test_fn09_kit.py::test_fn09_an_impure_function_fails_the_kit[extension": EXTENSION_KIT,
+    "conformance/backend/test_fn09_kit.py::test_fn09_declarations_other_than_the_bundles_fail_the_kit[extension":
+        EXTENSION_KIT,
+    "conformance/backend/test_fn09_kit.py::test_fn09_a_hash_other_than_the_bundles_fails_the_kit": FUNCTION_HASH,
+    "conformance/functions/test_fn03_provider.py::test_fn11_": FUNCTION_HASH,
+    "conformance/plain/test_fn10_call_function.py::test_fn10_the_extension_gives_the_same_values": FUNCTION_EXTENSION,
 }
 
 

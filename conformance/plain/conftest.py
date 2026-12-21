@@ -23,7 +23,7 @@ BACKEND = "fake.paris"
 # Every RPC a plain provider can receive from the fallback layer (05 § Operation mapping).
 TFPLUGIN_RPCS = {"GetMetadata", "GetProviderSchema", "GetSchema", "GetResourceIdentitySchemas",
                  "ConfigureProvider", "Configure", "ReadResource", "PlanResourceChange", "ApplyResourceChange",
-                 "ImportResourceState", "ListResource", "ReadDataSource"}
+                 "ImportResourceState", "ListResource", "ReadDataSource", "GetFunctions", "CallFunction"}
 MARKERS = {"buldoz:managed-by": "plainstore", "buldoz:stack": "dev", "buldoz:address": "res"}
 
 

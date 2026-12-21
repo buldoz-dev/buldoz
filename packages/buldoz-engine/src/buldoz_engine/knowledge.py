@@ -24,7 +24,8 @@ A value is known when it is:
   says is known (tf-aws step 5: its defaults, what it keeps); one it plans
   unknown is unknown;
 - a function call (``fn``, 20) whose arguments are known: evaluated bottom-up
-  through ``functions.Functions``, memoized by argument hash. One over an
+  through ``functions.Functions``, memoized by argument hash (provider
+  functions batched per dependency level by the planner). One over an
   unknown stays ``{"$t": "fn", "fn": …, "args": [plan values]}`` (like a
   ``cel``), which holds that unknown; the planner refuses it until late
   binding lands (build-order step FN4). A failing call raises
@@ -47,7 +48,7 @@ from buldoz_core import canonicalize, digest
 
 from .autoname import resolve_autoname
 from .cel import CelError, evaluate
-from .functions import FunctionFailed, Functions
+from .functions import FunctionFailed, FunctionPending, Functions, has_calls
 from .sensitive import MISSING as _MISSING_PLANNED
 from .sensitive import (
     marker_paths,
@@ -381,10 +382,45 @@ class Knowledge:
         plain = [_unlit(a) for a in args]
         try:
             result = self.functions.call(ref, plain)
+        except FunctionPending:  # the planner collecting a level's provider calls: evaluated in its batch
+            return {**unknown(address, path), "pending": True}
         except FunctionFailed as exc:
             raise FunctionCallError(ref, address, path, value.get("origin"), str(exc)) from None
         # a result holding "$t" keys (jsondecode of such a text) is data, not a tag
         return {"$t": "lit", "v": result} if _has_tag(result) else result
+
+    def prefetch_calls(self, addresses: Iterable[str]) -> None:
+        """20 § Evaluation, step 2: the provider function calls of these nodes
+        whose arguments are known now go out together — one request per
+        provider kind — before the nodes are resolved; a call over another
+        call's result in the next round (a dependency wave each). The
+        resolution here only collects calls (``Functions.probing``): what it
+        memoized or recorded (deferred calls, nonsensitive marks) is
+        forgotten; a call it cannot reach (an error, an unknown) is left to
+        the real resolution."""
+        addresses = [a for a in addresses if has_calls(self.nodes[a].get("properties")) or
+                     has_calls((self.nodes[a].get("lifecycle") or {}).get("replace_on"))]
+        while addresses:
+            resolved, deferred, nonsensitive = set(self._resolved), len(self.functions.deferred), len(self.nonsensitive)
+            with self.functions.probing():
+                for address in addresses:
+                    node = self.nodes[address]
+                    values = [((k,), v) for k, v in (node.get("properties") or {}).items()]
+                    values.append((("lifecycle", "replace_on"), (node.get("lifecycle") or {}).get("replace_on")))
+                    for path, value in values:
+                        if not has_calls(value):
+                            continue
+                        try:
+                            self.resolve_value(value, address, path)
+                        except Exception:  # noqa: BLE001 - the real resolution reports it
+                            continue
+            del self.functions.deferred[deferred:]
+            del self.nonsensitive[nonsensitive:]
+            for address in set(self._resolved) - resolved:
+                del self._resolved[address]
+            if not self.functions.pending:
+                return
+            self.functions.prefetch()
 
     def _mark_sensitive(self, props: dict[str, Any], address: str, path: tuple) -> None:
         """A literal the program marked sensitive: its HMAC (or, without an

@@ -517,8 +517,9 @@ die-after-the-work switch (the module docstring).
 
 Spec and full test text: [20 § Conformance](20-provider-functions.md#conformance-fn-)
 **(proposal, design)**. The fake declares a covering set of functions
-([fake-functions/](fake-functions/README.md); FN3 adds an `impure_function`
-control the kit must fail on); the catalog's byte-exactness vectors live in
+([fake-functions/](fake-functions/README.md); its `control.functions`
+makes one impure — the kit must fail on it — or changes a `Describe` entry
+hash); the catalog's byte-exactness vectors live in
 `conformance/fixtures/functions/vectors.json` and run on both engines and
 every front-end.
 
@@ -530,7 +531,12 @@ every front-end.
 | FN-03 Built-ins (known arguments → concrete plan values over literals, rows, nested calls, `interp`, `cel`; one evaluation per distinct call; no process) | ✅ FN2 (`conformance/functions/test_fn03_plan.py`) |
 | FN-05 Plan half, built-ins (`plan.function` naming ref, call site, address and path; no artifact) | ✅ FN2 (`conformance/functions/test_fn03_plan.py`) |
 | FN-07 Catalog vectors, minus `templatefile@1` (Python engine) | ✅ FN2 (`conformance/functions/test_fn07_catalog.py` over `conformance/fixtures/functions/vectors.json`) |
-| FN-01 stub half, FN-02 front-end half, FN-03 provider calls and batching, FN-04, FN-05 apply half, FN-06, FN-07 `templatefile@1` and front-ends, FN-08 … FN-13, FN-10 plain evaluation | **(proposal, design)** — FN3–FN8 ([20 § Build order](20-provider-functions.md#build-order)) |
+| FN-03 Provider calls (a run's plan values from the fake's functions: memoized, over a ref, nested; one `CallFunctions` batch per wave of each dependency level, call and batch counts; the plan applies and the next plan is empty) | ✅ FN3 (`conformance/functions/test_fn03_provider.py` over `conformance/fixtures/engine/functions.py`, which writes the IR `fn` nodes itself until FN5's stubs) |
+| FN-05 Plan half, provider functions (a call the provider refuses → `plan.function` naming ref, call site, address, path and the provider's message; nothing applied) | ✅ FN3 (`conformance/functions/test_fn03_provider.py`) |
+| FN-09 Purity kit (`check_functions`, `plain_check_functions`: declarations against the bundle, repeated and fresh-process calls byte-identical, refusals deterministic, no `ConfigureProvider`; `control.functions(impure=…)` and other declarations fail the kit naming the function) | ✅ FN3 (CF-02's `conformance/backend/test_contract_kit.py`, `conformance/backend/test_fn09_kit.py`; the SDK's `packages/buldoz-provider/tests/test_functions.py` in buldoz-python) |
+| FN-10 Evaluation half (per-call `CallFunction` on a process never configured, over tfplugin6 and tfplugin5, the same values as the extension; the FN-03 run in the extension-off suite) | ✅ FN3 (`conformance/plain/test_fn10_call_function.py`; `test_fn03_provider.py` under `BULDOZ_TEST_EXTENSION=off`) |
+| FN-11 Hash check (another entry hash for a used function → the run refused before any call, naming both hashes; an unused one may differ) | ✅ FN3 (`conformance/functions/test_fn03_provider.py`) |
+| FN-01 stub half, FN-02 front-end half, FN-04, FN-05 apply half, FN-06, FN-07 `templatefile@1` and front-ends, FN-08, FN-12, FN-13 | **(proposal, design)** — FN4–FN8 ([20 § Build order](20-provider-functions.md#build-order)) |
 
 ## E. Rebuild (`RB-`)
 

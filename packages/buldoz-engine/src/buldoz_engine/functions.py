@@ -11,8 +11,14 @@ node), its validation at resolve and its evaluation at plan time
   by argument hash ``sha256(JCS([<pinned fn ref>, args]))``: each distinct
   call runs once per run, errors included (a refusal is a result too).
   Built-in ``buldoz::`` functions run in-engine (``builtin_functions``);
-  provider functions go through the provider's ``CallFunctions`` from
-  build-order step FN3 and are refused here until then.
+  provider functions go through the provider of their namespace (the
+  backend kind): ``providers(ns)`` gives its client, whose
+  ``call_functions`` sends one ``CallFunctions`` batch (extension) or one
+  ``CallFunction`` per call (plain, tfplugin5/6). ``prefetch`` evaluates
+  many calls at once, one batch per provider kind (20 § Evaluation, step
+  2): the planner collects a dependency level's calls with ``probing()``
+  (a provider call not yet memoized raises ``FunctionPending`` instead of
+  running) and prefetches them, nested calls in further rounds.
 - ``semantic_hash`` is the IR's semantic hash with the call-site
   ``origin`` of every ``fn`` value removed too (01 § Document envelope).
 
@@ -23,6 +29,7 @@ value except one ``json.dumps`` scan in ``semantic_hash`` (~2.5 ms for
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 from collections.abc import Iterator, Mapping
@@ -39,8 +46,8 @@ from buldoz_core.schema import Validator
 
 from .function_entries import BUILTIN_NS, FN_REF, function_entry, function_refs
 
-__all__ = ["FunctionFailed", "Functions", "builtin_bundle", "calls", "check_call", "has_calls", "pin_function",
-           "semantic_hash"]
+__all__ = ["FunctionFailed", "FunctionPending", "Functions", "builtin_bundle", "calls", "check_call", "has_calls",
+           "pin_function", "provider_function_refs", "semantic_hash"]
 
 Path = tuple[str | int, ...]
 
@@ -48,6 +55,11 @@ Path = tuple[str | int, ...]
 class FunctionFailed(ValueError):
     """A call that cannot give a value: a catalog or provider refusal, an
     argument or a result failing its schema. Deterministic: never retried."""
+
+
+class FunctionPending(Exception):
+    """While probing (``Functions.probing``): a provider call not evaluated
+    yet, recorded for the next ``prefetch``."""
 
 
 @cache
@@ -102,6 +114,19 @@ def has_calls(value: Any) -> bool:
             if item.get("$t") != "lit":
                 stack.extend(item.values())
     return False
+
+
+def provider_function_refs(ir: Mapping[str, Any]) -> set[str]:
+    """The provider (non-``buldoz``) function refs an IR calls: in
+    resources' properties and lifecycle, and in outputs (20 § Hash check)."""
+    out: set[str] = set()
+    for node in ir.get("resources") or []:
+        for part in ("properties", "lifecycle"):
+            for _, call in calls(node.get(part) or {}, ()):
+                out.add(call.get("fn", ""))
+    for _, call in calls(ir.get("outputs") or {}, ()):
+        out.add(call.get("fn", ""))
+    return {r for r in out if isinstance(r, str) and "::" in r and r.split("::", 1)[0] != BUILTIN_NS}
 
 
 def semantic_hash(ir: Mapping[str, Any]) -> str:
@@ -248,17 +273,26 @@ class Functions:
     """Plan-time evaluation of pinned calls (20 § Evaluation at plan time).
 
     ``registries``: the run's bundles by namespace (provider functions'
-    entries); the built-in bundle serves ``buldoz``. ``implementations``
-    counts the implementations actually run (built-in invocations), the
-    memo's measure. ``deferred``: calls an unknown argument kept for apply
-    (``(address, path, ref, origin)``), which the planner refuses until
-    late binding lands (build-order step FN4)."""
+    entries); the built-in bundle serves ``buldoz``. ``providers``: the
+    provider client of a namespace (``providers(ns)``, or a mapping), or
+    None (no provider here: a provider function is refused). Counters, the
+    memo's measure: ``implementations`` (built-in invocations),
+    ``provider_calls`` (provider function calls sent) and ``batches``
+    (requests to a provider: one ``CallFunctions``, or one plain round of
+    ``CallFunction`` RPCs, per kind and dependency wave). ``deferred``: calls an unknown argument kept for apply
+    (``(address, path, ref, origin)``), which the planner refuses until late
+    binding lands (build-order step FN4)."""
 
-    def __init__(self, registries: Mapping[str, Bundle] | None = None):
+    def __init__(self, registries: Mapping[str, Bundle] | None = None, providers: Any = None):
         self.registries = dict(registries or {})
+        self.providers = providers
         self._memo: dict[str, tuple[bool, Any]] = {}
         self.implementations = 0
+        self.provider_calls = 0
+        self.batches = 0
         self.deferred: list[tuple[str, Path, str, Any]] = []
+        self._probing = False
+        self.pending: dict[str, tuple[str, list[Any]]] = {}  # probing: argument hash -> (ref, args)
 
     def bundle(self, ns: str) -> Bundle | None:
         """The namespace's bundle; ``buldoz``: the engine's own (``[registries]``
@@ -274,14 +308,32 @@ class Functions:
         except RegistryError as exc:
             raise FunctionFailed(str(exc)) from None
 
+    @staticmethod
+    def _key(ref: str, args: list[Any]) -> str | None:
+        try:
+            return digest([ref, args])
+        except CanonicalizationError:  # not I-JSON (a lone surrogate): refused by _check, naming the argument
+            return None
+
+    @contextlib.contextmanager
+    def probing(self) -> Iterator[None]:
+        """Within: a provider call not memoized yet is recorded in ``pending``
+        and raises ``FunctionPending`` (built-ins and memoized calls answer
+        as usual) — how the planner collects a level's calls to batch them."""
+        self._probing, self.pending = True, {}
+        try:
+            yield
+        finally:
+            self._probing = False
+
     def call(self, ref: str, args: list[Any]) -> Any:
         """The result of ``ref`` over plain JSON ``args`` (memoized), or ``FunctionFailed``."""
-        try:
-            key = digest([ref, args])
-        except CanonicalizationError:  # not I-JSON (a lone surrogate): refused by _evaluate, naming the argument
-            key = None
+        key = self._key(ref, args)
         hit = self._memo.get(key) if key else None
         if hit is None:
+            if self._probing and key and FN_REF.match(ref) and FN_REF.match(ref)["ns"] != BUILTIN_NS:
+                self.pending[key] = (ref, copy.deepcopy(args))
+                raise FunctionPending(ref)
             try:
                 hit = (True, self._evaluate(ref, args))
             except FunctionFailed as exc:
@@ -293,23 +345,78 @@ class Functions:
             raise FunctionFailed(value)
         return copy.deepcopy(value)
 
-    def _evaluate(self, ref: str, args: list[Any]) -> Any:
+    def prefetch(self, calls_: Mapping[str, tuple[str, list[Any]]] | None = None) -> None:
+        """Evaluate many provider calls at once (``pending`` by default),
+        memoizing each result: one request per provider kind (20 §
+        Evaluation, step 2). A call failing its own checks (arity, argument
+        schemas) is memoized as that refusal and never sent."""
+        todo = dict(self.pending if calls_ is None else calls_)
+        if calls_ is None:
+            self.pending = {}
+        by_ns: dict[str, list[tuple[str, str, Mapping[str, Any], list[Any]]]] = {}
+        for key, (ref, args) in todo.items():
+            if key in self._memo:
+                continue
+            try:
+                entry = self._checked(ref, args)
+            except FunctionFailed as exc:
+                self._memo[key] = (False, str(exc))
+                continue
+            by_ns.setdefault(ref.split("::", 1)[0], []).append((key, ref, entry, args))
+        for ns, batch in sorted(by_ns.items()):
+            for (key, _, _, _), hit in zip(batch, self._send(ns, [(r, e, a) for _, r, e, a in batch]), strict=True):
+                self._memo[key] = hit
+
+    def _checked(self, ref: str, args: list[Any]) -> Mapping[str, Any]:
+        """The entry of ``ref`` once the call passes its signature: arity, I-JSON
+        and parameter schemas (20 § Catalog: I-JSON throughout)."""
         entry = self.entry(ref)
         error = arity_error(entry, len(args))
         if error:
             raise FunctionFailed(error)
-        from .builtin_functions import CATALOG, CatalogError, ijson_problem  # first call: imports yaml
+        from .builtin_functions import ijson_problem  # first call: imports yaml
 
         for i, arg in enumerate(args):
             param = param_for(entry, i)
-            problem = ijson_problem(arg) or schema_error(param["schema"], arg)  # 20 § Catalog: I-JSON throughout
+            problem = ijson_problem(arg) or schema_error(param["schema"], arg)
             if problem:
                 raise FunctionFailed(f"argument {param['name']!r}: {problem}")
+        return entry
 
+    def _send(self, ns: str, batch: list[tuple[str, Mapping[str, Any], list[Any]]]) -> list[tuple[bool, Any]]:
+        """``[(ok, value | message)]`` of one provider's calls, each result
+        checked against its return schema."""
+        provider = self.providers(ns) if callable(self.providers) else (self.providers or {}).get(ns)
+        if provider is None:
+            message = (f"no provider of namespace {ns!r} to evaluate its functions here (provider functions are "
+                       "evaluated by their provider, 20 § Wire protocol)")
+            return [(False, message)] * len(batch)
+        try:
+            answers = provider.call_functions(batch)
+        except Exception as exc:  # noqa: BLE001 - the provider failed the request itself: every call fails
+            message = f"provider {ns}: {getattr(exc, 'message', None) or exc}"
+            return [(False, message)] * len(batch)
+        self.provider_calls += len(batch)
+        self.batches += 1
+        out = []
+        for (_, entry, _), (ok, value) in zip(batch, answers, strict=True):
+            if ok:
+                problem = schema_error(entry["return"]["schema"], value)
+                if problem:
+                    ok, value = False, f"the result fails the return schema: {problem}"
+            out.append((ok, value))
+        return out
+
+    def _evaluate(self, ref: str, args: list[Any]) -> Any:
+        entry = self._checked(ref, args)
         ns = FN_REF.match(ref)["ns"]
         if ns != BUILTIN_NS:
-            raise FunctionFailed("provider functions are evaluated by their provider (CallFunctions), build-order "
-                                 "step FN3; this engine evaluates the built-in buldoz:: functions only")
+            [(ok, value)] = self._send(ns, [(ref, entry, args)])
+            if not ok:
+                raise FunctionFailed(value)
+            return value
+        from .builtin_functions import CATALOG, CatalogError
+
         implementation = CATALOG.get(ref)
         if implementation is None:  # a bundle (plan file) from a newer engine
             name = ref.split("@", 1)[0]

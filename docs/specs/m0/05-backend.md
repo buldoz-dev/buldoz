@@ -34,7 +34,7 @@ the backend uses that phase's credentials ([10](10-credentials.md)).
 | `events` | | Change feed for freshness. |
 | `owned_types` | | ◆ Proposal: the types holding objects with our ownership markers, from a provider-wide tag index, in one call ([§ owned_types](#owned_typesstore_id-stack--types-complete_for)). |
 | `lookup` | | Data sources for synth lookups ([06](06-synth-rpc.md)). |
-| `call_function` | with declared functions | **(design)** Pure declared functions, evaluated by the engine at plan time ([20](20-provider-functions.md)); no phase, no credentials. |
+| `call_function` | with declared functions | Pure declared functions, evaluated by the engine at plan time, batched ([20](20-provider-functions.md), FN3; late binding at apply: FN4); no phase, no credentials; `describe` names each function's entry hash (`functions`, [20 § Hash check](20-provider-functions.md#hash-check)). |
 | `put_secret` | | Write a generated secret to a sink ([15 § Sinks](15-secrets.md#sinks)). |
 | `secret_meta` | with `put_secret` | The pid and generation tags of the secret at a sink URI, never its value (recover of a `sink` entry, [03 § Recover](03-state.md#recover)). |
 
@@ -625,7 +625,7 @@ engine ──go-plugin handshake, gRPC──► provider process
 | `events` | `Events` | none | event-driven freshness |
 | `owned_types` | `OwnedTypes` **◆ Proposal** (`capabilities.owned_types`) | none | `rebuild` lists every list-capable type by owner (more calls, same rows) |
 | `lookup` ([06](06-synth-rpc.md)) | `ReadDataSource` (tfplugin6) | same | — |
-| `call_function` ([20](20-provider-functions.md), design) | `CallFunctions` (batch, JSON values, taxonomy errors); `Describe.functions` names the entry hash per function (checked like `types[t].registry`) | `GetFunctions` at recording time (the generated layer, [11](11-registry-format.md#generated-layer-from-tfplugin-schemas)); `CallFunction` per call, cty `DynamicValue`s typed by the signature (tfplugin5 serves both RPCs too); `FunctionError`/diagnostics → `Invalid` | batching (one RPC per call); typed errors |
+| `call_function` ([20](20-provider-functions.md), FN3) | `CallFunctions` (batch, JSON values, taxonomy errors); `Describe.functions` names the entry hash per function (checked like `types[t].registry`) | `GetFunctions` at recording time (the generated layer, [11](11-registry-format.md#generated-layer-from-tfplugin-schemas)); `CallFunction` per call, cty `DynamicValue`s typed by the signature (tfplugin5 serves both RPCs too); `FunctionError`/diagnostics → `Invalid` | batching (one RPC per call); typed errors |
 | `put_secret` (sinks, [15](15-secrets.md#sinks)) | `PutSecret` | none | sinks need a Buldoz provider for the sink's URI (any account's `aws` provider serves `ssm:`/`secretsmanager:`) |
 | `secret_meta` (recover of sinks) | `SecretMeta` | none | with `put_secret` |
 | `get_secret` (`secrets` phase, [10](10-credentials.md#phases)) | `GetSecret` **(proposal, step 12)** | none | store refs (`ssm:`, `secretsmanager:`) need a Buldoz provider serving the scheme |
@@ -733,7 +733,7 @@ Checked on 2026-12-04:
 | `hashicorp/terraform-plugin-go` `tfprotov6/internal/tfplugin6/tfplugin6.proto` | 6.11 | MPL-2.0 | ✓ | ✓ | ✓ |
 
 Both declare the same 38 `Provider` RPCs (including ephemeral resources,
-functions, actions and the state-store RPCs, which Buldoz does not use).
+functions — used since 20 FN3 (`GetFunctions`, `CallFunction`) —, actions and the state-store RPCs, which Buldoz does not use).
 
 - Pin **OpenTofu 6.10**, as decided in the handoff; diff against 6.11 before
   M5 and move up only if a field we use changed.

@@ -41,9 +41,10 @@ adds its names (``fake_<type>``, ``fake_caller_identity``) and test knobs:
   ``get_provider_schema_optional`` and refuses ``ConfigureProvider`` on a
   process that was not asked ``GetProviderSchema`` first (older providers).
 
-``GetFunctions`` answers the fake's function signatures
-(docs/specs/m0/fake-functions, ``functions.py``), as Terraform 1.8+
-providers do; ``CallFunction`` is build-order step FN3.
+The fake's functions (docs/specs/m0/fake-functions, ``functions.py``) are
+served as Terraform 1.8+ providers serve theirs: ``GetFunctions``,
+``CallFunction`` (before and without ``ConfigureProvider``), the
+``impure`` control of ``control.functions`` read once per call.
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ from buldoz_provider.plain import Provider as _RegistryProvider
 from buldoz_provider.plain import tf_schema, tf_type_name
 
 from .client import FakeCloudClient
-from .functions import declared_functions, tf_function
+from .functions import fake_functions, impure
 from .registry import FakeRegistry
 
 __all__ = ["IDENTITY_DATA_SOURCE", "QUIRKS", "QUIRKS_ENV", "SCHEMA_REQUIRED_ENV", "Provider", "tf_schema",
@@ -96,7 +97,7 @@ class Provider(_RegistryProvider):
     default_partition = "fake"
 
     def __init__(self, registry: FakeRegistry, socket_path: str | None = None):
-        super().__init__(registry)
+        super().__init__(registry, functions=fake_functions())
         self._socket = socket_path
         self._local = threading.local()
         self._quirks: dict[str, set[str]] = {k: set(v) for k, v in json.loads(
@@ -188,10 +189,12 @@ class Provider(_RegistryProvider):
             response.server_capabilities.get_provider_schema_optional = False
         return response
 
-    def GetFunctions(self, request, context):  # noqa: N802
-        """The declared functions by bare name (the kind is the process, 20 § Wire protocol)."""
-        return tf.GetFunctions.Response(functions={ref.split("::", 1)[1]: tf_function(entry, tf)
-                                                   for ref, entry in declared_functions().items()})
+    def call_function(self, function, args):  # 20: the impure control (FN-09)
+        result = super().call_function(function, args)
+        if self._socket is None:  # in process, no daemon: no controls
+            return result
+        names = self._cloud().cloud("config").get("impure_functions") or []
+        return impure(result) if function.ref.split("::", 1)[1] in names else result
 
     def GetProviderSchema(self, request, context):  # noqa: N802
         self._schema_asked = True

@@ -197,6 +197,11 @@ class FakeCloud:
         # (type, property) -> {seconds, error}: a create of `type` naming in
         # `property` an object made less than `seconds` ago fails (control.propagation)
         self.propagations: dict[tuple[str, str], dict[str, Any]] = {}
+        # Provider functions (20, FN3; control.functions): names whose results
+        # the provider makes depend on call order (the kit's impure_function
+        # control), and refs whose Describe hash it replaces (FN-11).
+        self.impure_functions: list[str] = []
+        self.function_hashes: dict[str, str] = {}
         return {}
 
     def _spec(self, type_name: str) -> TypeSpec:
@@ -527,6 +532,8 @@ class FakeCloud:
             "update_applied": True,  # update takes `applied` (PROTOCOL.md)
             "permissions": self.permissions_mode,  # 18: the provider's capability (control.permissions)
             "permissions_inject": self.permissions_inject,
+            "impure_functions": list(self.impure_functions),  # 20: control.functions
+            "function_hashes": dict(self.function_hashes),
         }
 
     def create(self, instance: dict[str, Any], type: str, properties: dict[str, Any],
@@ -1215,6 +1222,22 @@ class FakeCloud:
             raise FakeError("Invalid", "BadMode", f"permissions mode {mode!r}")
         self.permissions_mode, self.permissions_inject = mode, inject
         return {}
+
+    def control_functions(self, impure: list[str] | None = None,
+                          hashes: dict[str, str | None] | None = None) -> dict[str, Any]:
+        """20 (FN3): ``impure``: the provider's functions of those names
+        (bare or ``fake::`` refs) answer differently at each call — the
+        purity kit must fail naming them (FN-09); ``[]`` clears. ``hashes``:
+        ``{ref: hash}`` the provider's ``Describe`` names instead of its
+        entry's hash (FN-11); a null hash restores one."""
+        if impure is not None:
+            self.impure_functions = [str(n).split("::", 1)[-1] for n in impure]
+        for ref, h in (hashes or {}).items():
+            if h is None:
+                self.function_hashes.pop(ref, None)
+            else:
+                self.function_hashes[ref] = h
+        return {"impure": list(self.impure_functions), "hashes": dict(self.function_hashes)}
 
     def control_check_answer(self, match: dict[str, Any] | None = None, decision: str = "unknown",
                              denied_by: str | None = None, reason: str | None = None,
