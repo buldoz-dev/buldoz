@@ -205,6 +205,7 @@ expect these codes:
 | `fe.duplicate_address`, `fe.duplicate_component` | declared an address or a component twice |
 | `fe.invalid_export` | gave an invalid or duplicate export name |
 | `fe.sensitive_literal` | put a sensitive literal where it would be stored in clear (export, replacement trigger) |
+| `fe.not_referencable` | read an attribute that is recorded but not referencable (`bdz.Command`'s `stdout` / `stderr`, [19](19-project-providers.md#bdzcommand-the-first-built-in)) |
 | `fe.config_missing`, `fe.config_type` | read a missing configuration key, or one of the wrong type |
 | `fe.no_registry`, `fe.invalid_data_source`, `fe.invalid_move`, `fe.not_in_synth` | used a namespace without a bundle, a malformed data source, a malformed `moved_out`, or the API outside synth |
 | `fe.already_set` | configured a compound property twice ([A9](#a9-compound-properties)): `set_<prop>` on a property that already has a value (constructor argument, an earlier `set_`, items an `add_` put in it), or `add_<item>` into a list given whole as a value known only at apply |
@@ -594,7 +595,9 @@ shipped with the SDK.
 | property names of `pulumi_aws` (Terraform-shaped) | CloudFormation names, as `pulumi_aws_native` |
 | provider credentials as provider arguments | per-phase credentials in `buldoz.toml` |
 | stack outputs stored with values | exports are pointers, read live (16) |
-| `transformations` / `transforms`, `hooks`, dynamic providers, Automation API, `deleted_with`, `version=` | not supported: error with hint (dynamic providers: superseded by **project providers**, [19](19-project-providers.md) — the error names them; functions from providers, utilities D5: [20](20-provider-functions.md)) |
+| dynamic providers (`pulumi.dynamic.ResourceProvider`) | **project providers** ([19](19-project-providers.md)): a `project.Resource` class next to the program (`create`/`read`/`update`/`delete`, `check`; no `diff` — the engine diffs with the declared fields), declared in `buldoz.toml` (`[providers] hooks = { project = "providers/hooks" }`), run by an engine-managed worker and pinned by its code fingerprint in `buldoz.lock`, never serialized into state. `buldoz.dynamic` raises `fe.unsupported` naming them |
+| `command.local.Command` | `buldoz.command.Command`, the built-in project provider `buldoz:command` ([19 § bdz.Command](19-project-providers.md#bdzcommand-the-first-built-in)): same argument names; not observable; `stdout`/`stderr` recorded as digests, not referencable (`fe.not_referencable`); a replace runs the delete command first |
+| `transformations` / `transforms`, `hooks`, Automation API, `deleted_with`, `version=` | not supported: error with hint (functions from providers, utilities D5: [20](20-provider-functions.md)) |
 | `Output` in f-strings is an error | works (token → `interp`) |
 | compound settings only as nested arguments (aws-native), or split resources (`pulumi_aws` `BucketVersioningV2`) | nested arguments, or `set_<prop>` / `add_<item>` on the resource, folded into its one node (A9, B11) |
 

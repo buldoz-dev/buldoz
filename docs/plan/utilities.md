@@ -969,6 +969,7 @@ Each step is usable on its own; none blocks the M6/M7 work.
     state becomes a custom provider with a real read.
   - It is the first built-in example of the project-provider design (U6 comes
     back in that form).
+  - **Built (PP4, 12-21):** [19 § bdz.Command](../specs/m0/19-project-providers.md#bdzcommand-the-first-built-in).
 - **D5 (Antoine, 12-19): functions come from providers; a small built-in
   `buldoz` functions provider, behind a strict line.** Supersedes U1's
   per-SDK `buldoz.fn.*` library.
