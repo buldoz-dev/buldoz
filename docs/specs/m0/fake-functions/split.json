@@ -1,0 +1,26 @@
+{
+  "function": "fake::split",
+  "summary": "Splits a string at each separator.",
+  "params": [
+    {
+      "name": "separator",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "text",
+      "schema": {
+        "type": "string"
+      }
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

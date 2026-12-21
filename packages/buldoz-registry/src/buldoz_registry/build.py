@@ -3,8 +3,10 @@
 Layers, merged in order (later wins): ``generated`` → ``curated`` →
 ``extracted`` → ``project``. A layer is a directory of overlay files, one
 type per file (YAML or JSON, any sub-directory layout, e.g.
-``curated/aws/AWS/S3/Bucket.yaml``), plus optional normalizer test vectors
-in ``normalizers/vectors.(json|yaml)``. The ``generated`` layer can also be
+``curated/aws/AWS/S3/Bucket.yaml``) or one provider function per file (a
+``function`` key instead of ``type``: ``{function: fake::concat, params:
+[…], return: {…}}``, 20 § Function entry), plus optional normalizer test
+vectors in ``normalizers/vectors.(json|yaml)``. The ``generated`` layer can also be
 a directory of CloudFormation resource schemas (``cfn_layer``) or a
 recording of a Terraform provider's schema answers (``tfplugin_layer``; its
 licence notice is written to the bundle's ``NOTICE.md``).
@@ -33,18 +35,27 @@ Merge rules (11 § Overlay files):
   exceptions, ``null`` removing one.
 - Every merge point records ``{layer, source}`` in ``provenance.json``
   (pointer into the entry; ``"/"`` = the layer that introduced the type).
+- Function overlays merge the same way, keyed by the function ref; their
+  merge points are their top-level fields (``params`` is replaced whole).
+  A function has no ``properties``, ``names`` or ``methods``.
 
 After the merge the ten semantic rules of registry-entry.schema.json are
 checked (``checks.py``), every entry is validated against the schema, and
-no two types may bind to the same Python class (``binding_collision``); all
-diagnostics are reported together (``BuildError``).
+no two types may bind to the same Python class (``binding_collision``);
+function entries are validated against function-entry.schema.json and its
+rules (``buldoz_engine.function_entries.function_rules``). All diagnostics
+are reported together (``BuildError``).
+
+Function entries are written to ``functions/<hex>.json`` and indexed in
+``index.json`` under their ref, so the root hash covers them; a bundle
+without functions is byte-identical to one built before functions existed.
 
 ``skip_invalid=True`` (generated layers of thousands of types): a type whose
 every diagnostic is its own and which only the ``generated`` layer defines
 is left out of the bundle and listed in ``BuildResult.skipped`` with its
 diagnostics, instead of failing the build; a type a curated (or later) layer
 touches still fails it. Types the importer skipped (``Layer.skipped``) are
-listed there too.
+listed there too. Functions follow the same rule.
 """
 
 from __future__ import annotations
@@ -59,8 +70,10 @@ from typing import Any
 import yaml
 
 from buldoz_core import Diagnostic, ValidationFailed, canonicalize, digest
+from buldoz_core.hashing import digest_bytes
 from buldoz_core.naming import binding, property_name
 from buldoz_core.registry import write_bundle
+from buldoz_engine.function_entries import function_rules, function_validator, is_function_ref
 
 from .cfn import load_cfn_sources
 from .checks import check_entries
@@ -83,15 +96,20 @@ __all__ = [
 ]
 
 LAYER_ORDER = ("generated", "curated", "extracted", "project")
-_SPECIAL = ("type", "properties", "overrides")
+_SPECIAL = ("type", "function", "properties", "overrides")
+_FUNCTION_RULES = {"function_signature": "registry.build.function_signature",
+                   "function_version": "registry.build.function_version",
+                   "namespace": "registry.build.overlay_invalid"}
 
 
 class BuildError(ValidationFailed):
     """The layers cannot be merged into a valid bundle. Codes:
 
     registry.build.layer_order          layers not in generated → curated → extracted → project order
-    registry.build.overlay_invalid      an overlay file is not a mapping with a ``type``
-    registry.build.duplicate_overlay    two overlays of the same type in one layer
+    registry.build.overlay_invalid      an overlay file is not a mapping with a ``type`` or a ``function``
+                                        (one of them), a function overlay with ``properties``, an
+                                        entry outside the bundle's namespace
+    registry.build.duplicate_overlay    two overlays of the same type (or function) in one layer
     registry.build.override_required    a merge point set by a lower layer, without override
     registry.build.stale_override       override.base is not the hash of the lower value
     registry.build.override_reason      override without a reason
@@ -110,7 +128,11 @@ class BuildError(ValidationFailed):
     registry.build.method_collision     two front-end methods with one name, or one named like a property (rule 10)
     registry.build.reserved_name        a top-level name that is a Python keyword or reserved by Resource
     registry.build.binding_collision    two types bound to the same Python module and class
-    registry.entry_invalid              merged entry fails registry-entry.schema.json
+    registry.build.function_signature   a variadic parameter that is not the last, or two parameters with
+                                        one name (function-entry.schema.json rules 1–2)
+    registry.build.function_version     ``@<v>`` on a provider function, or a built-in without one (rule 4)
+    registry.entry_invalid              merged entry fails registry-entry.schema.json (a type) or
+                                        function-entry.schema.json (a function)
     """
 
 
@@ -118,6 +140,14 @@ class BuildError(ValidationFailed):
 class Overlay:
     doc: dict[str, Any]
     source: str  # file path relative to the layer root (provenance)
+
+    @property
+    def name(self) -> str | None:
+        """The type ref, or the function ref of a function overlay (None if malformed)."""
+        if not isinstance(self.doc, Mapping):
+            return None
+        name = self.doc.get("function", self.doc.get("type"))
+        return name if isinstance(name, str) else None
 
 
 @dataclass
@@ -143,6 +173,7 @@ class BuildResult:
     layers: list[dict[str, Any]]
     notes: list[str]
     skipped: dict[str, list[str]] = field(default_factory=dict)  # {type: reasons}, left out of the bundle
+    functions: dict[str, dict[str, Any]] = field(default_factory=dict)  # {function ref: entry}
 
 
 # --------------------------------------------------------------------------- loading layers
@@ -162,7 +193,7 @@ def _vectors_of(data: Any) -> dict[str, Any]:
 
 def load_layer(name: str, directory: str | FsPath) -> Layer:
     """A layer directory: every ``*.yaml``/``*.yml``/``*.json`` file is one
-    type overlay, except ``normalizers/vectors.*`` (test vectors) and
+    type (or function) overlay, except ``normalizers/vectors.*`` (test vectors) and
     ``README``/``SOURCES`` files."""
     root = FsPath(directory)
     overlays: list[Overlay] = []
@@ -203,17 +234,23 @@ def cfn_layer(*sources: str | FsPath, ns: str = "aws") -> Layer:
 
 def tfplugin_layer(recording: str | FsPath, *, ns: str) -> Layer:
     """The ``generated`` layer from a recording of a Terraform provider's
-    schema answers (``tfplugin.record``; JSON, ``.gz`` accepted). Types
-    without a usable identity are listed in ``Layer.skipped``."""
-    from .tfplugin import load_recording, notice, schemas_from_recording, tf_overlays
+    schema answers (``tfplugin.record``; JSON, ``.gz`` accepted): its types,
+    and its functions when the recording holds ``GetFunctions``. Types
+    without a usable identity, and functions the entry cannot describe, are
+    listed in ``Layer.skipped``."""
+    from .tfplugin import load_recording, notice, schemas_from_recording, tf_functions, tf_overlays
 
     path = FsPath(recording)
     doc = load_recording(path)
-    imported, skipped = tf_overlays(schemas_from_recording(doc), ns=ns)
+    schemas = schemas_from_recording(doc)
+    imported, skipped = tf_overlays(schemas, ns=ns)
     overlays, notes = [], []
     for overlay, tf_type, type_notes in imported:
         overlays.append(Overlay(overlay, f"{path.name}#{tf_type}"))
         notes += [f"{overlay['type']}: {n}" for n in type_notes]
+    functions, skipped_functions = tf_functions(schemas, ns=ns)
+    overlays += [Overlay(overlay, f"{path.name}#functions/{name}") for overlay, name in functions]
+    skipped = {**skipped, **skipped_functions}
     source = f"{path.name} ({doc.get('provider')} {doc.get('version')}, {doc.get('licence')})"
     return Layer("generated", overlays, {}, source=source, notes=notes, skipped=skipped, notice=notice(doc))
 
@@ -305,11 +342,12 @@ def _merge_into(state: _State, layers: Sequence[Layer]) -> None:
         seen: set[str] = set()
         for overlay in layer.overlays:
             doc = overlay.doc
-            if not isinstance(doc, Mapping) or not isinstance(doc.get("type"), str):
+            problem = _overlay_problem(doc)
+            if problem:
                 state.diagnostics.append(Diagnostic(
-                    "registry.build.overlay_invalid", f"{layer.name} {overlay.source}: not a mapping with a type"))
+                    "registry.build.overlay_invalid", f"{layer.name} {overlay.source}: {problem}"))
                 continue
-            type_name = doc["type"]
+            type_name = overlay.name
             if type_name in seen:
                 state.diagnostics.append(Diagnostic(
                     "registry.build.duplicate_overlay", f"{type_name}: two overlays in layer {layer.name}",
@@ -338,12 +376,36 @@ def _merge_into(state: _State, layers: Sequence[Layer]) -> None:
                      layer=layer, overlay=overlay)
 
 
+def _overlay_problem(doc: Any) -> str | None:
+    """Why ``doc`` is not an overlay of one type or one function (None: it is)."""
+    if not isinstance(doc, Mapping):
+        return "not a mapping with a type"
+    has_type, has_function = "type" in doc, "function" in doc
+    if has_type == has_function:
+        return "not a mapping with a type" if not has_type else "both a type and a function: one overlay each"
+    name = doc["function" if has_function else "type"]
+    if not isinstance(name, str):
+        return "not a mapping with a type" if has_type else "function is not a string"
+    if has_type and is_function_ref(name):
+        return f"type {name!r}: a type ref has one ':' (a function overlay names it under `function`)"
+    if has_function:
+        if not is_function_ref(name):
+            return f"function {name!r} is not a function ref <ns>::<name>"
+        if "properties" in doc:
+            return f"function {name}: a function has no properties (its fields are top-level)"
+    return None
+
+
 def merge(layers: Sequence[Layer]) -> tuple[dict[str, dict[str, Any]], dict[str, Any], list[Diagnostic]]:
-    """(entries before names/finalization, provenance, merge diagnostics)."""
+    """(entries before names/finalization, provenance, merge diagnostics).
+    Entries of types and of functions (keyed by their ref) together."""
     state = _State()
     _merge_into(state, layers)
     entries: dict[str, dict[str, Any]] = {}
     for type_name in sorted(state.fields):
+        if is_function_ref(type_name):
+            entries[type_name] = {"function": type_name, **state.fields[type_name]}
+            continue
         entry: dict[str, Any] = {"type": type_name, **state.fields[type_name]}
         if state.blocks.get(type_name):
             entry["properties"] = dict(sorted(state.blocks[type_name].items()))
@@ -450,8 +512,39 @@ def _binding_collisions(entries: Mapping[str, Mapping[str, Any]]) -> list[Diagno
 
 
 def _generated_only(type_name: str, layers: Sequence[Layer]) -> bool:
-    return not any(isinstance(o.doc, Mapping) and o.doc.get("type") == type_name
-                   for layer in layers if layer.name != "generated" for o in layer.overlays)
+    return not any(o.name == type_name for layer in layers if layer.name != "generated" for o in layer.overlays)
+
+
+def _check_functions(functions: Mapping[str, Mapping[str, Any]], ns: str) -> list[Diagnostic]:
+    """function-entry.schema.json and its semantic rules, per function."""
+    validator = function_validator()
+    out: list[Diagnostic] = []
+    for ref, entry in functions.items():
+        errors = sorted(validator.iter_errors(entry), key=lambda e: [str(x) for x in e.absolute_path])
+        out += [Diagnostic("registry.entry_invalid", f"{ref}: {e.message}", (ref, *e.absolute_path)) for e in errors]
+        if not errors:
+            out += [Diagnostic(_FUNCTION_RULES[rule], message, path)
+                    for rule, message, path in function_rules(entry, ns=ns)]
+    return out
+
+
+def _add_functions(out_dir: FsPath, functions: Mapping[str, Mapping[str, Any]]) -> str:
+    """Write ``functions/<hex>.json`` (JCS bytes) next to a written bundle,
+    index them under their refs and re-root the manifest; the new root."""
+    (out_dir / "functions").mkdir(parents=True, exist_ok=True)
+    index = json.loads((out_dir / "index.json").read_bytes())
+    for ref, entry in functions.items():
+        data = canonicalize(entry)
+        entry_hash = digest_bytes(data)
+        index[ref] = entry_hash
+        (out_dir / "functions" / f"{entry_hash.split(':', 1)[1]}.json").write_bytes(data)
+    data = canonicalize(index)
+    (out_dir / "index.json").write_bytes(data)
+    root = digest_bytes(data)
+    manifest = json.loads((out_dir / "manifest.json").read_bytes())
+    manifest["root"] = root
+    (out_dir / "manifest.json").write_bytes(canonicalize(manifest))
+    return root
 
 
 def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPath | None = None,
@@ -463,7 +556,9 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
     ``skip_invalid``, a generated-only type's own diagnostics leave the type
     out instead (``BuildResult.skipped``)."""
     raw, provenance, diagnostics = merge(layers)
-    entries = {t: _with_methods(_with_names(e, diagnostics), diagnostics) for t, e in raw.items()}
+    functions = {f: e for f, e in raw.items() if is_function_ref(f)}
+    entries = {t: _with_methods(_with_names(e, diagnostics), diagnostics) for t, e in raw.items()
+               if not is_function_ref(t)}
     for type_name in list(entries):
         if not type_name.startswith(f"{ns}:"):
             diagnostics.append(Diagnostic("registry.build.overlay_invalid",
@@ -486,17 +581,20 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
             valid[type_name] = entry
     diagnostics += check_entries(valid, ns=ns, vectors=vectors, check_vectors=check_vectors)
     diagnostics += _binding_collisions(entries)
+    if functions:
+        diagnostics += _check_functions(functions, ns)
 
     skipped: dict[str, list[str]] = {t: [reason] for layer in layers for t, reason in layer.skipped.items()}
     if skip_invalid and diagnostics:
         own: dict[str, list[Diagnostic]] = {}
         for diag in diagnostics:
-            if diag.path and diag.path[0] in entries:
+            if diag.path and (diag.path[0] in entries or diag.path[0] in functions):
                 own.setdefault(str(diag.path[0]), []).append(diag)
         dropped = {t for t in own if _generated_only(t, layers)}
         for type_name in sorted(dropped):
             skipped[type_name] = [f"{d.code}: {d.message}" for d in own[type_name]]
-            entries.pop(type_name)
+            entries.pop(type_name, None)
+            functions.pop(type_name, None)
             provenance["entries"].pop(type_name, None)
         diagnostics = [d for d in diagnostics if not (d.path and d.path[0] in dropped)]
     if diagnostics:
@@ -515,9 +613,12 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
     if out_dir is not None:
         root = write_bundle(out_dir, ns=ns, version=version, entries=entries.values(), vectors=vectors_doc,
                             provenance=provenance, layers=layer_meta)
+        if functions:  # 11 § Build output: indexed under their refs, covered by the root
+            root = _add_functions(FsPath(out_dir), functions)
         notices = [layer.notice for layer in layers if layer.notice]
         if notices:  # not part of the root: the licence of upstream content travels with the files
             (FsPath(out_dir) / "NOTICE.md").write_text("\n".join(notices), "utf-8")
     else:
-        root = digest(dict(sorted((t, digest(e)) for t, e in entries.items())))
-    return BuildResult(root, entries, provenance, vectors_doc, layer_meta, notes, skipped)
+        root = digest({**{t: digest(e) for t, e in entries.items()}, **{f: digest(e) for f, e in functions.items()}})
+    return BuildResult(root, entries, provenance, vectors_doc, layer_meta, notes, skipped,
+                       dict(sorted(functions.items())))

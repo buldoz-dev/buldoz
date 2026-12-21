@@ -16,7 +16,7 @@ from conftest import FIXTURES, ROOT, SPECS, load_json
 SCHEMAS = {
     name: load_json(SPECS / name)
     for name in ["ir.schema.json", "registry-entry.schema.json", "lock.schema.json", "plan.schema.json",
-                 "permissions.schema.json"]
+                 "permissions.schema.json", "function-entry.schema.json"]
 }
 REGISTRY = Registry().with_resources(
     [(schema["$id"], Resource.from_contents(schema)) for schema in SCHEMAS.values()]
@@ -98,6 +98,23 @@ def test_strict_json_blocks_parse():
 @pytest.mark.parametrize("path", sorted((SPECS / "examples").glob("registry-entry.*.json")), ids=lambda p: p.name)
 def test_registry_entry_examples(path):
     assert errors("registry-entry.schema.json", load_json(path)) == []
+
+
+def test_function_entry_example_is_20s_and_valid():
+    """20 § Function entry: its example is examples/function-entry.cidrsubnet.json, and validates."""
+    md = (SPECS / "20-provider-functions.md").read_text("utf-8")
+    block = re.search(r"### Function entry \(registry\)\n.*?```jsonc\n(.*?)```", md, re.DOTALL).group(1)
+    example = load_json(SPECS / "examples" / "function-entry.cidrsubnet.json")
+    assert json.loads(block) == example
+    assert errors("function-entry.schema.json", example) == []
+
+
+@pytest.mark.parametrize("path", sorted((SPECS / "fake-functions").glob("*.json")), ids=lambda p: p.name)
+def test_fake_function_entries(path):
+    """The fake's function overlays are complete entries (20 § Conformance: the fake declares functions)."""
+    entry = load_json(path)
+    assert errors("function-entry.schema.json", entry) == []
+    assert entry["function"] == f"fake::{path.stem}"
 
 
 def test_lock_example_and_key_derivation():

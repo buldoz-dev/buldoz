@@ -1,0 +1,14 @@
+{
+  "function": "fake::echo",
+  "summary": "Returns its argument unchanged.",
+  "description": "Any value: a string, a number, a list, an object.",
+  "params": [
+    {
+      "name": "value",
+      "schema": {}
+    }
+  ],
+  "return": {
+    "schema": {}
+  }
+}

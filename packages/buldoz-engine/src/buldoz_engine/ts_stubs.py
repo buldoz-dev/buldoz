@@ -29,6 +29,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from .function_entries import type_refs
+
 __all__ = ["js_name", "write_ts_stubs"]
 
 PACKAGE = "@buldoz-dev/buldoz"
@@ -276,7 +278,7 @@ def render_ts_stub(ns: str, bundle: Any) -> str:
     ns_interface = module.reserve(_namespace_interface(ns))
     members: dict[str | None, dict[str, tuple[str, bool]]] = {}
     classes: list[tuple[str | None, str, str]] = []  # (service, class, type name), sorted
-    for type_name in sorted(bundle.types()):
+    for type_name in type_refs(bundle.index):  # function refs get their stubs in FN5 (20)
         service, cls = binding_of(type_name)
         module.used.add(cls)
         classes.append((service, cls, type_name))

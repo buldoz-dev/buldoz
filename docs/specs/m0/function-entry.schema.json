@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/function-entry/0.1.json",
+  "title": "Buldoz registry function entry 0.1 (compiled)",
+  "description": "One merged provider-function signature as stored in a registry bundle (functions/<entry-hash>.json, JCS), indexed in index.json under its function ref (20-provider-functions.md § Function entry, 11-registry-format.md § Build output). A function is pure: same arguments, same result; the entry carries no normalizers, defaults, identity or ownership (a function has no object). Provenance is NOT in the entry: it lives in the bundle's provenance.json side table, keyed by the function ref. Semantic rules a schema cannot check, enforced by the registry build (bdz-registry build fails) and by the engine on load: (1) at most the last parameter is variadic; (2) parameter names are unique; (3) the ref's namespace is the bundle's; (4) a version (@<v>) is carried by the built-in `buldoz` namespace only, where every ref has one (20 § Reference grammar, decided 12-21).",
+  "type": "object",
+  "required": ["function", "params", "return"],
+  "additionalProperties": false,
+  "properties": {
+    "function": {
+      "$ref": "#/$defs/function_ref"
+    },
+    "summary": {
+      "description": "One line: what the function computes (stubs, diagnostics).",
+      "type": "string"
+    },
+    "description": {
+      "description": "Longer documentation (tfplugin's description).",
+      "type": "string"
+    },
+    "deprecated": {
+      "description": "Present when the function is deprecated: the provider's message.",
+      "type": "string",
+      "minLength": 1
+    },
+    "params": {
+      "description": "Positional and named: the order is the call order, the names are what stubs and diagnostics use. No parameter is optional in v1.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/param"
+      }
+    },
+    "return": {
+      "type": "object",
+      "required": ["schema"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {
+          "$ref": "#/$defs/value_schema"
+        }
+      }
+    }
+  },
+  "$defs": {
+    "function_ref": {
+      "description": "<ns>::<name>[@<v>]: the provider kind, '::', a snake_case name, an optional behaviour version (built-ins only). Distinct from type refs (one ':').",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}::[a-z][a-z0-9_]*(@[0-9]+)?$"
+    },
+    "param": {
+      "type": "object",
+      "required": ["name", "schema"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
+        },
+        "schema": {
+          "description": "The schema of the argument; for a variadic parameter, of each of its values.",
+          "$ref": "#/$defs/value_schema"
+        },
+        "description": {
+          "type": "string"
+        },
+        "variadic": {
+          "description": "Zero or more values of `schema` (the last parameter only).",
+          "type": "boolean"
+        }
+      }
+    },
+    "value_schema": {
+      "description": "The JSON-Schema subset of registry type properties (registry-entry.schema.json prop_schema), without $ref, and with \"null\" allowed in a type array: tfplugin's allow_null_value maps to {\"type\": [\"<type>\", \"null\"]}. {} = any value (cty dynamic).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "oneOf": [
+            {
+              "enum": ["string", "integer", "number", "boolean", "object", "array"]
+            },
+            {
+              "type": "array",
+              "items": {
+                "enum": ["string", "integer", "number", "boolean", "object", "array", "null"]
+              },
+              "minItems": 2,
+              "uniqueItems": true
+            }
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1
+        },
+        "pattern": {
+          "type": "string"
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "minimum": {
+          "type": "number"
+        },
+        "maximum": {
+          "type": "number"
+        },
+        "minItems": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uniqueItems": {
+          "type": "boolean"
+        },
+        "properties": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/value_schema"
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "uniqueItems": true
+        },
+        "additionalProperties": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/value_schema"
+            }
+          ]
+        },
+        "items": {
+          "$ref": "#/$defs/value_schema"
+        },
+        "format": {
+          "description": "Informational.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}
