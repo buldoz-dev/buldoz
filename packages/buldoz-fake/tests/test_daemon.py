@@ -442,7 +442,13 @@ def test_whoami_config_secrets_reset(c):
     assert error_of(c.cloud, "whoami", credentials={}).error_class == "Forbidden"
     assert c.cloud("config", instance=PARIS) == {"extension": True, "profile": "aws", "owned_types": True,
                                                  "update_applied": True, "permissions": "on",
-                                                 "permissions_inject": None}
+                                                 "permissions_inject": None, "impure_functions": [],
+                                                 "function_hashes": {}}
+    # 20 § Purity contract (FN3): an impure function, a declared entry hash overridden
+    assert c.control("functions", impure=["fake::concat"], hashes={"fake::echo": "sha256:1"}) == {
+        "impure": ["concat"], "hashes": {"fake::echo": "sha256:1"}}
+    assert c.control("functions", hashes={"fake::echo": None}) == {"impure": ["concat"], "hashes": {}}
+    assert c.cloud("config", instance=PARIS)["impure_functions"] == ["concat"]
     c.control("extension", on=False, instance=PARIS)
     assert c.cloud("config", instance=PARIS)["extension"] is False
     assert c.cloud("config", instance=OHIO)["extension"] is True
