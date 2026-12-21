@@ -9,6 +9,7 @@ of their own accord: HMACs, encrypted fields and secret handles render as
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -27,15 +28,25 @@ _SYMBOLS = {
 }
 
 
+def _js_name(snake: str) -> str:
+    """The Deno front-end's spelling of a bundle name (12 § C2): the Python
+    binding's trailing ``_`` dropped, ``_x`` → ``X`` (``ts_stubs.js_name``)."""
+    base = snake[:-1] if snake.endswith("_") and len(snake) > 1 else snake
+    return re.sub(r"_([a-z0-9])", lambda m: m[1].upper(), base)
+
+
 class Spelling:
     """Property paths in the program's spelling (◆ DX audit E4): the
     registry's ``names`` (JSON Pointer → snake_case, the front-end mapping of
-    02 / 12 § B2), taken from the types the plan embeds. ``None`` names (or a
-    type the plan does not embed): the registry spelling."""
+    02 / 12 § B2), taken from the types the plan embeds; camelCase for a
+    ``deno`` program (12 § C2, the 13 follow-up). ``None`` names (or a type
+    the plan does not embed): the registry spelling."""
 
-    def __init__(self, plan: Mapping[str, Any] | None = None, *, enabled: bool = True):
+    def __init__(self, plan: Mapping[str, Any] | None = None, *, enabled: bool = True,
+                 runtime: str = "python"):
         self._names: dict[str, Mapping[str, str]] = {}
         self._types: dict[str, str] = {}
+        self._camel = runtime == "deno"
         if plan is None or not enabled:
             return
         for type_name, item in (plan.get("registry") or {}).items():
@@ -60,7 +71,8 @@ class Spelling:
                 out.append(step)
                 continue
             pointer += "/" + str(step).replace("~", "~0").replace("/", "~1")
-            out.append(names.get(pointer, step))  # a map key (tags, variables) is not in names: kept
+            named = names.get(pointer)  # a map key (tags, variables) is not in names: kept as is
+            out.append(step if named is None else _js_name(named) if self._camel else named)
         return out
 
     def path(self, type_name: str | None, path: Any) -> str:
@@ -205,15 +217,16 @@ def _create_lines(plan: Mapping[str, Any], action: Mapping[str, Any], spelling: 
 
 
 def render_plan(plan: Mapping[str, Any], *, plan_hash: str = "", plan_path: str | None = None,
-                verbose: int = 0, program_names: bool = True,
+                verbose: int = 0, program_names: bool = True, runtime: str = "python",
                 export_values: Mapping[str, Any] | None = None) -> str:
     """The plan as a reviewer reads it: banner, one block per action (kind,
     address, type, reason, property diff; a create's inputs), then what was
     skipped or blocked, the values known only after apply, export changes
     (with their value when known now), warnings and strict findings.
     ``program_names``: property paths in the program's spelling (◆ DX audit
-    E4), else the registry's."""
-    spelling = Spelling(plan, enabled=program_names)
+    E4), else the registry's; ``runtime``: whose spelling (``deno`` programs
+    read camelCase, 12 § C2)."""
+    spelling = Spelling(plan, enabled=program_names, runtime=runtime)
     export_values = export_values or {}
     lines: list[str] = []
     subtrees = list(plan.get("subtrees") or [""])

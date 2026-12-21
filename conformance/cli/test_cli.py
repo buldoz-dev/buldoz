@@ -285,6 +285,22 @@ def test_commands_end_to_end(project):
     assert project.state() == {}
 
 
+def test_sdk_stubs_deno_writes_dts(project):
+    """F2: a `[project] runtime = "deno"` project gets `.d.ts` stubs, rendered
+    by the engine itself (ts_stubs), one file per registry namespace."""
+    toml = (project.root / "buldoz.toml").read_text()
+    (project.root / "buldoz.toml").write_text(
+        toml.replace('entry = "main.py"', 'runtime = "deno"\nentry = "main.ts"'))
+    (project.root / "main.ts").write_text("// sdk stubs does not run the program\n")
+    stubs = project.bdz("sdk", "stubs", "--json")
+    assert stubs.code == 0, stubs.stderr
+    assert stubs.event("stubs")["files"] == [str(project.root / "typings" / "fake.d.ts")]
+    stub = (project.root / "typings" / "fake.d.ts").read_text()
+    assert 'declare module "@buldoz-dev/buldoz"' in stub and "readonly fake: FakeProviders;" in stub
+    assert "readonly size: Output<number>;" in stub  # camelCase Output attributes
+    assert "addLifecycleRule(item?: Input<CompositeLifecycleRuleArgs> | Record<string, unknown>)" in stub
+
+
 def test_init_creates_a_project(tmp_path):
     root = tmp_path / "newinfra"
     result = subprocess.run([str(BDZ), "-C", str(root), "init"], capture_output=True, text=True)
