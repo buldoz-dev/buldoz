@@ -14,7 +14,7 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 functions come free: tfplugin carries `GetFunctions` / `CallFunction` since
 Terraform 1.8 (protocols 5.5 and 6.5; both vendored protos have them).
 
-**(proposal, design)** — except what FN1 and FN2 landed ([§ Build order](#build-order)).
+**(proposal, design)** — except what FN1, FN2 and FN3 landed ([§ Build order](#build-order)).
 FN1: [function-entry.schema.json](function-entry.schema.json), function
 entries in bundles (index, build, layer merge, provenance; the loader
 `buldoz_engine.function_entries`), recordings carrying `GetFunctions` and
@@ -27,11 +27,16 @@ the built-in `buldoz` bundle and catalog in the engine minus
 `buldoz_engine.builtin_functions`), the shared vectors
 (`conformance/fixtures/functions/vectors.json`), and plan-time evaluation
 with memoization (`buldoz_engine.functions`, 08's real text); a call the
-plan cannot finish — an unknown argument (late binding, FN4) or a provider
-function (`CallFunctions`, FN3) — is refused with `plan.function` until
-those steps. The other deltas this design implies in 05/06/07/08/12 and the
-schemas (lock.schema.json, plan.schema.json, extension.proto) are
-pointer-level until FN3–FN8 land them. Open choices were marked ◆ and are
+plan cannot finish — an unknown argument (late binding, FN4) — is refused
+with `plan.function` until that step. FN3: `CallFunctions` and
+`Describe.functions` in extension.proto, provider calls at plan batched per
+wave (`buldoz_engine.functions`), the plain fallback over `CallFunction`
+(v6 and v5), the hash check, the provider SDK serving both services'
+function RPCs (`buldoz_provider.functions`) and the kit's function checks,
+the fake's functions and controls ([§ Wire protocol](#wire-protocol),
+[§ Purity contract](#purity-contract-and-kit-checks)). The other deltas
+this design implies in 06/07/08/12 and the schemas (lock.schema.json,
+plan.schema.json) are pointer-level until FN4–FN8 land them. Open choices were marked ◆ and are
 decided at the end (12-21).
 
 ## What it is, in one example
@@ -268,8 +273,19 @@ at resolve), runs the implementation and validates the result against the
 return schema. A result holding a `$t` key (`jsondecode` of such a text) is
 wrapped in `lit`. An IR without calls costs nothing: no walk beyond the
 resolve walk that already looks for refs, and one scan for the semantic
-hash. Batching per provider kind and dependency wave arrives with provider
-calls (FN3); built-ins need none.
+hash. Built-ins need no batching.
+
+**(FN3)** Provider functions go to the run's process of their kind
+(`Functions.providers`: the run's started clients), batched: before
+planning each dependency level, the planner resolves the level's values
+holding calls in a probing mode where a provider call not yet memoized is
+recorded instead of sent (its value unknown for the probe, the probe's
+effects discarded); the recorded calls go out as one `call_functions`
+request per kind, their results fill the memo, and the probe repeats until
+no call is new — so a level costs one batch per nesting depth (`f(g(x))`:
+two). The level is then planned from the memo. A call met outside a
+prefetch (an export read, a value resolved late) is sent alone; an IR
+without provider functions skips the probing.
 
 ### Unknowns
 
@@ -307,7 +323,10 @@ schema — is **deterministic**: retrying is pointless.
   `plan.function: buldoz::cidrsubnet@1 at main.py:12 (network/subnet:a CidrBlock): netnum 300 does not fit in 8 new bits`.
   **(FN2)** Also an argument or result failing its schema, an argument
   that is not I-JSON or is sensitive, a built-in version this engine does
-  not implement, and — until FN3 — any provider (non-`buldoz`) function.
+  not implement. **(FN3)** A provider function whose kind has no provider in
+  the run, or whose request fails as a whole (the process dies, the RPC
+  errors), is `plan.function` too, the message naming the provider; the
+  plan is not retried.
   A refusal of the Registry layer at resolve stays `plan.registry`.
 - **At apply** (late-bound): the action fails (`Invalid` class, no retry),
   dependents are blocked, independent branches continue; the journal entry
@@ -431,6 +450,28 @@ hash, under the rule of [05 § describe](05-backend.md#describe--description)
 `types[t].registry`: a mismatch refuses the run before any call for those
 functions. Plain providers list nothing (the engine built the entries
 itself); the engine never compares what is not listed.
+
+**(FN3)** Implementation: `buldoz_engine.backend.check_function_entries`,
+run with the registry check after `describe`
+(`RegistryMismatch` → the run is `refused`), over the provider functions
+the IR calls (`buldoz_engine.functions.provider_function_refs`: resources'
+properties and lifecycle, outputs). Extension calls go through
+`BackendClient.call_functions` (one `CallFunctions` request per batch,
+bare names, a request error → every call of the batch fails); plain ones
+through `PlainBackend.call_functions`: one `CallFunction` per call on a
+process launched for functions and never configured (the schema process
+when still unused), arguments encoded and results decoded by
+`buldoz_provider.functions` from the entry's signature (`{}` = dynamic and
+nullable, a `["…", "null"]` type = `allow_null_value`). The SDK serves
+both: `Extension(registry, index, functions=Functions({...}))` answers
+`Describe.functions` (each entry's `digest`) and `CallFunctions` (arity,
+null and schema checks → `INVALID`, a `FunctionError` → `INVALID`, a result
+failing the return schema → `FATAL`), `plain.Provider(registry,
+functions=…)` answers `GetFunctions` / `CallFunction` and lists the
+functions in `GetProviderSchema` / `GetMetadata`;
+`buldoz_provider.tfplugin5.v5_servicer` serves a provider's plain surface
+over tfplugin5. Bundle loaders (buldoz-core `Bundle.types()`,
+`Bundle.functions()`) leave function refs out of type lists.
 
 ## The built-in `buldoz` functions provider
 
@@ -587,7 +628,7 @@ providers, the catalog):
 
 The **contract kit** (CF-02) grows function checks, run against any
 provider that declares functions (the fake declares a covering set,
-including a control `impure_function(on)` that must make the kit fail):
+including a control `impure` that must make the kit fail):
 
 - `GetFunctions` / `Describe.functions` agree with the bundle's entries
   (names, arity, types, entry hashes);
@@ -603,6 +644,22 @@ including a control `impure_function(on)` that must make the kit fail):
 
 The engine's memoization means an impure function is also masked within a
 run — the kit, not production, is where impurity must surface.
+
+**(FN3)** Implementation: `check_functions` (in the kit's `CHECKS`, over
+`Describe.functions` and `CallFunctions`) and `plain_check_functions` (in
+`PLAIN_CHECKS`, over `GetFunctions` and `CallFunction`). They run when the
+driver has `function_entries()` (the bundle's entries by ref) or the
+provider declares functions; the driver gives `function_vectors()` (ref →
+argument lists, at least one per function), optionally
+`function_refusals()` (ref → arguments the provider must refuse) and
+`fresh_channel()` (a context manager yielding a channel to a new process,
+asked nothing yet). Each vector is called twice in one batch, again in a
+second batch and once on the fresh process, results JCS-compared; a wrong
+arity must be refused too. The kit configures nothing first, so every call
+is served before `ConfigureProvider`. The fake's controls:
+`control.functions(impure=[name…])` (each call's result differs) and
+`control.functions(hashes={ref: hash})` (another `Describe` entry hash,
+FN-11) ([PROTOCOL.md](../../../packages/buldoz-fake/src/buldoz_fake/PROTOCOL.md)).
 
 ## Project providers
 
@@ -644,7 +701,7 @@ Spec 19's machinery extends unchanged:
 ## Conformance (`FN-`)
 
 The fake provider declares functions (echo/concat-style, a typed-error one,
-the `impure_function` control); the suite's sample project provider
+the `impure` control); the suite's sample project provider
 declares one. Catalog vectors run on both engines and every front-end.
 
 | ID | Test |
@@ -657,7 +714,7 @@ declares one. Catalog vectors run on both engines and every front-end.
 | FN-06 | Synth inspection: branching on a provider-function result sends one `fn:` lookup; resolve mode writes the lock entry (kind `fn:<ns>::<name>`, backend null) and a second synth makes no call; strict mode miss → `LockMiss` with the call's origin and **no provider process spawned**; `bdz lock refresh --kind fn:…` re-resolves; ◆ built-in calls per the lock decision. |
 | FN-07 | Catalog vectors: every `buldoz::*@1` function passes `conformance/fixtures/functions/vectors.json` (results and errors, byte-compared) on the Python engine, the Rust engine and each front-end's eager path; `jsonencode` output is JCS; `base64decode` of non-UTF-8 and `cidrsubnet` of a non-canonical prefix are the vectors' errors. |
 | FN-08 | `templatefile@1`: the syntax vectors (directives, strips, escapes, catalog calls by Terraform names) render byte-identically; an unknown interpolated whole → `interp` with the text around it in the plan; an unknown under a directive → the result late-bound, applied correctly; an unknown function name → error naming it; a path never reaches the IR (grep). |
-| FN-09 | Purity kit (CF-02): the fake's functions pass the checks of [§ Purity contract](#purity-contract-and-kit-checks); with `impure_function(on)` the kit fails naming the function; calls are served before any `ConfigureProvider` (call log). |
+| FN-09 | Purity kit (CF-02): the fake's functions pass the checks of [§ Purity contract](#purity-contract-and-kit-checks); with the `impure` control on a function the kit fails naming it; calls are served before any `ConfigureProvider` (call log). |
 | FN-10 | Plain mode (`extension(off)`): the same program evaluates through per-call `CallFunction` (msgpack `DynamicValue`s typed by the signature), same plan values; the recording carries `GetFunctions` and the generated layer builds the same entries (RG-12 extension); a tfplugin5 provider's functions work through the v5 channel. |
 | FN-11 | Hash check: the fake serving another `registry_entry_hash` for a function the run evaluates → plan and apply refused before any call, naming both hashes (the EN-54 rule for functions); a function the run does not use may differ. |
 | FN-12 | Project provider: a declared function lands in the generated bundle, evaluates at plan in the worker, memoizes; editing the function's file changes the fingerprint → `--locked` refuses before spawn (PP-04 rule), a plan file applies only at the pinned fingerprint. |

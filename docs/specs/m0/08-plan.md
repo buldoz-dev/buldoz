@@ -307,8 +307,10 @@ call site, the address and the property path. **(design, FN4)** One over an
 unknown stays `{"$t":"fn",…}` in the artifact (`certain: false`), evaluated
 by the executor at apply, its function entry embedded in the plan's
 `registry`; until then the planner refuses a plan that still holds one
-(`plan.function`), and provider functions (batched `CallFunctions`) wait
-for FN3. [20 § Evaluation](20-provider-functions.md#evaluation-at-plan-time).
+(`plan.function`). **(FN3)** Provider functions are evaluated by the run's
+process of their kind, batched per wave of each dependency level
+(`CallFunctions`; one `CallFunction` per call on a plain provider).
+[20 § Evaluation](20-provider-functions.md#evaluation-at-plan-time).
 
 Each entry of `unknowns`:
 
