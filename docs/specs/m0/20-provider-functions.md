@@ -14,11 +14,16 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 functions come free: tfplugin carries `GetFunctions` / `CallFunction` since
 Terraform 1.8 (protocols 5.5 and 6.5; both vendored protos have them).
 
-**(proposal, design)** — whole doc. Nothing here is implemented; the deltas
-this design implies in 01/05/06/07/08/11/12 and the schemas
-(ir.schema.json, lock.schema.json, plan.schema.json, extension.proto, a new
-function-entry schema) are pointer-level until the implementation lands them
-([§ Build order](#build-order)). Open choices were marked ◆ and are decided at the end (12-21).
+**(proposal, design)** — except what FN1 landed ([§ Build order](#build-order)):
+[function-entry.schema.json](function-entry.schema.json), function entries
+in bundles (index, build, layer merge, provenance; the loader
+`buldoz_engine.function_entries`), recordings carrying `GetFunctions` and
+the generated layer's function entries for plain providers, the fake's
+declared functions ([fake-functions/](fake-functions/README.md)), with 11's
+real text. The other deltas this design implies in 01/05/06/07/08/12 and
+the schemas (ir.schema.json, lock.schema.json, plan.schema.json,
+extension.proto) are pointer-level until FN2–FN8 land them. Open choices
+were marked ◆ and are decided at the end (12-21).
 
 ## What it is, in one example
 
@@ -108,9 +113,12 @@ may carry function entries next to type entries:
 
 - `index.json` gains the function refs as keys (`aws::arn_parse`,
   `buldoz::cidrsubnet@1`), each mapping to an entry hash; the **root hash
-  covers them** (it is still the hash of `index.json`). A key containing
-  `::` is a function; loaders that predate functions load entries lazily by
-  type ref and are unaffected.
+  covers them** (it is still the hash of `index.json`). A key whose
+  namespace is followed by `::` is a function (a type ref has one `:` there,
+  even when its name holds `::`, as `aws:AWS::S3::Bucket`). Loaders that
+  predate functions load type entries lazily by type ref and are
+  unaffected — except where they **list** a bundle's types from its index:
+  those leave function refs out ([11 § Build output](11-registry-format.md#build-output-bundle)).
 - One compiled entry per function in `functions/<hex>.json`, stored as its
   JCS bytes, `<hex>` = entry hash. Shape (machine-checked by a new
   `function-entry.schema.json`, validated in CF-01):
@@ -138,7 +146,12 @@ may carry function entries next to type entries:
   function has no object.
 - Layer merge, overrides and provenance work as for type entries
   ([11 § Overlay files](11-registry-format.md#overlay-files)); authoring key
-  is the function ref.
+  is the function ref (an overlay keyed `function` instead of `type`).
+- Entries also carry `description` and `deprecated` (tfplugin's
+  `description`, `deprecation_message`) and a parameter's `description`;
+  the schema is [function-entry.schema.json](function-entry.schema.json),
+  whose semantic rules the build and the loader enforce (variadic last,
+  unique parameter names, the bundle's namespace, `@v` on built-ins only).
 
 ### Where entries come from
 

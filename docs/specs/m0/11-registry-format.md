@@ -43,9 +43,13 @@ the worker's compiled entries are the whole content).
 
 ### Overlay files
 
-One YAML file per type per layer (`curated/aws/AWS/S3/Bucket.yaml`). Authoring
-format is YAML (JSON accepted); everything after the build is JCS JSON. A
-layer directory may also hold `normalizers/vectors.yaml` (`{normalizers:
+One YAML file per type per layer (`curated/aws/AWS/S3/Bucket.yaml`), or per
+provider function: an overlay keyed `function` instead of `type`
+(`{function: fake::concat, params: […], return: {…}}`,
+[20 § Function entry](20-provider-functions.md#function-entry-registry));
+an overlay has one of the two keys, and a function overlay has no
+`properties`. Authoring format is YAML (JSON accepted); everything after
+the build is JCS JSON. A layer directory may also hold `normalizers/vectors.yaml` (`{normalizers:
 {ref: [vectors]}}`, same shape as the bundle's file): the test vectors of
 the normalizer bindings it adds. **(proposal)**
 
@@ -60,14 +64,20 @@ the at-scale rules (provisionable filter, `skip_invalid`) in
 
 **(proposal, [tf-aws](../../plan/tf-aws.md) step 4)** For a plain Terraform
 provider the `generated` layer is built from its `GetProviderSchema`,
-`GetMetadata` and `GetResourceIdentitySchemas` answers
+`GetMetadata`, `GetResourceIdentitySchemas` and `GetFunctions` answers
 (`buldoz_registry.tfplugin`). Input: a **recording**, never a live provider,
 so builds are offline and reproducible. `bdz-registry record --source <addr>
 --version <v> --licence <SPDX> --out <file.json[.gz]> -- <executable>` launches
 the provider once and writes `{recording: 1, provider, version, licence,
-protocol, GetProviderSchema, GetMetadata, GetResourceIdentitySchemas}`: each
-answer in proto3 JSON (proto field names), every `type` field (cty type
-JSON) as its JSON value. A recording without a licence is refused. Vendored
+protocol, GetProviderSchema, GetMetadata, GetResourceIdentitySchemas,
+GetFunctions?}`: each answer in proto3 JSON (proto field names), every
+`type` field (cty type JSON) as its JSON value. `GetFunctions` (tfplugin
+5.5 / 6.5, Terraform 1.8+) is present when the provider answered it — `{}`
+when it declares no function — and absent in a recording made before
+functions or of a provider without the RPC; the `functions` map that
+`GetProviderSchema` also carries is not read, so a provider's functions
+enter its bundle when it is re-recorded. A recording without a licence is
+refused. Vendored
 recordings live in `registry/upstream/tfplugin/` with their `NOTICE.md`.
 Layer spec: `generated:tfplugin:<recording>`; type refs are
 `<kind>:<tf type>` (`tfrandom:random_id`, [13](13-cli-config.md#providers)),
@@ -86,6 +96,28 @@ the namespace being the provider's kind.
 | `tags` map(string), settable | `ownership` `tags` (`map`, on create, inline, `idempotency: none`); else `natural_key` (derived identity) or `state_only` |
 | list resource schema | `observe.bulk`, `by_owner` when taggable; `tag_filter` `server` when the list schema has `tags`, else `client` |
 
+Each `GetFunctions` function becomes a function entry
+([20 § Function entry](20-provider-functions.md#function-entry-registry)),
+ref `<kind>::<name>` (`tfaws::arn_parse`; no `@v`: the provider binary pins
+the behaviour), overlay source `<recording>#functions/<name>`:
+
+| tfplugin `Function` | Function entry |
+|---|---|
+| `parameters`, in order | `params`: `{name, schema, description?}`, `schema` by the attribute-type mapping above |
+| `variadic_parameter` | a last param with `variadic: true`; its `schema` is each value's |
+| `allow_null_value` | `schema.type` → `[<type>, "null"]` (dynamic stays `{}`) |
+| `return.type` | `return.schema` |
+| `summary` / `description` | `summary` / `description` |
+| `deprecation_message` | `deprecated` |
+
+`allow_unknown_values` and `description_kind` are not kept: the engine never
+calls a function over an unknown ([20 § Unknowns](20-provider-functions.md#unknowns)).
+A call's arguments are encoded from the entry, so the importer checks that
+each parameter and return schema stands for its cty type exactly (the
+implied type below); a function it cannot describe — a tuple type, a name
+that is not snake_case, a parameter without an identifier name — is
+skipped with its reason (`Layer.skipped`, `--skip-invalid`'s list).
+
 The cty type each `DynamicValue` of a type is encoded against is a function
 of its generated schema (`implied_type`, the inverse mapping); the importer
 checks it equals the provider's and notes the types where it cannot (tuples,
@@ -94,7 +126,8 @@ curated (or, for the first three, the provider plan at plan time): create-only
 paths, defaults, normalizations, `location: global`, `list_complete`, a
 natural identity read through the overlay's `read_id`.
 
-**Licence.** A schema is the provider's content (descriptions included). The
+**Licence.** A schema is the provider's content (descriptions included,
+function signatures too). The
 recording's licence and a notice (the MPL-2.0 Exhibit A text for MPL
 providers) are written to the bundle's `NOTICE.md` and the manifest's layer
 `source`; such a bundle ships apart from Apache-2.0 content
@@ -112,7 +145,8 @@ provider-wide keys from the hand-written base (`kind`, `provider`, `launch`,
 `list_complete: false` for listed types unless the entry says
 `observe.list_complete: true`; the base's `types` add curated keys
 (`read_id`, `list_config`…), which win. The overlay is checked as the engine
-loads it.
+loads it. Function entries add nothing to it: their signatures stay in the
+bundle.
 
 ```yaml
 type: aws:AWS::S3::Bucket
@@ -158,6 +192,16 @@ Merge rules:
 - Every field of the merged entry carries `provenance: layer + source file`
   (stored in a side table of the bundle, not in the entry, so it doesn't
   affect lookups).
+- Function overlays merge by the same rules, keyed by the function ref:
+  their merge points are their top-level fields (`summary`, `description`,
+  `deprecated`, `params` — replaced whole, no per-parameter merge —
+  `return`), overrides go in `overrides`, provenance is recorded per field.
+  After the merge each function entry is validated against
+  [function-entry.schema.json](function-entry.schema.json) and its rules:
+  at most the last parameter variadic, unique parameter names
+  (`registry.build.function_signature`), the bundle's namespace
+  (`registry.build.overlay_invalid`), `@<v>` on built-in (`buldoz::`) refs
+  and only there (`registry.build.function_version`).
 
 ### Names
 
@@ -248,29 +292,41 @@ keyed by JSON Pointer, the stem in the Python spelling of `names`:
   manifest.json            ns, version (2026.12.1), root hash, layer sources+hashes, engine,
                            defaults? {"ns:Name": "ns:Name@v"} when several versions of a type exist (01 § Type ref)
                            compatibility, files: {path → hash} for vectors.json and provenance.json
-  index.json               type → entry hash, sorted (stored as its JCS bytes)
+  index.json               type or function ref → entry hash, sorted (stored as its JCS bytes)
   types/<hex>.json         one merged entry per type, stored as its JCS bytes; <hex> = entry hash
                            without the "sha256:" prefix
+  functions/<hex>.json     one merged entry per provider function, the same way (absent without functions)
   normalizers/vectors.json {vectors_version, normalizers: {ref: [{args?, ctx?, input, output}]}}
-  provenance.json          {provenance_version, entries: {type: {pointer: {layer, source}}}}, "/" = whole entry
+  provenance.json          {provenance_version, entries: {type or function ref: {pointer: {layer, source}}}},
+                           "/" = whole entry
   NOTICE.md                licence notices of upstream content (tfplugin recordings); not hashed, not loaded
 ```
 
-**(design)** A bundle may also carry **function entries**
-([20 § Function entry](20-provider-functions.md#function-entry-registry)):
-`index.json` gains function refs (`aws::arn_parse`) as keys — covered by
-the root hash — each mapping to a content-addressed entry in
-`functions/<hex>.json`; for a plain Terraform provider the recording and
-the generated layer gain `GetFunctions`. Front-ends build `ns.fn.*` stubs
-from the bundle, no provider started.
+**Function entries** ([20 § Function entry](20-provider-functions.md#function-entry-registry)):
+a bundle may carry provider-function signatures next to its types.
+`index.json` maps each function ref (`aws::arn_parse`,
+`buldoz::cidrsubnet@1`) to the hash of its entry in `functions/<hex>.json`,
+so the root hash covers them; the entry validates against
+[function-entry.schema.json](function-entry.schema.json). An index key whose
+namespace is followed by `::` is a function; every other key is a type (one
+`:` after the namespace, even when the rest holds `::`, as
+`aws:AWS::S3::Bucket`). A loader that lists a bundle's types leaves the
+function refs out (`buldoz_engine.function_entries.type_refs`) and loads a
+function entry on first use, verified like a type entry (index hash, schema
+and rules, `function` equal to its key: `function_entry`). A bundle without
+functions is byte-identical to one built before functions existed. For a
+plain Terraform provider the recording and the generated layer carry
+`GetFunctions` ([Generated layer from tfplugin schemas](#generated-layer-from-tfplugin-schemas)).
+Front-ends build `ns.fn.*` stubs from the bundle, no provider started
+(**(design)**, build-order step FN5).
 
 Reference fixture: [fake-registry/](fake-registry/README.md) (namespace `fake`).
 Loader: `buldoz_core.registry.Bundle` (root and entry hashes, entry schema,
 lazy per-type loading); `write_bundle` writes compiled entries
 deterministically.
 
-- **Root hash** = hash of `index.json` (which lists every entry hash): a Merkle
-  root. `vectors.json` and `provenance.json` are not covered by it; the
+- **Root hash** = hash of `index.json` (which lists every entry hash, of
+  types and functions): a Merkle root. `vectors.json` and `provenance.json` are not covered by it; the
   manifest's `files` hashes cover them. That is the value pinned in the IR's `registries`.
 - Content-addressed entries: two revisions that share a type share its file.
 - The engine loads `manifest` + `index` at startup (tens of KB) and each type

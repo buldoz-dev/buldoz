@@ -1,0 +1,26 @@
+{
+  "function": "fake::coalesce",
+  "summary": "The value, or the fallback when the value is null.",
+  "params": [
+    {
+      "name": "value",
+      "schema": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    {
+      "name": "fallback",
+      "schema": {
+        "type": "string"
+      }
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

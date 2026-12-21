@@ -1,0 +1,30 @@
+{
+  "function": "buldoz::cidrsubnet@1",
+  "summary": "Calculates a subnet address within a CIDR prefix.",
+  "params": [
+    {
+      "name": "prefix",
+      "schema": {
+        "type": "string"
+      }
+    },
+    {
+      "name": "newbits",
+      "schema": {
+        "type": "integer"
+      }
+    },
+    {
+      "name": "netnum",
+      "schema": {
+        "type": "integer"
+      },
+      "variadic": false
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

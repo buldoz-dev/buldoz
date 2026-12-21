@@ -13,14 +13,16 @@ LAYER = ``<layer>:<dir>`` (``generated``, ``curated``, ``extracted``,
 resource schemas: directories and/or ``CloudformationSchema.zip`` archives,
 the first source of a type wins, or ``generated:tfplugin:<recording>`` for a
 Terraform provider's schema answers recorded by ``record`` (types
-``<ns>:<tf type>``). Exit 1 with one diagnostic per line when the build
+``<ns>:<tf type>``, functions ``<ns>::<name>``). A layer directory may hold
+function overlays (``function:`` instead of ``type:``); ``base`` and
+``show`` take a function ref as ``--type``. Exit 1 with one diagnostic per line when the build
 fails. ``--skip-invalid`` leaves generated-only types with diagnostics out of
 the bundle (printed as ``skipped:`` lines) instead of failing.
 
 ``record`` launches a plain provider (``COMMAND``, e.g. the installed
 ``terraform-provider-aws``), asks its ``GetProviderSchema``,
-``GetMetadata`` and ``GetResourceIdentitySchemas`` once and writes them as a
-recording, the input of ``generated:tfplugin:``. ``overlay`` writes the
+``GetMetadata``, ``GetResourceIdentitySchemas`` and ``GetFunctions`` once
+and writes them as a recording, the input of ``generated:tfplugin:``. ``overlay`` writes the
 plain-provider overlay of a bundle (05 § Plain-provider overlay): the
 provider-wide keys from ``--base``, one ``types`` entry per bundle type.
 """
@@ -30,6 +32,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+
+from buldoz_engine.function_entries import type_refs
 
 from .build import BuildError, Layer, base_of, build, cfn_layer, load_layer, merge, tfplugin_layer
 
@@ -58,7 +62,9 @@ def _record(args: argparse.Namespace) -> int:
         return 2
     doc = record(fetch(command), provider=args.source, version=args.version, licence=args.licence)
     write_recording(args.out, doc)
-    print(f"{args.out}: {len((doc['GetProviderSchema'] or {}).get('resource_schemas') or {})} resource types")
+    functions = len((doc.get("GetFunctions") or {}).get("functions") or {})
+    print(f"{args.out}: {len((doc['GetProviderSchema'] or {}).get('resource_schemas') or {})} resource types, "
+          f"{functions} functions")
     return 0
 
 
@@ -70,7 +76,7 @@ def _overlay(args: argparse.Namespace) -> int:
     bundle = Bundle.open(args.bundle)
     base = json.loads(open(args.base, encoding="utf-8").read())
     try:
-        overlay = plain_overlay({t: bundle.entry(t) for t in bundle.types()}, base)
+        overlay = plain_overlay({t: bundle.entry(t) for t in type_refs(bundle.index)}, base)
     except ValueError as exc:
         print(f"overlay: {exc}", file=sys.stderr)
         return 1
@@ -138,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     entries, _, _ = merge(layers)
     if args.type not in entries:
-        print(f"{args.type}: no such type in these layers", file=sys.stderr)
+        print(f"{args.type}: no such type or function in these layers", file=sys.stderr)
         return 1
     print(json.dumps(entries[args.type], indent=2, sort_keys=True))
     return 0

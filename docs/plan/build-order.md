@@ -174,13 +174,15 @@ fingerprint in the lock; `bdz.Command` as the first built-in. Design, spec
 deltas and its own build order (PP1–PP5):
 [19-project-providers.md](../specs/m0/19-project-providers.md#build-order).
 
-### Provider functions (proposal, design)
+### Provider functions (proposal, design; FN1 done)
 
 Pure functions declared by providers (utilities D5), evaluated by the
 engine at plan time as IR `fn` expression nodes; typed stubs from bundle
 function entries; the built-in `buldoz` functions provider. Design, spec
 deltas and its own build order (FN1–FN8):
 [20-provider-functions.md](../specs/m0/20-provider-functions.md#build-order).
+FN1 (registry: function entries in bundles, recordings' `GetFunctions`, the
+generated layer for plain providers) is done.
 
 ## Notes on order
 

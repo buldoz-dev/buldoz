@@ -57,6 +57,7 @@ from .credentials import CredentialError, PhaseAuth, ProviderResolver, SecretVal
 from .crypto import EncryptionError, Keys, SealedStore
 from .diff import tags_to_map
 from .execute import _Inflight, new_run_id, with_backend_config
+from .function_entries import type_refs
 from .knowledge import (
     Knowledge,
     KnowledgeResolver,
@@ -368,7 +369,7 @@ class _Rebuild:
             client = self.clients.get(spec["kind"])
             if bundle is None or client is None:
                 continue
-            listable = [t for t in bundle.types() if self._listable(client, t)]
+            listable = [t for t in type_refs(bundle.index) if self._listable(client, t)]
             index, status, error = self._owned_types(backend_id, spec, client, inflight[spec["kind"]])
             if index is not None:
                 owned, complete = set(index["types"]), set(index["complete_for"])

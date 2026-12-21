@@ -274,6 +274,9 @@ class _TF:
     def identity_schemas_raw(self, timeout: float) -> bytes:
         return self._raw("GetResourceIdentitySchemas", None, self.pb.GetResourceIdentitySchemas.Request(), timeout)
 
+    def functions_raw(self, timeout: float) -> bytes:
+        return self._raw("GetFunctions", None, self.pb.GetFunctions.Request(), timeout)
+
     def configure(self, config: bytes, timeout: float):
         req = (self.pb.Configure.Request if self.version == 5 else self.pb.ConfigureProvider.Request)(
             config=self.pb.DynamicValue(msgpack=config), terraform_version="buldoz")
@@ -457,12 +460,17 @@ class ProviderSchemas:
     """A plain provider's schema answers as wire bytes (``b""``: the provider
     does not implement that RPC), parsed on demand. 1,775 resource types of
     hashicorp/aws: 6.7 MB, parsed in ≈ 15 ms; their cty types are built per
-    type on first use (``PlainBackend._facts``)."""
+    type on first use (``PlainBackend._facts``). ``functions``: the
+    ``GetFunctions`` answer, asked only when recording a provider for the
+    registry (``fetch_schemas(functions=True)``; 20 § Where entries come
+    from); None = not asked, or not served (the engine's cache never holds
+    it: function signatures reach the engine through the bundle)."""
 
     protocol: int
     schema: bytes
     metadata: bytes = b""
     identity: bytes = b""
+    functions: bytes | None = None
     _parsed: dict[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def _parse(self, which: str, message: str) -> Any:
@@ -485,6 +493,16 @@ class ProviderSchemas:
         return self._parse("identity", "GetResourceIdentitySchemas")
 
     @property
+    def function_signatures(self) -> Any:
+        """The parsed ``GetFunctions`` answer, or None (not asked, not served)."""
+        if self.functions is None:
+            return None
+        if "functions" not in self._parsed:
+            pb = tf5 if self.protocol == 5 else tf6
+            self._parsed["functions"] = pb.GetFunctions.Response.FromString(self.functions)
+        return self._parsed["functions"]
+
+    @property
     def schema_optional(self) -> bool:
         """``get_provider_schema_optional``: the provider serves a process
         that was never asked for its schema. Without it (or without
@@ -497,9 +515,12 @@ class ProviderSchemas:
         return False
 
 
-def fetch_schemas(client: PluginClient, timeout: float) -> tuple[ProviderSchemas, list[str]]:
+def fetch_schemas(client: PluginClient, timeout: float, *,
+                  functions: bool = False) -> tuple[ProviderSchemas, list[str]]:
     """Ask a launched plain provider for its schema, metadata and resource
-    identity schemas (the last two are optional RPCs). Returns the schemas and
+    identity schemas (the last two are optional RPCs), and with ``functions``
+    its function signatures (``GetFunctions``, optional: Terraform 1.8+
+    providers; what ``bdz-registry record`` records). Returns the schemas and
     the RPC names called; an error diagnostic → ``PlainOverlayError``."""
     from .backend import ProviderError
 
@@ -516,6 +537,11 @@ def fetch_schemas(client: PluginClient, timeout: float) -> tuple[ProviderSchemas
         schemas.identity = tf.identity_schemas_raw(timeout)
     except ProviderError:  # providers before resource identity
         pass
+    if functions:
+        try:
+            schemas.functions = tf.functions_raw(timeout)
+        except ProviderError:  # providers before provider functions (tfplugin 5.5 / 6.5)
+            pass
     return schemas, tf.calls
 
 
