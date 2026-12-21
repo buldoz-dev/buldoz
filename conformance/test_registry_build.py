@@ -154,3 +154,29 @@ def test_fake_bundle_rebuilt_from_a_curated_layer_has_the_fixture_root(tmp_path)
     root = adapter.registry_build([("curated", str(layer))], ns="fake", version="2026.12.0",
                                   out_dir=str(tmp_path / "bundle"))
     assert root == load_json(FAKE / "manifest.json")["root"]
+
+
+def test_a_plain_aws_kind_synthesizes_with_partition_aws(tmp_path):
+    """#40: a bundle generated from a recording of hashicorp/aws (here the
+    recorded random provider under that address, namespace `tfaws`) names
+    `backend_defaults: {partition: aws}`; synth gives the tfaws backend
+    `partition: aws` — it was the namespace, `tfaws`."""
+    from buldoz_registry.build import build, tfplugin_layer
+    from buldoz_registry.tfplugin import load_recording, write_recording
+
+    recording = tmp_path / "aws.json"
+    write_recording(recording, {**load_recording(REPO / "registry" / "upstream" / "tfplugin" /
+                                                 "hashicorp-random-3.6.3.json"),
+                                "provider": "registry.opentofu.org/hashicorp/aws"})
+    bundle = tmp_path / "tfaws"
+    result = build([tfplugin_layer(recording, ns="tfaws")], ns="tfaws", version="6.75.0", out_dir=bundle)
+    program = tmp_path / "main.py"
+    program.write_text(
+        "from buldoz import ResourceOptions\nfrom buldoz.providers import tfaws\n"
+        'sandbox = tfaws.Provider("sandbox", region="eu-west-1", allowed_account_ids=["992382842455"])\n'
+        'tfaws.random_id("suffix", byte_length=4, opts=ResourceOptions(provider=sandbox))\n')
+    hello = {"stack": "demo", "project": "demo", "backends": {}, "config": {},
+             "registries": {"tfaws": {"root": result.root, "path": str(bundle)}}}
+    out = adapter.synth(str(program), hello=hello, answers={}, lock_path=str(tmp_path / "buldoz.lock"))
+    assert out["ir"]["backends"]["tfaws.sandbox"]["config"] == {
+        "partition": "aws", "account": "992382842455", "region": "eu-west-1"}

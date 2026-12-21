@@ -102,7 +102,8 @@ def project_registry(tmp: Path, name: str, overlays: list[dict[str, Any]]) -> Pa
         (project / f"{i}.json").write_text(json.dumps(overlay))
     out = root / "bundle"
     adapter.registry_build([("curated", str(curated)), ("project", str(project))], ns="fake",
-                           version=f"2026.12.0-{name}", out_dir=str(out))
+                           version=f"2026.12.0-{name}", out_dir=str(out),
+                           backend_defaults=adapter.fake_backend_defaults())
     return out
 
 

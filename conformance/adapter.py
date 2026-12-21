@@ -92,17 +92,26 @@ class RegistryBuildFailed(Exception):
         self.codes, self.messages = codes, messages
 
 
-def registry_build(layers: list[tuple[str, str]], *, ns: str, version: str, out_dir: str) -> str:
+def registry_build(layers: list[tuple[str, str]], *, ns: str, version: str, out_dir: str,
+                   backend_defaults: dict[str, Any] | None = None) -> str:
     """``bdz-registry build`` (11 § Layers): ``layers`` = [(layer name, directory)],
     a directory being overlay files (YAML/JSON) or, for ``generated:cfn``,
-    CloudFormation schemas. Returns the bundle root; raises RegistryBuildFailed."""
+    CloudFormation schemas; ``backend_defaults``: ``--backend-default`` (11 §
+    Build output). Returns the bundle root; raises RegistryBuildFailed."""
     from buldoz_registry import BuildError, build, cfn_layer, load_layer
 
     loaded = [cfn_layer(d, ns=ns) if name == "generated:cfn" else load_layer(name, d) for name, d in layers]
     try:
-        return build(loaded, ns=ns, version=version, out_dir=out_dir).root
+        return build(loaded, ns=ns, version=version, out_dir=out_dir, backend_defaults=backend_defaults).root
     except BuildError as exc:
         raise RegistryBuildFailed([d.code for d in exc.diagnostics], [str(d) for d in exc.diagnostics]) from exc
+
+
+def fake_backend_defaults() -> dict[str, Any]:
+    """The fake registry's ``backend_defaults`` (``partition: fake``), for a
+    bundle rebuilt from its types: they live in its manifest, not in a layer."""
+    path = Path(__file__).resolve().parents[1] / "docs" / "specs" / "m0" / "fake-registry" / "manifest.json"
+    return dict(json.loads(path.read_text("utf-8"))["backend_defaults"])
 
 
 def registry_base(layers: list[tuple[str, str]], *, ns: str, type_name: str, point: str) -> str | None:
