@@ -506,7 +506,12 @@ die-after-the-work switch (the module docstring).
 | PP-06 State | ✅ PP2 (`test_pp06_state.py`) |
 | PP-07 Not observable | ✅ PP2 (`test_pp07_pp08_observe.py`; recover of interrupted create (C1, C4), update and delete in `test_pp07_recover.py`, the PP-13 rules on the sample's `Marker`) |
 | PP-08 Observable type | ✅ PP2 (`test_pp07_pp08_observe.py`) |
-| PP-04, PP-05, PP-09 … PP-14 | **(proposal, design)** — PP3–PP5 ([19 § Build order](19-project-providers.md#build-order)) |
+| PP-04 Stale code refused | ✅ PP3 (`test_pp04_stale.py`): `--locked` after a one-byte edit refused naming the provider, both fingerprints and the changed fields, no worker start marker, lock unchanged; resolve mode re-pins (code, fingerprint, registry root); a plan file applied after the edit refused (`planfile.provider_changed`) with no worker start, no call, lock untouched; restored, the same plan applies |
+| PP-05 Import boundary | ✅ PP3 (`test_pp05_boundary.py`; host-level cases in buldoz-python `test_project_guard.py`): a project file imported from outside the boundary refused at load naming the importing file, the module and both ways out, with `grpc` (installed) and the sample's stdlib imports passing; `code = ["pp_shared"]` makes it importable, pinned in `code_dirs` and fingerprinted |
+| PP-09 Secrets | ✅ PP3 (`test_pp09_secrets.py`): the call log (the sample marks calls carrying the `env:` secret by its hash) shows it only in apply-phase create/update; HMAC in the row, the generated output `enc` (passphrase store keys); the worker printing and logging the token comes out `<redacted>` in the `-v` log lines; no plaintext token, passphrase or generated secret in store, journal, plan files, lock, output; sink variant: `put_secret` through the fake, the worker sees only its create |
+| PP-10 Allowances (Python) | ✅ PP3 (`test_pp10_allowances.py`): a probe provider's `subprocess`, socket and write outside its temp dir each refused by default (`Fatal`, the message naming `allow.run` / `allow.net` / `allow.write` and `[providers] probe`), nothing applied; the declared allowance accepted. The Deno half: PP5 |
+| PP-11 Worker environment and identity | ✅ PP3 (`test_pp11_environment.py`): the worker's variable names (recorded at import) within the allowlist + declared `pass_env`/`env` + registry + handshake, no `AWS_*`, `BULDOZ_PASSPHRASE`, other tokens or undeclared names; a `[credentials.default]` static source never sent (the host would answer `UNIMPLEMENTED`); the run's actor is `project:hooks`; create calls in phase apply, reads in observe |
+| PP-10 (Deno), PP-12 … PP-14 | **(proposal, design)** — PP4–PP5 ([19 § Build order](19-project-providers.md#build-order)) |
 
 ## FN. Provider functions (`FN-`) — design
 

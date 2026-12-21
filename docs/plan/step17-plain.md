@@ -201,7 +201,7 @@ Source of truth: `conformance/plain_skips.py`.
 | Test | Reason |
 |---|---|
 | SC-10, RV-06 (decrypt rights) | stack keys wrapped by a backend KMS: kms wrap/unwrap have no tfplugin fallback |
-| SC-04, RV-10 | secret sinks: put_secret / secret_meta have no tfplugin fallback |
+| SC-04, RV-10, PP-09 (sink variant) | secret sinks: put_secret / secret_meta have no tfplugin fallback |
 | CF-02 extension mode (permissions check too), WP-06 | they test the extension itself |
 | EN-10, DR-01 `exclusive_extra_child`, RB-06 | no `children_of` fallback: exclusive collections are not listed through their parent |
 | DR-07, RB-01 (with and without IR), RB-02, DR-05 | same (their stacks hold rules to rebuild or list); WP-05 rebuilds the other types |

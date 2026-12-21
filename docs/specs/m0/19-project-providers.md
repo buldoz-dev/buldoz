@@ -11,7 +11,7 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 "dynamic"). This reverses [12 § B9](12-frontend.md#b9-differences-from-pulumi)'s
 "dynamic providers: not supported".
 
-**(proposal, design)** — except what PP1 and PP2 landed
+**(proposal, design)** — except what PP1, PP2 and PP3 landed
 ([§ Build order](#build-order)). PP1: the authoring surface and worker host
 (buldoz-python `buldoz_provider.project` / `buldoz_provider.host`), the
 declaration, fingerprint, bundle-at-resolve, lock entries and front-end
@@ -20,8 +20,11 @@ served by the host (`Apply`, `ObserveBatch`, `Identify`, `Import`, tfplugin6
 `UpgradeResourceState`), the engine's planner/executor/journal/recover over
 project types, [§ Not observable resources](#not-observable-resources),
 [§ State](#state) (columns and upgrades; 03/05/08/09 real text), the
-sample provider in the suite and the contract kit run. Enforcement and
-`bdz.Command` are PP3–PP5. Open choices for Antoine were marked ◆ and are
+sample provider in the suite and the contract kit run. PP3: the
+enforcement — the plan pin and its apply refusal, the `--locked` refusal
+before any spawn, the import boundary, the Python guard's allowances, the
+worker environment and identity, secrets in the worker's output (the
+"(PP3, as implemented)" notes below). `bdz.Command` and Deno are PP4–PP5. Open choices for Antoine were marked ◆ and are
 decided at the end (12-21).
 
 ## What it is, in one example
@@ -207,7 +210,11 @@ the contract, the exact spelling is settled at implementation (PP1).
   cannot make `bdz plan --locked` execute it; the lock diff is the review.
   (A lost bundle cache is rebuilt by starting the worker whose fingerprint
   matches the lock: that code is the reviewed code.) Resolve mode starts the
-  worker and updates the lock, as for any lock entry.
+  worker and updates the lock, as for any lock entry. **(PP3, as
+  implemented)** The refusal is a configuration error (exit 1) naming
+  `[providers] <kind>`, the computed and the pinned fingerprints, the lock
+  fields that differ (`changed: code, fingerprint`), and that no worker was
+  started.
 
 ## The worker
 
@@ -242,6 +249,16 @@ unchanged.
   `BULDOZ_PASSPHRASE`, plus a per-run temp dir. Worker stdout/stderr are
   captured as logs and **redacted** ([15 § Redaction](15-secrets.md#redaction));
   process hygiene (no core dumps) applies as to any provider.
+  **(PP3, as implemented)** No `pass_env` default (no source, so no
+  `AWS_*`): a project provider gets the allowlist, its declared
+  `pass_env`/`env`, `BULDOZ_<KIND>_REGISTRY` and the go-plugin handshake
+  variables. The per-run temp dir is the host's own (`TMPDIR` and
+  `tempfile` point at it; removed at exit). What the provider prints while
+  it loads goes to stderr (stdout carries the handshake line). Every
+  stderr line becomes an engine log line `project provider <kind>: …`
+  (shown with `-v`, `log` events with `--json`), through the run's
+  redactor; the host redacts first every sensitive value it received or
+  returned ([§ Secrets](#secrets)).
 - **Phases and credentials.** Calls carry their phase as usual (reads
   `observe`, mutations `apply`), but the worker holds **no cloud identity**:
   `UpdateCredentials` is never sent, and `whoami` (SDK-provided) answers a
@@ -250,7 +267,10 @@ unchanged.
   Cloud credentials (decided): in v1 a project provider that must call a cloud gets
   them only the explicit way — `pass_env = ["AWS_*"]` and its own SDK chain
   — which the review of `buldoz.toml` shows; per-phase `UpdateCredentials`
-  for project providers is a possible v2, not proposed now.
+  for project providers is a possible v2, not proposed now. **(PP3, as
+  implemented)** The engine skips project backends when it hands
+  credentials: a `[credentials]` source that covers them (a
+  `[credentials.default]` table) is never fetched for them nor sent.
 - **Concurrency**: `describe.concurrency` from the SDK (default
   `max_inflight: 8`; a provider may declare less).
 
@@ -276,6 +296,27 @@ temp dir, nothing else — is the proposed default. Alternative: default
 because the declaration is the review surface: a provider that talks to the
 network should say so in `buldoz.toml`.
 
+**(PP3, as implemented — the Python guard)** `buldoz_provider.guard`,
+installed by the host before the boundary package is imported, so it
+covers import-time code too:
+
+- refused without the key: processes (`subprocess`, `os.system`,
+  `os.exec*`/`spawn*`/`posix_spawn*`, `os.fork`, `pty.spawn`) without
+  `run = true`; sockets and name resolution without `net`; writes (`open`
+  for writing, `os.remove`/`rename`/`mkdir`/…, `shutil` copies, moves and
+  `rmtree`, `sqlite3.connect` to a file) outside the worker's temp dir (and
+  its plugin socket dir) and the `write` paths. Each refusal is a
+  `PermissionError` naming the provider, the action and the `allow` key
+  that permits it; inside an operation it is that operation's `Fatal`; at
+  import it stops the worker (the engine's error quotes its stderr).
+- not enforced in Python, documented: the `net` hosts (any `net` allows
+  sockets) and **reads** — the `read` paths and `env` names are accepted
+  and change nothing (the interpreter reads its standard library and
+  site-packages; the import boundary is what pins the provider's code;
+  the environment is already scrubbed). Deno (PP5) enforces both.
+- `read`/`write` paths are relative to the project root, or absolute; the
+  engine writes them absolute into the worker's declaration.
+
 ## Import boundary
 
 The fingerprint covers the **declared** boundary, not "whatever the code
@@ -293,6 +334,20 @@ Python enforces it in the host's import hook (checked at import time, before
 the module runs); Deno by walking the module graph before serving (a dynamic
 `import()` outside is refused by the read allowance anyway). The same check
 runs for `bdz.Command` callables (their module must be under a `code` dir).
+
+**(PP3, as implemented — Python)** A `sys.meta_path` finder placed first
+resolves each import through the other finders and raises
+`ProviderImportOutsideBoundary` (an `ImportError`) for a module whose file
+is under the project root, outside the boundary and the `code` dirs, and
+not under the interpreter's prefixes or site directories (so a `.venv`
+inside the project counts as installed). The message names the importing
+file, the module and its file, and the two ways out (`Move it into
+<boundary>, or list its directory in code (code = ["<dir>"])`). The
+project root is appended to `sys.path`, so a `code` dir's modules import
+by their path under the root, as in the program (`code = ["ops"]` →
+`import ops.seed`); the boundary package itself is loaded by file location
+(`buldoz_project_<kind>`). A refused import at load stops the worker; one
+inside an operation (a lazy import) is that operation's `Fatal`.
 
 Limitation, stated in the docs: the engine hashes the project **lockfile**
 (`uv.lock`, `deno.lock`, `package-lock.json`), not the installed
@@ -345,6 +400,14 @@ of `source`/`version`/`hashes`):
   that safe. The same holds for `bdz destroy` and for deleting rows whose
   node left the program: the declaration and the code must still exist
   (refused naming the provider otherwise).
+- **(PP3, as implemented)** `bdz apply <plan>` only fingerprints the
+  checkout's project providers: no bundle is generated (the plan embeds the
+  entries), no worker starts and `buldoz.lock` is not written before the
+  plan's pin is checked (08 § Apply step 3). A mismatch is
+  `planfile.provider_changed` — "project provider '<kind>' (<boundary>):
+  its code changed since the plan was made (fingerprint now …, the plan's
+  …); no worker was started" — with no call made; restoring the code makes
+  the same plan apply.
 
 ## Plan and apply semantics
 
@@ -449,6 +512,13 @@ unchanged:
   through the backend owning the URI, never through the project provider);
 - a lookup-style result that is sensitive is refused unless it is a
   `secret` ref, as everywhere (SC-06).
+
+**(PP3, as implemented)** The host's stdout/stderr write through a
+redactor holding every sensitive value the worker has seen — the sensitive
+inputs of each apply (before the provider runs) and the sensitive outputs
+it returned (from then on) — replaced by `<redacted>` (values shorter than
+4 characters are left alone); the engine's redactor then applies to the
+captured lines ([§ The worker](#the-worker)).
 
 ## Permissions and credentials
 
