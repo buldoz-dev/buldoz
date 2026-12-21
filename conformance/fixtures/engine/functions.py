@@ -1,8 +1,11 @@
-"""FN-03, FN-05, FN-10, FN-11 (20, step FN3): provider-function calls in a
-program. The frontend's function stubs are FN5: this program writes the IR
-``fn`` nodes itself (01 § Values). ``case`` selects the variant: ``calls``
-(provider calls: nested, memoized, over a ref), ``refused`` (a call
-the fake refuses), ``echo`` (the program uses fake::echo only)."""
+"""FN-03, FN-04, FN-05, FN-10, FN-11 (20, steps FN3 and FN4): provider-function
+calls in a program. The frontend's function stubs are FN5: this program
+writes the IR ``fn`` nodes itself (01 § Values). ``case`` selects the
+variant: ``calls`` (provider calls: nested, memoized, over a ref),
+``refused`` (a call the fake refuses), ``echo`` (the program uses fake::echo
+only), ``late`` (calls over an id the cloud assigns at create: evaluated at
+apply, FN4), ``late_refused`` (one of those the fake refuses at apply, a
+resource depending on it, an independent one)."""
 from buldoz import Config
 from buldoz.output import Output, to_ir
 from buldoz.providers import fake
@@ -31,3 +34,15 @@ if case == "refused":
 
 if case == "echo":
     fake.Opaque("echo", payload=fn("fake::echo", "e"))
+
+if case == "late":
+    src = fake.Opaque("src", payload="p")
+    fake.Opaque("dst", payload=fn("fake::concat", "-", src.id, "x"))
+    fake.Opaque("nested", payload=fn("fake::concat", "/", fn("fake::echo", src.id), "y"))  # bottom-up at apply
+    fake.Opaque("twice", payload=fn("fake::concat", "-", src.id, "x", line=3))  # memoized: one call for both
+
+if case == "late_refused":
+    src = fake.Opaque("src", payload="p")
+    port = fake.Opaque("port", payload=fn("fake::parse_port", src.id, line=9))  # the id is no port number
+    fake.Opaque("after_port", payload=port.id)  # depends on the failed action: blocked
+    fake.Opaque("independent", payload="i")  # an independent branch: done

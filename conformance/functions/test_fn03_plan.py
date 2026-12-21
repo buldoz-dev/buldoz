@@ -1,5 +1,6 @@
 """FN-03 (built-ins; provider functions through their provider:
-test_fn03_provider.py), FN-05 (plan half, built-ins): function calls are evaluated by the planner
+test_fn03_provider.py), FN-04 (the plan half: ``fn`` plan values; the apply
+half: test_fn04_late.py), FN-05 (plan half, built-ins): function calls are evaluated by the planner
 (20 § Evaluation at plan time). Known arguments → the concrete value in the
 plan — an ``fn`` over a literal, over a ref to an existing row, nested,
 inside an ``interp`` and a ``cel`` env; each distinct call is evaluated once
@@ -129,12 +130,60 @@ def test_fn05_a_failing_call_is_plan_function():
     assert exc.artifact is None
 
 
-def test_fn05_a_call_over_a_value_known_only_at_apply_is_refused_until_fn4():
-    # Opaque's Id is assigned by the cloud at create: unknown in this plan
-    the_ir = doc(node("src", "Opaque", {"Payload": "p"}),
-                 node("dst", "Opaque", {"Payload": fn("buldoz::sha256@1", ref("src", "Id"))}))
-    exc = refused(the_ir)
-    assert exc.codes == ["plan.function"] and "FN4" in str(exc) and "dst" in str(exc)
+def test_fn04_a_call_over_a_value_known_only_at_apply_stays_an_fn_plan_value():
+    # Opaque's Id is assigned by the cloud at create: unknown in this plan (20 § Unknowns)
+    the_ir = doc(
+        node("src", "Opaque", {"Payload": "p"}),
+        node("dst", "Opaque", {"Payload": fn("buldoz::sha256@1", ref("src", "Id"))}),
+        node("nested", "Opaque", {"Payload": fn("buldoz::base64encode@1", fn("buldoz::md5", ref("src", "Id")))}),
+        node("interp", "Opaque", {"Payload": {"$t": "interp", "parts": [
+            "id=", fn("buldoz::sha1@1", ref("src", "Id")), " net=", fn("buldoz::cidrsubnet@1", "10.0.0.0/16", 8, 3)]}}),
+        node("known", "Opaque", {"Payload": fn("buldoz::sha256@1", "abc")}),
+    )
+    artifact, evaluations = plan(the_ir)  # check_schema: plan_fn, the embedded function entries
+    unknown = {"$t": "unknown", "from": {"address": "src", "path": ["Id"]}}
+    assert after(artifact, "dst")["Payload"] == {"$t": "fn", "fn": "buldoz::sha256@1", "args": [unknown],
+                                                 "origin": AT}
+    # bottom-up: the inner call is kept too, pinned
+    assert after(artifact, "nested")["Payload"] == {"$t": "fn", "fn": "buldoz::base64encode@1", "origin": AT,
+                                                    "args": [{"$t": "fn", "fn": "buldoz::md5@1", "args": [unknown],
+                                                              "origin": AT}]}
+    # the known part of an interp is text, the late-bound call stays a part
+    assert after(artifact, "interp")["Payload"] == {"$t": "interp", "parts": [
+        "id=", {"$t": "fn", "fn": "buldoz::sha1@1", "args": [unknown], "origin": AT}, " net=", "10.0.3.0/24"]}
+    assert after(artifact, "known")["Payload"] == sha("abc")
+    assert evaluations == 2  # cidrsubnet and sha256("abc"): nothing over the unknown runs at plan
+    # listed in unknowns, certain: false — a new Id is certainly new, a function of it need not differ
+    [entry] = artifact["unknowns"]
+    assert entry["value"] == {"address": "src", "path": ["Id"]}
+    flows = {(f["action"], tuple(f["path"])): f for f in entry["flows_into"]}
+    assert len(flows) == 3 and all(f["certain"] is False and f["effect"] == "update" for f in flows.values())
+    # the entries of the calls left for apply are embedded; a call evaluated at plan is not
+    from buldoz_engine.functions import builtin_bundle
+
+    embedded = sorted(k for k in artifact["registry"] if "::" in k)
+    assert embedded == ["buldoz::base64encode@1", "buldoz::md5@1", "buldoz::sha1@1", "buldoz::sha256@1"]
+    for ref_ in embedded:
+        assert artifact["registry"][ref_]["entry_hash"] == builtin_bundle().index[ref_]
+        assert artifact["registry"][ref_]["entry"]["function"] == ref_
+
+
+def test_fn04_a_call_on_a_create_only_path_may_replace():
+    """A ref to a new object's Id on a create-only path is a certain replace
+    (08 § Unknowns); the same through a function is a possible one: the
+    envelope is raised to replace, the apply judges the concrete value."""
+    rows = [row("n", "Named", {"Name": "n", "Target": "t"})]
+
+    def named(target):
+        return doc(node("src", "Opaque", {"Payload": "p"}), node("n", "Named", {"Name": "n", "Target": target}))
+
+    plain, _ = plan(named(ref("src", "Id")), rows)
+    assert sorted(a["kind"] for a in plain["actions"] if a["address"] == "n") == ["replace.create", "replace.delete"]
+    through, _ = plan(named(fn("buldoz::sha256@1", ref("src", "Id"))), rows)
+    [action] = [a for a in through["actions"] if a["address"] == "n"]
+    assert action["kind"] == "update" and action["envelope"] == "replace", action
+    [flow] = [f for u in through["unknowns"] for f in u["flows_into"] if f["action"] == action["id"]]
+    assert flow["effect"] == "replace" and flow["certain"] is False
 
 
 def test_fn05_a_provider_function_without_its_provider_is_plan_function(fake_with_functions):

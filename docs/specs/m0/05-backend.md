@@ -34,7 +34,7 @@ the backend uses that phase's credentials ([10](10-credentials.md)).
 | `events` | | Change feed for freshness. |
 | `owned_types` | | ◆ Proposal: the types holding objects with our ownership markers, from a provider-wide tag index, in one call ([§ owned_types](#owned_typesstore_id-stack--types-complete_for)). |
 | `lookup` | | Data sources for synth lookups ([06](06-synth-rpc.md)). |
-| `call_function` | with declared functions | Pure declared functions, evaluated by the engine at plan time, batched ([20](20-provider-functions.md), FN3; late binding at apply: FN4); no phase, no credentials; `describe` names each function's entry hash (`functions`, [20 § Hash check](20-provider-functions.md#hash-check)). |
+| `call_function` | with declared functions | Pure declared functions, evaluated by the engine at plan time, batched ([20](20-provider-functions.md), FN3), and at apply for calls over values known only then (late binding, FN4: one request per call); no phase, no credentials; `describe` names each function's entry hash (`functions`, [20 § Hash check](20-provider-functions.md#hash-check)). |
 | `put_secret` | | Write a generated secret to a sink ([15 § Sinks](15-secrets.md#sinks)). |
 | `secret_meta` | with `put_secret` | The pid and generation tags of the secret at a sink URI, never its value (recover of a `sink` entry, [03 § Recover](03-state.md#recover)). |
 

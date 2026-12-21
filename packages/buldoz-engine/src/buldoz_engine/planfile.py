@@ -18,6 +18,7 @@ planfile.hash_mismatch          the name's hash12 or ``--expect-hash`` differs
                                 from the hash of the content
 planfile.registry               an embedded entry differs from its entry hash,
                                 fails the entry schema, or names another type
+                                (or function: 20 § Unknowns, FN4)
 planfile.unauthenticated       (apply) the plan has no valid ``.auth`` sidecar
                                 for this store's HMAC key and no
                                 ``--expect-hash`` vouches for it
@@ -52,7 +53,10 @@ from pathlib import Path
 from typing import Any
 
 from buldoz_core import CanonicalizationError, canonicalize, digest
+from buldoz_core.registry import RegistryError
 from buldoz_core.schema import Validator, validator
+
+from .function_entries import function_rules, function_validator, is_function_ref
 
 __all__ = ["EmbeddedRegistry", "PlanFileError", "check_plan_auth", "load_plan", "plan_file_name", "write_plan"]
 
@@ -226,19 +230,29 @@ def load_plan(path: str | Path, *, expect_hash: str | None = None) -> tuple[dict
 class EmbeddedRegistry:
     """One namespace's registry entries as embedded in a plan (08 § Artifact
     ``registry``): the ``Bundle`` interface the engine uses (``entry``, ``in``,
-    ``index``), each entry checked against its entry hash on load."""
+    ``index``, ``types``), each entry checked against its entry hash on load.
+    Function entries (20 § Unknowns, FN4: the signatures of the calls a plan
+    leaves for apply) are keyed by their function ref, checked against
+    function-entry.schema.json and its semantic rules, and served by
+    ``embedded_function`` (``functions.Functions``); ``in`` and ``types``
+    are about types only, ``index`` holds both, as a bundle's does."""
 
     def __init__(self, ns: str, root: str, embedded: Mapping[str, Mapping[str, Any]]):
         self.ns = ns
         self.root = root
         self.index: dict[str, str] = {}
         self._entries: dict[str, dict[str, Any]] = {}
+        self._functions: dict[str, dict[str, Any]] = {}
         entry_validator = validator("registry-entry")
         for type_name, item in sorted(embedded.items()):
             entry = item["entry"]
             if digest(entry) != item["entry_hash"]:
                 raise PlanFileError("planfile.registry",
                                     f"{type_name}: embedded entry does not match its hash {item['entry_hash']}")
+            if is_function_ref(type_name):
+                self._functions[type_name] = self._function(type_name, entry)
+                self.index[type_name] = item["entry_hash"]
+                continue
             errors = list(entry_validator.iter_errors(entry))
             if errors:
                 raise PlanFileError("planfile.registry", f"{type_name}: {errors[0].message[:200]}")
@@ -260,8 +274,30 @@ class EmbeddedRegistry:
             out[ns] = cls(ns, roots[ns], items)
         return out
 
+    def _function(self, ref: str, entry: Mapping[str, Any]) -> dict[str, Any]:
+        errors = list(function_validator().iter_errors(entry))
+        if errors:
+            raise PlanFileError("planfile.registry", f"{ref}: {errors[0].message[:200]}")
+        if entry.get("function") != ref:
+            raise PlanFileError("planfile.registry", f"{ref}: the entry is {entry.get('function')!r}")
+        broken = function_rules(entry, ns=self.ns)
+        if broken:
+            raise PlanFileError("planfile.registry", broken[0][1])
+        return dict(entry)
+
     def __contains__(self, type_name: str) -> bool:
         return type_name in self._entries
+
+    def functions(self) -> list[str]:
+        """The function refs whose entries the plan embeds, sorted."""
+        return sorted(self._functions)
+
+    def embedded_function(self, ref: str) -> dict[str, Any]:
+        """The embedded entry of function ``ref`` (``RegistryError`` when the plan has none)."""
+        try:
+            return self._functions[ref]
+        except KeyError:
+            raise RegistryError.one("registry.unknown_function", f"{ref} is not embedded in the plan") from None
 
     def types(self) -> list[str]:
         return sorted(self._entries)

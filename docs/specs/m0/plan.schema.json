@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://buldoz.dev/schemas/plan/1.json",
   "title": "Buldoz plan artifact, version 1",
-  "description": "Shape of the plan artifact (08-plan.md). Plan values are defined locally (#/$defs/plan_value): they are IR literals plus the plan-only tags unknown/hmac/enc; IR tags that the planner always resolves (ref, cel, autoname, secret, nonsensitive) never appear in them. Export definitions, which are IR values with refs unresolved, $ref the IR schema. Embedded registry entries $ref the registry-entry schema.",
+  "description": "Shape of the plan artifact (08-plan.md). Plan values are defined locally (#/$defs/plan_value): they are IR literals plus the plan-only tags unknown/hmac/enc; IR tags that the planner always resolves (ref, autoname, secret, nonsensitive) never appear in them, and cel and fn appear only over values known at apply (plan_cel, plan_fn: late binding, 08 § Unknowns). Export definitions, which are IR values with refs unresolved, $ref the IR schema. Embedded registry entries $ref the registry-entry schema; embedded function entries are shape-checked here and validated against function-entry.schema.json by the engine that loads the plan (20 § Unknowns).",
   "type": "object",
   "required": [
     "plan_version",
@@ -221,8 +221,40 @@
     },
     "registry": {
       "type": "object",
+      "description": "The registry entries this plan uses, keyed by type ref, each with its entry hash (08 § Artifact). (FN4) Also, keyed by function ref, the function entries of the fn plan values left for apply (20 § Unknowns): apply evaluates each call with the signature it was planned with, nothing on disk.",
       "propertyNames": {
-        "$ref": "#/$defs/type_ref"
+        "anyOf": [
+          {
+            "$ref": "#/$defs/type_ref"
+          },
+          {
+            "$ref": "#/$defs/function_ref"
+          }
+        ]
+      },
+      "patternProperties": {
+        "^[a-z][a-z0-9]{0,15}::": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "entry_hash",
+            "entry"
+          ],
+          "properties": {
+            "entry_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "entry": {
+              "type": "object",
+              "required": [
+                "function",
+                "params",
+                "return"
+              ],
+              "description": "A function entry (function-entry.schema.json, 20 § Function entry); its function is the key. Validated against that schema, and its semantic rules, by the engine loading the plan."
+            }
+          }
+        }
       },
       "additionalProperties": {
         "type": "object",
@@ -473,6 +505,11 @@
       "type": "string",
       "pattern": "^[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?$"
     },
+    "function_ref": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}::[a-z][a-z0-9_]*(@[0-9]+)?$",
+      "description": "A pinned function ref <ns>::<name>[@<v>] (20 § Reference grammar)."
+    },
     "namespace": {
       "type": "string",
       "pattern": "^[a-z][a-z0-9]{0,15}$"
@@ -649,6 +686,33 @@
         }
       }
     },
+    "plan_fn": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "$t",
+        "fn",
+        "args"
+      ],
+      "description": "(FN4) An IR fn value (a provider-function call) over values known only at apply (20 § Unknowns): args hold plan values, an unknown among them; the executor evaluates the call once they are filled (late binding), with the function entry the plan's registry embeds under fn. origin: the program's call site, which an error at apply names.",
+      "properties": {
+        "$t": {
+          "const": "fn"
+        },
+        "fn": {
+          "$ref": "#/$defs/function_ref"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/plan_value"
+          }
+        },
+        "origin": {
+          "$ref": "https://buldoz.dev/schemas/ir/0.1.json#/$defs/origin"
+        }
+      }
+    },
     "plan_value": {
       "oneOf": [
         {
@@ -700,6 +764,9 @@
           "$ref": "#/$defs/plan_cel"
         },
         {
+          "$ref": "#/$defs/plan_fn"
+        },
+        {
           "properties": {
             "$t": {
               "const": "interp"
@@ -720,6 +787,9 @@
                   },
                   {
                     "$ref": "#/$defs/plan_cel"
+                  },
+                  {
+                    "$ref": "#/$defs/plan_fn"
                   }
                 ]
               }

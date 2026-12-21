@@ -22,6 +22,13 @@ node), its validation at resolve and its evaluation at plan time
 - ``semantic_hash`` is the IR's semantic hash with the call-site
   ``origin`` of every ``fn`` value removed too (01 § Document envelope).
 
+The same ``Functions`` evaluates late-bound calls at apply (20 § Unknowns,
+FN4): the executor hands it the arguments once they are known. Its
+``registries`` may then be a plan's embedded entries
+(``planfile.EmbeddedRegistry``, whose ``embedded_function`` serves them):
+a plan file applies a call with the signature it was planned with, nothing
+on disk.
+
 Zero cost without calls: nothing here runs for an IR that holds no ``fn``
 value except one ``json.dumps`` scan in ``semantic_hash`` (~2.5 ms for
 1,000 resources).
@@ -279,9 +286,10 @@ class Functions:
     memo's measure: ``implementations`` (built-in invocations),
     ``provider_calls`` (provider function calls sent) and ``batches``
     (requests to a provider: one ``CallFunctions``, or one plain round of
-    ``CallFunction`` RPCs, per kind and dependency wave). ``deferred``: calls an unknown argument kept for apply
-    (``(address, path, ref, origin)``), which the planner refuses until late
-    binding lands (build-order step FN4)."""
+    ``CallFunction`` RPCs, per kind and dependency wave). ``deferred``: calls
+    an unknown argument kept for apply (``(address, path, ref, origin)``):
+    ``fn`` plan values the executor evaluates once their arguments are
+    known (20 § Unknowns, FN4)."""
 
     def __init__(self, registries: Mapping[str, Bundle] | None = None, providers: Any = None):
         self.registries = dict(registries or {})
@@ -303,10 +311,17 @@ class Functions:
         bundle = self.bundle(ref.split("::", 1)[0])
         if bundle is None:
             raise FunctionFailed(f"no registry bundle for namespace {ref.split('::', 1)[0]!r}")
+        embedded = getattr(bundle, "embedded_function", None)  # a plan file's entries (08 § Artifact registry)
         try:
-            return function_entry(bundle, ref)
+            return embedded(ref) if embedded is not None else function_entry(bundle, ref)
         except RegistryError as exc:
             raise FunctionFailed(str(exc)) from None
+
+    def entry_hash(self, ref: str) -> str:
+        """The hash of ``ref``'s entry in its namespace's bundle (the index's):
+        what a plan embeds with the entry, and the hash check compares."""
+        self.entry(ref)  # verified first
+        return self.bundle(ref.split("::", 1)[0]).index[ref]
 
     @staticmethod
     def _key(ref: str, args: list[Any]) -> str | None:
