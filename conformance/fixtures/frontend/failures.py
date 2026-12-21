@@ -48,6 +48,11 @@ elif case == "deleted_with":
     fake.Parent("p", opts=ResourceOptions(deleted_with=src))
 elif case == "version":
     fake.Parent("p", opts=ResourceOptions(version="1.2.3"))
+elif case == "dynamic":  # a Pulumi dynamic provider: the error names project providers (19, PP4)
+    from buldoz import dynamic
+
+    class Provider(dynamic.ResourceProvider):
+        pass
 elif case == "duplicate":
     fake.Parent("dup")
     fake.Parent("dup")
