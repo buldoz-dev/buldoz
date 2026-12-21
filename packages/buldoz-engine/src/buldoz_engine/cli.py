@@ -1750,13 +1750,22 @@ def cmd_registry_upgrade(args: argparse.Namespace, out: Output) -> int:
 
 
 def cmd_sdk_stubs(args: argparse.Namespace, out: Output) -> int:
-    """Stubs are front-end codegen: the front-end package writes them
+    """Python stubs are front-end codegen: the front-end package writes them
     (``python -m buldoz.stubs``, buldoz-python), run in the interpreter synth
-    runs in, so they match the front-end programs run with."""
+    runs in, so they match the front-end programs run with. The Deno
+    runtime's ``.d.ts`` stubs are rendered by the engine itself
+    (``ts_stubs``): their output depends only on the bundles."""
     import subprocess
 
     project = _project(args)
     target = Path(args.out) if args.out else project.root / "typings"
+    if project.runtime == "deno":
+        from .ts_stubs import write_ts_stubs
+
+        written = [str(p) for p in write_ts_stubs(project.registries, target)]
+        out.event("stubs", files=written)
+        out.text(f"Wrote {len(written)} stub file(s) under {target}")
+        return EXIT_OK
     argv = [sys.executable, "-m", "buldoz.stubs", "--out", str(target),
             *(f"{ns}={path}" for ns, path in sorted(project.registries.items()))]
     proc = subprocess.run(argv, capture_output=True, text=True)
@@ -1988,7 +1997,8 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     _global_options(sdk, sub=True)
     sc = sdk.add_subparsers(dest="sdk_command", metavar="COMMAND")
     sc.required = True
-    p = add("stubs", cmd_sdk_stubs, "generate .pyi stubs for the pinned registries", sc)
+    p = add("stubs", cmd_sdk_stubs, "generate editor stubs for the pinned registries "
+                                    "(.pyi, or .d.ts for a deno project)", sc)
     p.add_argument("--out", metavar="DIR", help="default: typings/")
 
     from .reconcile.commands import add_commands as reconcile_commands  # 17 (M6): argparse only
