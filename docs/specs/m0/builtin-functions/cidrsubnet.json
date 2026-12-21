@@ -1,0 +1,33 @@
+{
+  "function": "buldoz::cidrsubnet@1",
+  "summary": "Calculates a subnet address within a CIDR prefix.",
+  "description": "Terraform semantics, IPv4 and IPv6: the prefix length extended by newbits, subnet netnum (0 ≤ netnum < 2^newbits). The prefix must be canonical (host bits zero). Output canonical, IPv6 per RFC 5952.",
+  "params": [
+    {
+      "name": "prefix",
+      "schema": {
+        "type": "string"
+      },
+      "description": "A canonical CIDR prefix."
+    },
+    {
+      "name": "newbits",
+      "schema": {
+        "type": "integer"
+      },
+      "description": "Bits added to the prefix length."
+    },
+    {
+      "name": "netnum",
+      "schema": {
+        "type": "integer"
+      },
+      "description": "The subnet number."
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

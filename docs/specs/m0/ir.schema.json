@@ -606,6 +606,32 @@
           "additionalProperties": false
         },
         {
+          "description": "Provider-function call (20-provider-functions.md § IR: the call node): evaluated by the engine at plan time; `fn` is pinned at resolve; `origin` is the call site, stripped from the semantic hash like every origin.",
+          "properties": {
+            "$t": {
+              "const": "fn"
+            },
+            "fn": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9]{0,15}::[a-z][a-z0-9_]*(@[0-9]+)?$"
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/value"
+              }
+            },
+            "origin": {
+              "$ref": "#/$defs/origin"
+            }
+          },
+          "required": [
+            "fn",
+            "args"
+          ],
+          "additionalProperties": false
+        },
+        {
           "properties": {
             "$t": {
               "const": "nonsensitive"

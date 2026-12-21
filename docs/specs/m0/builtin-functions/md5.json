@@ -1,0 +1,18 @@
+{
+  "function": "buldoz::md5@1",
+  "summary": "MD5 of a string's UTF-8 bytes, lowercase hex.",
+  "params": [
+    {
+      "name": "s",
+      "schema": {
+        "type": "string"
+      },
+      "description": "The text to hash."
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "function": "buldoz::yamldecode@1",
+  "summary": "Decodes one YAML 1.2 document (core schema).",
+  "description": "Exactly one document; aliases allowed, cycles refused; map keys must be strings; numbers within the IR range.",
+  "params": [
+    {
+      "name": "s",
+      "schema": {
+        "type": "string"
+      },
+      "description": "The YAML text."
+    }
+  ],
+  "return": {
+    "schema": {}
+  }
+}
