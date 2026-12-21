@@ -197,6 +197,11 @@ message DescribeResponse {
 
 message TypeInfo {
   string registry_entry_hash = 1;  // "sha256:…" of the registry entry this provider implements (11)
+  // The compiled registry entry itself, set by project providers only: the
+  // engine reads it at resolve to generate the namespace's bundle
+  // (19 § Types and the registry). Packaged providers leave it unset (their
+  // entries come from the registry bundle).
+  JsonValue entry = 2;
 }
 
 message Capabilities {

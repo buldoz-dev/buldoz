@@ -196,10 +196,10 @@
           "type": "string"
         },
         "selectors": {
-          "description": "observe selectors this type supports (05 § observe).",
+          "description": "observe selectors this type supports (05 § observe). Empty: the type is not observable (19 § Not observable resources) — no drift, no refresh, no import.",
           "type": "array",
           "uniqueItems": true,
-          "minItems": 1,
+          "minItems": 0,
           "items": {
             "enum": [
               "by_ids",

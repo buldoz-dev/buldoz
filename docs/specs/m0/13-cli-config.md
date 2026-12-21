@@ -105,9 +105,32 @@ base = "web_identity"
 - `source` is a Buldoz provider name or a Terraform registry address
   (`registry.opentofu.org/<ns>/<name>`); `version` is exact.
 - A **project provider** is declared with `project =` instead of
-  `source`/`version`: code next to the program, fingerprinted in
-  `buldoz.lock` ([19 § Declaration](19-project-providers.md#declaration),
-  design).
+  `source`/`version`: code next to the program, run by an engine-managed
+  worker and pinned by a **code fingerprint** in `buldoz.lock`
+  ([19 § Declaration](19-project-providers.md#declaration)).
+
+  ```toml
+  [providers]
+  hooks = { project = "providers/hooks", allow = { net = ["hooks.internal"] } }
+  ```
+
+  - `project` is the boundary: a directory under the project root holding a
+    Python package (or, later, a Deno module directory), or `buldoz:<name>`
+    for an SDK built-in. Required; exclusive with `source` and `command` —
+    exactly one of the three.
+  - `runtime` (`python` | `deno`; default `[project] runtime`), `code`
+    (extra fingerprinted, importable directories under the root, default
+    `[]`), and `allow` (worker allowances: `run`, `net`, `read`, `write`,
+    `env`; default none of them — deny all) are per
+    [19 § Declaration](19-project-providers.md#declaration); `pass_env` and
+    `env` work as for any provider.
+  - A `project` path outside the root, a key used twice, or `source` next
+    to `project` is a configuration error.
+  - At resolve the engine fingerprints the code, generates the namespace's
+    bundle from the worker's entries (cached by fingerprint) and writes the
+    lock's `providers.<kind>` (project shape) and `registries.<kind>`
+    entries; `--locked` refuses a changed fingerprint **before any worker
+    starts** ([19 § Fingerprint and lock](19-project-providers.md#fingerprint-and-lock)).
 - The resolved binary's hash per platform is recorded in `buldoz.lock`
   (`providers` section, [06](06-synth-rpc.md#lock-file)), and the plan pins
   the hash it used ([08](08-plan.md#artifact)); a different binary at apply

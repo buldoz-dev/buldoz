@@ -172,7 +172,12 @@ it: a crash never leaves it truncated). Shape:
   plain Terraform provider `hashes` holds the release archive's hash of
   every platform its signed `SHA256SUMS` lists (`openbsd_386`,
   `solaris_amd64`… included), and this platform's is what a plan pins
-  ([08](08-plan.md#artifact)).
+  ([08](08-plan.md#artifact)). A **project provider**'s entry takes the
+  project shape instead — `{kind: {project, code_dirs, runtime, sdk, code,
+  deps, fingerprint}}` ([19 § Fingerprint and lock](19-project-providers.md#fingerprint-and-lock),
+  [lock.schema.json](lock.schema.json)): no binary exists, the code is
+  pinned by its content, and `--locked` refuses a mismatch before any
+  worker process starts.
 - A `registries` section pins each namespace's registry bundle:
   `{ns: {version, root}}`, `root` being the bundle root hash pinned in the IR
   ([11](11-registry-format.md#pinning-and-distribution)), under the same
@@ -188,7 +193,7 @@ it: a crash never leaves it truncated). Shape:
   network allowed and short-lived credentials of the `resolve` phase only
   ([10](10-credentials.md)). Its result
   must be JSON and goes into the lock file like any lookup. The
-  project-provider worker ([19](19-project-providers.md), design) reuses this
+  project-provider worker ([19](19-project-providers.md)) reuses this
   process model and environment.
 - **◆ Proposal — environment** (security review, 2026-12-17): the synth
   process gets `LANG`, `LC_*`, `PATH`, `PYTHONHASHSEED=0` and its own

@@ -231,54 +231,114 @@
       ]
     },
     "provider": {
-      "type": "object",
-      "required": [
-        "source",
-        "version",
-        "hashes"
-      ],
-      "properties": {
-        "source": {
-          "type": "string",
-          "description": "Buldoz provider name (buldoz/<name>) or Terraform registry address (<host>/<namespace>/<name>).",
-          "pattern": "^(buldoz/[a-z][a-z0-9-]*|[a-z0-9.-]+\\.[a-z]{2,}/[a-z0-9-]+/[a-z0-9-]+)$"
-        },
-        "version": {
-          "type": "string",
-          "description": "Exact version.",
-          "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?([-+][0-9A-Za-z.-]+)?$"
-        },
-        "hashes": {
+      "description": "A provider pin: packaged (source/version/hashes) or project (fingerprint) shaped.",
+      "oneOf": [
+        {
           "type": "object",
-          "minProperties": 1,
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9]*_[a-z0-9]+$"
+          "required": [
+            "source",
+            "version",
+            "hashes"
+          ],
+          "properties": {
+            "source": {
+              "type": "string",
+              "description": "Buldoz provider name (buldoz/<name>) or Terraform registry address (<host>/<namespace>/<name>).",
+              "pattern": "^(buldoz/[a-z][a-z0-9-]*|[a-z0-9.-]+\\.[a-z]{2,}/[a-z0-9-]+/[a-z0-9-]+)$"
+            },
+            "version": {
+              "type": "string",
+              "description": "Exact version.",
+              "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?([-+][0-9A-Za-z.-]+)?$"
+            },
+            "hashes": {
+              "type": "object",
+              "minProperties": 1,
+              "propertyNames": {
+                "pattern": "^[a-z][a-z0-9]*_[a-z0-9]+$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/hash"
+              },
+              "description": "SHA-256 of the provider's release archive (zip) per platform (<os>_<arch>, as the registry names them: linux_amd64, openbsd_386, solaris_amd64…): every platform the release's signed SHA256SUMS lists, so a lock written on one platform verifies the others. The SHA256SUMS signature is checked against a pinned signing key at install; for a plain Terraform provider this platform's hash is what a plan pins (13-cli-config.md#providers)."
+            },
+            "protocols": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[0-9]+\\.[0-9]+$"
+              },
+              "description": "(proposal) Plugin protocol versions the registry lists for the release (tfplugin \"5.0\", \"6.0\")."
+            },
+            "executables": {
+              "type": "object",
+              "propertyNames": {
+                "pattern": "^[a-z][a-z0-9]*_[a-z0-9]+$"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/hash"
+              },
+              "description": "(proposal) SHA-256 of the unpacked provider executable on the platforms where it was installed: a cached copy is verified against it (13-cli-config.md#providers)."
+            }
           },
-          "additionalProperties": {
-            "$ref": "#/$defs/hash"
-          },
-          "description": "SHA-256 of the provider's release archive (zip) per platform (<os>_<arch>, as the registry names them: linux_amd64, openbsd_386, solaris_amd64…): every platform the release's signed SHA256SUMS lists, so a lock written on one platform verifies the others. The SHA256SUMS signature is checked against a pinned signing key at install; for a plain Terraform provider this platform's hash is what a plan pins (13-cli-config.md#providers)."
+          "additionalProperties": false,
+          "description": "A packaged provider: installed binary, pinned by source, version and archive hashes."
         },
-        "protocols": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^[0-9]+\\.[0-9]+$"
-          },
-          "description": "(proposal) Plugin protocol versions the registry lists for the release (tfplugin \"5.0\", \"6.0\")."
-        },
-        "executables": {
+        {
           "type": "object",
-          "propertyNames": {
-            "pattern": "^[a-z][a-z0-9]*_[a-z0-9]+$"
+          "description": "A project provider (19-project-providers.md#fingerprint-and-lock): code next to the program, pinned by its content. Strict mode (--locked) refuses a computed fingerprint that differs, before any worker process starts.",
+          "required": [
+            "project",
+            "code_dirs",
+            "runtime",
+            "sdk",
+            "code",
+            "deps",
+            "fingerprint"
+          ],
+          "properties": {
+            "project": {
+              "type": "string",
+              "description": "The boundary: the declared directory, relative to the project root, or buldoz:<name> for an SDK built-in."
+            },
+            "code_dirs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "The entry's `code` directories (extra fingerprinted, importable dirs)."
+            },
+            "runtime": {
+              "type": "string",
+              "description": "Interpreter that runs the worker (\"python 3.13.1\")."
+            },
+            "sdk": {
+              "type": "string",
+              "description": "Provider SDK that serves the types (\"buldoz-provider 0.1.0\")."
+            },
+            "code": {
+              "$ref": "#/$defs/hash",
+              "description": "sha256(JCS(manifest)) of the canonical source manifest — sorted (relative path, exec bit, sha256(content)) — over the boundary and the code dirs (19 § Fingerprint and lock)."
+            },
+            "deps": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/hash"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Hash of the project lockfile bytes (uv.lock, deno.lock, package-lock.json); null when the project has none."
+            },
+            "fingerprint": {
+              "$ref": "#/$defs/hash",
+              "description": "sha256(JCS([project, code_dirs, code, deps, runtime, sdk])): what a plan pins for the kind and what --locked checks."
+            }
           },
-          "additionalProperties": {
-            "$ref": "#/$defs/hash"
-          },
-          "description": "(proposal) SHA-256 of the unpacked provider executable on the platforms where it was installed: a cached copy is verified against it (13-cli-config.md#providers)."
+          "additionalProperties": false
         }
-      },
-      "additionalProperties": false
+      ]
     },
     "registry": {
       "type": "object",
