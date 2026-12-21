@@ -145,3 +145,87 @@ def test_rendered_and_read_from_another_stack():
     assert fmt_value(call) == "buldoz::sha256@1((known after apply: a.Id))"
     evaluator = _Evaluator(_Producer(store=None, bundles={}, consumer=None), mode="synth")
     assert evaluator.value("other", {"$t": "fn", "fn": "buldoz::cidrhost@1", "args": ["10.0.0.0/8", 1]}) == "10.0.0.1"
+
+
+# --------------------------------------------------------------------------- late binding (FN4)
+
+
+@pytest.fixture
+def executor(tmp_path):
+    """An executor whose source ``src`` was created in this run (``Id`` known
+    now, ``Secret`` a sensitive attribute): what late binding fills from."""
+    from buldoz_engine.execute import Executor
+    from buldoz_store.sqlite import SQLiteStore
+
+    store = SQLiteStore.open(str(tmp_path / "state.db"), auto_init=True)
+    ex = Executor(store=store, clients={}, backends={}, ir=None, registries={}, store_id="a" * 26, stack="demo",
+                  settings={"_functions": Functions()})
+    ex._results["src"] = {"props": {"Id": "i-123", "Secret": "hunter2"}, "sensitive": {"Secret"}}
+    yield ex
+    store.close()
+
+
+UNKNOWN_ID = {"$t": "unknown", "from": {"address": "src", "path": ["Id"]}}
+AT = {"file": "main.py", "line": 12, "column": 9}
+
+
+def late(ref, *args):
+    return {"$t": "fn", "fn": ref, "args": list(args), "origin": AT}
+
+
+def test_late_bound_calls_are_evaluated_once_their_arguments_are_known(executor):
+    import hashlib
+
+    digest_ = hashlib.sha256(b"i-123").hexdigest()
+    call = late("buldoz::sha256@1", UNKNOWN_ID)
+    for for_send in (True, False):  # sent and stored alike: a function result is never sensitive
+        assert executor._fill(call, "dst", for_send=for_send, path=("P",)) == digest_
+    nested = late("buldoz::md5@1", call)
+    interp = {"$t": "interp", "parts": ["id=", call]}
+    cel = {"$t": "cel", "src": "h.substring(0, 4)", "env": {"h": call}}
+    assert executor._fill(interp, "dst", for_send=True, path=("P",)) == f"id={digest_}"
+    assert executor._fill(cel, "dst", for_send=True, path=("P",)) == digest_[:4]
+    assert executor._fill(nested, "dst", for_send=True, path=("P",)) == hashlib.md5(digest_.encode()).hexdigest()
+    assert executor.functions.implementations == 2  # sha256(i-123) once for every site, md5 once
+    # a result holding "$t" keys is data, as the planner writes it
+    tagged = late("buldoz::jsondecode@1", {"$t": "interp", "parts": ['{"$t": "', UNKNOWN_ID, '"}']})
+    assert executor._fill(tagged, "dst", for_send=True, path=("P",)) == {"$t": "lit", "v": {"$t": "i-123"}}
+
+
+def test_a_late_bound_call_that_fails_fails_its_action_once(executor):
+    from buldoz_engine.backend import ProviderError
+
+    call = late("buldoz::cidrsubnet@1", UNKNOWN_ID, 8, 1)
+    for _ in range(2):
+        with pytest.raises(ProviderError) as exc:
+            executor._fill(call, "network/subnet:a", for_send=True, path=("CidrBlock",))
+        assert exc.value.error_class == "Invalid" and exc.value.code == "function"
+        for part in ("buldoz::cidrsubnet@1", "main.py:12", "network/subnet:a CidrBlock", "prefix"):
+            assert part in exc.value.message, exc.value.message
+    assert executor.functions.implementations == 1  # the refusal is memoized: never run again
+    with pytest.raises(ProviderError, match="no registry bundle for namespace 'fake'"):  # no entry, no call
+        executor._fill(late("fake::echo", UNKNOWN_ID), "dst", for_send=True, path=("P",))
+
+
+def test_a_sensitive_argument_known_at_apply_is_refused(executor):
+    from buldoz_engine.backend import ProviderError
+
+    secret = {"$t": "unknown", "from": {"address": "src", "path": ["Secret"]}}
+    with pytest.raises(ProviderError, match="argument 1 is sensitive") as exc:
+        executor._fill(late("buldoz::sha256@1", secret), "dst", for_send=True, path=("P",))
+    assert "hunter2" not in str(exc.value)
+    assert executor.functions.implementations == 0
+
+
+def test_a_plan_file_calling_a_builtin_version_this_engine_lacks_is_refused():
+    from buldoz_core import digest
+    from buldoz_engine.apply import _late_bound_functions
+    from buldoz_engine.planfile import EmbeddedRegistry, PlanFileError
+
+    entry = {**function_entry(builtin_bundle(), "buldoz::sha256@1"), "function": "buldoz::sha256@9"}
+    artifact = {"inputs": {"registries": {"buldoz": builtin_bundle().root}},
+                "registry": {"buldoz::sha256@9": {"entry_hash": digest(entry), "entry": entry}}}
+    registries = EmbeddedRegistry.from_plan(artifact)
+    assert registries["buldoz"].functions() == ["buldoz::sha256@9"] and "buldoz::sha256@9" not in registries["buldoz"]
+    with pytest.raises(PlanFileError, match=r"buldoz::sha256@9 .* implements buldoz::sha256@1"):
+        _late_bound_functions(registries)
