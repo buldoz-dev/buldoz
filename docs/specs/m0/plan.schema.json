@@ -847,6 +847,10 @@
             "replace"
           ]
         },
+        "not_observable": {
+          "const": true,
+          "description": "The type cannot be read (19 § Not observable resources): the action is planned from the state row alone (O := A), no observation precondition, no apply-time observation check."
+        },
         "after_actions": {
           "type": "array",
           "uniqueItems": true,
