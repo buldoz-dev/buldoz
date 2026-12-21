@@ -255,7 +255,7 @@ implementation settled:
   is planned by the diff alone with a warning (`planned without the
   provider's own plan`), the apply deciding under the envelope rule.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
-  `plan.unresolvable`, `plan.provider` (a plain provider's `PlanResourceChange` answered an
+  `plan.unresolvable`, `plan.function` (FN2: a function call failed, [20 § Errors](20-provider-functions.md#errors)), `plan.provider` (a plain provider's `PlanResourceChange` answered an
   error, step 5 of tf-aws), `plan.protected`, `plan.retained_child` (◆ F6, § Planner rules), `plan.cbd_natural_key`, `plan.replace_order`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
   `plan.adopt_missing`, `plan.not_observable` (PP2: adopting a type that
@@ -297,12 +297,18 @@ an ARN made in this plan sent the ARN unquoted (invalid JSON, then a
 perpetual diff). A `cel` whose env is known is evaluated by the planner, as
 before. Its unknowns are listed in `unknowns` like any other.
 
-**(design)** A `fn` value ([01](01-ir.md#values)) follows the same rule: a
-call whose arguments are known is evaluated at plan (batched, memoized);
-one over an unknown stays `{"$t":"fn",…}` in the artifact (`certain:
-false`), evaluated by the executor at apply, its function entry embedded in
-the plan's `registry`; a function error is a plan error (`plan.function`)
-with the call site. [20 § Evaluation](20-provider-functions.md#evaluation-at-plan-time).
+A `fn` value ([01](01-ir.md#values)) follows the same rule: **(FN2)** a
+call whose arguments are known is evaluated at plan, its arguments first
+(bottom-up), memoized by argument hash — each distinct call once per plan —
+and its result is the plan value, concrete in `after` like an autoname;
+built-in `buldoz::` functions run in the engine, no process. A function
+error is a plan error (`plan.function`, no artifact) naming the fn ref, the
+call site, the address and the property path. **(design, FN4)** One over an
+unknown stays `{"$t":"fn",…}` in the artifact (`certain: false`), evaluated
+by the executor at apply, its function entry embedded in the plan's
+`registry`; until then the planner refuses a plan that still holds one
+(`plan.function`), and provider functions (batched `CallFunctions`) wait
+for FN3. [20 § Evaluation](20-provider-functions.md#evaluation-at-plan-time).
 
 Each entry of `unknowns`:
 
