@@ -1,0 +1,38 @@
+{
+  "function": "buldoz::hmac@1",
+  "summary": "HMAC (RFC 2104) of a message under a non-secret key, lowercase hex.",
+  "description": "Over the UTF-8 bytes of key and message. A function argument is never sensitive: keyed derivation from secrets stays engine-owned (15).",
+  "params": [
+    {
+      "name": "algorithm",
+      "schema": {
+        "type": "string",
+        "enum": [
+          "sha256",
+          "sha1",
+          "md5"
+        ]
+      },
+      "description": "The hash function."
+    },
+    {
+      "name": "key",
+      "schema": {
+        "type": "string"
+      },
+      "description": "The key (not a secret)."
+    },
+    {
+      "name": "message",
+      "schema": {
+        "type": "string"
+      },
+      "description": "The message."
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

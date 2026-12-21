@@ -1,0 +1,1 @@
+{"description":"Sorted keys, shortest number spelling: deliberately not Terraform's spelling.","function":"buldoz::jsonencode@1","params":[{"description":"The value to encode.","name":"v","schema":{}}],"return":{"schema":{"type":"string"}},"summary":"Encodes a value as canonical JSON (RFC 8785, JCS)."}

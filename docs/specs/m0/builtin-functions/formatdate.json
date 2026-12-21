@@ -1,0 +1,26 @@
+{
+  "function": "buldoz::formatdate@1",
+  "summary": "Formats an RFC 3339 timestamp with Terraform's formatdate specification.",
+  "description": "Sequences YYYY YY MMMM MMM MM M DD D EEEE EEE hh h HH H AA aa mm m ss s ZZZZZ ZZZZ ZZZ Z, quoted literals ('…', '' for a quote), other characters copied; English names; the timestamp's offset honoured.",
+  "params": [
+    {
+      "name": "spec",
+      "schema": {
+        "type": "string"
+      },
+      "description": "The format specification."
+    },
+    {
+      "name": "timestamp",
+      "schema": {
+        "type": "string"
+      },
+      "description": "An RFC 3339 timestamp."
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

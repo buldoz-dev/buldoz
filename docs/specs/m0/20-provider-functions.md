@@ -14,16 +14,25 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 functions come free: tfplugin carries `GetFunctions` / `CallFunction` since
 Terraform 1.8 (protocols 5.5 and 6.5; both vendored protos have them).
 
-**(proposal, design)** — except what FN1 landed ([§ Build order](#build-order)):
-[function-entry.schema.json](function-entry.schema.json), function entries
-in bundles (index, build, layer merge, provenance; the loader
+**(proposal, design)** — except what FN1 and FN2 landed ([§ Build order](#build-order)).
+FN1: [function-entry.schema.json](function-entry.schema.json), function
+entries in bundles (index, build, layer merge, provenance; the loader
 `buldoz_engine.function_entries`), recordings carrying `GetFunctions` and
 the generated layer's function entries for plain providers, the fake's
 declared functions ([fake-functions/](fake-functions/README.md)), with 11's
-real text. The other deltas this design implies in 01/05/06/07/08/12 and
-the schemas (ir.schema.json, lock.schema.json, plan.schema.json,
-extension.proto) are pointer-level until FN2–FN8 land them. Open choices
-were marked ◆ and are decided at the end (12-21).
+real text. FN2: the IR `fn` value (ir.schema.json, 01's real text), its
+resolve validation and pinning ([§ IR: the call node](#ir-the-call-node)),
+the built-in `buldoz` bundle and catalog in the engine minus
+`templatefile@1` ([builtin-functions/](builtin-functions/README.md),
+`buldoz_engine.builtin_functions`), the shared vectors
+(`conformance/fixtures/functions/vectors.json`), and plan-time evaluation
+with memoization (`buldoz_engine.functions`, 08's real text); a call the
+plan cannot finish — an unknown argument (late binding, FN4) or a provider
+function (`CallFunctions`, FN3) — is refused with `plan.function` until
+those steps. The other deltas this design implies in 05/06/07/08/12 and the
+schemas (lock.schema.json, plan.schema.json, extension.proto) are
+pointer-level until FN3–FN8 land them. Open choices were marked ◆ and are
+decided at the end (12-21).
 
 ## What it is, in one example
 
@@ -185,8 +194,8 @@ New value tag ([01 § Values](01-ir.md#values)):
   signature takes the extra trailing args.
 - `origin` is the program's call site, carried so a function error names it.
   Like every origin it is **stripped from the semantic hash**
-  ([01 § Document envelope](01-ir.md#document-envelope) gains "and `fn`
-  values" in its removal list).
+  ([01 § Document envelope](01-ir.md#document-envelope)); an `origin` key
+  inside a `lit` is data and stays.
 - Validation (Registry layer, [01 § Validation layers](01-ir.md#validation-layers)):
   the ref pins in the pinned bundle (`ir.unknown_function`,
   `ir.fn_version_ambiguous`), the arity matches (`ir.fn_arity`), each
@@ -196,6 +205,19 @@ New value tag ([01 § Values](01-ir.md#values)):
   checked and cycle-checked like any ref.
 - A `fn` node may sit anywhere a value may: a property, an `interp` part, a
   `cel` env binding, `lifecycle.replace_on`, an export, another `fn`'s args.
+- **(FN2)** Resolve (`buldoz_engine.resolve`, step 5) walks properties,
+  lifecycle and outputs once for refs and calls together. A call's
+  namespace bundle is the run's (`[registries]`), or the engine's own for
+  `buldoz` — whose root the IR pins in `registries.buldoz` like any other
+  (`ir.registry_root_mismatch` otherwise; `ir.registry_missing` for a
+  namespace with no bundle). A sensitive argument is, statically, a
+  `secret` ref at any depth (outside `nonsensitive`, `lit` and nested calls,
+  which are checked as calls of their own) or a ref to a path the registry
+  marks `sensitive` or the target's `sensitive_paths` cover; the planner
+  refuses an argument that resolves to an HMAC as well. Each ref is
+  rewritten to its pinned form in the resolved IR; diagnostics carry the
+  call's `origin`, else the node's, and the call's path (`…, "args", i` for
+  an argument). `[providers]` and `[registries]` refuse the key `buldoz`.
 
 ### Sensitivity
 
@@ -224,8 +246,9 @@ Evaluation belongs to the planner's partial evaluation
    ([§ No credentials](#no-credentials-no-phase)).
 3. **Memoized by argument hash.** Within a run, each distinct
    `sha256(JCS([<pinned fn ref>, args]))` is evaluated once; every
-   occurrence shares the result. (A cross-run cache is a valid
-   implementation choice — purity makes it safe — but not a contract.)
+   occurrence shares the result, a refusal included. (A cross-run cache is
+   a valid implementation choice — purity makes it safe — but not a
+   contract.)
 4. **The result is a plan value.** It validates against the return schema
    (else the call fails as below) and is inlined where the node stood —
    concrete in the plan like an autoname or a derived ARN.
@@ -235,12 +258,29 @@ registries, **and the pinned function implementations** — the built-in
 catalog version (the engine's, vectors-pinned) and the provider binaries
 pinned in the lock and in plan `inputs.providers`. Same pins → same values.
 
+**(FN2)** Implementation: the planner's `Knowledge` (`buldoz_engine.knowledge`)
+resolves a call's arguments first — refs, autonames, nested calls, as for
+any value — then hands the pinned ref and the plain arguments (`lit`
+unwrapped) to one `buldoz_engine.functions.Functions` per plan, which holds
+the memo: it checks the arity, that each argument is I-JSON and validates
+against its parameter schema (non-literal arguments are checked here, not
+at resolve), runs the implementation and validates the result against the
+return schema. A result holding a `$t` key (`jsondecode` of such a text) is
+wrapped in `lit`. An IR without calls costs nothing: no walk beyond the
+resolve walk that already looks for refs, and one scan for the semantic
+hash. Batching per provider kind and dependency wave arrives with provider
+calls (FN3); built-ins need none.
+
 ### Unknowns
 
 An argument containing an unknown (at any depth) makes the call's result
 `{"$t": "unknown", …}` with `certain: false` — even when the unknown it
 came from was certain: a new ARN is certainly new, its parsed `region` need
-not differ. The plan value **stays the expression**, exactly the `cel` rule
+not differ. **(FN2)** Until late binding lands (FN4), the planner keeps such
+a call as the `fn` plan value below and refuses a plan whose actions or
+nodes still hold one (`plan.function`, "evaluating function calls at apply
+… is build-order step FN4"); a call whose unknown is filled later in the
+same planning (a dependency planned first) is evaluated as usual. The plan value **stays the expression**, exactly the `cel` rule
 of [08 § Unknowns](08-plan.md#unknowns): `{"$t": "fn", "fn": …, "args":
 [plan values]}`, its args resolved as far as the plan could, listed in the
 plan's `unknowns` with where it flows.
@@ -265,6 +305,10 @@ schema — is **deterministic**: retrying is pointless.
   the node's address and property path, the fn ref, the provider's message
   and the call-site `origin`:
   `plan.function: buldoz::cidrsubnet@1 at main.py:12 (network/subnet:a CidrBlock): netnum 300 does not fit in 8 new bits`.
+  **(FN2)** Also an argument or result failing its schema, an argument
+  that is not I-JSON or is sensitive, a built-in version this engine does
+  not implement, and — until FN3 — any provider (non-`buldoz`) function.
+  A refusal of the Registry layer at resolve stays `plan.registry`.
 - **At apply** (late-bound): the action fails (`Invalid` class, no retry),
   dependents are blocked, independent branches continue; the journal entry
   closes as for any failed action. The error carries the same naming.
@@ -445,6 +489,56 @@ the JCS / autoname / U8 discipline.
 | `buldoz::templatefile@1` | `(template: string, vars: object) → string` | Full Terraform template syntax over the **text** given ([§ templatefile@1](#templatefile1)). |
 | `buldoz::timeadd@1` | `(timestamp: string, duration: string) → string` | RFC 3339 timestamp plus a duration: ISO 8601 (`PT1H30M`, `-PT20M`) or Go-style (`1h30m`, `-20m`; the D4 migration aid, fixed by vectors). Calendar units (`P1M`, `P1Y`) refused: no fixed length. Output RFC 3339, the input's UTC offset and fractional seconds kept. Never "now": the plan's clock is U5's, not a function. |
 | `buldoz::formatdate@1` | `(spec: string, timestamp: string) → string` | Terraform's `formatdate` specification (`YYYY`, `MM`, `DD`, `hh`, `mm`, `ss`, `ZZZ`, quoted literals…), English names, reproduced by the vectors. RFC 3339 input, its offset honoured. |
+
+**(FN2)** What the implementation settled (`buldoz_engine.builtin_functions`;
+the signatures are [builtin-functions/](builtin-functions/README.md), the
+behaviour the vectors):
+
+- **Arguments**: every argument is checked against its parameter schema and
+  for I-JSON (integers within ±(2^53−1), finite numbers, valid Unicode)
+  before the function runs; an integer parameter accepts an integral number
+  (`3.0`). Errors name the parameter (`netnum: 300 does not fit in 8 new
+  bits (0 to 255)`); decoders return integral numbers within the IR range as
+  integers (`1.0` → `1`), as JCS spells them anyway.
+- **base64decode**: the canonical encoding only — padding bits must be zero
+  (`Zh==` is refused), so decode then encode gives the input back.
+- **jsondecode**: `NaN`/`Infinity`, duplicate keys, lone surrogates and
+  integers beyond ±(2^53−1) refused.
+- **yamlencode**: sequences under a key are indented two spaces; a
+  collection inside a sequence is compact (`- k: v`, `- - x`); empty
+  collections are `{}` / `[]`. A string is plain unless it is empty, has
+  leading or trailing spaces, starts with an indicator
+  (`` -?:,[]{}#&*!|>'"%@` ``) or `...`, holds `: ` or ` #`, ends with `:`,
+  holds a character outside YAML's printable set (tab, line breaks, C0/C1
+  controls, U+2028/9, BOM), or would be read as another type by a **YAML
+  1.2 core-schema or a YAML 1.1** reader (`true`, `yes`, `on`, `y`, `~`,
+  `10`, `010`, `0x1F`, `1e3`, `.5`, `1:20`, `2001-12-14`, `<<`, `=`…): then
+  double-quoted with YAML escapes (`\n`, `\t`, `\"`, `\\`, `\xNN`,
+  `\uNNNN`, `\UNNNNNNNN`). A key longer than 1024 characters is written as
+  an explicit key (`? k` / `: v`).
+- **yamldecode**: the 1.2 core schema's resolution only (`yes` is a string,
+  `010` is 10, `0o10` is 8, dates are strings, `<<` is an ordinary key);
+  tags outside the core schema (`!!binary`, `!!timestamp`, `!!set`…) and
+  unknown tags refused; a document expanding to more than 100,000 values
+  (aliases) refused.
+- **CIDR**: the three functions take the canonical prefix only
+  (`address/length`, decimal length, no netmask, no leading zero, host bits
+  zero; `cidrnetmask` too, for one parser); `newbits` and `netnum` below
+  zero refused. IPv6 output per RFC 5952, IPv4-mapped addresses in their
+  mixed form (`::ffff:10.3.0.0/112`).
+- **timeadd**: RFC 3339 with an uppercase `T` and `Z` or `±hh:mm`, seconds
+  `00`–`59`, up to 9 fraction digits, years 0001–9999 (input and result).
+  ISO 8601 durations take weeks and days as fixed 7×86,400 s and 86,400 s
+  (the offset is fixed, so a day has no DST) and a fraction on seconds
+  only; Go-style ones take `ns us µs μs ms s m h` and fractions on any
+  unit, computed exactly and truncated to the nanosecond; `0` alone is
+  zero. The output keeps the offset as written (`Z`, `+00:00`) and at least
+  the input's fraction digits (`.500` stays `.500`; a sum needing more
+  shows them, trailing zeros beyond the input's dropped).
+- **formatdate**: runs of one ASCII letter are sequences (an unknown run,
+  `YYY` or `x`, is an error naming it); `'…'` is literal text, `''` a quote
+  (inside or outside); any other character is copied. `ZZZ` is `UTC` and
+  `Z` is `Z` for a zero offset (`Z`, `+00:00`, `-00:00`).
 
 ### templatefile@1
 

@@ -855,6 +855,209 @@
         }
       ],
       "expect": []
+    },
+    {
+      "id": "fn-valid",
+      "test": "FN-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/X",
+          "value": {
+            "a": {
+              "$t": "fn",
+              "fn": "buldoz::cidrsubnet",
+              "args": [
+                "10.0.0.0/16",
+                8,
+                {
+                  "$t": "fn",
+                  "fn": "buldoz::jsondecode@1",
+                  "args": [
+                    "3"
+                  ]
+                }
+              ]
+            },
+            "b": {
+              "$t": "interp",
+              "parts": [
+                "h-",
+                {
+                  "$t": "fn",
+                  "fn": "buldoz::sha256@1",
+                  "args": [
+                    "x"
+                  ],
+                  "origin": {
+                    "file": "net.py",
+                    "line": 7,
+                    "column": 3
+                  }
+                }
+              ]
+            },
+            "c": {
+              "$t": "fn",
+              "fn": "aws::arn_parse",
+              "args": [
+                {
+                  "$t": "ref",
+                  "address": "queue:orders",
+                  "path": [
+                    "Arn"
+                  ]
+                }
+              ],
+              "origin": {
+                "file": "net.py",
+                "line": 7,
+                "column": 3
+              }
+            }
+          }
+        }
+      ],
+      "expect": []
+    },
+    {
+      "id": "fn-ref-unknown-address-in-args",
+      "test": "FN-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/X",
+          "value": {
+            "$t": "fn",
+            "fn": "buldoz::sha256@1",
+            "args": [
+              {
+                "$t": "ref",
+                "address": "nope/x",
+                "path": [
+                  "Arn"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "expect": [
+        "ir.ref_unknown_address"
+      ]
+    },
+    {
+      "id": "fn-cycle-via-args",
+      "test": "FN-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/X",
+          "value": {
+            "$t": "fn",
+            "fn": "buldoz::sha256@1",
+            "args": [
+              {
+                "$t": "ref",
+                "address": "app/fn",
+                "path": [
+                  "Arn"
+                ]
+              }
+            ]
+          }
+        }
+      ],
+      "expect": [
+        "ir.cycle"
+      ]
+    },
+    {
+      "id": "fn-type-ref-rejected",
+      "test": "FN-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/X",
+          "value": {
+            "$t": "fn",
+            "fn": "buldoz:sha256",
+            "args": []
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "fn-no-args-rejected",
+      "test": "FN-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/X",
+          "value": {
+            "$t": "fn",
+            "fn": "buldoz::sha256@1"
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "fn-unknown-member-rejected",
+      "test": "FN-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "add",
+          "path": "/resources/3/properties/X",
+          "value": {
+            "$t": "fn",
+            "fn": "buldoz::sha256@1",
+            "args": [
+              "x"
+            ],
+            "future": 1
+          }
+        }
+      ],
+      "expect": [
+        "ir.schema"
+      ]
+    },
+    {
+      "id": "fn-newer-minor-member-dropped",
+      "test": "FN-02",
+      "base": "full",
+      "patch": [
+        {
+          "op": "replace",
+          "path": "/ir_version",
+          "value": "0.7"
+        },
+        {
+          "op": "add",
+          "path": "/resources/3/properties/X",
+          "value": {
+            "$t": "fn",
+            "fn": "buldoz::sha256@1",
+            "args": [
+              "x"
+            ],
+            "future": 1
+          }
+        }
+      ],
+      "expect": []
     }
   ]
 }

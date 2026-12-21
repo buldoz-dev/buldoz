@@ -22,7 +22,13 @@ A value is known when it is:
   ones are unknown: the adopt's update, always sent, may change them);
 - an attribute a plain provider's plan of the object (create or update)
   says is known (tf-aws step 5: its defaults, what it keeps); one it plans
-  unknown is unknown.
+  unknown is unknown;
+- a function call (``fn``, 20) whose arguments are known: evaluated bottom-up
+  through ``functions.Functions``, memoized by argument hash. One over an
+  unknown stays ``{"$t": "fn", "fn": …, "args": [plan values]}`` (like a
+  ``cel``), which holds that unknown; the planner refuses it until late
+  binding lands (build-order step FN4). A failing call raises
+  ``FunctionCallError`` (the planner's ``plan.function``).
 
 Anything else is unknown. ``certain(address, path)`` says whether an unknown
 value will certainly differ from the current one (a new object always gets a
@@ -41,6 +47,7 @@ from buldoz_core import canonicalize, digest
 
 from .autoname import resolve_autoname
 from .cel import CelError, evaluate
+from .functions import FunctionFailed, Functions
 from .sensitive import MISSING as _MISSING_PLANNED
 from .sensitive import (
     marker_paths,
@@ -48,6 +55,7 @@ from .sensitive import (
 )
 
 __all__ = [
+    "FunctionCallError",
     "Knowledge",
     "KnowledgeResolver",
     "UnresolvableRef",
@@ -69,6 +77,18 @@ _DEFAULT = object()
 
 class UnresolvableRef(ValueError):
     """A ref names an address or attribute the plan cannot know about."""
+
+
+class FunctionCallError(UnresolvableRef):
+    """A function call failed (20 § Errors): deterministic, never retried.
+    Names the pinned ref, the address and property path, the call-site
+    ``origin`` (when the program gave one) and the function's message."""
+
+    def __init__(self, ref: str, address: str, path: Path | list, origin: Any, message: str):
+        self.ref, self.address, self.path, self.origin, self.reason = ref, address, list(path), origin, message
+        where = f" at {origin.get('file')}:{origin.get('line')}" if isinstance(origin, Mapping) else ""
+        shown = " ".join(str(p) for p in path)
+        super().__init__(f"{ref}{where} ({address}{' ' + shown if shown else ''}): {message}")
 
 
 def unknown(address: str, path: Path | list) -> dict[str, Any]:
@@ -164,6 +184,7 @@ class Knowledge:
         secrets: Mapping[str, Any] | None = None,
         hmac_key: Any = _DEFAULT,
         plain: dict[str, Any] | None = None,
+        functions: Functions | None = None,
     ):
         self.nodes = nodes
         self.entries = entries
@@ -181,6 +202,9 @@ class Knowledge:
         # (secrets, sensitive literals, values derived from them): memory only,
         # handed to the executor of the same run and sealed into plan files (15).
         self.plain: dict[str, Any] = plain if plain is not None else {}
+        # 20 § Evaluation: function calls, memoized for the whole run (built-ins
+        # only without registries: provider functions need their bundles)
+        self.functions = functions if functions is not None else Functions()
         # Addresses whose object this plan creates or replaces: their
         # provider-assigned attributes are unknown. Set by the planner.
         self.replaced: set[str] = set()
@@ -335,7 +359,32 @@ class Knowledge:
             return self.resolve_value(value["v"], address, path)
         if tag == "autoname":
             return self.autoname(address, path, value)
+        if tag == "fn":
+            return self._call(value, address, path)
         raise UnresolvableRef(f"{address} {list(path)}: unsupported value tag {tag!r}")
+
+    def _call(self, value: Mapping[str, Any], address: str, path: Path) -> Any:
+        """20 § Evaluation at plan time: arguments first (bottom-up), then the
+        call — memoized by argument hash in ``self.functions``."""
+        ref = value["fn"]
+        args = [self.resolve_value(a, address, path) for a in value.get("args") or []]
+        if first_unknown(args):
+            # 20 § Unknowns: the plan value stays the expression, its args as far
+            # as the plan could resolve them; late binding at apply is FN4
+            self.functions.deferred.append((address, tuple(path), ref, value.get("origin")))
+            return {"$t": "fn", "fn": ref, "args": args}
+        for i, arg in enumerate(args):
+            if marker_paths(arg):  # an HMAC: a value derived from a secret (20 § Sensitivity)
+                raise FunctionCallError(ref, address, path, value.get("origin"),
+                                        f"argument {i + 1} is sensitive: a function result would be a plan-visible "
+                                        "derivative of a secret")
+        plain = [_unlit(a) for a in args]
+        try:
+            result = self.functions.call(ref, plain)
+        except FunctionFailed as exc:
+            raise FunctionCallError(ref, address, path, value.get("origin"), str(exc)) from None
+        # a result holding "$t" keys (jsondecode of such a text) is data, not a tag
+        return {"$t": "lit", "v": result} if _has_tag(result) else result
 
     def _mark_sensitive(self, props: dict[str, Any], address: str, path: tuple) -> None:
         """A literal the program marked sensitive: its HMAC (or, without an
@@ -503,6 +552,17 @@ class KnowledgeResolver:
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._base, name)
+
+
+def _unlit(value: Any) -> Any:
+    """A plan value with its ``lit`` escapes unwrapped: the plain data a function receives."""
+    if isinstance(value, Mapping):
+        if value.get("$t") == "lit":
+            return value.get("v")
+        return {k: _unlit(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_unlit(v) for v in value]
+    return value
 
 
 def _has_tag(value: Any) -> bool:

@@ -521,7 +521,11 @@ every front-end.
 |---|---|
 | FN-01 Bundle half | ✅ FN1 (`conformance/registry/test_fn01_function_entries.py`) |
 | FN-10 Layer half (RG-12 extension: recordings carry `GetFunctions`, the generated layer builds the declared entries, v6 and v5) | ✅ FN1 (`conformance/plain/test_fn10_generated_functions.py`) |
-| FN-01 stub half, FN-02 … FN-13, FN-10 plain evaluation | **(proposal, design)** — FN2–FN8 ([20 § Build order](20-provider-functions.md#build-order)) |
+| FN-02 Engine half (shape, resolve codes with origin and path, pinning, call sites out of the semantic hash) | ✅ FN2 (`conformance/functions/test_fn02_ir.py`; the `FN-02` cases of `conformance/fixtures/ir/cases.json`, run on buldoz-core) |
+| FN-03 Built-ins (known arguments → concrete plan values over literals, rows, nested calls, `interp`, `cel`; one evaluation per distinct call; no process) | ✅ FN2 (`conformance/functions/test_fn03_plan.py`) |
+| FN-05 Plan half, built-ins (`plan.function` naming ref, call site, address and path; no artifact) | ✅ FN2 (`conformance/functions/test_fn03_plan.py`) |
+| FN-07 Catalog vectors, minus `templatefile@1` (Python engine) | ✅ FN2 (`conformance/functions/test_fn07_catalog.py` over `conformance/fixtures/functions/vectors.json`) |
+| FN-01 stub half, FN-02 front-end half, FN-03 provider calls and batching, FN-04, FN-05 apply half, FN-06, FN-07 `templatefile@1` and front-ends, FN-08 … FN-13, FN-10 plain evaluation | **(proposal, design)** — FN3–FN8 ([20 § Build order](20-provider-functions.md#build-order)) |
 
 ## E. Rebuild (`RB-`)
 

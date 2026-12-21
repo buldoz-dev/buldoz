@@ -1,0 +1,1 @@
+{"description":"RFC 8259 with the I-JSON constraints: duplicate keys refused, numbers within ±(2^53−1) when integral, finite.","function":"buldoz::jsondecode@1","params":[{"description":"The JSON text.","name":"s","schema":{"type":"string"}}],"return":{"schema":{}},"summary":"Decodes a JSON text."}

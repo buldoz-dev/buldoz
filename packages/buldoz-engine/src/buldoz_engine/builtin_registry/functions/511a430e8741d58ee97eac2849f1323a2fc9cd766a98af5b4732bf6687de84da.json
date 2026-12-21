@@ -1,0 +1,1 @@
+{"description":"Strict RFC 4648 § 4: padding required, no whitespace, canonical padding bits; the decoded bytes must be valid UTF-8.","function":"buldoz::base64decode@1","params":[{"description":"The base64 text.","name":"s","schema":{"type":"string"}}],"return":{"schema":{"type":"string"}},"summary":"Decodes base64 into a UTF-8 string."}

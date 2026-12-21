@@ -9,6 +9,9 @@ Planner errors raise ``PlanError`` with stable codes:
 plan.invalid_ir             the IR fails shape/graph validation (01)
 plan.registry               the Registry layer refused the IR (resolve.py codes)
 plan.unresolvable           a value cannot be resolved (bad ref, CEL error)
+plan.function               a function call failed (20 § Errors): the fn ref, the call site,
+                            the address and property path, the function's message; or (until
+                            build-order step FN4) its result is needed before apply
 plan.provider               a plain provider's PlanResourceChange answered an error (tf-aws step 5)
 plan.protected              delete, replace or possible replace of a protected
                             resource (PL-10)
@@ -38,6 +41,7 @@ from __future__ import annotations
 import base64
 import copy
 import datetime as _dt
+import functools
 import hashlib
 import heapq
 import os
@@ -46,12 +50,13 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from buldoz_core import Diagnostic, ValidationFailed, digest
-from buldoz_core.ir import semantic_hash, validate_ir
+from buldoz_core.ir import validate_ir
 from buldoz_core.registry import Bundle
 
 from . import perf
 from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
-from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unknown
+from .functions import Functions, has_calls, semantic_hash
+from .knowledge import FunctionCallError, Knowledge, UnresolvableRef, contains_unknown, first_unknown
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .moves import child_of, move_refusal
@@ -256,6 +261,33 @@ def _iso(now: _dt.datetime) -> str:
 # --------------------------------------------------------------------------- planner
 
 
+def _function_errors(planner: Any) -> Any:
+    """A failing function call, wherever the planner meets it, is
+    ``plan.function`` (20 § Errors) with the call site as origin."""
+    @functools.wraps(planner)
+    def wrapper(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return planner(*args, **kwargs)
+        except FunctionCallError as exc:
+            origin = exc.origin if isinstance(exc.origin, Mapping) else None
+            raise PlanError.one("plan.function", str(exc), origin) from None
+    return wrapper
+
+
+def _late_bound_calls(actions: list[dict[str, Any]], apply_nodes: Mapping[str, Any],
+                      deferred: list[tuple[str, tuple, str, Any]]) -> None:
+    """20 § Unknowns: a call over a value known only at apply stays an ``fn``
+    plan value; evaluating it at apply is build-order step FN4, so a plan
+    that still holds one is refused, naming the first call."""
+    holders = [a.get("after") for a in actions] + [apply_nodes]
+    if not any(has_calls(h) for h in holders if h):
+        return  # the unknowns were filled later in the planning (a dependency planned after)
+    address, path, ref, origin = deferred[0]
+    raise FunctionCallError(ref, address, path, origin, "an argument is known only after apply; evaluating "
+                            "function calls at apply (late binding) is build-order step FN4")
+
+
+@_function_errors
 def plan(
     ir: Mapping[str, Any],
     *,
@@ -444,6 +476,7 @@ def plan(
     knowledge = Knowledge(
         nodes=nodes, entries=entries, ctx=ctx, rows=effective_rows, observations=observations,
         store_id=store_id, stack=stack, secrets=secrets, hmac_key=hmac_key, plain=settings.get("_plain"),
+        functions=settings.get("_functions") or Functions(registries),  # _functions: the caller's (memo, counts)
     )
 
     order = _topo(nodes)
@@ -594,6 +627,8 @@ def plan(
                     try:
                         desired = _with_markers(knowledge.desired(address), entries[address],
                                                 codec_for(node["backend"]), store_id, stack, address)
+                    except FunctionCallError:
+                        raise
                     except UnresolvableRef as exc:
                         raise PlanError.one("plan.unresolvable", str(exc), node.get("origin")) from None
                     pending.append(request(address, desired, existing=False))
@@ -602,6 +637,8 @@ def plan(
             try:
                 desired = _with_markers(knowledge.desired(address), entries[address], codec_for(node["backend"]),
                                         store_id, stack, address)
+            except FunctionCallError:
+                raise
             except UnresolvableRef as exc:
                 raise PlanError.one("plan.unresolvable", str(exc), node.get("origin")) from None
             result = diff_node(
@@ -991,6 +1028,8 @@ def plan(
             **({"skipped": skipped} if skipped else {}),
         },
     }
+    if knowledge.functions.deferred:  # 20 § Unknowns: late binding is FN4
+        _late_bound_calls(artifact["actions"], artifact["nodes"], knowledge.functions.deferred)
     if strict and strict_findings:
         raise PlanError(
             [Diagnostic("plan.strict_findings", f"{f['kind']}: {f['message']}") for f in strict_findings], artifact

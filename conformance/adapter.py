@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 from buldoz_core import canonicalize as _canonicalize
-from buldoz_core.ir import semantic_hash as _semantic_hash
 from buldoz_core.ir import validate_ir as _validate_ir
 from buldoz_core.jcs import CanonicalizationError
 from buldoz_core.registry import Bundle, RegistryError, write_bundle
@@ -46,7 +45,11 @@ def validate_ir(doc: Any) -> list[dict[str, Any]]:
 
 
 def semantic_hash(doc: dict[str, Any]) -> str:
-    return _semantic_hash(doc)
+    """01 § Document envelope: without program, diagnostics and every origin
+    (nodes' and, 20, function calls')."""
+    from buldoz_engine.functions import semantic_hash as _engine_semantic_hash
+
+    return _engine_semantic_hash(doc)
 
 
 class RegistryRejected(Rejected):
@@ -177,6 +180,24 @@ def resolve_autoname(case: dict[str, Any]) -> str:
         raise Rejected(str(exc)) from exc
 
 
+def call_function(ref: str, args: list[Any]) -> Any:
+    """Evaluate one pinned function call over plain JSON arguments (20 §
+    Catalog: the built-in ``buldoz::`` functions); a refusal raises Rejected."""
+    from buldoz_engine.functions import FunctionFailed, Functions
+
+    try:
+        return Functions().call(ref, args)
+    except FunctionFailed as exc:
+        raise Rejected(str(exc)) from exc
+
+
+def builtin_functions_root() -> str:
+    """The root of the engine's built-in ``buldoz`` functions bundle (an IR pins it in ``registries.buldoz``)."""
+    from buldoz_engine.functions import builtin_bundle
+
+    return builtin_bundle().root
+
+
 def resolve_ir(ir: dict[str, Any], bundles: dict[str, str]) -> tuple[dict[str, Any], list[str]]:
     """Registry layer + type pinning (01): (resolved IR, sorted diagnostic codes)."""
     from buldoz_engine.resolve import resolve
@@ -209,6 +230,18 @@ def plan(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: d
         return _plan(ir, rows=rows or [], registries=bundles, store_id=store_id, **kwargs)
     except PlanError as exc:
         raise PlanRejected([d.code for d in exc.diagnostics], str(exc), exc.artifact) from exc
+
+
+def plan_counting_functions(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: dict[str, str],
+                            store_id: str, **kwargs: Any) -> tuple[dict[str, Any], int]:
+    """``plan``, and how many function evaluations it ran (20 § Evaluation:
+    memoized by argument hash, so the distinct calls)."""
+    from buldoz_engine.functions import Functions
+
+    functions = Functions({ns: Bundle.open(path) for ns, path in registries.items()})
+    settings = {**kwargs.pop("settings", {}), "_functions": functions}
+    artifact = plan(ir, rows=rows, registries=registries, store_id=store_id, settings=settings, **kwargs)
+    return artifact, functions.implementations
 
 
 def known(ir: dict[str, Any], *, rows: list[dict[str, Any]] | None, registries: dict[str, str],

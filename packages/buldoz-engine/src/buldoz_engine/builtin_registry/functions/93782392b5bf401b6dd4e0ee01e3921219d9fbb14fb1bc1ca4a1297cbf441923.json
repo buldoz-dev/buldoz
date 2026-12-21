@@ -1,0 +1,1 @@
+{"description":"IPv4 only (an IPv6 prefix is an error, as in Terraform); the prefix must be canonical.","function":"buldoz::cidrnetmask@1","params":[{"description":"A canonical IPv4 CIDR prefix.","name":"prefix","schema":{"type":"string"}}],"return":{"schema":{"type":"string"}},"summary":"The dotted-decimal netmask of an IPv4 CIDR prefix."}

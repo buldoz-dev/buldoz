@@ -1,0 +1,19 @@
+{
+  "function": "buldoz::base64encode@1",
+  "summary": "Encodes a string's UTF-8 bytes as base64.",
+  "description": "RFC 4648 § 4 with padding, over the UTF-8 bytes of s.",
+  "params": [
+    {
+      "name": "s",
+      "schema": {
+        "type": "string"
+      },
+      "description": "The text to encode."
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

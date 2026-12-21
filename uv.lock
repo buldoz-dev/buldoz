@@ -93,6 +93,7 @@ dependencies = [
     { name = "cel-expr-python" },
     { name = "cryptography" },
     { name = "jsonschema" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -104,6 +105,7 @@ requires-dist = [
     { name = "cel-expr-python", specifier = ">=0.1.4" },
     { name = "cryptography", specifier = ">=44" },
     { name = "jsonschema", specifier = ">=4.23" },
+    { name = "pyyaml", specifier = ">=6" },
 ]
 
 [[package]]

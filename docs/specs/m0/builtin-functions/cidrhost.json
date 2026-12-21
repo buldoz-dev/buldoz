@@ -1,0 +1,26 @@
+{
+  "function": "buldoz::cidrhost@1",
+  "summary": "Calculates a host address within a CIDR prefix.",
+  "description": "Terraform semantics: host hostnum of the prefix, negative counting from the end (-1 = last). The prefix must be canonical; the bare address is returned.",
+  "params": [
+    {
+      "name": "prefix",
+      "schema": {
+        "type": "string"
+      },
+      "description": "A canonical CIDR prefix."
+    },
+    {
+      "name": "hostnum",
+      "schema": {
+        "type": "integer"
+      },
+      "description": "The host number."
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

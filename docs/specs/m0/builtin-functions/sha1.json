@@ -1,0 +1,18 @@
+{
+  "function": "buldoz::sha1@1",
+  "summary": "SHA-1 of a string's UTF-8 bytes, lowercase hex.",
+  "params": [
+    {
+      "name": "s",
+      "schema": {
+        "type": "string"
+      },
+      "description": "The text to hash."
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}
