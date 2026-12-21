@@ -250,7 +250,8 @@ implementation settled:
   object read as the prior state, nothing applied, as the apply's import +
   update sends it) when the engine's diff of it — markers included — is not
   empty: paths the provider plans as they are drop out of the adopt's
-  `diff`, its `requires_replace` is a warning. ◆ A request the plan cannot fill (`--no-secrets`, no store keys)
+  `diff`, its `requires_replace` is a warning, and its planned values are
+  what dependents see of the adopted object. ◆ A request the plan cannot fill (`--no-secrets`, no store keys)
   is planned by the diff alone with a warning (`planned without the
   provider's own plan`), the apply deciding under the envelope rule.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,
@@ -271,6 +272,18 @@ as provider-computed — and secrets a `--no-secrets` plan did not resolve:
 those carry the ref, `{"$t":"unknown","from":…,"secret":R}`, resolved at
 apply with the `secrets` phase ([10](10-credentials.md#plan-without-secrets);
 **(proposal, step 12)**).
+
+◆ **(proposal, #40)** An object this plan **adopts** is an existing object:
+the planner read it to check the adopt, and that read is authoritative.
+Its attributes the program does not set are the read's values — its
+read-only ones (an `AWS::Organizations::Account`'s provider-assigned
+`AccountId`, an ARN), never its provider-computed ones (unknown, `certain:
+false`: the apply always sends the adopt's update, markers at least) — and,
+for a plain provider's type, the provider's plan of the adopt's update (a
+planned value: known when it keeps it, unknown when it replans it), as for
+an updated row. Before, every attribute of an adopted
+object was unknown, and so every dependent value (a policy over its ARN,
+an export of its id).
 
 ◆ **(proposal, review of 12-18)** A `cel` value ([01](01-ir.md)) over such
 a value stays an expression: `{"$t":"cel","src":S,"env":{name: plan value}}`,

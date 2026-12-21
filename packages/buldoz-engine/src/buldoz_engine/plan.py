@@ -470,6 +470,7 @@ def plan(
                 if found:
                     decisions[address] = _adopt_decision(
                         node, obs, entries[address], codec_for(node["backend"]), store_id, stack, warnings)
+                    knowledge.adopted.add(address)  # its read is authoritative (#40)
                 elif node["adopt"].get("if_missing", "fail") == "create":
                     decisions[address] = {"kind": "create", "reason": "adopt target missing: create"}
                     knowledge.replaced.add(address)
@@ -481,6 +482,7 @@ def plan(
                 # object (our store, stack and address markers) and no row
                 # tracks it: adopt it, a create would duplicate it
                 decisions[address] = {"kind": "adopt", "identifier": obs["identifier"], "unrecorded": True}
+                knowledge.adopted.add(address)
             elif address in vanished:
                 decisions[address] = {"kind": "create", "reason": f"alias source {vanished[address]} was deleted "
                                                                   "outside: created here, no move (14)"}
@@ -549,8 +551,12 @@ def plan(
                        private=row.get("private") if existing else None)
 
     def adopted(address: str, entries_: list[dict[str, Any]]) -> None:
-        """What the adopt of ``address`` changes (#40)."""
+        """What the adopt of ``address`` changes (#40). The apply always sends
+        its update (markers at least): its provider-computed attributes may
+        change, as an updated object's; its read-only ones are as read."""
         adopt_diffs[address] = entries_
+        knowledge.updated.add(address)
+        knowledge.invalidate()
 
     for level in _levels(order, nodes):
         pending: list[Any] = []
@@ -635,13 +641,15 @@ def plan(
                 raise PlanError.one("plan.provider", f"{address}: the provider refused to plan it: "
                                     f"{getattr(answer, 'message', None) or answer}", nodes[address].get("origin"))
             if decisions.get(address, {}).get("kind") == "adopt":
-                # what the provider plans as it is drops out (#40)
+                # what the provider plans as it is drops out; its planned values
+                # are what dependents see of the adopted object (#40)
                 kept, _ = filter_diff(adopt_diffs[address], answer, entries[address])
                 if answer.requires_replace:
                     warnings.append({"address": address, "message": (
                         f"{address}: the provider requires a new object for "
                         f"{', '.join('/'.join(map(str, p)) for p in answer.requires_replace)}: the adopt's update "
                         "cannot change the adopted object there")})
+                knowledge.provider_planned[address] = answer
                 adopted(address, kept)
                 continue
             if not req.existing:  # a create: what dependents see of the new object

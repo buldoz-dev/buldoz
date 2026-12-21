@@ -1,5 +1,6 @@
 """#40 through the CLI: an adopt's diff in `bdz plan`, `--strict` refusing an
-adopted object that differs (exit 3)."""
+adopted object that differs (exit 3), and an export of a value the adopt
+read known at plan."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ def test_adopt_diff_strict_and_known_values(project, control):
     lines = shown.stdout.splitlines()
     at = next(i for i, line in enumerate(lines) if line.startswith("  < adopt") and " legacy " in line)
     assert "      size: 5 → 2" in lines[at:at + 4]
+    assert f"  export legacy_arn: added = {obj['properties']['Arn']}" in lines  # not "known after apply"
     strict = project.bdz("plan", "--strict", "--json", *args)
     assert strict.code == 3
     [finding] = strict.event("plan")["summary"]["strict_findings"]

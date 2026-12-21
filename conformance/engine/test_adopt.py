@@ -183,3 +183,16 @@ def test_adopt_of_a_differing_object_shows_the_diff_and_fails_strict(engine, con
     assert by_name(control, "legacy-t")["properties"]["Size"] == 2
     assert engine.plan(ADOPT, case="tagged", legacy_id=legacy_id)["actions"] == []
 
+
+def test_adopted_object_values_are_known_at_plan(engine, control):
+    obj = legacy_tagged(control)
+    plan = engine.plan(ADOPT, case="tagged", legacy_id=obj["identifier"]["Id"])
+    [consumer] = [a for a in plan["actions"] if a["address"] == "consumer"]
+    assert consumer["after"]["Target"] == obj["properties"]["Arn"]  # read-only: as the adopt read it
+    # provider-computed: the adopt's update (its markers) rewrites it
+    [follower] = [a for a in plan["actions"] if a["address"] == "follower"]
+    [label] = follower["after"]["Labels"]
+    assert label["$t"] == "unknown" and label["from"] == {"address": "legacy_t", "path": ["Endpoint"]}
+    result = engine.run(ADOPT, case="tagged", legacy_id=obj["identifier"]["Id"])
+    assert_done(result)
+    assert by_name(control, "consumer-1")["properties"]["Target"] == obj["properties"]["Arn"]

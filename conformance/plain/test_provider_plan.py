@@ -198,7 +198,8 @@ def test_wp13_an_order_only_set_difference_is_no_change():
 def test_wp13_adopt_is_planned_by_the_provider_from_the_object_read(tf_engine, control, monkeypatch):
     """An adopt's update is planned by the provider too, from the object the
     adopt read (the imported prior): what it plans as it is (its own
-    spelling) is no difference."""
+    spelling) is no difference, and its planned values are what dependents
+    see — an attribute it keeps is known at plan, one it replans unknown."""
     from buldoz_engine import provider_plan
 
     seen: list[list[str]] = []
@@ -218,3 +219,13 @@ def test_wp13_adopt_is_planned_by_the_provider_from_the_object_read(tf_engine, c
     [action] = by_address(tf_engine.plan("adopt.py", case="single", value="bye"))["legacy_s"]
     assert action["diff"] == [{"path": ["Value"], "class": "config", "before": "hello", "after": "bye"}]
 
+    seen.clear()
+    obj = control.control("create", instance=ENGINE_INSTANCE, type="fake:Tagged", properties={"Name": "legacy-t", "Size": 2})
+    plan = tf_engine.plan("adopt.py", case="tagged", legacy_id=obj["identifier"]["Id"])
+    assert "legacy_t" in seen[0] and ["consumer", "follower"] in seen  # the adopt first, its dependents after
+    actions = by_address(plan)
+    assert actions["legacy_t"][0]["diff"] == []
+    assert actions["consumer"][0]["after"]["Target"] == obj["properties"]["Arn"]  # planned as it is
+    [label] = actions["follower"][0]["after"]["Labels"]  # recomputed on every write: planned unknown
+    assert label["$t"] == "unknown" and label["from"] == {"address": "legacy_t", "path": ["Endpoint"]}
+    assert_done(tf_engine.run("adopt.py", case="tagged", legacy_id=obj["identifier"]["Id"]))
