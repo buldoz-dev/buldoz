@@ -346,7 +346,7 @@ def _with_values(exports: list[Mapping[str, Any]], values: Mapping[str, Any]) ->
 
 
 def _action_brief(action: Mapping[str, Any]) -> dict[str, Any]:
-    return {k: action[k] for k in ("id", "kind", "address", "type", "reason") if k in action}
+    return {k: action[k] for k in ("id", "kind", "address", "type", "reason", "not_observable") if k in action}
 
 
 def _changes(plan: Mapping[str, Any]) -> dict[str, int]:

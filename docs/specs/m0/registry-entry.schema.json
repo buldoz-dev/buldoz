@@ -309,6 +309,11 @@
     "cbd_default": {
       "description": "Default create_before_destroy; absent = the rule of 12 § A6 (true for provider-assigned/autonamed identity, false for a literal natural key).",
       "type": "boolean"
+    },
+    "schema_version": {
+      "description": "Version of the type's state shape (19 § State): project providers declare it (the class's schema_version, default 1). A row whose provider_schema is older is upgraded through the provider's UpgradeResourceState before diffing; a newer one is refused. Absent: 1.",
+      "type": "integer",
+      "minimum": 1
     }
   },
   "$defs": {

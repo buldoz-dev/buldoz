@@ -491,12 +491,22 @@ Spec and full test text: [19 § Conformance](19-project-providers.md#conformance
 The sample project provider lives in this suite
 (`conformance/fixtures/project`; the engine repository never depends on a
 provider repository); the contract kit (CF-02) runs against it unchanged.
+**(PP2)** Its types: `hooks:Webhook` (observable, `tags` ownership, a
+sensitive input), `hooks:Marker` (no `read`: not observable; idempotent
+delete taking the row's `prior`), `hooks:ApiKey` (observable, `state_only`,
+a generated sensitive output). Its "remote API" is a JSON file per type the
+tests edit out of band, with a call log, one-shot error injection and a
+die-after-the-work switch (the module docstring).
 
 | ID | Status |
 |---|---|
 | PP-01 Declaration and bundle | ✅ PP1 (`conformance/project`) |
 | PP-03 Fingerprint | ✅ PP1 (`conformance/project`) |
-| PP-02, PP-04 … PP-14 | **(proposal, design)** — PP2–PP5 ([19 § Build order](19-project-providers.md#build-order)) |
+| PP-02 Contract | ✅ PP2 (`conformance/project/test_pp02_contract.py`): the contract kit against the sample worker, the checks needing a late tag, a derived identity or an LRO skipped (`Driver.roles`, the kit's `CheckSkipped`; `global_pids`: no `identity_config`); the plain tfplugin6 checks are not run — the worker serves tfplugin6 `UpgradeResourceState` only (PP-06), the engine never drives a project provider through the plain layer; a full run converges; injected errors keep their class; the worker killed at C2 on a create → started again, the object found by its markers, no duplicate |
+| PP-06 State | ✅ PP2 (`test_pp06_state.py`) |
+| PP-07 Not observable | ✅ PP2 (`test_pp07_pp08_observe.py`; recover of interrupted create (C1, C4), update and delete in `test_pp07_recover.py`, the PP-13 rules on the sample's `Marker`) |
+| PP-08 Observable type | ✅ PP2 (`test_pp07_pp08_observe.py`) |
+| PP-04, PP-05, PP-09 … PP-14 | **(proposal, design)** — PP3–PP5 ([19 § Build order](19-project-providers.md#build-order)) |
 
 ## FN. Provider functions (`FN-`) — design
 

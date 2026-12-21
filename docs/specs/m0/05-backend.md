@@ -284,6 +284,16 @@ deadline: …                    # from lifecycle.timeouts
   cloud whose write merges instead keeps the dropped keys, which the
   provider removes after it. An engine that does not send `owned_tags`:
   the keys of `prior.applied`'s tag property stand for them.
+- **Delete prior (PP2).** A `delete` carries the row's last state as
+  `prior` — `applied` (its `applied_inputs`), `observed`, `private` — and a
+  deposed object's delete its own (`deposed[].applied`, 03): what to tear
+  down once the node left the program (a project provider's
+  `delete(identifier, prior, ctx)`, `bdz.Command`'s delete command,
+  [19 § Authoring](19-project-providers.md#authoring)). The identifier may be
+  absent: the row of a not-observable type whose create was interrupted
+  has none, and its cleanup delete still runs (19 § Not observable
+  resources). A plain provider gets no `prior` on delete (its layer reads
+  the object). A provider that ignores it loses nothing.
 - **Nested members ◆** (O-20 of buldoz-aws, 12-18). `prior.applied` is the
   row's `applied_inputs` (sensitive values as their HMAC markers; empty after
   a rebuild or an import: `applied_unknown`). A provider whose change

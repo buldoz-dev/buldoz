@@ -19,6 +19,11 @@ A ``[providers] <kind> = { project = "…" }`` entry is resolved here, from
   cache is rebuilt from the code whose fingerprint matches the lock: that
   code is the reviewed code).
 
+PP2 adds the state side (19 § State): ``upgrade_rows`` brings the rows a
+project type recorded with an older ``schema_version`` to the declared one
+through the worker's ``UpgradeResourceState``, before observe and plan, and
+refuses a row newer than the code.
+
 Everything here is lazy: a project without ``project =`` entries never
 imports this module (perf: `bdz --help`, plan_noop budgets).
 """
@@ -35,7 +40,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-__all__ = ["cache_root", "ensure_bundle", "lock_entry", "source_manifest", "write_declaration"]
+__all__ = ["StateNewerThanCode", "cache_root", "ensure_bundle", "lock_entry", "source_manifest", "upgrade_rows",
+           "write_declaration"]
 
 # 19 § Fingerprint and lock: what the canonical source manifest excludes.
 _EXCLUDED_DIRS = ("__pycache__", "node_modules")
@@ -276,3 +282,69 @@ def _write_cached(kind: str, entries: list[dict[str, Any]], fingerprint: str) ->
         return root
     finally:
         shutil.rmtree(build, ignore_errors=True)
+
+
+# --------------------------------------------------------------------------- state upgrades (PP2)
+
+
+class StateNewerThanCode(Exception):
+    """19 § State: a row's ``provider_schema`` is newer than the type's
+    declared ``schema_version`` — provider code older than its state."""
+
+
+_LIVE = ("live", "partial", "tainted")
+
+
+def upgrade_rows(rows: Mapping[str, Mapping[str, Any]], bundles: Mapping[str, Any], clients: Mapping[str, Any],
+                 backends: Mapping[str, Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """19 § State: ``{address: upgraded row data}`` for the live rows of
+    project types whose ``provider_schema`` is older than the entry's
+    ``schema_version`` (absent: 1). The worker's ``UpgradeResourceState`` is
+    called once per row with the recorded version and the row's state — its
+    applied inputs (as sent, secrets as HMACs) over its last observed values;
+    the answer becomes ``applied_inputs`` (its non-output values),
+    ``observed`` (all of it) and, when its identifier outputs changed, the
+    identifier and pid (05's engine-built format). ``private`` passes
+    unchanged. Raises ``StateNewerThanCode`` for a row newer than the code;
+    a refused upgrade raises the worker's ``ProviderError``."""
+    from buldoz_core import digest
+    from buldoz_core.jcs import canonical_str
+
+    out: dict[str, dict[str, Any]] = {}
+    for address, data in sorted(rows.items()):
+        if data.get("status") not in _LIVE or not data.get("type"):
+            continue
+        backend = data.get("backend")
+        backend_id = backend if isinstance(backend, str) else (backend or {}).get("id")
+        kind = (backends.get(backend_id) or {}).get("kind")
+        client = clients.get(kind) if kind else None
+        if not getattr(client, "project", False):
+            continue
+        type_name = data["type"]
+        bundle = bundles.get(type_name.split(":", 1)[0])
+        if bundle is None:
+            continue
+        entry = bundle.entry(type_name)
+        declared = int(entry.get("schema_version") or 1)
+        recorded = int(data.get("provider_schema") or 1)
+        if recorded > declared:
+            raise StateNewerThanCode(
+                f"{address} ({type_name}) was written with schema_version {recorded}; the provider code declares "
+                f"{declared}: provider code older than its state (19 § State) — restore the newer code")
+        if recorded == declared:
+            continue
+        state = {**(data.get("observed") or {}), **(data.get("applied_inputs") or {})}
+        upgraded = client.upgrade_state(type_name, recorded, state)
+        read_only = {str(p[0]) for p in entry.get("read_only") or []}
+        applied = {k: v for k, v in upgraded.items() if k not in read_only}
+        new = dict(data)
+        new.update({"observed": dict(upgraded), "provider_schema": declared})
+        if not data.get("applied_unknown"):  # after a rebuild nothing was applied: it stays unknown
+            new.update({"applied_inputs": applied, "applied_hash": digest(applied)})
+        primary = [str(p[0]) for p in (entry.get("identity") or {}).get("primary") or []]
+        identifier = {k: upgraded[k] for k in primary if k in upgraded}
+        if primary and len(identifier) == len(primary) and identifier != data.get("identifier"):
+            new["identifier"] = identifier
+            new["pid"] = f"{kind}/{type_name}/{canonical_str(identifier)}"
+        out[address] = new
+    return out

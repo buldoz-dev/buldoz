@@ -27,6 +27,8 @@ plan.adopt_foreign          adopt of an object carrying another owner's markers
                             without takeover (or owned by this stack elsewhere)
 plan.takeover_move          takeover from another stack of the same store: that
                             is a move between stacks (14), declared with an alias
+plan.not_observable         adopt of a type that cannot be read (19 § Not observable
+                            resources): nothing to adopt from
 plan.strict_findings        --strict and the plan has strict findings (09)
 ==========================  ===================================================
 """
@@ -53,7 +55,7 @@ from .knowledge import Knowledge, UnresolvableRef, contains_unknown, first_unkno
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .moves import child_of, move_refusal
-from .observe import observation_hash
+from .observe import not_observable, observation_hash
 from .provider_plan import Deferred, filter_diff
 from .registry_pins import registry_banner
 from .remote import output_sensitive
@@ -459,6 +461,10 @@ def plan(
         row = knowledge.row_live(address)
         obs = observations.get(address)
         if row is None:
+            if node.get("adopt") and not_observable(entries[address]):
+                raise PlanError.one("plan.not_observable",
+                                    f"{address}: {node['type']} cannot be adopted: the type has no read, it is not "
+                                    "observable (19 § Not observable resources)", node.get("origin"))
             if node.get("adopt"):
                 found = obs and not obs.get("absent")
                 if found:
@@ -490,7 +496,13 @@ def plan(
             knowledge.recreated.add(address)
             strict_findings.append({"kind": "drift", "address": address, "message": f"{address} was deleted outside"})
         elif row.get("status") == "tainted":
-            decisions[address] = {"kind": "replace", "reasons": ["tainted"]}
+            # 19 § Not observable resources: an interrupted action on a type
+            # recover cannot verify leaves the row tainted with its reason; the
+            # replace deletes first (the cleanup), then creates.
+            reason = row.get("taint_reason") or "tainted"
+            decisions[address] = {"kind": "replace", "reasons": [reason]}
+            if row.get("taint_reason"):
+                decisions[address]["delete_first"] = True
             knowledge.replaced.add(address)
     knowledge.invalidate()
 
@@ -665,7 +677,7 @@ def plan(
             if lifecycle.get("protect"):
                 raise PlanError.one("plan.protected", f"{address} is protected and this plan replaces it "
                                     f"({'; '.join(decision['reasons'])})", node.get("origin"))
-            mode = _replace_mode(node, entry, knowledge)
+            mode = "dbr" if decision.get("delete_first") else _replace_mode(node, entry, knowledge)
             reason = "; ".join(decision["reasons"])
             first = sorted(d for d in _deps_of(node) if replace_modes.get(d) == "dbr")
             if mode == "cbd" and first:
@@ -811,6 +823,7 @@ def plan(
                  "kind": "delete", "pid": old["pid"], "reason": "deposed"}, f"deposed{i}")
 
     _wire_dag(actions, by_node, nodes, state, effective_rows, decisions)
+    _mark_not_observable(actions, entries, registries)
 
     # ---- --target (13): actions only under the target subtrees
     targets = list(subtrees or [""])
@@ -1172,6 +1185,25 @@ def _replace_on_changed(node: Mapping[str, Any], row: Mapping[str, Any], knowled
     return previous is not None and previous != digest(resolved)
 
 
+def _mark_not_observable(actions: list[dict[str, Any]], entries: Mapping[str, Mapping[str, Any]],
+                         registries: Mapping[str, Bundle]) -> None:
+    """19 § Not observable resources: the plan marks the actions of a type
+    that cannot be read, so a reviewer knows the engine trusts the row."""
+    seen: dict[str, bool] = {}
+    for action in actions:
+        type_name = action["type"]
+        if type_name not in seen:
+            entry = entries.get(action["address"])
+            if entry is None or entry.get("type") != type_name:
+                try:
+                    entry = registries[type_name.split(":", 1)[0]].entry(type_name)
+                except Exception:  # noqa: BLE001 - an unknown type: refused elsewhere
+                    entry = {}
+            seen[type_name] = not_observable(entry)
+        if seen[type_name]:
+            action["not_observable"] = True
+
+
 def _replace_mode(node: Mapping[str, Any], entry: Mapping[str, Any], knowledge: Knowledge) -> str:
     """12 § A6 default; FE-21: CBD with a literal natural key is an error."""
     natural = [p[0] for p in (entry.get("identity") or {}).get("natural_key") or []]
@@ -1469,7 +1501,7 @@ def _preconditions(state, nodes, foreign, read_foreign, resolved, foreign_export
     acted = {a["address"] for a in actions}
     for address in sorted(acted):
         obs = observations.get(address)
-        if obs is None:
+        if obs is None or obs.get("not_observable"):  # 19: O := A, nothing to check at apply
             continue
         stored = ((state.get(address) or {}).get("data") or {}).get("observed")
         item = {"hash": observation_hash(obs, stored),

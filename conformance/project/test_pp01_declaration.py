@@ -38,7 +38,7 @@ def test_pp01_declaration_resolves_bundles_and_pins(project):
     assert ir["backends"] == {"hooks.default": {"kind": "hooks", "config": {}}}
     assert sorted(r["type"] for r in ir["resources"]) == ["hooks:Marker", "hooks:Webhook"]
     index = json.loads((bundle / "index.json").read_text("utf-8"))
-    assert sorted(index) == ["hooks:Marker", "hooks:Webhook"]
+    assert sorted(index) == ["hooks:ApiKey", "hooks:Marker", "hooks:Webhook"]
 
     # Cache hit: the second resolve starts exactly one worker fewer (the
     # bundle generation's one — "worker started once"), and changes nothing.

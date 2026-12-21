@@ -791,10 +791,13 @@ def rebuild(
         secret_values = SecretValues(secrets, auth=auth)
         if program is not None:
             entry = _entry_file(program)
+            # a project provider's namespace: the default backend {kind, config: {}} (19, as run.py)
+            project_ns = {kind for kind, spec in providers.items() if isinstance(spec, Mapping) and spec.get("project")}
             hello = {
                 "stack": stack, "project": project, "backends": {}, "config": dict(config or {}),
                 "registries": {ns: {"root": json.loads((Path(p) / "manifest.json").read_text())["root"],
-                                    "path": str(p)} for ns, p in registries.items()},
+                                    "path": str(p), **({"project": True} if ns in project_ns else {})}
+                               for ns, p in registries.items()},
             }
             rows = {r.address: r.data for r in store.list_resources(stack, include_gone=True)}
             knowledge = _SynthKnowledge(bundles, rows=rows, store_id=store_id, stack=stack, secrets=secret_values,

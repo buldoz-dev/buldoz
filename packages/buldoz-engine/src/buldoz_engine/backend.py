@@ -8,6 +8,12 @@ see below), checks the identity of every (backend
 instance, phase) with ``WhoAmI`` (10 § Identity check) and exposes the
 semantic operations as Python calls returning plain data.
 
+A project provider's worker (19, ``project=True``) is the same client: a
+worker found dead is started again before the next call (at most
+``WORKER_RESTARTS`` times per client: the journal and recover rules cover
+the call whose answer was lost), and ``upgrade_state`` sends tfplugin6
+``UpgradeResourceState`` on its channel (19 § State).
+
 A provider without the extension is a plain Terraform provider: with a
 plain-provider overlay (``plain_overlay`` or ``BULDOZ_PLAIN_OVERLAYS``) every
 operation goes through the tfplugin fallback layer of ``plain.py`` (step 17);
@@ -80,6 +86,8 @@ ERROR_CLASSES = {
 _PHASES = {"resolve": pb.PHASE_RESOLVE, "observe": pb.PHASE_OBSERVE, "secrets": pb.PHASE_SECRETS,
            "apply": pb.PHASE_APPLY}
 _OPS = {"create": pb.ApplyRequest.CREATE, "update": pb.ApplyRequest.UPDATE, "delete": pb.ApplyRequest.DELETE}
+# 19 § The worker: how many times a project provider's dead worker is started again
+WORKER_RESTARTS = 3
 
 
 class BackendError(RuntimeError):
@@ -396,8 +404,11 @@ class BackendClient:
     def __init__(self, kind: str, command: Sequence[str], *, env: Mapping[str, str] | None = None,
                  timeout: float = 30.0, binary: str | None = None,
                  plain_overlay: str | os.PathLike[str] | Mapping[str, Any] | None = None,
-                 schema_key: str | None = None, pin: str | None = None):
+                 schema_key: str | None = None, pin: str | None = None, project: bool = False):
         self.kind = kind
+        # 19: a project provider's worker (``pin`` is its code fingerprint)
+        self.project = project
+        self._restarts = 0
         # The plan's pin for this binary when the caller vouches for it (an
         # installed provider: this platform's zip hash in buldoz.lock, the
         # installer verified the executable against it), else None: the
@@ -520,7 +531,58 @@ class BackendClient:
     def stub(self) -> pb_grpc.ExtensionStub:
         if self._stub is None:
             raise BackendError(f"backend {self.kind} is not started")
+        if self.project:
+            self._revive()
         return self._stub
+
+    def _revive(self) -> None:
+        """19 § The worker: a project provider's worker that died (a crash, a
+        kill) is started again before the next call, at most
+        ``WORKER_RESTARTS`` times; past that the calls fail ``UNAVAILABLE``
+        (``Transient``)."""
+        client = self._client
+        if client is None or client.process.poll() is None:
+            return
+        with self._lock:
+            if self._client is not client or self._restarts >= WORKER_RESTARTS:
+                return
+            self._restarts += 1
+            log.warning("project provider %s: worker exited (code %s); starting it again (%d of %d)", self.kind,
+                        client.process.returncode, self._restarts, WORKER_RESTARTS)
+            try:
+                client.channel.close()
+            except Exception:  # noqa: BLE001 - the process is gone already
+                pass
+            env = provider_env(self._env)
+            self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
+                                  socket_dir=self._socket_dir, timeout=self._timeout)
+            self._stub = perf.wrap_stub(pb_grpc.ExtensionStub(self._client.channel))
+
+    def upgrade_state(self, type_name: str, version: int, state: Mapping[str, Any]) -> dict[str, Any]:
+        """19 § State: tfplugin6 ``UpgradeResourceState`` of a project
+        provider's row recorded at ``version``; the upgraded state. A refusal
+        (a state newer than the code, no ``upgrade``) raises ``ProviderError``
+        with the class its diagnostic names."""
+        from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2 as tf
+        from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2_grpc as tf_grpc
+
+        _ = self.stub  # started, revived
+        assert self._client is not None
+        request = tf.UpgradeResourceState.Request(
+            type_name=type_name, version=int(version),
+            raw_state=tf.RawState(json=json.dumps(dict(state), ensure_ascii=False).encode("utf-8")))
+        try:
+            resp = tf_grpc.ProviderStub(self._client.channel).UpgradeResourceState(request, timeout=self._timeout)
+        except grpc.RpcError as exc:
+            raise ProviderError("Fatal", f"UpgradeResourceState failed: {exc.details() or exc.code()}",
+                                code=f"rpc:{exc.code().name}") from None
+        errors = [d for d in resp.diagnostics if d.severity == tf.Diagnostic.ERROR]
+        if errors:
+            summary = errors[0].summary
+            cls, _, code = summary.partition(": ")
+            raise ProviderError(cls if cls in ERROR_CLASSES.values() else "Fatal", errors[0].detail or summary,
+                                code=code or summary)
+        return json.loads(resp.upgraded_state.json) if resp.upgraded_state.json else {}
 
     def _describe(self) -> dict[str, Any]:
         try:

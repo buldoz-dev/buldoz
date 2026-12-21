@@ -30,6 +30,7 @@ other tools, controllers or humans on paths Buldoz never set are
 | Write-only path | no (cannot be observed) | — | — |
 | Sensitive path (a secret or a sensitive value, at any depth: `Environment.Variables.DB_PASSWORD`) | no — `O` is never read there ([03](03-state.md#three-way-diff)); ◆ review of 12-18, DX audit E1: before, a secret inside a map was a `revert` on every plan | — | — |
 | `unverified` (after rebuild, `A` unknown) | no | `update` | — (shown, not a failure) |
+| **(PP2)** A type that cannot be read ([19 § Not observable resources](19-project-providers.md#not-observable-resources)) | never: `O := A`, never read | — | — (nothing to fail on) |
 | Object changed between plan and apply | no — staleness | action `stale` ([08](08-plan.md#apply)) | same |
 
 ## `--strict`
@@ -76,6 +77,10 @@ default leans on bulk reads, which cost per type, not per resource.
 | `auto` (default) | Types with a bulk owner selector: **always** observed at plan (one paged list per type × account × region, run in parallel). Types without one: read per resource if `observed_at` is older than `max_age` or invalidated by an event. |
 | `full` | Every resource read, ignoring the cache. |
 | `none` | Cache only. Plan marked `refresh: none`; drift detection not asserted. Refused with `--strict`. |
+
+**(PP2)** Whatever the mode, a type that cannot be read is never read (its
+rows serve `O := A`), and `bdz refresh` skips its rows (its summary lists
+them as `not_observable`).
 
 - `max_age` default **10 minutes**, overridable per stack and per type in the
   stack settings.

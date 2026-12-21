@@ -208,8 +208,9 @@ def _clients(providers: Mapping[str, Any], registries: Mapping[str, str | Path] 
             overlay = spec.get("plain_overlay") if isinstance(spec, Mapping) else None
             schema_key = spec.get("schema_key") if isinstance(spec, Mapping) else None
             pin = spec.get("pin") if isinstance(spec, Mapping) else None
+            project = bool(spec.get("project")) if isinstance(spec, Mapping) else False  # 19: a worker
             client = BackendClient(kind, command, env=env, binary=binary, plain_overlay=overlay,
-                                   schema_key=schema_key, pin=pin).start()
+                                   schema_key=schema_key, pin=pin, project=project).start()
             started.append(client)
             clients[kind] = client
     except BaseException:
@@ -528,6 +529,14 @@ def _run(
                 rows, row_data, ir = do_synth()
                 foreign_rows = _alias_sources(store, ir, stack, known_stacks)
 
+        # ---- 19 § State: rows of project types recorded with an older
+        # schema_version are upgraded by their worker before anything diffs them
+        if any(getattr(c, "project", False) for c in clients.values()):
+            try:
+                rows, row_data = _upgrade_project_rows(rows, row_data, bundles, clients, all_backends, settings)
+            except _UpgradeRefused as exc:
+                return refused(str(exc), ir)
+
         # ---- events (05 § events) → observe → plan
         with perf.phase("resolve"):
             resolved, _ = resolve(ir, bundles)
@@ -592,6 +601,7 @@ def _run(
                              message=f"--strict: {len(findings)} strict finding(s): "
                                      + "; ".join(f"{f['kind']}: {f['message']}" for f in findings))
         artifact["summary"]["warnings"].extend(reader.warnings)  # moved rows followed (16)
+        artifact["summary"]["warnings"].extend(settings.pop("_plan_warnings", []))  # state upgrades (19)
         for item in report["partial"]:
             artifact["summary"]["warnings"].append({
                 "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}"
@@ -623,7 +633,7 @@ def _run(
                         if plan_dir is not None else None)
             return RunResult("planned", artifact, digest_, ir, observations, plan_path=path, permissions_check=checked)
         perf.count("actions", len(artifact["actions"]))
-        if not artifact["actions"] and not needs_bookkeeping(artifact, store):
+        if not artifact["actions"] and not needs_bookkeeping(artifact, store) and not settings.get("_upgrades"):
             return RunResult("finished", artifact, digest_, ir, observations, recovery=recovery)
         confirm = settings.get("_confirm")
         if confirm is not None and not confirm(artifact):
@@ -659,6 +669,42 @@ def _run(
     finally:
         starting.close()
 
+
+
+class _UpgradeRefused(Exception):
+    """19 § State: a row newer than its provider code, or an upgrade the
+    worker refused: the run is refused before any plan."""
+
+
+def _upgrade_project_rows(rows: list[Any], row_data: dict[str, Any], bundles: Mapping[str, Bundle],
+                          clients: Mapping[str, BackendClient], backends: Mapping[str, Any],
+                          settings: dict[str, Any]) -> tuple[list[Any], dict[str, Any]]:
+    """19 § State (``project_providers.upgrade_rows``): the run plans with the
+    upgraded rows; an apply writes them first (``settings["_upgrades"]``, the
+    executor), a plan only shows them (a warning per row)."""
+    import dataclasses
+
+    from .backend import ProviderError
+    from .project_providers import StateNewerThanCode, upgrade_rows
+
+    try:
+        upgraded = upgrade_rows(row_data, bundles, clients, backends)
+    except StateNewerThanCode as exc:
+        raise _UpgradeRefused(str(exc)) from None
+    except ProviderError as exc:
+        raise _UpgradeRefused(f"state upgrade refused by the provider: {exc}") from None
+    if not upgraded:
+        settings.pop("_upgrades", None)
+        return rows, row_data
+    settings["_upgrades"] = {r.address: {"data": upgraded[r.address], "row_version": r.row_version}
+                             for r in rows if r.address in upgraded}
+    notes = settings.setdefault("_plan_warnings", [])
+    for address, data in sorted(upgraded.items()):
+        before = row_data[address].get("provider_schema") or 1
+        notes.append({"message": f"{address} ({data['type']}): state upgraded by its provider from schema_version "
+                                 f"{before} to {data['provider_schema']} (19 § State); the apply writes it"})
+    rows = [dataclasses.replace(r, data=upgraded[r.address]) if r.address in upgraded else r for r in rows]
+    return rows, {**row_data, **upgraded}
 
 
 def _plan_permissions(artifact: Mapping[str, Any], clients: Mapping[str, BackendClient], rows: list[Any],
@@ -968,8 +1014,8 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
         written = 0
         for address in sorted(live):
             obs = observations.get(address)
-            if obs is None or obs.get("absent") or obs.get("cached"):
-                continue
+            if obs is None or obs.get("absent") or obs.get("cached") or obs.get("not_observable"):
+                continue  # 19 § Not observable resources: refresh skips them
             row = store.get_resource(stack, address)
             if row.data.get("status") != "live" or row.data.get("pid") != obs.get("pid"):
                 # the rows were read before the lease: a replace (or delete)
@@ -989,6 +1035,9 @@ def _refresh(*, store: Store, stack: str, rows: Mapping[str, Mapping[str, Any]],
         if cursors:
             _save_cursors(store, stack, cursors)
         summary = {"refreshed": written, "absent": sorted(a for a, o in observations.items() if o.get("absent"))}
+        skipped = sorted(a for a, o in observations.items() if o.get("not_observable"))
+        if skipped:
+            summary["not_observable"] = skipped
         store.end_run(run_id, "finished", summary)
     except BaseException:
         try:
