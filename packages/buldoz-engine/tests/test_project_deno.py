@@ -1,27 +1,33 @@
 """Deno project providers, the engine's side (19 § The worker, § Allowances;
-PP5): the permission flags derived from ``allow``, the channel to the Deno
-host (with a stand-in process), the stand-in classes the SDK host calls, the
-SDK and runtime labels of the lock entry, and the runtime a ``[providers]``
-entry resolves to. The whole worker runs in the conformance suite
-(project/test_pp10_deno.py)."""
+PP5): the permission flags derived from ``allow`` and the variables the
+engine passes, the worker's command and environment, the per-launch worker
+directory, the SDK and runtime labels of the lock entry, and the runtime a
+``[providers]`` entry resolves to. The worker itself (the Deno host,
+buldoz-javascript) runs in the conformance suite (project/test_pp10_deno.py)."""
 
 from __future__ import annotations
 
 import json
-import sys
-import time
-from datetime import UTC, datetime
+import os
 from pathlib import Path
 
 import pytest
 
-from buldoz_engine import project_deno
 from buldoz_engine.config import ConfigError, load_project
-from buldoz_engine.project_deno import DenoWorker, WorkerFailure, deno_flags, proxy_class
-from buldoz_engine.project_providers import _deno_sdk_label
+from buldoz_engine.project_providers import (
+    DENO_HOST_MODULE,
+    HOST_VARIABLES,
+    WORKER_DIR,
+    _deno_sdk_label,
+    deno_command,
+    deno_flags,
+    worker_launch,
+)
 
-BASE = {"boundary": "/p/providers/hooks", "code": [], "tmp": "/tmp/bdz-hooks-1", "config": "/p/deno.json",
-        "channel_in": "/dev/fd/5", "channel_out": "/dev/fd/8"}
+BASE = {"boundary": "/p/providers/hooks", "code": [], "declaration": "/p/.buldoz/providers/hooks.json",
+        "config": "/p/deno.json", "passed": []}
+SOCKET = f"{WORKER_DIR}/plugin.sock"
+TMP = f"{WORKER_DIR}/tmp"
 
 
 def _value(flags: list[str], name: str) -> list[str]:
@@ -29,29 +35,40 @@ def _value(flags: list[str], name: str) -> list[str]:
     return found
 
 
-def test_default_flags_deny_everything():
+def test_default_flags_deny_everything_but_the_hosts_own_needs():
     flags = deno_flags(**BASE, allow={})
     assert flags[:5] == ["--quiet", "--no-prompt", "--cached-only", "--no-lock", "--config=/p/deno.json"]
-    for flag in ("--deny-net", "--deny-run", "--deny-ffi", "--deny-sys"):
+    for flag in ("--deny-run", "--deny-ffi", "--deny-sys"):
         assert flag in flags
-    assert _value(flags, "--allow-read") == ["/p/providers/hooks", "/tmp/bdz-hooks-1", "/dev/fd/5"]
-    assert _value(flags, "--allow-write") == ["/tmp/bdz-hooks-1", "/dev/fd/8"]
-    assert _value(flags, "--allow-env") == ["BULDOZ_PROVIDER_IN", "BULDOZ_PROVIDER_OUT"]
-    assert not [f for f in flags if f.startswith(("--allow-net", "--allow-run", "--allow-sys", "--allow-ffi"))]
+    # the host's socket: the only network access, the only path besides the temp dir it may write
+    assert _value(flags, "--allow-net") == [f"unix:{SOCKET}"]
+    assert _value(flags, "--allow-read") == [SOCKET, TMP, BASE["declaration"], "/p/providers/hooks"]
+    assert _value(flags, "--allow-write") == [SOCKET, TMP]
+    assert _value(flags, "--allow-env") == [*HOST_VARIABLES, "TMPDIR"]
+    assert not [f for f in flags if f.startswith(("--allow-run", "--allow-sys", "--allow-ffi", "--allow-all",
+                                                  "--allow-import"))]
 
 
 def test_declared_allowances_become_flags():
     flags = deno_flags(**{**BASE, "code": ["/p/ops"]}, allow={
-        "run": True, "net": ["hooks.internal", "api:443"], "read": ["/p/data"], "write": ["/p/out", "/tmp/bdz-hooks-1"],
+        "run": True, "net": ["hooks.internal", "api:443"], "read": ["/p/data"], "write": ["/p/out", TMP],
         "env": ["HOOKS_*"]})
     assert "--allow-run" in flags and "--deny-run" not in flags
-    assert "--allow-net=hooks.internal,api:443" in flags and "--deny-net" not in flags
-    assert _value(flags, "--allow-read") == ["/p/providers/hooks", "/p/ops", "/tmp/bdz-hooks-1", "/dev/fd/5", "/p/data"]
-    assert _value(flags, "--allow-write") == ["/tmp/bdz-hooks-1", "/dev/fd/8", "/p/out"]  # no duplicate
-    assert _value(flags, "--allow-env") == ["BULDOZ_PROVIDER_IN", "BULDOZ_PROVIDER_OUT", "HOOKS_*"]
+    assert f"--allow-net=unix:{SOCKET},hooks.internal,api:443" in flags
+    assert _value(flags, "--allow-read") == [SOCKET, TMP, BASE["declaration"], "/p/providers/hooks", "/p/ops",
+                                             "/p/data"]
+    assert _value(flags, "--allow-write") == [SOCKET, TMP, "/p/out"]  # no duplicate
+    assert _value(flags, "--allow-env") == [*HOST_VARIABLES, "TMPDIR", "HOOKS_*"]
     assert "--allow-net" in deno_flags(**BASE, allow={"net": True})
     assert "--deny-run" in deno_flags(**BASE, allow={"run": False})
-    assert "--deny-net" in deno_flags(**BASE, allow={"net": []})
+    assert f"--allow-net=unix:{SOCKET}" in deno_flags(**BASE, allow={"net": []})
+
+
+def test_a_passed_variable_is_readable_without_allow_env():
+    """19 § Allowances (PP5): ``pass_env`` implies ``allow.env`` — the
+    variables the engine passes are readable; ``allow.env`` adds the others."""
+    flags = deno_flags(**{**BASE, "passed": ["HOOKS_TOKEN", "HOOKS_REGION"]}, allow={"env": ["HOME", "HOOKS_TOKEN"]})
+    assert _value(flags, "--allow-env") == [*HOST_VARIABLES, "TMPDIR", "HOOKS_TOKEN", "HOOKS_REGION", "HOME"]
 
 
 def test_a_comma_is_refused():
@@ -61,153 +78,47 @@ def test_a_comma_is_refused():
         deno_flags(**BASE, allow={"net": ["a,b"]})
 
 
-# --------------------------------------------------------------------------- the channel, with a stand-in
-
-STAND_IN = '''#!{python}
-import json, os, sys, threading, time
-inp = open(os.environ["BULDOZ_PROVIDER_IN"], "rb", buffering=0)
-out = open(os.environ["BULDOZ_PROVIDER_OUT"], "wb", buffering=0)
-lock = threading.Lock()
-print("stand-in stdout line", flush=True)
-print("stand-in stderr line", file=sys.stderr, flush=True)
-
-def read(n):
-    data = b""
-    while len(data) < n:
-        chunk = inp.read(n - len(data))
-        if not chunk:
-            sys.exit(0)
-        data += chunk
-    return data
-
-def send(message):
-    body = json.dumps(message).encode()
-    with lock:
-        out.write(len(body).to_bytes(4, "big") + body)
-
-def answer(request):
-    p = request["params"]
-    if request["method"] == "hello":
-        return send({{"id": request["id"], "result": {{"entries": {{}}, "types": {{}}, "hello": p}}}})
-    action = p["args"][0].get("action") if p["args"] and isinstance(p["args"][0], dict) else None
-    if action == "slow":
-        time.sleep(0.3)
-    if action == "exit":
-        os._exit(7)
-    if action == "fail":
-        return send({{"id": request["id"], "error": {{"class": "Throttled", "code": "TooFast",
-                                                    "message": "slow down", "retry_after": 2}}}})
-    send({{"id": request["id"], "result": {{"value": {{"echo": p, "token": "t-1234"}}, "secrets": ["token"]}}}})
-
-while True:
-    request = json.loads(read(int.from_bytes(read(4), "big")))
-    threading.Thread(target=answer, args=(request,)).start()
-'''
+def _deno_tree(tmp_path: Path) -> Path:
+    (tmp_path / "providers" / "hooks").mkdir(parents=True)
+    (tmp_path / "deno.json").write_text(json.dumps({"imports": {DENO_HOST_MODULE: "jsr:@buldoz-dev/buldoz@0.2.0/"
+                                                                                  "provider-host"}}), "utf-8")
+    deno = tmp_path / "bin" / "deno"
+    deno.parent.mkdir()
+    deno.write_text("#!/bin/sh\n", "utf-8")
+    deno.chmod(0o755)
+    return deno
 
 
-class Lines:
-    def __init__(self):
-        self.lines: list[str] = []
-
-    def write(self, text: str) -> None:
-        self.lines.append(text)
-
-    def flush(self) -> None:
-        pass
-
-
-@pytest.fixture
-def worker(tmp_path):
-    script = tmp_path / "deno"
-    script.write_text(STAND_IN.format(python=sys.executable), "utf-8")
-    script.chmod(0o755)
-    (tmp_path / "tmp").mkdir()
-    declaration = {"kind": "hooks", "project": str(tmp_path / "hooks"), "code": [], "root": str(tmp_path),
-                   "allow": {}, "runtime": "deno", "deno": {"executable": str(script), "config": None}}
-    lines = Lines()
-    started = DenoWorker(declaration, tmp_path / "tmp", lines)
-    started.lines = lines  # type: ignore[attr-defined]
-    yield started
-    started.stop()
+def test_the_worker_command_and_environment(tmp_path, monkeypatch):
+    deno = _deno_tree(tmp_path)
+    monkeypatch.setenv("BULDOZ_DENO", str(deno))
+    monkeypatch.setenv("DENO_DIR", "/cache/deno")
+    declaration = tmp_path / ".buldoz" / "providers" / "hooks.json"
+    spec = {"project": "providers/hooks", "runtime": "deno", "allow": {"read": ["data"]}}
+    command, env = deno_command("hooks", spec, tmp_path, {"HOOKS_TOKEN": "t", "AWS_REGION": "eu"}, declaration)
+    assert command[:2] == [str(deno), "run"]
+    assert command[-3:] == [DENO_HOST_MODULE, str(declaration), WORKER_DIR]
+    assert f"--config={tmp_path / 'deno.json'}" in command
+    assert _value(command, "--allow-read")[-2:] == [str(tmp_path / "providers" / "hooks"), str(tmp_path / "data")]
+    assert _value(command, "--allow-env") == [*HOST_VARIABLES, "TMPDIR", "AWS_REGION", "HOOKS_TOKEN"]
+    assert env == {"HOOKS_TOKEN": "t", "AWS_REGION": "eu", "DENO_DIR": "/cache/deno", "NO_COLOR": "1",
+                   "DENO_NO_UPDATE_CHECK": "1", "TMPDIR": TMP}
+    with pytest.raises(ConfigError, match="comma"):
+        deno_command("hooks", {**spec, "allow": {"write": ["a,b"]}}, tmp_path, {}, declaration)
 
 
-class Ctx:
-    phase = "apply"
-    config = {"endpoint": "e"}
-    deadline = datetime(2026, 12, 21, 10, 0, tzinfo=UTC)
-
-
-def test_channel_calls_errors_and_secrets(worker):
-    from buldoz_provider import project
-
-    assert worker.request("hello", {"kind": "hooks"})["hello"] == {"kind": "hooks"}
-    value = worker.call("hooks:Hook", "create", [{"action": "x"}], Ctx())
-    assert value["echo"] == {"type": "hooks:Hook", "op": "create", "args": [{"action": "x"}],
-                             "ctx": {"phase": "apply", "config": {"endpoint": "e"},
-                                     "deadline": "2026-12-21T10:00:00+00:00"}}
-    assert isinstance(value["token"], project.Secret) and value["token"].value == "t-1234"
-    upgraded = worker.call("hooks:Hook", "upgrade", [{"a": 1}, 1], None)
-    assert "ctx" not in upgraded["echo"]
-    with pytest.raises(project.Error) as excinfo:
-        worker.call("hooks:Hook", "create", [{"action": "fail"}], Ctx())
-    error = excinfo.value
-    assert (error.error_class, error.code, error.message, error.retry_after) == ("Throttled", "TooFast",
-                                                                                 "slow down", 2)
-    # the process's stdout and stderr become the worker's lines
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and len(worker.lines.lines) < 2:
-        time.sleep(0.01)
-    assert sorted(worker.lines.lines) == ["stand-in stderr line\n", "stand-in stdout line\n"]
-
-
-def test_concurrent_calls_are_answered_out_of_order(worker):
-    import threading
-
-    order: list[str] = []
-
-    def run(action: str) -> None:
-        worker.call("hooks:Hook", "create", [{"action": action}], Ctx())
-        order.append(action)
-
-    slow = threading.Thread(target=run, args=("slow",))
-    slow.start()
-    time.sleep(0.05)
-    run("fast")
-    slow.join()
-    assert order == ["fast", "slow"]
-
-
-def test_a_dead_process_fails_its_calls(worker):
-    with pytest.raises(WorkerFailure) as excinfo:
-        worker.request("call", {"type": "hooks:Hook", "op": "create", "args": [{"action": "exit"}]})
-    assert excinfo.value.wire["code"] == "WorkerExited" and "exit code 7" in excinfo.value.wire["message"]
-    with pytest.raises(WorkerFailure):  # and every later one
-        worker.request("call", {"type": "hooks:Hook", "op": "create", "args": [{}]})
-
-
-def test_proxy_class_forwards_each_declared_operation():
-    calls = []
-
-    class Recorder:
-        def call(self, type_name, op, args, ctx):
-            calls.append((type_name, op, args, ctx))
-            return {"ok": op}
-
-    cls = proxy_class(Recorder(), "hooks:Hook", {"ops": ["create", "delete", "upgrade", "bogus"], "schema_version": 3})
-    assert cls.__name__ == "Hook" and cls.schema_version == 3
-    assert callable(cls.create) and callable(cls.delete) and not hasattr(cls, "read") and not hasattr(cls, "bogus")
-    ctx = object()
-    assert cls().create({"a": 1}, ctx) == {"ok": "create"}
-    cls().delete({"id": "x"}, {"a": 1}, ctx)
-    cls().upgrade({"a": 1}, 2)
-    assert calls == [("hooks:Hook", "create", [{"a": 1}], ctx), ("hooks:Hook", "delete", [{"id": "x"}, {"a": 1}], ctx),
-                     ("hooks:Hook", "upgrade", [{"a": 1}, 2], None)]
-
-
-def test_main_refuses_a_python_declaration(tmp_path, capsys):
-    declaration = tmp_path / "hooks.json"
-    declaration.write_text(json.dumps({"kind": "hooks", "project": str(tmp_path)}), "utf-8")
-    assert project_deno.main([str(declaration)]) == 2
+def test_each_launch_gets_its_own_worker_directory(tmp_path):
+    command = ["deno", "run", f"--allow-net=unix:{SOCKET}", DENO_HOST_MODULE, "/d.json", WORKER_DIR]
+    first, env = worker_launch(command, {"TMPDIR": TMP, "A": "b"}, str(tmp_path))
+    second, _ = worker_launch(command, {"TMPDIR": TMP}, str(tmp_path))
+    worker = Path(first[-1])
+    assert worker.parent == tmp_path and (worker / "tmp").is_dir() and first[-1] != second[-1]
+    assert oct(os.stat(worker).st_mode & 0o777) == "0o700"
+    assert first[2] == f"--allow-net=unix:{worker}/plugin.sock"
+    assert env == {"TMPDIR": f"{worker}/tmp", "A": "b"}
+    # a Python worker's command is left as it is
+    python = ["python", "-m", "buldoz_provider.host", "/d.json"]
+    assert worker_launch(python, {"A": "b"}, str(tmp_path)) == (python, {"A": "b"})
 
 
 # --------------------------------------------------------------------------- lock labels and runtime
