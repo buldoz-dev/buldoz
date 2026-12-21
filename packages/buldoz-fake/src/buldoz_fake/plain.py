@@ -40,6 +40,10 @@ adds its names (``fake_<type>``, ``fake_caller_identity``) and test knobs:
 - ``BULDOZ_FAKE_PLAIN_SCHEMA_REQUIRED=1``: the provider does not announce
   ``get_provider_schema_optional`` and refuses ``ConfigureProvider`` on a
   process that was not asked ``GetProviderSchema`` first (older providers).
+
+``GetFunctions`` answers the fake's function signatures
+(docs/specs/m0/fake-functions, ``functions.py``), as Terraform 1.8+
+providers do; ``CallFunction`` is build-order step FN3.
 """
 
 from __future__ import annotations
@@ -55,6 +59,7 @@ from buldoz_provider.plain import Provider as _RegistryProvider
 from buldoz_provider.plain import tf_schema, tf_type_name
 
 from .client import FakeCloudClient
+from .functions import declared_functions, tf_function
 from .registry import FakeRegistry
 
 __all__ = ["IDENTITY_DATA_SOURCE", "QUIRKS", "QUIRKS_ENV", "SCHEMA_REQUIRED_ENV", "Provider", "tf_schema",
@@ -182,6 +187,11 @@ class Provider(_RegistryProvider):
         if self._schema_required:
             response.server_capabilities.get_provider_schema_optional = False
         return response
+
+    def GetFunctions(self, request, context):  # noqa: N802
+        """The declared functions by bare name (the kind is the process, 20 § Wire protocol)."""
+        return tf.GetFunctions.Response(functions={ref.split("::", 1)[1]: tf_function(entry, tf)
+                                                   for ref, entry in declared_functions().items()})
 
     def GetProviderSchema(self, request, context):  # noqa: N802
         self._schema_asked = True

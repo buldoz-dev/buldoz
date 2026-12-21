@@ -3,10 +3,11 @@
 Input of the registry's `generated` layer for plain Terraform providers
 (`bdz-registry build … generated:tfplugin:<recording>`,
 [11 § Layers](../../../docs/specs/m0/11-registry-format.md#layers)). Each file
-is a provider's `GetProviderSchema`, `GetMetadata` and
-`GetResourceIdentitySchemas` answers as recorded by `bdz-registry record`
-(proto3 JSON, `type` fields as cty type JSON values). The schema — attribute
-names, types and descriptions — is the provider's content and keeps the
+is a provider's `GetProviderSchema`, `GetMetadata`,
+`GetResourceIdentitySchemas` and `GetFunctions` answers as recorded by
+`bdz-registry record` (proto3 JSON, `type` fields as cty type JSON values).
+The schema — attribute and function names, types and descriptions — is the
+provider's content and keeps the
 provider's licence; it is not covered by this repository's Apache-2.0
 licence. Bundles generated from these files carry the same notice
 (`NOTICE.md` in the bundle) and ship apart from Apache-2.0 content.
@@ -20,7 +21,8 @@ licence. Bundles generated from these files carry the same notice
   `bdz-registry record --source registry.opentofu.org/hashicorp/random
   --version 3.6.3 --licence MPL-2.0 --out hashicorp-random-3.6.3.json --
   ~/.cache/buldoz/providers/21a15ac7…6714/terraform-provider-random`.
-- File sha256 `49b01c3c18fe94f2f5df0391dd5f473bae7dbd21c1255c6c61d868917ac29671`.
+- File sha256 `1fc4ddcfc1528bcbcc80ef880eda7ff22a418a4d0103dc159f8e978a310b5a67`; its `GetFunctions` answer (`{}`: no functions)
+  added 2026-12-21 from the same executable (FN1).
 - Licence: **MPL-2.0** (Copyright (c) 2017 HashiCorp, Inc.).
 
   This Source Code Form is subject to the terms of the Mozilla Public

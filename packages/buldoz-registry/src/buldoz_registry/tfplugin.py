@@ -2,15 +2,21 @@
 plain-provider overlay generated from a bundle (11 § Layers; tf-aws step 4).
 
 Input: a provider's ``GetProviderSchema`` (+ ``GetMetadata``,
-``GetResourceIdentitySchemas``) answers, as a **recording**: a JSON document
-(optionally gzipped) written by ``record`` from a launched provider
-(``bdz-registry record``), so builds and tests never launch a provider and
-never touch the network::
+``GetResourceIdentitySchemas``, ``GetFunctions``) answers, as a
+**recording**: a JSON document (optionally gzipped) written by ``record``
+from a launched provider (``bdz-registry record``), so builds and tests
+never launch a provider and never touch the network::
 
     {"recording": 1, "provider": "registry.opentofu.org/hashicorp/random",
      "version": "3.6.3", "licence": "MPL-2.0", "protocol": 5,
      "GetProviderSchema": {…}, "GetMetadata": {…} | null,
-     "GetResourceIdentitySchemas": {…} | null}
+     "GetResourceIdentitySchemas": {…} | null, "GetFunctions": {…}}
+
+``GetFunctions`` is present when the provider answered it (tfplugin 5.5 /
+6.5, Terraform 1.8+); absent in a recording made before functions, or of a
+provider that does not serve the RPC: then the layer has no functions (the
+``functions`` map of ``GetProviderSchema`` is not read, so re-recording is
+what brings a provider's functions into its bundle).
 
 Each answer is its proto3 JSON form (``MessageToDict``, proto field names),
 except that every ``type`` field (cty type JSON, ``bytes`` on the wire) holds
@@ -57,6 +63,29 @@ list resource schema            ``observe.bulk``; ``by_owner`` when taggable,
                                 has ``tags``, else ``client``
 ==============================  ===============================================
 
+One function entry per ``GetFunctions`` function (``tf_functions``, 20 §
+Function entry), ref ``<ns>::<name>`` (``tfaws::arn_parse``, no version):
+
+==============================  ===============================================
+tfplugin ``Function``           function entry
+==============================  ===============================================
+``parameters`` (in order)       ``params``: ``{name, schema, description?}``,
+                                ``schema`` by the cty mapping above
+``variadic_parameter``          a last param with ``variadic: true`` (its
+                                ``schema`` is each value's)
+``allow_null_value``            ``schema.type`` → ``[<type>, "null"]``
+                                (dynamic stays ``{}``)
+``return.type``                 ``return.schema``
+``summary`` / ``description``   ``summary`` / ``description``
+``deprecation_message``         ``deprecated``
+==============================  ===============================================
+
+``allow_unknown_values`` and ``description_kind`` are not kept: the engine
+never calls a function over an unknown (20 § Unknowns). A function whose
+name is not a snake_case function name, a parameter without a usable name,
+or a type the entry schema cannot stand for exactly (a tuple: a call could
+not be encoded from the entry) is skipped with its reason.
+
 Not in a tfplugin schema (curated layer, or the provider plan at plan time):
 create-only paths, defaults, normalizations, ``location: global``,
 ``list_complete``, a natural identity read through ``read_id``. The implied
@@ -77,6 +106,7 @@ import copy
 import gzip
 import json
 import os
+import re
 import shutil
 import tempfile
 from collections.abc import Mapping, Sequence
@@ -93,11 +123,14 @@ from buldoz_provider.gen.tfplugin6 import tfplugin6_pb2 as tf6
 from .paths import pointer
 
 __all__ = ["RECORDING_VERSION", "fetch", "implied_type", "load_recording", "notice", "plain_overlay", "record",
-           "schemas_from_recording", "strip_optional", "tf_overlays", "write_recording"]
+           "schemas_from_recording", "strip_optional", "tf_functions", "tf_overlays", "write_recording"]
 
 RECORDING_VERSION = 1
 _ANSWERS = (("schema", "GetProviderSchema"), ("metadata", "GetMetadata"),
             ("identity", "GetResourceIdentitySchemas"))
+_FUNCTIONS = "GetFunctions"  # present iff answered (module docstring)
+_FN_NAME = re.compile(r"^[a-z][a-z0-9_]*$")  # 20 § Reference grammar
+_PARAM_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")  # function-entry.schema.json
 _SINGLE, _LIST, _SET, _MAP, _GROUP = 1, 2, 3, 4, 5  # NestedBlock / Object nesting modes (v5 and v6)
 
 
@@ -141,6 +174,9 @@ def record(schemas: ProviderSchemas, *, provider: str, version: str, licence: st
         raw = getattr(schemas, attr)
         doc[message] = _readable(json_format.MessageToDict(
             getattr(pb, message).Response.FromString(raw), preserving_proto_field_name=True)) if raw else None
+    if schemas.functions is not None:
+        doc[_FUNCTIONS] = _readable(json_format.MessageToDict(
+            pb.GetFunctions.Response.FromString(schemas.functions), preserving_proto_field_name=True))
     return doc
 
 
@@ -159,7 +195,11 @@ def schemas_from_recording(doc: Mapping[str, Any]) -> ProviderSchemas:
             _wire(body), getattr(pb, message).Response()).SerializeToString(deterministic=True)
     if not parts["schema"]:
         raise ValueError("recording without a GetProviderSchema answer")
-    return ProviderSchemas(protocol, parts["schema"], parts["metadata"], parts["identity"])
+    functions = None
+    if doc.get(_FUNCTIONS) is not None:
+        functions = json_format.ParseDict(_wire(doc[_FUNCTIONS]), pb.GetFunctions.Response()).SerializeToString(
+            deterministic=True)
+    return ProviderSchemas(protocol, parts["schema"], parts["metadata"], parts["identity"], functions)
 
 
 def load_recording(path: str | FsPath) -> dict[str, Any]:
@@ -177,9 +217,12 @@ def write_recording(path: str | FsPath, doc: Mapping[str, Any]) -> None:
     FsPath(path).write_bytes(data)
 
 
-def fetch(command: Sequence[str], *, timeout: float = 60.0) -> ProviderSchemas:
-    """Launch a plain provider (no AutoMTLS: Go providers, 05), ask its three
-    schema answers, stop it."""
+def fetch(command: Sequence[str], *, timeout: float = 60.0, env: Mapping[str, str] | None = None,
+          auto_mtls: bool = False) -> ProviderSchemas:
+    """Launch a plain provider (no AutoMTLS by default: Go providers, 05),
+    ask its three schema answers and its function signatures, stop it.
+    ``env``: variables on top of the provider allowlist (13 § Provider
+    environment)."""
     from buldoz_engine.environment import provider_env
     from buldoz_engine.plain import fetch_schemas
     from buldoz_provider.goplugin import launch
@@ -187,10 +230,10 @@ def fetch(command: Sequence[str], *, timeout: float = 60.0) -> ProviderSchemas:
     socket_dir = tempfile.mkdtemp(prefix="bdz-registry-")
     os.chmod(socket_dir, 0o700)
     try:
-        client = launch(list(command), env=provider_env(), auto_mtls=False, versions=(5, 6),
+        client = launch(list(command), env=provider_env(env), auto_mtls=auto_mtls, versions=(5, 6),
                         socket_dir=socket_dir, timeout=timeout)
         try:
-            schemas, _ = fetch_schemas(client, timeout)
+            schemas, _ = fetch_schemas(client, timeout, functions=True)
         finally:
             client.shutdown()
     finally:
@@ -200,8 +243,10 @@ def fetch(command: Sequence[str], *, timeout: float = 60.0) -> ProviderSchemas:
 
 def notice(doc: Mapping[str, Any]) -> str:
     """The licence notice a bundle generated from this recording carries."""
+    functions = bool((doc.get(_FUNCTIONS) or {}).get("functions"))
     text = (f"Generated layer from the schema of {doc.get('provider')} {doc.get('version')} "
-            f"(tfplugin GetProviderSchema): attribute names, types and descriptions are the provider's "
+            f"(tfplugin GetProviderSchema{', GetFunctions' if functions else ''}): attribute names, types and "
+            f"descriptions{' (of functions and their parameters too)' if functions else ''} are the provider's "
             f"content, licence {doc.get('licence')}. Ship this bundle under that licence, apart from "
             "Apache-2.0 content (11 § Layers).")
     if doc.get("licence") == "MPL-2.0":
@@ -456,6 +501,92 @@ def tf_overlays(schemas: ProviderSchemas, *, ns: str) -> tuple[list[tuple[dict[s
             skipped[f"{ns}:{name}"] = result
             continue
         out.append((result, name, notes))
+    return out, skipped
+
+
+# --------------------------------------------------------------------------- function signatures → entries
+
+
+def _exact_schema(raw_type: bytes | str, where: str) -> dict[str, Any] | str:
+    """The entry schema of a cty type constraint, or why it cannot stand for
+    the type exactly (a call encodes its arguments from the entry)."""
+    notes: list[str] = []
+    try:
+        raw = json.loads(raw_type)
+        schema = _type_schema(raw, notes, where)
+        exact = implied_type(schema) == strip_optional(cty.parse_type(raw_type))
+    except ValueError as exc:
+        return f"{where}: type {raw_type!r} not representable in a function entry ({exc})"
+    if notes or not exact:
+        return f"{where}: type {raw_type if isinstance(raw_type, str) else raw_type.decode()} not representable " \
+               "exactly in a function entry"
+    return schema
+
+
+def _function_param(param: Any, where: str, *, variadic: bool = False) -> dict[str, Any] | str:
+    if not _PARAM_NAME.match(param.name):
+        return f"{where}: parameter name {param.name!r} is not an identifier"
+    schema = _exact_schema(param.type, f"{where}/{param.name}")
+    if isinstance(schema, str):
+        return schema
+    if param.allow_null_value and "type" in schema:
+        schema = {**schema, "type": [schema["type"], "null"]}
+    out: dict[str, Any] = {"name": param.name, "schema": schema}
+    if param.description:
+        out["description"] = param.description
+    if variadic:
+        out["variadic"] = True
+    return out
+
+
+def _function_overlay(ns: str, name: str, fn: Any) -> dict[str, Any] | str:
+    """One function's overlay, or the reason it is skipped."""
+    if not _FN_NAME.match(name):
+        return f"function name {name!r} is not snake_case ([a-z][a-z0-9_]*)"
+    params: list[dict[str, Any]] = []
+    given = [(p, False) for p in fn.parameters]
+    if fn.HasField("variadic_parameter"):
+        given.append((fn.variadic_parameter, True))
+    for param, variadic in given:
+        out = _function_param(param, name, variadic=variadic)
+        if isinstance(out, str):
+            return out
+        params.append(out)
+    if len({p["name"] for p in params}) != len(params):
+        return "two parameters with one name"
+    returned = getattr(fn, "return")
+    schema = _exact_schema(returned.type, f"{name}/return")
+    if isinstance(schema, str):
+        return schema
+    overlay: dict[str, Any] = {"function": f"{ns}::{name}"}
+    if fn.summary:
+        overlay["summary"] = fn.summary
+    if fn.description:
+        overlay["description"] = fn.description
+    if fn.deprecation_message:
+        overlay["deprecated"] = fn.deprecation_message
+    overlay["params"] = params
+    overlay["return"] = {"schema": schema}
+    return overlay
+
+
+def tf_functions(schemas: ProviderSchemas, *, ns: str) -> tuple[list[tuple[dict[str, Any], str]], dict[str, str]]:
+    """([(overlay, function name)] sorted by name, {function ref: reason skipped})
+    from the ``GetFunctions`` answer (none when it was not recorded)."""
+    response = schemas.function_signatures
+    if response is None:
+        return [], {}
+    errors = [d.summary for d in response.diagnostics if d.severity == tf5.Diagnostic.ERROR]  # same value in v6
+    if errors:
+        raise ValueError(f"GetFunctions answered errors: {errors}")
+    out: list[tuple[dict[str, Any], str]] = []
+    skipped: dict[str, str] = {}
+    for name in sorted(response.functions):
+        result = _function_overlay(ns, name, response.functions[name])
+        if isinstance(result, str):
+            skipped[f"{ns}::{name}"] = result
+        else:
+            out.append((result, name))
     return out, skipped
 
 

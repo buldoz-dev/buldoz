@@ -196,6 +196,7 @@ def test_rg12_recorded_random_schema_builds_offline(tmp_path):
     again = build([tfplugin_layer(RANDOM, ns="tfrandom")], ns="tfrandom", version="3.6.3", out_dir=tmp_path / "b")
     assert first.root == again.root == RANDOM_ROOT  # deterministic (RG-01), and pinned
     assert first.skipped == {"tfrandom:random_bytes": [layer.skipped["tfrandom:random_bytes"]]}
+    assert load_recording(RANDOM)["GetFunctions"] == {} and first.functions == {}  # served, none declared
 
     bundle = Bundle.open(tmp_path / "a", expected_root=first.root)
     assert bundle.types() == [f"tfrandom:random_{n}" for n in
