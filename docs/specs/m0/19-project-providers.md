@@ -530,7 +530,7 @@ spec deltas and the FE-18 text land with the step that implements them.
 
 1. **Namespacing: one namespace per project provider**, named by its
    `[providers]` key (`dbgrants:Grant`), like installed providers. Renaming
-   the key is a move ([14](14-scope-moves.md) applies as for any type
+   the key is a move ([14](14-stack-moves.md) applies as for any type
    rename).
 2. **Allowances: deny everything by default** — no network, no process
    spawning, reads limited to the declared `code` directories and the
