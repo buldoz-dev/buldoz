@@ -527,7 +527,8 @@ class BackendClient:
         env = provider_env(self._env)  # 13 § Provider environment: an allowlist, never os.environ
         with perf.phase("provider.launch"):
             try:
-                self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
+                command, env = self._launch_command(env)
+                self._client = launch(command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
                                       socket_dir=self._socket_dir, timeout=self._timeout, **self._worker_output())
             except PluginError as exc:
                 if self._overlay is None and "could not connect" in str(exc):
@@ -538,6 +539,18 @@ class BackendClient:
         with perf.phase("provider.describe"):
             self.description = self._describe()
         return self
+
+    def _launch_command(self, env: dict[str, str]) -> tuple[list[str], dict[str, str]]:
+        """The command and environment of one launch: a Deno project worker's
+        own directory (socket, temp dir) is fresh per launch
+        (``project_providers.worker_launch``)."""
+        if not self.project:
+            return self._command, env
+        from .project_providers import worker_launch
+
+        assert self._socket_dir is not None
+        command, launched = worker_launch(self._command, env, self._socket_dir)
+        return command, launched if launched is not None else env
 
     def _worker_output(self) -> dict[str, Any]:
         """19 § The worker: a project worker's output becomes log lines."""
@@ -594,8 +607,8 @@ class BackendClient:
                 client.channel.close()
             except Exception:  # noqa: BLE001 - the process is gone already
                 pass
-            env = provider_env(self._env)
-            self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
+            command, env = self._launch_command(provider_env(self._env))
+            self._client = launch(command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
                                   socket_dir=self._socket_dir, timeout=self._timeout, **self._worker_output())
             self._stub = perf.wrap_stub(pb_grpc.ExtensionStub(self._client.channel))
 
