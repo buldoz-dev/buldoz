@@ -381,7 +381,7 @@ def _run(
     hello = {
         "stack": stack, "project": project, "backends": {}, "config": dict(config or {}),
         "registries": {ns: {"root": json.loads((Path(p) / "manifest.json").read_text())["root"], "path": str(p),
-                            **({"project": True} if ns in project_ns else {})}
+                            **(project_mark(providers[ns]) if ns in project_ns else {})}
                        for ns, p in registries.items()},
     }
     known_stacks = store.list_stacks()
@@ -704,6 +704,21 @@ def _run(
 class _UpgradeRefused(Exception):
     """19 § State: a row newer than its provider code, or an upgrade the
     worker refused: the run is refused before any plan."""
+
+
+def project_mark(spec: Mapping[str, Any]) -> dict[str, Any]:
+    """A project provider's hello mark (19 § Types and the registry): its
+    namespace emits the default backend ``{kind, config: {}}``. An SDK
+    built-in also names itself (``"builtin": "command"``: the front-end's
+    ``buldoz.command.Command`` finds its namespace by it) and its ``code``
+    dirs (absolute: a callable command must lie under one, 19 §
+    bdz.Command, PP4)."""
+    mark: dict[str, Any] = {"project": True}
+    project = str(spec.get("project") or "")
+    if project.startswith("buldoz:"):
+        mark["builtin"] = project.split(":", 1)[1]
+        mark["code"] = [str(c) for c in spec.get("code") or []]
+    return mark
 
 
 def _upgrade_project_rows(rows: list[Any], row_data: dict[str, Any], bundles: Mapping[str, Bundle],
