@@ -141,7 +141,9 @@ it: a crash never leaves it truncated). Shape:
 ```
 
 - Kinds: `lookup:<ns>.<function path>`, `inventory:<pinned type ref>`,
-  `data:<module>:<function>`.
+  `data:<module>:<function>`; **(design)** `fn:<ns>::<name>[@<v>]` — a
+  provider-function result a program inspected at synth, `backend` null
+  ([20 § Synth-time results](20-provider-functions.md#synth-time-results)).
 - `key = sha256(JCS([kind, backend | null, args, source_hash | null]))`, where
   `backend` is the backend's `kind` plus its `identity_config` fields only
   (never credentials, [05](05-backend.md#describe--description)) and

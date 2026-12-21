@@ -546,6 +546,7 @@ bucket = aws.s3.Bucket("logs", opts=ResourceOptions(provider=paris))
 | `StackReference("net").get_output_details("vpc_id").value` / `.secret_value` | literal / sensitive `Output` | same |
 | `StackReference("net").resource("net/vpc")` | Buldoz extension: another stack's resource — one `stack_read {stack, address, path: []}` returning its attribute map; attributes by registry or snake_case name; sensitive attributes are secret handles | same |
 | `buldoz.secret_ref("ssm:/prod/db/password")` | sensitive `Output` | IR `secret` value |
+| `aws.fn.arn_parse(role.arn)`, `buldoz.fn.cidrsubnet(…)` **(design)** | lazy `Output` (an IR `fn` node; inspecting it evaluates through a lock-pinned `fn:` lookup) | [20](20-provider-functions.md): stubs generated from the bundle's function entries, like resource classes |
 
 Lookup function names follow Pulumi's names for the same provider where one
 exists (generated table in the registry bundle).
@@ -586,7 +587,7 @@ shipped with the SDK.
 | property names of `pulumi_aws` (Terraform-shaped) | CloudFormation names, as `pulumi_aws_native` |
 | provider credentials as provider arguments | per-phase credentials in `buldoz.toml` |
 | stack outputs stored with values | exports are pointers, read live (16) |
-| `transformations` / `transforms`, `hooks`, dynamic providers, Automation API, `deleted_with`, `version=` | not supported: error with hint (dynamic providers: superseded by **project providers**, [19](19-project-providers.md) — the error names them; functions from providers, utilities D5: [plan/utilities.md](../../plan/utilities.md#decided-antoine-2026-12-19)) |
+| `transformations` / `transforms`, `hooks`, dynamic providers, Automation API, `deleted_with`, `version=` | not supported: error with hint (dynamic providers: superseded by **project providers**, [19](19-project-providers.md) — the error names them; functions from providers, utilities D5: [20](20-provider-functions.md)) |
 | `Output` in f-strings is an error | works (token → `interp`) |
 | compound settings only as nested arguments (aws-native), or split resources (`pulumi_aws` `BucketVersioningV2`) | nested arguments, or `set_<prop>` / `add_<item>` on the resource, folded into its one node (A9, B11) |
 

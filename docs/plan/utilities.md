@@ -651,7 +651,10 @@ fits the IR, state, plan and lock.
 
 > **Superseded by [D5](#decided-antoine-2026-12-19)** (12-19): functions come
 > from providers, with a small built-in `buldoz` functions provider; cloudinit
-> is not part of it. The table below is the original proposal.
+> is not part of it. **Designed (12-21):**
+> [specs/m0/20-provider-functions.md](../specs/m0/20-provider-functions.md)
+> (it also drops this table's CEL-extension column: the `fn` node is the
+> late-binding vehicle). The table below is the original proposal.
 
 `buldoz.fn.*` in the front-end, plus a small versioned CEL extension in the
 engine.
@@ -1005,6 +1008,7 @@ Each step is usable on its own; none blocks the M6/M7 work.
     language's templating (D4).
   - Specs to change: 05 (functions in the backend contract), 12 (stubs and
     the IR node), 01 (the node), 08 (evaluation at plan time).
+  - **Designed (12-21):** [specs/m0/20-provider-functions.md](../specs/m0/20-provider-functions.md).
 
 - **Name (Antoine, 12-19): "project providers"**, not "inline": a provider
   written in the project's own code, next to the program, pinned by its code
