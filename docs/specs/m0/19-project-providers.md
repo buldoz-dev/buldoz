@@ -14,7 +14,7 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 **(proposal, design)** — whole doc. Nothing here is implemented; the deltas
 this design implies in 01/03/05/06/07/11/12/13 are pointer-level until the
 implementation lands them ([§ Build order](#build-order)). Open choices for
-Antoine are marked ◆ and gathered at the end.
+Antoine were marked ◆ and are decided at the end (12-21).
 
 ## What it is, in one example
 
@@ -146,7 +146,7 @@ the contract, the exact spelling is settled at implementation (PP1).
 
 ## Types and the registry
 
-- **◆ Namespacing.** Each project provider is its own namespace: the
+- **Namespacing (decided 12-21).** Each project provider is its own namespace: the
   `[providers]` key names the kind and the types are `hooks:Webhook`,
   `cmd:Command` — exactly the rule every provider follows
   ([13 § Providers](13-cli-config.md#providers)), so nothing downstream
@@ -182,7 +182,7 @@ the contract, the exact spelling is settled at implementation (PP1).
 
 ## The worker
 
-One process per declared project provider ([◆](#-decisions-for-antoine): not
+One process per declared project provider (decided: not
 pooled), engine-managed, speaking the one wire protocol
 ([05 § Wire protocol](05-backend.md#wire-protocol)) — go-plugin handshake,
 tfplugin6 **plus** `buldoz.v1`, AutoMTLS with P-256 — through an SDK **host**
@@ -213,7 +213,7 @@ unchanged.
   `UpdateCredentials` is never sent, and `whoami` (SDK-provided) answers a
   static principal (`project:<ns>`) with an empty `identity`, so the
   [10](10-credentials.md#identity-check-whoami) check passes trivially.
-  ◆ Cloud credentials: in v1 a project provider that must call a cloud gets
+  Cloud credentials (decided): in v1 a project provider that must call a cloud gets
   them only the explicit way — `pass_env = ["AWS_*"]` and its own SDK chain
   — which the review of `buldoz.toml` shows; per-phase `UpdateCredentials`
   for project providers is a possible v2, not proposed now.
@@ -232,11 +232,11 @@ accident-proofing guard, not a security boundary, as in
 |---|---|---|
 | *(default)* | `--deny-net --deny-run --deny-ffi --deny-sys`, read: boundary + `code` dirs + temp dir + registry bundle, write: temp dir | same refusals via audit hook (socket, subprocess/fork, writes outside the temp dir) |
 | `run = true` | `--allow-run` | subprocess/exec allowed |
-| `net = ["host", …]` / `true` | `--allow-net=<hosts>` | sockets allowed (hosts not enforced ◆: the hook sees addresses late; documented) |
+| `net = ["host", …]` / `true` | `--allow-net=<hosts>` | sockets allowed (hosts not enforced — a documented limitation: the Python hook sees addresses late; Deno does enforce them) |
 | `read` / `write` = paths | added to `--allow-read/-write` | allowed under those paths |
 | `env = ["NAME", "PFX_*"]` | `--allow-env=<names>` | nothing to enforce (the environment is already scrubbed; this widens `pass_env` matching for the guard's report) |
 
-◆ **Default allowances**: the table's first row — read the boundary and the
+**Default allowances (decided)**: the table's first row — read the boundary and the
 temp dir, nothing else — is the proposed default. Alternative: default
 `net = true` (most project providers call something); rejected as proposed,
 because the declaration is the review surface: a provider that talks to the
@@ -407,7 +407,7 @@ By default a project provider needs **nothing**: no cloud identity, no
 requirement — `bdz permissions show` reports its backend with empty
 requirements (coverage `registry`, from entries whose `api_calls` are
 empty). A provider that does call a cloud (through `pass_env` credentials,
-◆ above) SHOULD declare `api_calls` strings per operation in its entries, so
+decided above) SHOULD declare `api_calls` strings per operation in its entries, so
 [18](18-permissions.md#where-requirements-come-from)'s registry level
 reports them; serving the full `permissions` capability from the SDK is
 possible later, not required.
@@ -526,17 +526,19 @@ spec deltas and the FE-18 text land with the step that implements them.
 | PP4 | `bdz.Command` (built-in provider, front-end wrapper, callables via `code`), migration notes in the SDK docs; 12 § B9 and FE-18 final text | buldoz-python, buldoz | PP-12, PP-13, PP-14 |
 | PP5 | Deno project providers: host under Deno, allowance flags, buldoz-javascript surface | buldoz-javascript, buldoz | PP-10 (Deno) |
 
-## ◆ Decisions for Antoine
+## Decisions (Antoine, 2026-12-21)
 
-1. **Namespacing** ([§ Types and the registry](#types-and-the-registry)):
-   one namespace per project provider, named by its `[providers]` key
-   (recommended), vs a single reserved `project:` namespace with qualified
-   type names.
-2. **Default allowances** ([§ Allowances](#allowances)): deny-everything
-   default with declared opt-ins (recommended), vs network on by default.
-3. **Cloud credentials** ([§ The worker](#the-worker)): v1 = `pass_env`
-   only, no per-phase `UpdateCredentials` for project providers
-   (recommended); revisit if real demand shows up.
-4. **Worker pooling** ([§ The worker](#the-worker)): one worker per declared
-   provider (recommended) vs one pooled host process serving several — fewer
-   processes, but allowances, fingerprints and crash blast radius would mix.
+1. **Namespacing: one namespace per project provider**, named by its
+   `[providers]` key (`dbgrants:Grant`), like installed providers. Renaming
+   the key is a move ([14](14-scope-moves.md) applies as for any type
+   rename).
+2. **Allowances: deny everything by default** — no network, no process
+   spawning, reads limited to the declared `code` directories and the
+   worker's tmp; every opt-in is declared in `allow = {...}` and visible in
+   review. `bdz.Command` declares `run = true`.
+3. **Cloud credentials: v1 is `pass_env` only.** No per-phase
+   `UpdateCredentials` for project providers; needing real per-phase cloud
+   credentials is the sign to become an installed provider. Revisited on
+   demand.
+4. **One worker per declared provider.** No pooled host: allowances,
+   fingerprints and crash blast radius stay per provider.
