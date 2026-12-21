@@ -522,6 +522,13 @@ bucket = aws.s3.Bucket("logs", opts=ResourceOptions(provider=paris))
 - `aws.Provider(name, …)` declares the IR backend `aws.<name>`.
   `allowed_account_ids` must name exactly one account (it becomes the
   backend's `account`, part of every pid).
+- **(proposal, #40)** Every config key the program does not set and the
+  namespace's bundle names in `backend_defaults`
+  ([11 § Build output](11-registry-format.md#build-output-bundle)) gets that
+  value: `partition: "aws"` for `aws` and `tfaws`, `"fake"` for the fake.
+  A bundle without `backend_defaults` gives none, except `partition: "aws"`
+  in the `aws` namespace; a project provider's backend config stays `{}`
+  ([19](19-project-providers.md)).
 - The **default provider** is configured as in Pulumi, from config keys
   `aws:region` and (Buldoz-specific, required) `aws:account`, and emitted
   as the IR backend `aws.default`.

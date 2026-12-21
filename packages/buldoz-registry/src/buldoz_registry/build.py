@@ -159,9 +159,12 @@ class Layer:
     notes: list[str] = field(default_factory=list)  # importer notes (dropped upstream data)
     skipped: dict[str, str] = field(default_factory=dict)  # importer: {type: reason} left out of the layer
     notice: str = ""  # licence notice of upstream content (tfplugin recordings): the bundle's NOTICE.md
+    # 11 § Build output: backend config values front-ends default for this namespace (12 § B6)
+    backend_defaults: dict[str, Any] = field(default_factory=dict)
 
     def hash(self) -> str:
-        return digest({"overlays": {o.source: o.doc for o in self.overlays}, "vectors": self.vectors})
+        extra = {"backend_defaults": self.backend_defaults} if self.backend_defaults else {}
+        return digest({"overlays": {o.source: o.doc for o in self.overlays}, "vectors": self.vectors, **extra})
 
 
 @dataclass
@@ -174,6 +177,7 @@ class BuildResult:
     notes: list[str]
     skipped: dict[str, list[str]] = field(default_factory=dict)  # {type: reasons}, left out of the bundle
     functions: dict[str, dict[str, Any]] = field(default_factory=dict)  # {function ref: entry}
+    backend_defaults: dict[str, Any] = field(default_factory=dict)  # manifest.backend_defaults
 
 
 # --------------------------------------------------------------------------- loading layers
@@ -229,7 +233,7 @@ def cfn_layer(*sources: str | FsPath, ns: str = "aws") -> Layer:
         overlays.append(Overlay(overlay, source))
         notes += [f"{overlay['type']}: {n}" for n in type_notes]
     return Layer("generated", overlays, {}, source=" + ".join(str(FsPath(s)) for s in sources), notes=notes,
-                 skipped=skipped)
+                 skipped=skipped, backend_defaults={"partition": "aws"})  # CloudFormation: AWS (#40)
 
 
 def tfplugin_layer(recording: str | FsPath, *, ns: str) -> Layer:
@@ -252,7 +256,28 @@ def tfplugin_layer(recording: str | FsPath, *, ns: str) -> Layer:
     overlays += [Overlay(overlay, f"{path.name}#functions/{name}") for overlay, name in functions]
     skipped = {**skipped, **skipped_functions}
     source = f"{path.name} ({doc.get('provider')} {doc.get('version')}, {doc.get('licence')})"
-    return Layer("generated", overlays, {}, source=source, notes=notes, skipped=skipped, notice=notice(doc))
+    return Layer("generated", overlays, {}, source=source, notes=notes, skipped=skipped, notice=notice(doc),
+                 backend_defaults=provider_backend_defaults(str(doc.get("provider") or "")))
+
+
+# Backend config defaults of the providers whose resources live in a known
+# partition-scoped cloud, by the provider's name (the last segment of its
+# registry address, as `environment.default_pass_env`): an AWS provider's
+# backends are in partition `aws` unless the program says otherwise (#40).
+_PROVIDER_BACKEND_DEFAULTS: dict[str, dict[str, Any]] = {"aws": {"partition": "aws"}}
+
+
+def provider_backend_defaults(address: str) -> dict[str, Any]:
+    """The ``backend_defaults`` a generated layer from the provider at
+    ``address`` (``registry.opentofu.org/hashicorp/aws``) carries."""
+    return dict(_PROVIDER_BACKEND_DEFAULTS.get(address.rsplit("/", 1)[-1], {}))
+
+
+def _set_backend_defaults(out_dir: FsPath, defaults: Mapping[str, Any]) -> None:
+    """Record ``backend_defaults`` in a written bundle's manifest (11 § Build output)."""
+    manifest = json.loads((out_dir / "manifest.json").read_bytes())
+    manifest["backend_defaults"] = dict(sorted(defaults.items()))
+    (out_dir / "manifest.json").write_bytes(canonicalize(manifest))
 
 
 def _merge_vectors(a: Mapping[str, Any], b: Mapping[str, Any]) -> dict[str, Any]:
@@ -548,8 +573,13 @@ def _add_functions(out_dir: FsPath, functions: Mapping[str, Mapping[str, Any]]) 
 
 
 def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPath | None = None,
-          check_vectors: bool = True, skip_invalid: bool = False) -> BuildResult:
+          check_vectors: bool = True, skip_invalid: bool = False,
+          backend_defaults: Mapping[str, Any] | None = None) -> BuildResult:
     """Merge ``layers``, check, and (with ``out_dir``) write the bundle.
+
+    ``backend_defaults`` (11 § Build output, #40): the manifest's backend
+    config defaults, over those the layers carry (a later layer wins per
+    key); none at all: the manifest has no ``backend_defaults``.
 
     Deterministic: the same layers give the same entries, root and files
     (RG-01). Raises ``BuildError`` with every diagnostic found; with
@@ -610,15 +640,21 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
     vectors_doc = {"vectors_version": 1, "normalizers": out_vectors}
     layer_meta = [{"layer": layer.name, "source": layer.source, "hash": layer.hash()} for layer in layers]
     notes = [n for layer in layers for n in layer.notes]
+    defaults: dict[str, Any] | None = None
+    for given in [*(layer.backend_defaults for layer in layers), backend_defaults]:
+        if given:
+            defaults = {**(defaults or {}), **given}
     if out_dir is not None:
         root = write_bundle(out_dir, ns=ns, version=version, entries=entries.values(), vectors=vectors_doc,
                             provenance=provenance, layers=layer_meta)
         if functions:  # 11 § Build output: indexed under their refs, covered by the root
             root = _add_functions(FsPath(out_dir), functions)
+        if defaults is not None:
+            _set_backend_defaults(FsPath(out_dir), defaults)
         notices = [layer.notice for layer in layers if layer.notice]
         if notices:  # not part of the root: the licence of upstream content travels with the files
             (FsPath(out_dir) / "NOTICE.md").write_text("\n".join(notices), "utf-8")
     else:
         root = digest({**{t: digest(e) for t, e in entries.items()}, **{f: digest(e) for f, e in functions.items()}})
     return BuildResult(root, entries, provenance, vectors_doc, layer_meta, notes, skipped,
-                       dict(sorted(functions.items())))
+                       dict(sorted(functions.items())), dict(sorted((defaults or {}).items())))

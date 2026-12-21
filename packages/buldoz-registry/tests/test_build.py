@@ -227,3 +227,12 @@ def test_cli_build_base_and_failure(tmp_path, capsys):
     assert main(["build", "--ns", "aws", "--version", "0", "--out", str(tmp_path / "c"), f"generated:cfn:{CFN}",
                  f"curated:{bad}"]) == 1
     assert "registry.build.override_required" in capsys.readouterr().err
+
+
+def test_cloudformation_bundles_default_the_partition_to_aws(tmp_path):
+    """#40, 11 § Build output: the generated layer from CloudFormation schemas
+    carries `backend_defaults: {partition: aws}` to the manifest."""
+    result = build([cfn_layer(CFN)], ns="aws", version="0", out_dir=tmp_path / "b")
+    assert result.backend_defaults == {"partition": "aws"}
+    assert json.loads((tmp_path / "b" / "manifest.json").read_text())["backend_defaults"] == {"partition": "aws"}
+    assert Bundle.open(FAKE).manifest["backend_defaults"] == {"partition": "fake"}  # the fake declares its own

@@ -94,6 +94,9 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--out", required=True)
     p_build.add_argument("--skip-invalid", action="store_true",
                          help="leave generated-only types with diagnostics out instead of failing")
+    p_build.add_argument("--backend-default", action="append", default=[], metavar="KEY=VALUE",
+                         help="a backend config default front-ends apply (manifest backend_defaults), "
+                              "e.g. partition=aws; repeatable")
     p_build.add_argument("layers", nargs="+")
     p_base = sub.add_parser("base", help="print override.base for a merge point")
     p_base.add_argument("--ns", default="aws")
@@ -122,9 +125,15 @@ def main(argv: list[str] | None = None) -> int:
 
     layers = [_layer(spec, args.ns) for spec in args.layers]
     if args.command == "build":
+        defaults = {}
+        for item in args.backend_default:
+            key, eq, value = item.partition("=")
+            if not eq or not key:
+                raise SystemExit(f"--backend-default {item!r}: expected KEY=VALUE")
+            defaults[key] = value
         try:
             result = build(layers, ns=args.ns, version=args.version, out_dir=args.out,
-                           skip_invalid=args.skip_invalid)
+                           skip_invalid=args.skip_invalid, backend_defaults=defaults or None)
         except BuildError as exc:
             for diag in exc.diagnostics:
                 print(diag, file=sys.stderr)
