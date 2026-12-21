@@ -14,7 +14,7 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 functions come free: tfplugin carries `GetFunctions` / `CallFunction` since
 Terraform 1.8 (protocols 5.5 and 6.5; both vendored protos have them).
 
-**(proposal, design)** — except what FN1, FN2, FN3 and FN4 landed ([§ Build order](#build-order)).
+**(proposal, design)** — except what FN1–FN5 landed ([§ Build order](#build-order)).
 FN1: [function-entry.schema.json](function-entry.schema.json), function
 entries in bundles (index, build, layer merge, provenance; the loader
 `buldoz_engine.function_entries`), recordings carrying `GetFunctions` and
@@ -37,8 +37,15 @@ the fake's functions and controls ([§ Wire protocol](#wire-protocol),
 plan.schema.json (`plan_fn`, `registry` keyed by function ref), the
 executor's evaluation at apply and its errors, plan files applied with
 their embedded entries ([§ Unknowns](#unknowns), [§ Errors](#errors), 08's
-real text). The other deltas this design implies in 06/07/12 and
-lock.schema.json are pointer-level until FN5–FN8 land them. Open choices were marked ◆ and are
+real text). FN5: the front-ends' surface — `ns.fn.*` and `buldoz.fn.*`
+(`b.fn.*`) built from the bundles, the call node, `fe.sensitive_function_arg`,
+inspection through the `fn:` lookup, `bdz sdk stubs` writing `fn` stubs
+(Python `.pyi`, Deno `.d.ts`) — the `fn:` lock kind (lock.schema.json),
+synth's evaluation of a miss, the built-in bundle in
+`hello.registries.buldoz`, the fake's functions in the fake registry bundle,
+the A8 cases ([§ Synth-time results](#synth-time-results), 12's and 06's
+real text). The other deltas this design implies are pointer-level until
+FN6–FN8 land them. Open choices were marked ◆ and are
 decided at the end (12-21).
 
 ## What it is, in one example
@@ -180,8 +187,25 @@ may carry function entries next to type entries:
 
 Because signatures live **in the bundle**, front-ends build `ns.fn.*` stubs
 exactly as they build resource classes — from `hello.registries`, no
-provider process ([12 § B2](12-frontend.md#b2-modules-and-classes)); `bdz
+provider process ([12 § A10](12-frontend.md#a10-function-calls)); `bdz
 sdk stubs` emits a typed `fn` module per namespace the same way.
+
+**(FN5)** A bundle index key is a function ref when its namespace is
+followed by `::` (`fake::split`); every loader leaves those keys out of its
+type list (buldoz-core `Bundle.types()`, buldoz-javascript's namespace
+loader). The callable's name is the function's (`fake.fn.parse_port`, a
+Python keyword with a trailing `_`), camelCase under Deno
+(`providers.fake.fn.parsePort`); a namespace with a service named `fn`
+keeps it, and gets no `fn` member. The ref the call records is pinned by the
+type-ref rule: an unversioned key is itself; a name with versioned keys
+pins to its only one, else to the manifest's `defaults` — a name with
+neither is not callable unversioned. `bdz sdk stubs` adds the engine's
+built-in bundle to the project's registries: Python gets `buldoz/fn.pyi`
+and `buldoz/providers/<ns>/fn.pyi` (the namespace stub imports it), Deno
+gets `buldoz.d.ts` (augmenting `BuiltinFunctions`, the type of `b.fn`) and
+a `readonly fn: { … }` member in each namespace's `.d.ts`; one typed
+function per entry, its summary and ref as the doc line, a variadic last
+parameter as a rest parameter. No provider is started (FN-01).
 
 ## IR: the call node
 
@@ -232,7 +256,12 @@ A function argument MUST NOT be sensitive: not a `secret` ref, not a value
 whose sensitivity mark propagated to it ([15 § Sensitivity](15-secrets.md#sensitivity)).
 The result would be a plan-visible derivative of a secret. Refused at synth
 (`fe.sensitive_function_arg`, with the origin) and again at resolve
-(`ir.fn_sensitive_arg`). The ways out are the existing ones: the engine's
+(`ir.fn_sensitive_arg`). **(FN5)** The front-end refuses the marks it
+carries — a secret ref, a secret config value, a value made sensitive or
+derived from one, at any depth of an argument; a ref to an attribute the
+registry marks `sensitive` is the engine's to refuse, at resolve, where the
+registry is authoritative (conservative: one source of truth for registry
+sensitivity). The ways out are the existing ones: the engine's
 own HMACs (15), generators (utilities U3), or `cel` over the value at apply
 (whose result is HMAC'd when a binding is sensitive). Consequence: `hmac@1`
 is for non-secret keys; keyed derivation from secrets stays engine-owned.
@@ -406,36 +435,58 @@ calls inspection) needs the value during synth. That goes through the
 existing synchronous lookup channel, pinned in the lock:
 
 - The front-end sends `lookup` ([06 § Methods](06-synth-rpc.md#methods-synth--engine))
-  with kind `fn:<pinned fn ref>` and `args: {"args": [ … ]}` (positional
-  array wrapped in the lock's args object); every argument must be a
-  literal at synth (`fe.unknown_at_synth` otherwise).
+  with kind `fn:<pinned fn ref>`, `backend: null` and `args: {"args": [ … ]}`
+  (positional array wrapped in the lock's args object); every argument must
+  be a literal at synth (`fe.unknown_at_synth` otherwise, naming the
+  argument); a nested call is inspected first, its own lookup. A front-end
+  asks once per distinct call and synth, and the answer counts in
+  `lock_hash` like any consumed entry.
 - Lock entry ([06 § Lock file](06-synth-rpc.md#lock-file)): kind
-  `fn:aws::arn_parse`, `backend` **null** (functions are
+  `fn:aws::arn_parse`, **no** `backend` key (functions are
   instance-independent), key `sha256(JCS([kind, null, args, null]))`;
-  the kind pattern of lock.schema.json gains `fn:<ns>::<name>(@<v>)?`.
-- **resolve mode**: hit → answer; miss → the engine starts the provider
-  (built-ins: no process), calls it once, writes the entry.
+  the kind pattern of lock.schema.json has `fn:<ns>::<name>(@<v>)?`, and
+  such an entry's `args` is exactly `{"args": [ … ]}` (FN5).
+- **(FN5)** The engine refuses (`InvalidArgs`) a malformed ref, a backend,
+  other `args`, a built-in ref without its version or a provider ref with
+  one (one lock key per call: the ref as the IR pins it).
+- **resolve mode**: hit → answer; miss → the engine evaluates the call once
+  — built-ins in-engine, a provider function through the run's provider of
+  its namespace (started on first use, its entry hash checked before the
+  first call, [§ Hash check](#hash-check)) — and writes the entry. A failing
+  call is `LookupFailed` naming the ref; a result holding a `"$t"` key
+  cannot be locked (`LookupFailed`; inspect it with `cel()` at apply).
 - **strict mode** (`--locked`): miss → `LockMiss` with the call's origin,
-  **no provider started** — the synth-cost and reviewed-code properties
-  hold: a pull request cannot make `bdz plan --locked` start anything new,
-  and the lock diff is the review.
+  **nothing evaluated, no provider started** — the synth-cost and
+  reviewed-code properties hold: a pull request cannot make `bdz synth
+  --locked` start anything new, and the lock diff is the review. (`bdz plan`
+  still starts the project's configured providers in parallel with synth,
+  as it does for inventories; what strict mode guarantees is that no
+  function is called for synth.)
 - `bdz lock refresh --kind fn:…` re-resolves — the escape hatch after a
   provider upgrade that changed a function's behaviour (the diff is the
   review; the pure contract makes it rare).
-- **Built-ins in the lock too (decided 12-21).** A
+- **Built-ins in the lock too (decided 12-21, [Decisions](#decisions-antoine-2026-12-21) 2).** A
   `fn:buldoz::…@1` result can never change under its version, so its lock
   entry is noise — but it is the one rule that keeps synth determinism
   defined by "sources + lock + hello + recorded answers"
   ([06 § Determinism rules](06-synth-rpc.md#determinism-rules-checked-in-conformance))
   with no "engine version" term, and strict mode stays miss-or-hit with no
-  special class. Alternative: exempt `buldoz::` kinds from the lock and add
-  the catalog version to the determinism inputs. **For Antoine**: one rule
-  (lock everything, a few noise lines), or the exemption.
+  special class.
 
 A result **not** inspected stays lazy (the node), costs nothing at synth
 and no lock entry. `apply(fn)` over a function result follows A4 unchanged:
-args known → the front-end evaluates through the same `fn:` lookup and runs
-the function for real; args unknown → traced.
+args known (literals, values the engine answers through `known`) → the
+front-end evaluates through the same `fn:` lookup and runs the function for
+real; args unknown → traced. The Output stays the call node in the IR either
+way: the engine computes the same value at plan (purity).
+
+**(FN5)** What inspects, per language ([12 § A10](12-frontend.md#a10-function-calls)):
+Python — truth value, `==`/`!=`, `int()`, `float()`, `len()`, iteration,
+`in`, indexing, a format spec; JavaScript — `Number()`, iteration,
+`.length`, indexing (it cannot intercept truthiness or `==`). Function
+calls met while reading another stack's exports
+([16](16-remote-values.md)) or answering `known` are evaluated with the
+same run's functions — provider functions through the run's providers.
 
 ## Wire protocol
 
@@ -549,6 +600,10 @@ error. Its bundle ships with the engine, is pinned like any other (IR
 `registries.buldoz`, lock `registries.buldoz`, entries embedded in plans),
 and its root changes only when the catalog does. Front-end surface:
 `buldoz.fn.<name>` (`b.fn.<camelName>` under Deno), stubs from the bundle.
+**(FN5)** The engine names the bundle in every synth's
+`hello.registries.buldoz` (`{root, path}`, like a project registry); the IR
+pins its root in `registries.buldoz` when the program calls a built-in.
+buldoz-python ships a copy for `buldoz.testing` (its `vendor/SOURCES.json`).
 An engine asked to evaluate a built-in version it does not implement (a
 plan file from a newer engine) refuses before any call, naming the function
 and both versions.
@@ -774,12 +829,12 @@ declares one. Catalog vectors run on both engines and every front-end.
 
 | ID | Test |
 |---|---|
-| FN-01 | Bundle: function entries validate against `function-entry.schema.json`, index keys with `::` map to them, the root hash covers them (changing one changes the root); the front-end builds `ns.fn.*` stubs (and `bdz sdk stubs` emits them) from the bundle with **no provider process started** (marker file absent); building twice gives the same root. |
-| FN-02 | IR: the `fn` tag validates (ir.schema.json); unknown function, ambiguous version, wrong arity, a literal arg failing its schema, a sensitive arg → `ir.unknown_function` / `ir.fn_version_ambiguous` / `ir.fn_arity` / `ir.fn_arg_type` / `ir.fn_sensitive_arg`, each with the node's origin and the property path; an unversioned ref is pinned at resolve; `origin` on the value is stripped from the semantic hash. |
+| FN-01 | Bundle: function entries validate against `function-entry.schema.json`, index keys with `::` map to them, the root hash covers them (changing one changes the root); the front-end builds `ns.fn.*` stubs (and `bdz sdk stubs` emits them) from the bundle with **no provider process started** (marker file absent); building twice gives the same root. **(FN5)** The fake registry bundle carries the fake's functions; stubs: the engine's golden `fake.d.ts`/`buldoz.d.ts`, buldoz-python's `.pyi` tests, `bdz sdk stubs` in `conformance/cli/test_cli.py`, buldoz-javascript's typed sample (`tests/stubs_test.ts`). |
+| FN-02 | IR: the `fn` tag validates (ir.schema.json); unknown function, ambiguous version, wrong arity, a literal arg failing its schema, a sensitive arg → `ir.unknown_function` / `ir.fn_version_ambiguous` / `ir.fn_arity` / `ir.fn_arg_type` / `ir.fn_sensitive_arg`, each with the node's origin and the property path; an unversioned ref is pinned at resolve; `origin` on the value is stripped from the semantic hash. **(FN5, front-end half)** The A8 cases `fn-builtin`, `fn-provider` (the call node, pinned refs, `registries`), `err-fn-sensitive-arg` (`fe.sensitive_function_arg`), `err-fn-arity` (`fe.invalid_value`), `err-fn-unknown-arg` (`fe.unknown_at_synth`). |
 | FN-03 | Plan evaluation: known args → the concrete value in the plan (an `fn` over a literal, over a ref to an existing row, nested `fn`, inside an `interp` and a `cel` env); the same call twice in one IR → one provider call (memoized by argument hash); N calls of one kind → one `CallFunctions` batch per dependency wave (call count); built-ins make no process. |
 | FN-04 | Unknowns: an `fn` over an attribute created in the same plan stays `{"$t":"fn",…}` in the artifact (listed in `unknowns`, `certain: false`), the executor evaluates it at apply, the cloud and the row hold the computed value, the next plan is empty — in-process and through a plan file (the function entry embedded, bundle deleted from disk). |
 | FN-05 | Errors: a failing call at plan → `plan.function` naming the fn ref, the address, the property path and the call-site origin, no artifact; late-bound at apply → the action `failed` (`Invalid`, no retry, one call), dependents blocked, independent branches done. |
-| FN-06 | Synth inspection: branching on a provider-function result sends one `fn:` lookup; resolve mode writes the lock entry (kind `fn:<ns>::<name>`, backend null) and a second synth makes no call; strict mode miss → `LockMiss` with the call's origin and **no provider process spawned**; `bdz lock refresh --kind fn:…` re-resolves; ◆ built-in calls per the lock decision. |
+| FN-06 | Synth inspection: branching on a provider-function result sends one `fn:` lookup; resolve mode writes the lock entry (kind `fn:<ns>::<name>`, no backend) and a second synth makes no call; strict mode miss → `LockMiss` with the call's origin and **no provider process spawned**; `bdz lock refresh --kind fn:…` re-resolves; built-in calls are locked the same way (decided 12-21). **(FN5)** `conformance/functions/test_fn06_synth.py` (the synth host, raw RPCs: entries, key, strict, `InvalidArgs`), `conformance/cli/test_cli.py` (`bdz` with a spawn-marker provider), the A8 cases `fn-inspect` and `err-fn-lock-miss` in every front-end. |
 | FN-07 | Catalog vectors: every `buldoz::*@1` function passes `conformance/fixtures/functions/vectors.json` (results and errors, byte-compared) on the Python engine, the Rust engine and each front-end's eager path; `jsonencode` output is JCS; `base64decode` of non-UTF-8 and `cidrsubnet` of a non-canonical prefix are the vectors' errors. |
 | FN-08 | `templatefile@1`: the syntax vectors (directives, strips, escapes, catalog calls by Terraform names) render byte-identically; an unknown interpolated whole → `interp` with the text around it in the plan; an unknown under a directive → the result late-bound, applied correctly; an unknown function name → error naming it; a path never reaches the IR (grep). |
 | FN-09 | Purity kit (CF-02): the fake's functions pass the checks of [§ Purity contract](#purity-contract-and-kit-checks); with the `impure` control on a function the kit fails naming it; calls are served before any `ConfigureProvider` (call log). |
