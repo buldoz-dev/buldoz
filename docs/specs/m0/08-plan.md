@@ -41,7 +41,7 @@ phase). A `--no-secrets` plan cannot seal them and is refused as a file
 | `nonce` | Random 128-bit value, base32. Used as associated data by `enc` fields in the plan ([15](15-secrets.md#everything-else-that-persists)); `plan_hash` cannot be, since it covers those fields. |
 | `store_id`, `stack`, `subtrees` | Where it applies. Apply refuses any other store. |
 | `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, `providers` (binary hash per backend kind, from the lock file, [13](13-cli-config.md#providers): for a plain Terraform provider installed from a registry, **◆ proposal** (tf-aws step 2), this platform's archive hash in `buldoz.lock` — the installer checked the cached executable against it, so neither plan nor apply hashes the executable; for a provider given as a command, the hash of its binary), engine version, `strict`, `refresh` mode, `no_secrets` (planned with `--no-secrets`: empty secret preconditions are intended). Apply refuses to start a provider binary whose hash differs. |
-| `registry` | The registry entries this plan uses (types of its actions and of the rows it read, their normalizers), each with its entry hash; apply checks each entry against its hash (and the entry schema), only namespaces pinned in `inputs.registries`, and never needs the bundle or overlays on disk ([11](11-registry-format.md#build-output-bundle)). |
+| `registry` | The registry entries this plan uses (types of its actions and of the rows it read, their normalizers), each with its entry hash; apply checks each entry against its hash (and the entry schema), only namespaces pinned in `inputs.registries`, and never needs the bundle or overlays on disk ([11](11-registry-format.md#build-output-bundle)). **(FN4)** Also, keyed by function ref, the function entries of the `fn` values left for apply (§ Unknowns), checked against their hash, function-entry.schema.json and its semantic rules ([20 § Unknowns](20-provider-functions.md#unknowns)). |
 | `backends` | The backend instances of the actions and state rows, `{id: {kind, config}}` as in the IR: apply has no program to read them from. |
 | `nodes` | Per acted IR node, what the executor needs **without property values**: `type`, `lifecycle` (without `replace_on`), `replace_on` resolved to plan values (its hash is the row's `replace_on_hash`), `deps`, `refs` (addresses referenced per property, for registry consistency pairs), `sinks`, `adopt`. |
 | `created_at`, `expires_at?` | `expires_at` optional (org policy); staleness does not depend on it. |
@@ -303,11 +303,17 @@ call whose arguments are known is evaluated at plan, its arguments first
 and its result is the plan value, concrete in `after` like an autoname;
 built-in `buldoz::` functions run in the engine, no process. A function
 error is a plan error (`plan.function`, no artifact) naming the fn ref, the
-call site, the address and the property path. **(design, FN4)** One over an
-unknown stays `{"$t":"fn",…}` in the artifact (`certain: false`), evaluated
-by the executor at apply, its function entry embedded in the plan's
-`registry`; until then the planner refuses a plan that still holds one
-(`plan.function`). **(FN3)** Provider functions are evaluated by the run's
+call site, the address and the property path. **(FN4)** One over an
+unknown stays `{"$t":"fn","fn":…,"args":[plan values],"origin"?}` in the
+artifact (plan.schema.json `plan_fn`; also as an `interp` part, a `cel`
+env binding, another call's argument), its unknowns listed with
+`certain: false` — a function of a new value need not differ, so on a
+create-only path it is a possible replace (`envelope: replace`), not a
+certain one —, its function entry embedded in the plan's `registry`. The
+executor evaluates it once its arguments are filled, before the action's
+journal intent, memoized for the run; a failing call (or a sensitive
+argument) fails the action, class `Invalid`, never retried, its dependents
+blocked ([20 § Errors](20-provider-functions.md#errors)). **(FN3)** Provider functions are evaluated by the run's
 process of their kind, batched per wave of each dependency level
 (`CallFunctions`; one `CallFunction` per call on a plain provider).
 [20 § Evaluation](20-provider-functions.md#evaluation-at-plan-time).
@@ -325,7 +331,8 @@ Each entry of `unknowns`:
   path) or `replace` (create-only path, or a `replace_on` value).
 - `certain`: the planner knows the value **will** differ (a new object always
   gets a new provider-assigned ID) → the action is planned as that effect
-  outright. `certain: false` (a provider-computed attribute that might keep
+  outright. **(FN4)** Never for an unknown reached only through a function
+  call's arguments (20 § Unknowns). `certain: false` (a provider-computed attribute that might keep
   its value) → the action's `envelope` is raised to the effect and the plan
   output says "may replace — depends on network/vpc.VpcId".
 
@@ -380,6 +387,12 @@ bdz apply <plan> [--expect-hash sha256:…]
    fingerprint, recomputed from the checkout without starting its worker
    nor writing the lock; a mismatch is `planfile.provider_changed`
    ([19 § Fingerprint and lock](19-project-providers.md#fingerprint-and-lock)).
+   **(FN4)** The providers checked and started are the backends' kinds and
+   the namespaces of the provider functions whose entries the plan embeds
+   (calls left for apply: a kind used only by them is started for them),
+   followed by the function hash check ([20 § Hash check](20-provider-functions.md#hash-check));
+   a built-in function version this engine does not implement refuses the
+   file (`planfile.registry`) before anything starts.
    **◆ Proposal — authenticated plan files** (security review, 2026-12-17):
    the hash in the name proves nothing against someone who rewrites a plan
    and renames it after its new hash. `bdz plan` writes next to the file a

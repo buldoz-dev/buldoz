@@ -14,7 +14,7 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 functions come free: tfplugin carries `GetFunctions` / `CallFunction` since
 Terraform 1.8 (protocols 5.5 and 6.5; both vendored protos have them).
 
-**(proposal, design)** — except what FN1, FN2 and FN3 landed ([§ Build order](#build-order)).
+**(proposal, design)** — except what FN1, FN2, FN3 and FN4 landed ([§ Build order](#build-order)).
 FN1: [function-entry.schema.json](function-entry.schema.json), function
 entries in bundles (index, build, layer merge, provenance; the loader
 `buldoz_engine.function_entries`), recordings carrying `GetFunctions` and
@@ -26,17 +26,19 @@ the built-in `buldoz` bundle and catalog in the engine minus
 `templatefile@1` ([builtin-functions/](builtin-functions/README.md),
 `buldoz_engine.builtin_functions`), the shared vectors
 (`conformance/fixtures/functions/vectors.json`), and plan-time evaluation
-with memoization (`buldoz_engine.functions`, 08's real text); a call the
-plan cannot finish — an unknown argument (late binding, FN4) — is refused
-with `plan.function` until that step. FN3: `CallFunctions` and
+with memoization (`buldoz_engine.functions`, 08's real text). FN3: `CallFunctions` and
 `Describe.functions` in extension.proto, provider calls at plan batched per
 wave (`buldoz_engine.functions`), the plain fallback over `CallFunction`
 (v6 and v5), the hash check, the provider SDK serving both services'
 function RPCs (`buldoz_provider.functions`) and the kit's function checks,
 the fake's functions and controls ([§ Wire protocol](#wire-protocol),
-[§ Purity contract](#purity-contract-and-kit-checks)). The other deltas
-this design implies in 06/07/08/12 and the schemas (lock.schema.json,
-plan.schema.json) are pointer-level until FN4–FN8 land them. Open choices were marked ◆ and are
+[§ Purity contract](#purity-contract-and-kit-checks)). FN4: late binding
+— the `fn` plan value and the embedded function entries in
+plan.schema.json (`plan_fn`, `registry` keyed by function ref), the
+executor's evaluation at apply and its errors, plan files applied with
+their embedded entries ([§ Unknowns](#unknowns), [§ Errors](#errors), 08's
+real text). The other deltas this design implies in 06/07/12 and
+lock.schema.json are pointer-level until FN5–FN8 land them. Open choices were marked ◆ and are
 decided at the end (12-21).
 
 ## What it is, in one example
@@ -292,11 +294,7 @@ without provider functions skips the probing.
 An argument containing an unknown (at any depth) makes the call's result
 `{"$t": "unknown", …}` with `certain: false` — even when the unknown it
 came from was certain: a new ARN is certainly new, its parsed `region` need
-not differ. **(FN2)** Until late binding lands (FN4), the planner keeps such
-a call as the `fn` plan value below and refuses a plan whose actions or
-nodes still hold one (`plan.function`, "evaluating function calls at apply
-… is build-order step FN4"); a call whose unknown is filled later in the
-same planning (a dependency planned first) is evaluated as usual. The plan value **stays the expression**, exactly the `cel` rule
+not differ. The plan value **stays the expression**, exactly the `cel` rule
 of [08 § Unknowns](08-plan.md#unknowns): `{"$t": "fn", "fn": …, "args":
 [plan values]}`, its args resolved as far as the plan could, listed in the
 plan's `unknowns` with where it flows.
@@ -310,6 +308,66 @@ envelope rule judges the concrete value as for any late-bound value. The
 plan artifact embeds the function entries of its remaining `fn` values in
 its `registry` section, like type entries, so apply validates the call
 against the same signature with nothing on disk.
+
+**(FN4)** What landed:
+
+- **The plan value** (plan.schema.json `plan_fn`): `{"$t": "fn", "fn":
+  <pinned ref>, "args": [plan values], "origin"?}` — `origin` is the
+  program's call site, kept so an error at apply names it as one at plan
+  would. It may stand wherever a plan value does: a property in `after`
+  (and the diff entries showing it), an `interp` part (the known parts stay
+  text around it), a `cel` env binding, another call's argument (nested
+  calls are kept bottom-up), a node's `replace_on`. A call whose unknown is
+  filled later in the same planning (a dependency planned first) is
+  evaluated at plan as usual: only what is still unknown in the artifact is
+  late-bound.
+- **Certainty**: an unknown met only under a call is `certain: false` in
+  `unknowns.flows_into`, and on a create-only path (or in `replace_on`) it
+  makes a *possible* replace — the action stays an `update` whose
+  `envelope` is `replace` — where the bare unknown would have made a
+  certain one. Implementation: `buldoz_engine.knowledge.certainty` (the
+  first unknown outside any call decides; one only under calls never
+  certainly changes the value), used by the diff, `replace_on` and the
+  plain-provider replace rule.
+- **Sensitivity**: an argument holding an HMAC, or an unknown standing for
+  a secret or a sensitive literal a plan without secrets could not read,
+  is refused at plan (`plan.function`, "argument N is sensitive"), the
+  arguments known or not; at apply, an argument filled from a sensitive
+  attribute (another row's sensitive property, a generated secret) fails
+  the action the same way ([§ Errors](#errors)).
+- **Embedded entries** (08 § Artifact `registry`): the planner adds, under
+  its function ref, the entry and entry hash of every function a remaining
+  `fn` value calls (actions' `after`, nodes' `replace_on`) — built-ins
+  included (`buldoz::…@v`, the namespace pinned in `inputs.registries`
+  like any other). plan.schema.json shape-checks these (`function`,
+  `params`, `return`; its `$ref`s stay the IR, registry-entry and
+  permissions schemas); the engine loading a plan file
+  (`planfile.EmbeddedRegistry`) checks each against its hash,
+  function-entry.schema.json and the schema's semantic rules, and serves
+  them to the evaluator (`embedded_function`): `planfile.registry`
+  otherwise, before anything starts.
+- **Evaluation** (`buldoz_engine.execute.Executor._late_call`): when an
+  action's values are filled (before its journal intent, so a failing call
+  sends and journals nothing; a node's `replace_on` calls too), each `fn`
+  is evaluated over its filled arguments through the run's
+  `functions.Functions` — the planner's in-process (its memo: a call made
+  at plan is not made again), else one over the plan's embedded entries —
+  one call at a time, memoized for the run: each distinct call once,
+  whatever the number of sites. Built-ins run in the engine; provider
+  functions go to the run's process of their kind, one request per call
+  (no batching at apply: values arrive action by action). The result,
+  `lit`-wrapped when it holds `$t` keys as at plan, is both what is sent
+  and what `applied_inputs` stores; then the envelope rule re-diffs the
+  action with it ([08 § Envelope rule](08-plan.md#envelope-rule-the-answer-to-q1)).
+- **Providers at apply**: in-process, the run's providers (all pinned in
+  `inputs.providers`). A plan file's apply starts the providers of its
+  backends' kinds **and** of the namespaces of its embedded provider
+  functions (a kind used only by late-bound calls), each binary checked
+  against `inputs.providers` before it starts; then the hash check
+  ([§ Hash check](#hash-check)) for those functions. A built-in version
+  the engine does not implement refuses the plan file before anything
+  starts (`planfile.registry`, naming the function and the versions the
+  engine has).
 
 ### Errors
 
@@ -331,6 +389,14 @@ schema — is **deterministic**: retrying is pointless.
 - **At apply** (late-bound): the action fails (`Invalid` class, no retry),
   dependents are blocked, independent branches continue; the journal entry
   closes as for any failed action. The error carries the same naming.
+  **(FN4)** The outcome's error is class `Invalid`, code `function`, its
+  message `plan.function`'s (`<ref> at <file>:<line> (<address> <path>):
+  <message>`). The call is made before the action's journal intent, so no
+  entry is opened and nothing is sent; the refusal is memoized, so another
+  site of the same call fails without a second call. Every failure is this
+  one: a refusal, a result failing the return schema, a sensitive
+  argument, no provider of the namespace, a provider request that fails as
+  a whole.
 
 ## Synth-time results
 
@@ -449,7 +515,9 @@ function the run evaluates (plan or late binding), with the engine's entry
 hash, under the rule of [05 § describe](05-backend.md#describe--description)
 `types[t].registry`: a mismatch refuses the run before any call for those
 functions. Plain providers list nothing (the engine built the entries
-itself); the engine never compares what is not listed.
+itself); the engine never compares what is not listed. **(FN4)** A plan
+file's apply compares the embedded entries of the provider functions it
+left for apply (`apply` refused, `RegistryMismatch`, before any call).
 
 **(FN3)** Implementation: `buldoz_engine.backend.check_function_entries`,
 run with the registry check after `describe`

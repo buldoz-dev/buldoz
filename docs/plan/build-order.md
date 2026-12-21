@@ -174,7 +174,7 @@ fingerprint in the lock; `bdz.Command` as the first built-in. Design, spec
 deltas and its own build order (PP1–PP5):
 [19-project-providers.md](../specs/m0/19-project-providers.md#build-order).
 
-### Provider functions (proposal, design; FN1–FN3 done)
+### Provider functions (proposal, design; FN1–FN4 done)
 
 Pure functions declared by providers (utilities D5), evaluated by the
 engine at plan time as IR `fn` expression nodes; typed stubs from bundle
@@ -189,7 +189,10 @@ evaluation memoized by argument hash) is done. FN3 (`CallFunctions` and
 `Describe.functions` in extension.proto, the provider SDK serving both
 services' function RPCs, provider calls at plan batched per wave, the plain
 fallback over `CallFunction` on v6 and v5, the hash check, the kit's
-function checks, the fake's functions and controls) is done.
+function checks, the fake's functions and controls) is done. FN4 (late
+binding: the `fn` plan value and the embedded function entries in
+plan.schema.json, the executor's evaluation at apply, apply-side errors,
+plan files applied with their embedded entries) is done.
 
 ## Notes on order
 
