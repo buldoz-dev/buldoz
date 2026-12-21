@@ -68,6 +68,7 @@ from .backend import (
     IdentityMismatch,
     ReadRetry,
     RegistryMismatch,
+    check_function_entries,
     check_registry_entries,
     describe_errors,
 )
@@ -87,6 +88,7 @@ from .crypto import (
 )
 from .environment import passphrase, registry_env
 from .execute import ExecutionResult, Executor, new_run_id
+from .functions import Functions, provider_function_refs
 from .knowledge import Knowledge, KnowledgeResolver
 from .lock import LockFile
 from .migrate import MigratingStore
@@ -514,6 +516,8 @@ def _run(
         # plans with (the same package and bundle), before any call for them
         try:
             check_registry_entries(clients, _used_entries(ir, row_data, foreign_rows, bundles))
+            # 20 § Hash check: the provider functions this run evaluates, before any call
+            check_function_entries(clients, _used_functions(ir, bundles))
         except RegistryMismatch as exc:
             return refused(str(exc), ir)
         # ---- observe credentials + whoami first (10): identity check + ownership codec
@@ -594,6 +598,11 @@ def _run(
             children = observe_children(rows=row_data, backends=all_backends, clients=clients, registries=bundles,
                                         hmac_key=hmac_key, refresh=refresh)
         settings["_plain"] = {}  # hmac v → plaintext the planner hashed (15): executor, plan-file seal
+        # 20 § Evaluation: provider functions through the run's providers (the
+        # caller's Functions when it hands one: its memo and counters)
+        functions = settings.get("_functions") or Functions(bundles)
+        functions.providers = clients.get
+        settings["_functions"] = functions
         reader = synth_readers[0]
         synth_reads = {s: [r.to_wire() for r in used.values()] for s, used in reader.rows_used.items()}
         progress.phase("planning")
@@ -870,6 +879,17 @@ def _used_entries(ir: Mapping[str, Any], rows: Mapping[str, Mapping[str, Any]],
         pinned, _ = pin_type(ref, bundle)
         if pinned is not None:
             out[pinned] = bundle.index[pinned]
+    return out
+
+
+def _used_functions(ir: Mapping[str, Any], bundles: Mapping[str, Bundle]) -> dict[str, str]:
+    """``{ref: entry hash}`` of the provider functions the IR calls (20 §
+    Hash check): the run's bundle of each namespace names the entry."""
+    out = {}
+    for ref in provider_function_refs(ir):
+        bundle = bundles.get(ref.split("::", 1)[0])
+        if bundle is not None and ref in bundle.index:
+            out[ref] = bundle.index[ref]
     return out
 
 

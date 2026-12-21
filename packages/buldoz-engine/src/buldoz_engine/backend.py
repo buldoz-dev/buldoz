@@ -64,6 +64,7 @@ __all__ = [
     "ReadRetry",
     "RegistryMismatch",
     "binary_hash",
+    "check_function_entries",
     "check_registry_entries",
     "describe_errors",
 ]
@@ -386,6 +387,25 @@ def check_registry_entries(clients: Mapping[str, Any], expected: Mapping[str, st
                 "the provider and the engine see different provider packages/bundles")
 
 
+def check_function_entries(clients: Mapping[str, Any], expected: Mapping[str, str]) -> None:
+    """20 § Hash check: ``expected`` maps each provider function the run
+    evaluates to the hash of the function entry the engine evaluates it
+    with; the provider of its namespace must report the same
+    ``registry_entry_hash`` in ``Describe.functions``, else
+    ``RegistryMismatch`` naming both, before any call for that function. A
+    function the provider does not list (a plain Terraform provider lists
+    none: the engine built the entries itself) is not compared, nor is a
+    function the run does not use."""
+    for ref, want in sorted(expected.items()):
+        kind = ref.split("::", 1)[0]
+        description = getattr(clients.get(kind), "description", None) or {}
+        got = (description.get("functions") or {}).get(ref)
+        if got and got != want:
+            raise RegistryMismatch(
+                f"provider {kind} serves function entry {got} for {ref}, the run evaluates it with {want}: "
+                "the provider and the engine see different provider packages/bundles (20 § Hash check)")
+
+
 def binary_hash(command: Sequence[str], binary: str | None = None) -> str:
     """sha256 of the provider binary a command starts: ``binary`` if given
     (a provider run through an interpreter names its entry file), else the
@@ -620,6 +640,7 @@ class BackendClient:
             "contract": resp.contract,
             "identity_config": list(resp.identity_config),
             "types": {k: v.registry_entry_hash for k, v in resp.types.items()},
+            "functions": {k: v.registry_entry_hash for k, v in resp.functions.items()},  # 20 § Hash check
             "capabilities": {
                 "events": resp.capabilities.events, "lro": resp.capabilities.lro,
                 "unowned_since": resp.capabilities.unowned_since, "put_secret": resp.capabilities.put_secret,
@@ -653,6 +674,43 @@ class BackendClient:
         self._plain.adopt(self._client, self._socket_dir or "")
         self._client, self._socket_dir, self._stub = None, None, None
         return self._plain.describe()
+
+    # ------------------------------------------------------------------ functions (20)
+
+    def call_functions(self, calls: Sequence[tuple[str, Mapping[str, Any], list[Any]]]) -> list[tuple[bool, Any]]:
+        """Evaluate provider function calls ``[(ref, entry, args)]``:
+        ``[(True, value) | (False, message)]`` in order (20 § Wire protocol).
+        With the extension, one ``CallFunctions`` batch; a plain provider,
+        one tfplugin ``CallFunction`` per call (arguments typed by
+        ``entry``'s signature). No backend, no phase, no credentials: served
+        before and without any of them. A failed request raises
+        ``ProviderError``."""
+        if not calls:
+            return []
+        if self._plain is not None:
+            return self._plain.call_functions(calls)
+        request = pb.CallFunctionsRequest(calls=[
+            pb.CallFunctionsRequest.Call(call_id=i + 1, function=ref.split("::", 1)[1], args=[_jv(a) for a in args])
+            for i, (ref, _, args) in enumerate(calls)])
+        try:
+            resp = self.stub.CallFunctions(request, timeout=self._timeout)
+        except grpc.RpcError as exc:
+            raise ProviderError("Fatal", f"CallFunctions failed: {exc.details() or exc.code()}",
+                                code=f"rpc:{exc.code().name}") from None
+        by_id = {r.call_id: r for r in resp.results}
+        out: list[tuple[bool, Any]] = []
+        for i, (ref, _, _) in enumerate(calls):
+            result = by_id.get(i + 1)
+            if result is None:
+                out.append((False, f"provider {self.kind} answered no result for {ref} (call_id {i + 1})"))
+            elif result.WhichOneof("result") == "error":
+                out.append((False, result.error.message or ERROR_CLASSES.get(getattr(result.error, "class"), "Fatal")))
+            else:
+                try:
+                    out.append((True, _from_jv(result.value)))
+                except ValueError as exc:
+                    out.append((False, f"provider {self.kind} answered a value that is not JSON for {ref}: {exc}"))
+        return out
 
     # ------------------------------------------------------------------ identity
 

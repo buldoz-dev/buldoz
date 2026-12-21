@@ -55,7 +55,7 @@ from buldoz_core.registry import Bundle
 
 from . import perf
 from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
-from .functions import Functions, has_calls, semantic_hash
+from .functions import Functions, has_calls, provider_function_refs, semantic_hash
 from .knowledge import FunctionCallError, Knowledge, UnresolvableRef, contains_unknown, first_unknown
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
@@ -591,7 +591,10 @@ def plan(
         knowledge.updated.add(address)
         knowledge.invalidate()
 
+    provider_calls = bool(provider_function_refs(resolved))  # 20: batched per dependency level
     for level in _levels(order, nodes):
+        if provider_calls:
+            knowledge.prefetch_calls(level)
         pending: list[Any] = []
         for address in level:
             node = nodes[address]
