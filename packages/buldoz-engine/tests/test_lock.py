@@ -99,3 +99,26 @@ def test_save_never_leaves_a_truncated_lock_file(tmp_path, monkeypatch):
         lock.save()
     assert path.read_bytes() == before
     assert [p.name for p in tmp_path.iterdir()] == ["buldoz.lock"]  # no temporary file left
+
+
+def test_project_provider_pin_round_trips(tmp_path):
+    """19 § Fingerprint and lock: the project shape, ``deps: null`` and
+    ``code_dirs: []`` included, validates and persists."""
+    pin = {"project": "providers/hooks", "code_dirs": [], "runtime": "python 3.13.1",
+           "sdk": "buldoz-provider 0.1.0", "code": f"sha256:{'a' * 64}", "deps": None,
+           "fingerprint": f"sha256:{'b' * 64}"}
+    lock = LockFile.load(tmp_path / "buldoz.lock")
+    lock.pin_provider("hooks", pin)
+    lock.save()
+    assert LockFile.load(tmp_path / "buldoz.lock").provider_pin("hooks") == pin
+
+
+def test_project_provider_pin_requires_the_whole_shape(tmp_path):
+    lock = LockFile.load(tmp_path / "buldoz.lock")
+    with pytest.raises(KeyError):
+        lock.pin_provider("hooks", {"project": "providers/hooks"})
+    bad = {"project": "providers/hooks", "code_dirs": [], "runtime": "python 3.13.1",
+           "sdk": "buldoz-provider 0.1.0", "code": "not-a-hash", "deps": None,
+           "fingerprint": f"sha256:{'b' * 64}"}
+    with pytest.raises(LockError):
+        lock.pin_provider("hooks", bad)

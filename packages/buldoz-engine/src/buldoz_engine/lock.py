@@ -178,9 +178,15 @@ class LockFile:
 
     def pin_provider(self, kind: str, pin: Mapping[str, Any]) -> None:
         """Record (resolve mode) the provider a kind installed: only the
-        schema's keys are kept."""
-        entry = {k: copy.deepcopy(pin[k]) for k in ("source", "version", "protocols", "hashes", "executables")
-                 if pin.get(k)}
+        schema's keys are kept. A project provider's pin takes the project
+        shape (19 § Fingerprint and lock), ``deps: null`` and ``code_dirs: []``
+        included."""
+        if "project" in pin:
+            entry = {k: copy.deepcopy(pin[k])
+                     for k in ("project", "code_dirs", "runtime", "sdk", "code", "deps", "fingerprint")}
+        else:
+            entry = {k: copy.deepcopy(pin[k]) for k in ("source", "version", "protocols", "hashes", "executables")
+                     if pin.get(k)}
         errors = list(_provider_validator().iter_errors(entry))
         if errors:
             raise LockError(f"providers.{kind}: {errors[0].message}")
