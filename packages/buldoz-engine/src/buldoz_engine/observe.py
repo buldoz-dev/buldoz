@@ -61,6 +61,13 @@ read is the observation. Rows outside their window, and types without a lag,
 cost nothing more. A real change made out of band within the window is seen
 at most a lag later (the engine cannot tell it from a stale replica).
 
+Not observable types (19 § Not observable resources: a project provider's
+type without ``read``, registry ``observe.selectors: []``) are never read:
+each live row is served ``O := A`` — its applied inputs over the values its
+last apply returned (``not_observable_observation``) — so the diff is
+desired vs applied, two-way, and never finds drift. No call, whatever the
+refresh mode; ``report["unobserved"]`` lists those addresses.
+
 ``observe_children`` (step 8c) reads, for every owned parent whose type
 declares collections (02 § Collections), its children through the
 ``children_of`` selector; the planner decides (exclusive → extra children are
@@ -89,8 +96,8 @@ from .normalize import nested_defaults, normalize_property
 from .progress import OFF
 from .sensitive import is_marker, marker_paths, registry_sensitive, scrub, strip_paths
 
-__all__ = ["DEFAULT_MAX_AGE", "cached_observation", "observation_hash", "observe", "observe_children",
-           "parse_duration"]
+__all__ = ["DEFAULT_MAX_AGE", "cached_observation", "not_observable", "not_observable_observation",
+           "observation_hash", "observe", "observe_children", "parse_duration"]
 
 _LIVE = ("live", "partial", "tainted")
 DEFAULT_MAX_AGE = 600.0  # 09 § Freshness: 10 minutes
@@ -117,6 +124,26 @@ def _parse_ts(value: Any) -> _dt.datetime | None:
         return _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+
+
+def not_observable(entry: Mapping[str, Any]) -> bool:
+    """19 § Not observable resources: the registry entry declares no observe
+    selector (``observe.selectors: []``, a project type without ``read``).
+    An entry without ``observe`` is read by identifier, as before."""
+    observe_meta = entry.get("observe")
+    return isinstance(observe_meta, Mapping) and observe_meta.get("selectors") == []
+
+
+def not_observable_observation(row: Mapping[str, Any]) -> dict[str, Any] | None:
+    """``O := A`` for a live row of a not-observable type: the applied inputs
+    (as sent, secrets as HMACs) over the values the last apply returned (the
+    outputs). None for a row that is not live."""
+    if row.get("status") not in _LIVE:
+        return None
+    props = {**(row.get("observed") or {}), **(row.get("applied_inputs") or {})}
+    return {"properties": props, "pid": row.get("pid"), "identifier": row.get("identifier"), "tags": {},
+            "at": row.get("applied_at") or row.get("observed_at") or _iso(None), "via": "apply",
+            "not_observable": True}
 
 
 def cached_observation(row: Mapping[str, Any], entry: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -209,6 +236,7 @@ def observe(
     report.setdefault("cached", [])
     report.setdefault("lagging", [])
     report.setdefault("lag_waits", 0)
+    report.setdefault("unobserved", [])
     age_of = max_age if callable(max_age) else (lambda _type, _v=float(max_age): _v)
 
     def fresh(row: Mapping[str, Any], backend_id: str, type_name: str) -> bool:
@@ -235,12 +263,20 @@ def observe(
         """Observe one (backend instance, type): its own observations and
         report entries, merged by the caller in (backend, type) order."""
         observations: dict[str, dict[str, Any]] = {}
-        part: dict[str, Any] = {"partial": [], "read": [], "cached": [], "lagging": [], "lag_waits": 0}
+        part: dict[str, Any] = {"partial": [], "read": [], "cached": [], "lagging": [], "lag_waits": 0,
+                                "unobserved": []}
         spec = backends[backend_id]
+        entry = registries[type_name.split(":", 1)[0]].entry(type_name)
+        if not_observable(entry):  # 19: never read, O := A (module docstring)
+            for address in sorted(addresses):
+                item = not_observable_observation(rows.get(address) or {})
+                if item is not None:
+                    observations[address] = item
+                    part["unobserved"].append(address)
+            return {"observations": observations, **part}
         client = clients[spec["kind"]]
         config = spec.get("config", {})
         codec = codecs.get(backend_id) or {}
-        entry = registries[type_name.split(":", 1)[0]].entry(type_name)
         ownership = entry.get("ownership") or {}
         observe_meta = entry.get("observe") or {}
         by_marker = {encode(a, codec): a for a in addresses}
@@ -431,7 +467,7 @@ def observe(
     observations: dict[str, dict[str, Any]] = {}
     for part in _concurrently(groups, counted, backends, clients):
         observations.update(part["observations"])
-        for key in ("partial", "read", "cached", "lagging"):
+        for key in ("partial", "read", "cached", "lagging", "unobserved"):
             report[key].extend(part[key])
         report["lag_waits"] += part["lag_waits"]
     return observations

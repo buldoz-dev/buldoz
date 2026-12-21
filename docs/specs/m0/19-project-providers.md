@@ -11,15 +11,18 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 "dynamic"). This reverses [12 § B9](12-frontend.md#b9-differences-from-pulumi)'s
 "dynamic providers: not supported".
 
-**(proposal, design)** — except what PP1 landed
-([§ Build order](#build-order)): the authoring surface and worker host
+**(proposal, design)** — except what PP1 and PP2 landed
+([§ Build order](#build-order)). PP1: the authoring surface and worker host
 (buldoz-python `buldoz_provider.project` / `buldoz_provider.host`), the
 declaration, fingerprint, bundle-at-resolve, lock entries and front-end
-classes (with the 05/06/11/13 deltas' real text). Planner/executor
-semantics, enforcement and `bdz.Command` are PP2–PP5: in PP1 a project type
-can be declared, fingerprinted, bundled, locked and synthesized into IR,
-but applying its actions fails with a clear NotImplemented error. Open
-choices for Antoine were marked ◆ and are decided at the end (12-21).
+classes (with the 05/06/11/13 deltas' real text). PP2: the operations
+served by the host (`Apply`, `ObserveBatch`, `Identify`, `Import`, tfplugin6
+`UpgradeResourceState`), the engine's planner/executor/journal/recover over
+project types, [§ Not observable resources](#not-observable-resources),
+[§ State](#state) (columns and upgrades; 03/05/08/09 real text), the
+sample provider in the suite and the contract kit run. Enforcement and
+`bdz.Command` are PP3–PP5. Open choices for Antoine were marked ◆ and are
+decided at the end (12-21).
 
 ## What it is, in one example
 
@@ -132,6 +135,20 @@ the contract, the exact spelling is settled at implementation (PP1).
   never engine internals. Errors are raised as SDK error classes mapping to
   the [05 taxonomy](05-backend.md#error-taxonomy); anything else is `Fatal`
   with the (redacted) traceback.
+
+  **(PP2, spelling settled)** `create` returns a dict of output values (the
+  identifier outputs included); `read` the object's values (inputs and
+  outputs) or `None`; `update` the outputs that changed (`None`: none);
+  `delete` nothing. `prior` is the row's last state: the inputs as last
+  applied (a sensitive one as its HMAC marker, never plaintext) over the
+  last observed values; `identifier` may be `None` in a delete (an
+  interrupted create of a not-observable type, below). The error classes
+  are `project.Transient`, `project.Throttled`, `project.NotFound`, … (one
+  per taxonomy class, `code=` and `retry_after=` optional);
+  `project.Context` is `ctx` (`config`, `phase`, `log`, `tmp`, `kind`,
+  `type`). A sensitive input never comes back from the worker (the row keeps
+  its HMAC); a sensitive output is marked as such. Long operations
+  (`poll`) are not served yet.
 - **No `diff` hook.** The engine plans with the registry entry
   (`create_only`, defaults, normalizers from the catalog — never user code
   in normalization, [11 § Catalog](11-registry-format.md#catalog)); there is
@@ -143,6 +160,13 @@ the contract, the exact spelling is settled at implementation (PP1).
   (`state_only` default; `tags` when the resource really carries tags the
   provider can search by — then `rebuild` works), `timeouts`, `lro` ops,
   `api_calls` strings for [18](18-permissions.md), `consistency` pairs.
+  **(PP2)** Spelled so far: `create_only=True` and `default=` on inputs,
+  `schema_version`, and `ownership = "tags"` — one `project.input(tags=True)`
+  dict field (the tag map; the engine's markers are merged into it on
+  create and update, put-style: other keys survive) plus `read` and a
+  `list(ctx)` method returning every object's values (the host filters by
+  the markers: `observe.selectors: [by_ids, by_owner]`,
+  `tag_on_create: true`). The other facts come with later steps.
 - **Provider config**: a module-level `project.Provider` subclass may
   declare config fields (an endpoint, a tenant); the program sets them with
   `<ns>.Provider(...)` or config keys, as for any backend
@@ -204,7 +228,12 @@ unchanged.
 - **Lifecycle.** Crash or unreachable RPC → `Transient` / `Fatal` per
   [05 § Errors in fallback](05-backend.md#errors-in-fallback); the engine
   restarts the worker at most once per action, and the journal and recover
-  rules already cover a mutation whose answer was lost. Timeouts are the
+  rules already cover a mutation whose answer was lost. **(PP2, as
+  implemented)** A worker found dead is started again before the next call
+  to it, at most three times per run (the engine's client does not track
+  actions); the call whose answer was lost follows the executor's rules (a
+  create of a `tags` type is found again by its markers, a not-observable
+  create or update is never re-sent). Timeouts are the
   action's deadline ([05 § apply](05-backend.md#applyrequest--done--pending--error));
   a worker still running at the engine's shutdown is killed after a grace
   period (its journal entry stays open for recover).
@@ -391,6 +420,21 @@ with the row's next write. A row **newer** than the declared version is
 refused ("provider code older than its state"). A shape change without a
 version bump is on the author — the plan will show it as a change, never
 silently coerce.
+
+**(PP2, as implemented)** The declared version is the compiled entry's
+`schema_version` (pinned in the bundle and the plan, so a plan file needs
+no worker to know it). `UpgradeResourceState` gets `type_name`, the
+recorded `version` and `raw_state.json` = the row's applied inputs over its
+last observed values (one flat map, markers as they are); the host calls
+`upgrade(state, from_version)` once (from the recorded version straight to
+the current one: chaining versions is the author's) and answers the map.
+The engine takes its non-output values as `applied_inputs` (unless the row
+is `applied_unknown`) and all of it as `observed`; an identifier output it
+changed changes the row's identifier and pid. `private` passes unchanged
+(the SDK's resources have none). The run plans with the upgraded rows
+(a warning per row); an apply writes them first, under its leases, as
+observation-only writes ([08 § Planner rules](08-plan.md#planner-rules));
+so a plan after that apply calls no upgrade.
 
 ## Secrets
 

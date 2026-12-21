@@ -87,7 +87,8 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
   exports ([16](16-remote-values.md)); a separate map so it cannot collide with
   a row address.
 - `observed`: hash of the normalized observation each **action** was diffed
-  against, with `at` and `via`.
+  against, with `at` and `via`. **(PP2)** None for an action of a type that
+  cannot be read (`not_observable`): it was diffed against its row.
 - `secrets`: HMAC of each secret value resolved at plan time, keyed by
   secret ref.
 
@@ -127,7 +128,13 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `revert` | Drift reverted (the default; `--strict` fails instead, [09](09-drift.md)). |
 
 `envelope` exists only on `update`, `revert` and `record`; for the other kinds
-the kind itself is the action. Drift diff entries also carry `observed`
+the kind itself is the action.
+
+**(PP2)** `not_observable: true` marks every action of a type that cannot be
+read ([19 § Not observable resources](19-project-providers.md#not-observable-resources):
+registry `observe.selectors: []`): the engine planned it from the state row
+alone (`O := A`) and trusts the row; `bdz plan` shows `[not observable]`
+after its line. Drift diff entries also carry `observed`
 (applied → observed → sent, [09](09-drift.md#display)).
 
 `diff[].class` ∈ `config`, `drift`, `unverified` (after rebuild), `reset`
@@ -195,6 +202,24 @@ implementation settled:
   used, so changing them alone plans nothing. A lifecycle `record` is a
   planned change (`--detailed-exitcode` 2, [13](13-cli-config.md)), never a
   drift or `--strict` finding.
+- **Not observable types (PP2, [19](19-project-providers.md#not-observable-resources))**:
+  never read — observe serves each live row `O := A` (its applied inputs
+  over the values its last apply returned), so the diff is desired vs
+  applied, two-way, with no drift and no `--strict` finding; adopting one
+  is `plan.not_observable`; its actions carry `not_observable`.
+- **Tainted rows**: `replace` with reason `tainted`; **(PP2)** a row with
+  `taint_reason` (03: `action interrupted`) is replaced with that reason,
+  delete first whatever `create_before_destroy` says — the delete is the
+  interrupted action's cleanup.
+- **State upgrades (PP2, [19 § State](19-project-providers.md#state))**:
+  before observe, a row of a project provider's type whose
+  `provider_schema` is older than the entry's `schema_version` is upgraded
+  through the worker's `UpgradeResourceState` (once per run), and the
+  planner diffs the upgraded row; the plan says so in a warning per row
+  and an apply writes the upgraded rows under its leases before any action
+  (an observation-only write: `content_version` unchanged, approved plans
+  stay valid; a plan file's apply upgrades the same way). A row newer than
+  the code refuses the run.
 - **`after`** holds plan values only: refs resolved or `unknown`, autonames
   resolved, secrets and literal values of sensitive/write-only properties
   as HMACs. Ownership markers are part of the desired tags.
@@ -227,7 +252,8 @@ implementation settled:
   `plan.unresolvable`, `plan.provider` (a plain provider's `PlanResourceChange` answered an
   error, step 5 of tf-aws), `plan.protected`, `plan.retained_child` (◆ F6, § Planner rules), `plan.cbd_natural_key`, `plan.replace_order`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
-  `plan.adopt_missing`, `plan.strict_findings` (the artifact is attached for
+  `plan.adopt_missing`, `plan.not_observable` (PP2: adopting a type that
+  cannot be read), `plan.strict_findings` (the artifact is attached for
   display, never written).
 
 ## Unknowns
@@ -375,7 +401,8 @@ bdz apply <plan> [--expect-hash sha256:…]
 5. **Observation check**: bulk re-observe the resources touched by actions
    (bulk, so cost is per type, not per resource). An action whose observation
    hash differs is stopped (`changed since plan`), its dependents blocked; the
-   rest proceeds. Where the provider has etags, the call-time precondition
+   rest proceeds. **(PP2)** Actions marked `not_observable` are skipped:
+   nothing can be read, the plan pinned no observation for them. Where the provider has etags, the call-time precondition
    covers the gap between this check and the call.
 6. **Secrets check**: resolve secrets, compare HMACs; a mismatch stops the
    actions using that secret (`secret changed since plan`).

@@ -27,6 +27,20 @@ row left in a transitional state without an open entry:
 
 Recover **never calls apply** (EN-27): it observes, polls, identifies and
 fixes state. Runs whose entries it closed are marked ``interrupted``.
+
+Not observable types (19 § Not observable resources: a project type
+without ``read``) cannot be verified, so they are never read here:
+
+- an interrupted create or update → the entry ``abandoned``, the row kept
+  ``tainted`` with ``taint_reason: "action interrupted"`` (a create's row
+  takes the intent's inputs as applied: the delete half of the next plan's
+  replace gets them as its ``prior``); the next plan shows the replace,
+  delete first;
+- an interrupted delete → ``abandoned``, the row (or deposed object) back to
+  its status before the delete: the next plan deletes again (deletes are
+  idempotent) — unless the row itself proves the delete finished (its
+  tombstone, or the transitional row written after it);
+- a ``deleting`` row without an open entry → back to its prior status.
 """
 
 from __future__ import annotations
@@ -51,6 +65,7 @@ from .execute import generated_secrets as _generated_secrets
 from .knowledge import mask_echoes
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, rewrite_tag_list
+from .observe import not_observable, not_observable_observation
 from .sensitive import carry_enc, registry_sensitive, scrub
 from .suspects import perpetual_diff_suspects
 
@@ -272,6 +287,31 @@ class _Recover:
     def _type_entry(self, type_name: str) -> Mapping[str, Any]:
         return self.registries[type_name.split(":", 1)[0]].entry(type_name)
 
+    def _not_observable(self, type_name: str | None) -> bool:
+        if not type_name:
+            return False
+        try:
+            return not_observable(self._type_entry(type_name))
+        except Exception:  # noqa: BLE001 - an unknown namespace: read as usual
+            return False
+
+    def _taint_interrupted(self, entry: Mapping[str, Any], row: Row) -> None:
+        """19 § Not observable resources: an interrupted create or update
+        cannot be verified nor safely sent again — the row is kept
+        ``tainted`` (``action interrupted``), the next plan replaces it
+        (delete first). Nothing is re-run here."""
+        data = {k: v for k, v in row.data.items() if k not in ("replacing", "tombstone")}
+        intent = entry.get("intent") or {}
+        if entry["op"] == "create" and row.data.get("status") == "creating":
+            # what the delete half of the replace needs to tear it down (its prior)
+            inputs = dict(intent.get("inputs") or {})
+            data.update({"applied_inputs": inputs, "applied_hash": digest(inputs)})
+            data.setdefault("origin", {"file": "<state>", "line": 1})
+        data.update({"status": "tainted", "taint_reason": "action interrupted"})
+        self._put(entry["address"], data)
+        self._close(entry, "abandoned", f"{entry['op']} interrupted on a type that cannot be read (19): row "
+                                        "tainted, the next plan replaces it")
+
     def _client(self, backend_id: str) -> tuple[BackendClient, Mapping[str, Any], str]:
         spec = self.backends.get(backend_id)
         if spec is None:
@@ -350,6 +390,9 @@ class _Recover:
             self._close(entry, "abandoned", "no transitional row: nothing was sent")
             return
         type_name, backend_id = row.data["type"], row.data["backend"]
+        if self._not_observable(type_name):
+            self._taint_interrupted(entry, row)
+            return
         type_entry = self._type_entry(type_name)
         markers = self._markers(backend_id, address) if (type_entry.get("ownership") or {}).get("tag_property") \
             else {}
@@ -518,6 +561,8 @@ class _Recover:
                    "status": "live"}
             if base.get("private"):
                 old["private"] = base["private"]
+            if base.get("applied_inputs"):  # the prior of its delete (19 § Authoring)
+                old["applied"] = base["applied_inputs"]
             data["deposed"] = [*(base.get("deposed") or []), old]
         stored = self._stored(obs, None, inputs)
         status = "live"
@@ -576,6 +621,9 @@ class _Recover:
             self._close(entry, "abandoned", "no row")
             return
         type_name, backend_id = row.data["type"], row.data["backend"]
+        if self._not_observable(type_name):
+            self._taint_interrupted(entry, row)
+            return
         polled = self._poll(entry, type_name, backend_id) if entry.get("status") == "pending" else None
         obs = self._observe(type_name, backend_id, row.data.get("identifier"))
         if obs is None:
@@ -634,9 +682,13 @@ class _Recover:
         identifier = intent.get("identifier")
         if identifier is None and row is not None:
             identifier = row.data.get("identifier")
-        obs = self._observe(type_name, backend_id, identifier)
-        present = obs is not None and (not old_pid or obs.get("pid") == old_pid)
         deposed = intent.get("deposed") or replace.get("mode") == "cbd"
+        if self._not_observable(type_name):
+            # 19: the object cannot be read; only the row can prove the delete finished
+            present = _delete_unproven(row, replace, deposed, old_pid)
+        else:
+            obs = self._observe(type_name, backend_id, identifier)
+            present = obs is not None and (not old_pid or obs.get("pid") == old_pid)
         if row is None:
             self._close(entry, "abandoned" if present else "done", "drift child")
             return
@@ -716,7 +768,11 @@ class _Recover:
         backend = source.data["backend"] if source.data["backend"] in self.backends else dest.get("backend")
         if entry.get("status") == "pending":
             self._poll(entry, source.data["type"], backend)  # X3 journaled pending: finish it
-        obs = self._settled(source.data["type"], backend, source.data.get("identifier"), type_entry, has_markers)
+        if not_observable(type_entry):  # 19: a row-only move (no markers): the object is not read
+            obs = not_observable_observation(source.data) or {}
+        else:
+            obs = self._settled(source.data["type"], backend, source.data.get("identifier"), type_entry,
+                                has_markers)
         if obs is None:
             self._unmove(src_stack, source)
             self._close(entry, "abandoned", "object absent: rolled back")
@@ -811,6 +867,11 @@ class _Recover:
         elif data.get("replacing"):
             self._put(row.address, {k: v for k, v in data.items() if k != "replacing"})
             self.report.rows.append({"address": row.address, "was": "replacing", "now": status})
+        elif status == "deleting" and self._not_observable(data.get("type")):
+            # 19: nothing proves the object gone: back to its status, the next plan deletes again
+            self._put(row.address, {**data, "status": _status_before_delete(data)})
+            self.report.rows.append({"address": row.address, "was": "deleting",
+                                     "now": self._rows[row.address].data["status"]})
         elif status == "deleting":
             obs = self._observe(data["type"], data["backend"], data.get("identifier"))
             if obs is None:
@@ -822,9 +883,10 @@ class _Recover:
                                      "now": "gone" if obs is None else self._rows[row.address].data["status"]})
         elif any(d.get("status") == "deleting" for d in data.get("deposed") or []):
             deposed = []
+            unreadable = self._not_observable(data.get("type"))
             for d in data.get("deposed") or []:
                 if d.get("status") == "deleting":
-                    if self._observe(data["type"], data["backend"], d.get("identifier")) is None:
+                    if not unreadable and self._observe(data["type"], data["backend"], d.get("identifier")) is None:
                         continue
                     d = {**d, "status": "live"}
                 deposed.append(d)
@@ -850,6 +912,22 @@ def _epoch(iso: str | None) -> float:
     if not iso:
         return 0.0
     return _dt.datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+
+
+def _delete_unproven(row: Row | None, replace: Mapping[str, Any], deposed: bool, old_pid: str | None) -> bool:
+    """19 § Not observable resources: an interrupted delete of an object that
+    cannot be read counts as not done — the next plan deletes again — unless
+    the row shows the write that follows the delete call: the deposed object
+    dropped (R6), the DBR transitional row (D3: ``creating``, no pid), the
+    tombstone (C4)."""
+    if row is None:
+        return True
+    data = row.data
+    if deposed:
+        return any(d.get("pid") == old_pid for d in data.get("deposed") or [])
+    if replace.get("mode") == "dbr":
+        return not (data.get("status") == "creating" and not data.get("pid"))
+    return data.get("status") != "gone"
 
 
 def _status_before_delete(data: Mapping[str, Any]) -> str:

@@ -34,6 +34,17 @@ under the leases before any call (row, observation and secret checks of a
 plan file); the envelope rule re-diffs an action whose inputs had unknowns
 once they are known: smaller → ``narrowed``, larger → ``exceeded``. Outcomes:
 ``done`` · ``narrowed`` · ``exceeded`` · ``stale`` · ``failed`` · ``blocked``.
+
+Project providers (19, PP2): a row their apply writes records
+``provider_fingerprint`` (the code that applied it, the kind's plan pin)
+and ``provider_schema`` (the type's declared ``schema_version``); rows the
+run upgraded (``settings["_upgrades"]``, 19 § State) are written in their
+upgraded form under the leases before any action. A delete sends the row's
+last state as ``prior`` (applied inputs, observed values): what to tear
+down, after the node left the program. A type that cannot be read (19 §
+Not observable resources) is never looked up nor read back, and a create or
+update whose answer was lost is never sent again: its entry stays open and
+recover leaves the row ``tainted`` (``action interrupted``).
 """
 
 from __future__ import annotations
@@ -67,6 +78,7 @@ from .faults import FaultyStore, faults
 from .knowledge import contains_unknown, hmac_value, interp_text
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_tag_list, source_wants
+from .observe import not_observable
 from .progress import progress_of
 from .ratelimit import FamilyLimiter, RateLimits
 from .sensitive import (
@@ -317,6 +329,8 @@ class Executor:
             for found in collections.values() for item in found.get("items", [])}
         # Error reactions (05): attempts per call, backoff, in-flight caps,
         # credential refresh hook (10 § Expiry), test hook before execution.
+        # 19 § State: rows upgraded by their project provider before planning
+        self.upgrades: Mapping[str, Mapping[str, Any]] = settings.get("_upgrades") or {}
         self.max_attempts = int(settings.get("max_attempts", 8))
         self.retry_base = float(settings.get("retry_base", 0.05))
         self.retry_cap = float(settings.get("retry_cap", 2.0))
@@ -429,6 +443,7 @@ class Executor:
                 finally:
                     self._permission_warnings(result)
             started = True
+            self._write_upgrades()
             self._run_dag(plan, result, stops)
             if any(o.status not in ("done", "narrowed") for o in result.outcomes.values()):
                 result.status = "failed"
@@ -458,6 +473,23 @@ class Executor:
             self.store.end_run(self.run_id, "failed" if result.status in ("stale", "refused") else result.status,
                                self.redactor(summary))
         return result
+
+    def _write_upgrades(self) -> None:
+        """19 § State: the rows this run upgraded through their provider's
+        ``UpgradeResourceState`` (``settings["_upgrades"]``: address →
+        ``{data, row_version}``) are written in their upgraded form, under the
+        leases and before any action, when the row is still the one upgraded.
+        An observation-only write: the state means the same, in the shape the
+        provider code now declares (approved plans stay valid)."""
+        for address, upgrade in sorted(self.upgrades.items()):
+            row = self._row(address)
+            if row is None or row.row_version != upgrade["row_version"]:
+                continue  # written since: its next upgrade comes with the next run
+            row = self._put(address, dict(upgrade["data"]), observation_only=True)
+            with self._lock:
+                self._stats["upgraded_rows"] = self._stats.get("upgraded_rows", 0) + 1
+                if row.data.get("status") in _LIVE:  # what late binding reads of it: the upgraded values
+                    self._results[address] = {"props": dict(row.data.get("observed") or {}), "sensitive": set()}
 
     def _permission_warnings(self, result: ExecutionResult) -> None:
         """08 step 4b ``warn`` (and what never blocks: contingent denials,
@@ -1157,6 +1189,8 @@ class Executor:
         prior = dict(prior or {})
         if getattr(client, "plain", False) and op == "update":
             prior = self._plain_prior(address, prior)  # SC-12 (a delete needs no prior secret)
+        elif getattr(client, "plain", False) and op == "delete":
+            prior = {}  # the plain layer reads the object it deletes
         markers = self._markers(backend_id, address) if ownership else None
         precondition_retried = False
         lost = [False]  # an attempt of this entry may have created the object (its answer was lost)
@@ -1392,6 +1426,9 @@ class Executor:
                     return result
             cls = error.error_class
             consistency = False
+            if error.outcome_unknown and op in ("create", "update") and self._not_observable(action["type"]):
+                # 19 § Not observable resources: neither verifiable nor safely sent again
+                raise error
             if error.refresh_credentials:
                 # 10 § Expiry: refresh the phase's credentials, retry once with
                 # the same client_token. A refresh that fails, or credentials
@@ -1448,6 +1485,12 @@ class Executor:
                     return found
 
     # ------------------------------------------------------------------ reactions
+
+    def _not_observable(self, type_name: str) -> bool:
+        try:
+            return not_observable(self._entry(type_name))
+        except (KeyError, LookupError):
+            return False
 
     def _idempotency(self, type_name: str) -> str:
         return str((self._entry(type_name).get("ownership") or {}).get("idempotency") or "none")
@@ -1534,6 +1577,8 @@ class Executor:
         destroy's old object carries the same markers). Several candidates
         raise an ``Ambiguous`` error with an unknown outcome: the create is not
         sent again and its entry stays open for recover."""
+        if self._not_observable(action["type"]):
+            return None  # 19: nothing can find nor read it
         backend_id = action["backend"]
         client, config = self._backend(backend_id)
         markers = self._markers(backend_id, action["address"])
@@ -1772,10 +1817,19 @@ class Executor:
             data["replace_on_hash"] = digest(self._fill(replace_on, address, for_send=False))
         if substeps is not None:
             data["substeps"] = dict(substeps)
-        for transient in ("replacing", "move", "tombstone", "applied_unknown"):
+        for transient in ("replacing", "move", "tombstone", "applied_unknown", "taint_reason"):
             data.pop(transient, None)
+        self._provider_columns(action["backend"], entry, data)
         self._post_apply(action, entry, done, applied, data, before)
         return data
+
+    def _provider_columns(self, backend_id: str, entry: Mapping[str, Any], data: dict[str, Any]) -> None:
+        """19 § State: a project provider's row records the fingerprint of the
+        code that applied it and the type's declared ``schema_version``."""
+        client = self.clients.get((self.backends.get(backend_id) or {}).get("kind", ""))
+        if getattr(client, "project", False):
+            data["provider_fingerprint"] = client.binary_hash
+            data["provider_schema"] = int(entry.get("schema_version") or 1)
 
     def _post_apply(self, action: Mapping[str, Any], entry: Mapping[str, Any], done: Done,
                     applied: Mapping[str, Any], data: dict[str, Any], before: Mapping[str, Any]) -> None:
@@ -2253,6 +2307,13 @@ class Executor:
                 # shows an in-place change: nothing sent (08 § Envelope rule)
                 self._journal_update(address, seq, {"status": "abandoned", "error": self.redactor(exc.to_dict())})
                 raise Exceeded(f"{address}: {exc.message}") from None
+            if exc.outcome_unknown and not_observable(entry):
+                # 19 § Not observable resources: the update may have run, nothing
+                # can tell: the entry stays open, recover taints the row
+                self._leave_open(address, seq)
+                raise ProviderError(exc.error_class, f"{exc.message}; {address} cannot be read: its journal entry "
+                                    "stays open, recover marks it tainted (action interrupted) and the next plan "
+                                    "replaces it", code=exc.code, outcome_unknown=True) from None
             self._observation_stale(address)
             raise
         props, stored = self._observed(done, observed_now, address=address, applied=applied,
@@ -2382,9 +2443,14 @@ class Executor:
             data.pop(transient, None)
         self._put_at(stack, address, data)
 
-    def _delete_object(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, identifier: Any) -> None:
+    def _delete_object(self, action: Mapping[str, Any], outcome: ActionOutcome, seq: int, identifier: Any,
+                       state: Mapping[str, Any] | None = None) -> None:
+        """``state``: the row (or deposed object) whose object is deleted — its
+        last applied inputs, observed values and private blob go as ``prior``
+        (19 § Authoring: what to tear down, once the node left the program)."""
         try:
-            self._call(action, outcome, seq, op="delete", identifier=identifier, ownership=False)
+            self._call(action, outcome, seq, op="delete", identifier=identifier, ownership=False,
+                       prior=_delete_prior(state) if state is not None else None)
         except ProviderError as exc:
             if exc.error_class != "NotFound":
                 raise  # NotFound on delete is success (05)
@@ -2413,7 +2479,7 @@ class Executor:
             self._set_deposed(address, action.get("pid"), "deleting")
             self.faults.hit("C1")
             try:
-                self._delete_object(action, outcome, seq, deposed[0].get("identifier"))
+                self._delete_object(action, outcome, seq, deposed[0].get("identifier"), deposed[0])
             except ProviderError:
                 self._set_deposed(address, action.get("pid"), "live")
                 raise
@@ -2430,7 +2496,7 @@ class Executor:
         self._put(address, {**row.data, "status": "deleting"})
         self.faults.hit("C1")
         try:
-            self._delete_object(action, outcome, seq, row.data.get("identifier"))
+            self._delete_object(action, outcome, seq, row.data.get("identifier"), row.data)
         except ProviderError:
             # the object stays: so does what the row knew of it (tainted, partial)
             self._put(address, {**self._row(address).data, "status": prior_status})
@@ -2543,6 +2609,8 @@ class Executor:
                        "status": "live"}
                 if base.get("private"):
                     old["private"] = base["private"]
+                if base.get("applied_inputs"):  # the prior of its delete (19 § Authoring)
+                    old["applied"] = base["applied_inputs"]
                 data["deposed"] = [*(base.get("deposed") or []), old]
                 return data
 
@@ -2581,7 +2649,7 @@ class Executor:
             self._set_deposed(address, replace["old_pid"], "deleting")
             self.faults.hit("R5")
             try:
-                self._delete_object(action, outcome, seq, old[0].get("identifier"))
+                self._delete_object(action, outcome, seq, old[0].get("identifier"), old[0])
             except ProviderError:
                 self._set_deposed(address, replace["old_pid"], "live")
                 raise
@@ -2597,7 +2665,7 @@ class Executor:
                                                            "run_id": self.run_id, "seq": seq}})
             self.faults.hit("D1")
             try:
-                self._delete_object(action, outcome, seq, row.data.get("identifier"))
+                self._delete_object(action, outcome, seq, row.data.get("identifier"), row.data)
             except ProviderError:
                 current = self._row(address)
                 self._put(address, {k: v for k, v in current.data.items() if k != "replacing"})
@@ -2741,6 +2809,20 @@ class Executor:
         if not found or found == ours:
             return None
         return found
+
+
+def _delete_prior(state: Mapping[str, Any]) -> dict[str, Any]:
+    """``prior`` of a delete from a row or a deposed object (``applied`` and
+    ``private`` of a deposed one: what R3 kept of the old object)."""
+    private = state.get("private")
+    out: dict[str, Any] = {"applied": dict(state.get("applied_inputs") or state.get("applied") or {}),
+                           "observed": dict(state.get("observed") or {})}
+    if private:
+        try:
+            out["private"] = base64.b64decode(private) if isinstance(private, str) else bytes(private)
+        except (ValueError, TypeError):
+            pass
+    return out
 
 
 def _after_create(exc: Exception, address: str) -> ProviderError:

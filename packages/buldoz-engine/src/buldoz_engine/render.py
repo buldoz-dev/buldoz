@@ -240,6 +240,8 @@ def render_plan(plan: Mapping[str, Any], *, plan_hash: str = "", plan_path: str 
     for action in plan.get("actions") or []:
         symbol = _SYMBOLS.get(action["kind"], "*")
         head = f"  {symbol} {action['kind']:<15} {action['address']}  ({action.get('type', '')})"
+        if action.get("not_observable"):  # 19: the engine trusts the row, the type cannot be read
+            head += "  [not observable]"
         lines.append(head)
         if action.get("reason"):
             lines.append(f"      reason: {action['reason']}")
@@ -348,9 +350,13 @@ def render_row(row: Mapping[str, Any]) -> str:
     data = row.get("data") or {}
     lines = [f"{row.get('address')}  ({data.get('type', '?')})",
              f"  status: {data.get('status')}  pid: {data.get('pid')}  row_version: {row.get('row_version')}"]
+    if data.get("taint_reason"):
+        lines.append(f"  tainted: {data['taint_reason']}")
     if data.get("origin"):
         origin = data["origin"]
         lines.append(f"  origin: {origin.get('file')}:{origin.get('line')}")
+    if data.get("provider_fingerprint"):  # 19 § State: provenance of a project provider's row
+        lines.append(f"  provider: {data['provider_fingerprint']}  schema_version: {data.get('provider_schema', 1)}")
     for column in ("applied_inputs", "observed"):
         values = data.get(column)
         if isinstance(values, Mapping) and values:

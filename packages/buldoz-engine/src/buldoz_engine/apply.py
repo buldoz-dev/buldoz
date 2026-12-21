@@ -247,6 +247,18 @@ def _apply_plan_in(
                 stops.setdefault(action_id, reason)
             return stops
 
+        if any(getattr(c, "project", False) for c in clients.values()):
+            # 19 § State: the plan diffed the upgraded rows; the executor writes them first
+            from .run import _upgrade_project_rows, _UpgradeRefused
+
+            rows_now = store.list_resources(stack, include_gone=True)
+            try:
+                _upgrade_project_rows(rows_now, {r.address: r.data for r in rows_now}, registries, clients,
+                                      backends, settings)
+            except _UpgradeRefused as exc:
+                return refused(str(exc))
+            settings.pop("_plan_warnings", None)
+
         run_id = new_run_id()
         executor = Executor(
             store=store, clients=clients, backends=backends, ir=None, registries=registries, store_id=store_id,

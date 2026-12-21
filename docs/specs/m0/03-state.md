@@ -148,7 +148,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `owned_tags` | string[] | Tag keys Buldoz wrote. |
 | `replace_on_hash` | hash? | `digest` of the resolved `lifecycle.replace_on` values at last apply; the planner replaces when the new hash differs ([08](08-plan.md#planner-rules)). |
 | `generation` | int | Starts at 0, incremented on every replace; seeds autonames so a replacement gets a new name ([12 § A5](12-frontend.md#a5-autonaming)). |
-| `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, since_run, status: live|deleting}` ([§ Replace](#replace)). |
+| `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, applied?, since_run, status: live|deleting}` ([§ Replace](#replace)); **(PP2)** `applied`: the old object's `applied_inputs`, sent as the `prior` of its delete ([05 § apply](05-backend.md#applyrequest--done--pending--error)). |
 | `replacing` | object? | During a replace: `{mode: cbd|dbr, generation, new_pid_expected?, run_id, seq}` ([§ Replace](#replace)). |
 | `aliases` | string[] | Previous locations of this object, `<stack>//<address>` (audit). |
 | `move` | object? | When `status = moving`: `{to_stack, to_address, run_id, seq}` ([14](14-stack-moves.md#move-protocol)). |
@@ -157,11 +157,14 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `row_version` | int | Incremented on every write; the precondition (`If-Match`). |
 | `content_version` | int | Incremented on every write **except** observation-only writes (refresh, re-observation). Plans pin this, not `row_version`, so a refresh does not make approved plans stale ([08](08-plan.md#preconditions)); observation changes are caught by the observation check instead. |
 | `row_schema` | int | Schema version of this row (lazy migration). |
+| `provider_fingerprint` | hash? | **(PP2, [19 § State](19-project-providers.md#state))** Rows of a project provider's types only: the fingerprint of the code that last applied the row (provenance, printed by `bdz state show`; never used to run older code). |
+| `provider_schema` | int? | **(PP2)** Rows of a project provider's types only: the type's declared `schema_version` (registry entry `schema_version`) when the row was last written. Older than the entry's → the run upgrades the row through the provider's `UpgradeResourceState` before diffing and the apply writes it (an observation-only write, [19 § State](19-project-providers.md#state)); newer → the run is refused ("provider code older than its state"). Absent: 1. |
+| `taint_reason` | string? | **(PP2)** Why a `tainted` row is tainted when it is not the default reason: `action interrupted` — a create or update of a type that cannot be read was interrupted ([§ Recover](#recover), [19 § Not observable resources](19-project-providers.md#not-observable-resources)). The next plan's replace names it and deletes first. Cleared by the next write of the row. |
 
-**(design, [19 § State](19-project-providers.md#state))** Rows of a project
-provider's types will also record `provider_fingerprint` (the code
-fingerprint that last applied the row) and `provider_schema` (the type's
-declared schema version, driving `UpgradeResourceState`-style upgrades).
+Those three columns are new keys of the row's data, written only for
+project providers' types: no row schema bump (`row_schema` stays 2). An
+engine that predates them cannot plan those types at all (no project
+provider support), so it never meets such a row in a way that matters.
 
 Status meanings:
 
@@ -169,7 +172,9 @@ Status meanings:
 - `live`: last apply finished.
 - `partial`: composite with an unfinished step; next apply resumes.
 - `tainted`: create finished in the cloud but post-create steps failed in a
-  way that requires replace (non-composite types, or an explicit taint).
+  way that requires replace (non-composite types, or an explicit taint);
+  **(PP2)** or a create or update of a not-observable type was interrupted
+  (`taint_reason: action interrupted`, [§ Recover](#recover)).
 - `deleting`: delete intent journaled.
 - `moving`: a move to another address or stack is in progress; only the
   move's run or `recover` may touch the row ([14](14-stack-moves.md)).
@@ -417,6 +422,7 @@ processes journal entries not in a terminal status, oldest first:
 | op `sink` | Read the sink's tags (`Extension.SecretMeta`, never the value): same pid and generation → done; older or absent → the value is lost: row `tainted`. |
 | Transitional row, no open entry | `creating` (DBR after D3/D4: the old object deleted, the new one not created) → row removed, the next plan creates; `replacing` set → cleared; `deleting` or a `deposed` object `deleting` → observed: absent → gone, present → `live`. |
 | op `move` (any non-terminal state), or a row found `moving` | Observe the object's markers; roll back or roll forward the two rows per [14 § Recover](14-stack-moves.md#recover). Takes the leases of both stacks (ordered). |
+| **(PP2)** Any op on a **not-observable** type ([19](19-project-providers.md#not-observable-resources): no `read`, registry `observe.selectors: []`) | Nothing is read, nothing re-run. `create` / `update` (intent or pending) → `abandoned`, the row kept **`tainted`** with `taint_reason: action interrupted` (a create's transitional row takes the intent's inputs as `applied_inputs`: the cleanup's `prior`); the next plan shows a `replace` (reason `action interrupted`), delete first. `delete` → `abandoned`, the row (or deposed object) back to its prior status — unless the row shows the write after the delete call (its tombstone, DBR's D3 row, the deposed entry dropped): then done; the next plan deletes again (deletes MUST be idempotent). A `deleting` row without an open entry goes back to its prior status. |
 | Non-idempotent create (**◆** or a tagless `client_token` one: the token is no recover clue) not found by any means — **◆** (simulation finding F5) the plan names such an open entry (outcome `possible_orphan`) a possible orphan | `abandoned` **plus an orphan-suspect report**: bulk-list the type in that account/region for objects without our markers created within the entry's time window (`observe` selector `unowned_since`, [05](05-backend.md#observerequests--stream-of-observation)), show them, never delete them automatically. |
 
 Recover never calls `apply`: it only observes, polls, identifies, reads
