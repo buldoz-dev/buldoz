@@ -144,8 +144,13 @@ class Project:
         return sorted({v["secret"] for v in self.config.values()
                        if isinstance(v, Mapping) and isinstance(v.get("secret"), str)})
 
-    def providers(self) -> dict[str, Any]:
+    def providers(self, *, plan_file: bool = False) -> dict[str, Any]:
         """``[providers]`` → ``run(providers=…)``: kind → ``{command, env, binary?}``.
+
+        ``plan_file``: for ``bdz apply <plan>`` — a project provider is only
+        fingerprinted (its bundle is the plan's embedded entries): no worker
+        starts and the lock is not touched before the plan's pin is checked
+        (19 § Fingerprint and lock, plan→apply refusal).
 
         ``env`` is what the provider gets besides the engine's allowlist
         (13 § Provider environment, ``environment.provider_env``): the
@@ -177,7 +182,7 @@ class Project:
             if "project" in spec:
                 if lock is None:
                     lock = _load_lock(self.lock_path)
-                out[kind] = self._project_provider(kind, spec, env, lock)
+                out[kind] = self._project_provider(kind, spec, env, lock, plan_file=plan_file)
                 continue
             # 05 § Plain-provider overlay: the entry's own, else BULDOZ_PLAIN_OVERLAYS (#40)
             overlay = {"plain_overlay": spec["plain_overlay"]} if spec.get("plain_overlay") else {}
@@ -214,8 +219,8 @@ class Project:
             lock.save()
         return out
 
-    def _project_provider(self, kind: str, spec: Mapping[str, Any], env: dict[str, str], lock: Any
-                          ) -> dict[str, Any]:
+    def _project_provider(self, kind: str, spec: Mapping[str, Any], env: dict[str, str], lock: Any, *,
+                          plan_file: bool = False) -> dict[str, Any]:
         """A ``project =`` provider (19, PP1): fingerprint the declared code,
         generate (or reuse) its bundle, pin the lock, and hand ``run`` the
         worker command. The namespace's bundle goes into ``self.registries``
@@ -228,10 +233,14 @@ class Project:
         entry = project_providers.lock_entry(kind, spec, self.root)
         declaration = project_providers.write_declaration(kind, spec, self.root)
         command = [sys.executable, "-P", "-m", "buldoz_provider.host", str(declaration)]
-        bundle_dir, _ = project_providers.ensure_bundle(kind, entry, lock, locked=self.locked,
-                                                        command=command, env=env)
-        self.registries[kind] = bundle_dir
-        self.registry_versions[kind] = entry["fingerprint"]
+        if plan_file:  # only a cached bundle (outputs shown after the apply); never a worker, never the lock
+            bundle_dir = project_providers.cached_bundle(kind, entry, lock)
+        else:
+            bundle_dir, _ = project_providers.ensure_bundle(kind, entry, lock, locked=self.locked,
+                                                            command=command, env=env)
+        if bundle_dir is not None:
+            self.registries[kind] = bundle_dir
+            self.registry_versions[kind] = entry["fingerprint"]
         return {"command": command, "env": env, "pin": entry["fingerprint"],
                 "project": str(spec["project"])}
 
