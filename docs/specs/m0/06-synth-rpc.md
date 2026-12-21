@@ -214,8 +214,9 @@ it: a crash never leaves it truncated). Shape:
   declaration statically (the export, the repeated name, a callee named
   `dataSource`), then runs the engine's Deno worker
   (`datasource_worker.ts`: `deno run --cached-only --allow-read --allow-net
-  --allow-env`, cwd the program root so the program's `deno.json` resolves
-  imports) with the same stdin/stdout contract and environment as the
+  --allow-env`, cwd the program root and the program's `deno.json` as
+  `--config`, so its import map resolves the user module's imports) with
+  the same stdin/stdout contract and environment as the
   Python worker; the worker imports the checked file by path and requires
   the marker on the export. Lock key, `source.hash` and entry shape are
   identical across runtimes.

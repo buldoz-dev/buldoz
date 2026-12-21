@@ -353,8 +353,12 @@ class _Session:
         is what the engine puts in its environment, not Deno's flags."""
         if self.runtime == "deno":
             worker = Path(__file__).with_name("datasource_worker.ts")
+            # the worker file is outside the program: the program's config must be named
+            # for its import map to resolve `@buldoz-dev/buldoz` in the user's module
+            config = next((["--config", str(self.root / name)] for name in ("deno.json", "deno.jsonc")
+                           if (self.root / name).is_file()), [])
             return [_deno_executable(), "run", "--quiet", "--no-prompt", "--cached-only", "--no-lock",
-                    "--allow-read", "--allow-net", "--allow-env", str(worker)]
+                    *config, "--allow-read", "--allow-net", "--allow-env", str(worker)]
         return [sys.executable, "-P", "-s", "-m", "buldoz_engine.datasource_worker"]
 
     def _run_datasource(self, name: str, args: Any, source_file: Path):

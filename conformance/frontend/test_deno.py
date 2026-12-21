@@ -172,6 +172,72 @@ JS_REPO = _javascript_repo()
 CASES = sorted(p.name for p in CASES_DIR.iterdir() if (p / "case.json").is_file())
 
 
+def test_javascript_data_source_runs_in_the_deno_worker(tmp_path, monkeypatch):
+    """SY-08 for the Deno runtime (06 § User data sources, Deno form): the
+    engine's Deno worker runs the exported function, the result is locked
+    (source hash included), strict mode hits, an edit invalidates."""
+    deno = _deno()
+    if JS_REPO is None or deno is None:
+        pytest.skip("needs Deno and a buldoz-javascript checkout (BULDOZ_JAVASCRIPT)")
+    monkeypatch.setenv("BULDOZ_DENO", deno)
+    root = tmp_path / "prog"
+    root.mkdir()
+    (root / "deno.json").write_text(json.dumps({"imports": {
+        "@buldoz-dev/buldoz": str(JS_REPO / "src" / "mod.ts"),
+        "@buldoz-dev/buldoz/synth": str(JS_REPO / "src" / "synth.ts"),
+    }}), "utf-8")
+    (root / "net.ts").write_text(
+        'import * as b from "@buldoz-dev/buldoz";\n\n'
+        "export const officeCidrs = b.dataSource(\"officeCidrs\", ({ site }: { site: string }) => {\n"
+        '  return ({ paris: ["198.51.100.0/24"] } as Record<string, string[]>)[site];\n'
+        "});\n", "utf-8")
+    (root / "main.ts").write_text(
+        'import * as b from "@buldoz-dev/buldoz";\n'
+        'import { officeCidrs } from "./net.ts";\n\n'
+        "const { fake } = b.providers;\n"
+        'new fake.Provider("main", { region: "eu-west-3", account: "1" });\n'
+        'new fake.Tagged("sg", { name: "office", labels: officeCidrs({ site: "paris" }) });\n', "utf-8")
+    lock = tmp_path / "buldoz.lock"
+    first = adapter.synth(str(root / "main.ts"), hello=_hello(), answers={}, lock_path=str(lock))
+    assert first["ir"]["resources"][0]["properties"]["Labels"] == ["198.51.100.0/24"]
+    entry = next(iter(load_json(lock)["entries"].values()))
+    assert entry["kind"] == "data:net:officeCidrs" and entry["source"]["module"] == "net:officeCidrs"
+    adapter.synth(str(root / "main.ts"), hello=_hello(), answers={}, lock_path=str(lock),
+                  mode="strict")  # locked: hit, no worker
+    module = root / "net.ts"
+    module.write_text(module.read_text("utf-8") + "\n// edited\n", "utf-8")
+    with pytest.raises(adapter.SynthFailed) as excinfo:  # editing the module invalidates its entry
+        adapter.synth(str(root / "main.ts"), hello=_hello(), answers={}, lock_path=str(lock), mode="strict")
+    assert excinfo.value.code == "LockMiss"
+
+
+def test_javascript_unregistered_data_source_is_refused(tmp_path, monkeypatch):
+    deno = _deno()
+    if JS_REPO is None or deno is None:
+        pytest.skip("needs Deno and a buldoz-javascript checkout (BULDOZ_JAVASCRIPT)")
+    monkeypatch.setenv("BULDOZ_DENO", deno)
+    root = tmp_path / "prog"
+    root.mkdir()
+    (root / "deno.json").write_text(json.dumps({"imports": {
+        "@buldoz-dev/buldoz": str(JS_REPO / "src" / "mod.ts"),
+        "@buldoz-dev/buldoz/synth": str(JS_REPO / "src" / "synth.ts"),
+    }}), "utf-8")
+    # the data RPC is not a way to run any export: the declaration itself must be
+    # `export const <name> = …dataSource("<name>", …)` (the engine's static check)
+    (root / "net.ts").write_text(
+        'import * as b from "@buldoz-dev/buldoz";\n\n'
+        'const inner = b.dataSource("anything", (args: Record<string, unknown>) => args);\n'
+        "export const anything = inner;\n", "utf-8")
+    (root / "main.ts").write_text(
+        'import * as b from "@buldoz-dev/buldoz";\n'
+        'import { anything } from "./net.ts";\n\n'
+        'new b.providers.fake.Provider("main", { region: "eu-west-3", account: "1" });\n'
+        'new b.providers.fake.Tagged("sg", { name: "office", tags: anything({}) });\n', "utf-8")
+    with pytest.raises(adapter.SynthFailed) as excinfo:
+        adapter.synth(str(root / "main.ts"), hello=_hello(), answers={}, lock_path=str(tmp_path / "l"))
+    assert excinfo.value.code == "InvalidArgs" and "not a data source" in str(excinfo.value)
+
+
 @pytest.mark.parametrize("name", CASES)
 def test_javascript_program_through_the_engine_host(name, tmp_path, monkeypatch):
     deno = _deno()
