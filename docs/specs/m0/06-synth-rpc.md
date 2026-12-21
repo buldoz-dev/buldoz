@@ -185,7 +185,9 @@ it: a crash never leaves it truncated). Shape:
 - Executed by the engine in a **separate worker process**, not in synth, with
   network allowed and short-lived credentials of the `resolve` phase only
   ([10](10-credentials.md)). Its result
-  must be JSON and goes into the lock file like any lookup.
+  must be JSON and goes into the lock file like any lookup. The
+  project-provider worker ([19](19-project-providers.md), design) reuses this
+  process model and environment.
 - **◆ Proposal — environment** (security review, 2026-12-17): the synth
   process gets `LANG`, `LC_*`, `PATH`, `PYTHONHASHSEED=0` and its own
   `BULDOZ_SYNTH_*` variables — no other `BULDOZ_*` variable (never

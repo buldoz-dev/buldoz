@@ -26,6 +26,7 @@ reopen these documents.
 | [16-remote-values.md](16-remote-values.md) | Values from other stacks: exports as pointers read live (same store), cloud publishing (across stores/tools), readers | users, engine |
 | [17-reconciler.md](17-reconciler.md) | **(proposal, M6)** Reconciler ("Argo CD mode"): triggers, per-stack FIFO queue, iteration state machine, holds/gate/approvals, yield and continuation, outbox fan-out, status and health | reconciler runtime, engine, users |
 | [18-permissions.md](18-permissions.md) | **(proposal, M7)** Least-privilege permissions: neutral requirement model (phase, native action, resource selector, ownership-tag conditions, why), stack and plan modes, optional `permissions` / render / check backend capability, `bdz permissions show\|policy\|check`, pre-apply check; AWS realization from the Service Authorization Reference | engine, providers, users, CI |
+| [19-project-providers.md](19-project-providers.md) | **(proposal, design)** Project providers (utilities D3): providers written in the project's own code, run by the engine over the one wire protocol via an SDK host worker; declared in `buldoz.toml`, code fingerprint pinned in the lock and the plan, bundle generated from the declared schema, not-observable resources, `bdz.Command` as the first built-in | engine, SDKs, users |
 
 Machine-readable contracts (validated in CF-01):
 

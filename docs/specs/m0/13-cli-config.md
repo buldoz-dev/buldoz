@@ -104,6 +104,10 @@ base = "web_identity"
   say) can coexist.
 - `source` is a Buldoz provider name or a Terraform registry address
   (`registry.opentofu.org/<ns>/<name>`); `version` is exact.
+- A **project provider** is declared with `project =` instead of
+  `source`/`version`: code next to the program, fingerprinted in
+  `buldoz.lock` ([19 § Declaration](19-project-providers.md#declaration),
+  design).
 - The resolved binary's hash per platform is recorded in `buldoz.lock`
   (`providers` section, [06](06-synth-rpc.md#lock-file)), and the plan pins
   the hash it used ([08](08-plan.md#artifact)); a different binary at apply

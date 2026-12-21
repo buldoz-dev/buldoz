@@ -586,7 +586,7 @@ shipped with the SDK.
 | property names of `pulumi_aws` (Terraform-shaped) | CloudFormation names, as `pulumi_aws_native` |
 | provider credentials as provider arguments | per-phase credentials in `buldoz.toml` |
 | stack outputs stored with values | exports are pointers, read live (16) |
-| `transformations` / `transforms`, `hooks`, dynamic providers, Automation API, `deleted_with`, `version=` | not supported: error with hint (dynamic providers: superseded by **project providers**, utilities D3, design pending; functions from providers, utilities D5: [plan/utilities.md](../../plan/utilities.md#decided-antoine-2026-12-19)) |
+| `transformations` / `transforms`, `hooks`, dynamic providers, Automation API, `deleted_with`, `version=` | not supported: error with hint (dynamic providers: superseded by **project providers**, [19](19-project-providers.md) — the error names them; functions from providers, utilities D5: [plan/utilities.md](../../plan/utilities.md#decided-antoine-2026-12-19)) |
 | `Output` in f-strings is an error | works (token → `interp`) |
 | compound settings only as nested arguments (aws-native), or split resources (`pulumi_aws` `BucketVersioningV2`) | nested arguments, or `set_<prop>` / `add_<item>` on the resource, folded into its one node (A9, B11) |
 
