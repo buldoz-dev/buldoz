@@ -94,6 +94,13 @@ service Extension {
   rpc Permissions(PermissionsRequest) returns (PermissionsResponse);
   rpc RenderPermissionDocuments(RenderPermissionDocumentsRequest) returns (RenderPermissionDocumentsResponse);
   rpc CheckPermissions(CheckPermissionsRequest) returns (CheckPermissionsResponse);
+
+  // 20 § Evaluation at plan time. A batch of pure function calls: JSON
+  // values, taxonomy errors. Served when DescribeResponse.functions is
+  // non-empty. No phase, no backend, no credentials: a function depends on
+  // its arguments only, and is served before and without UpdateCredentials
+  // (20 § No credentials, no phase).
+  rpc CallFunctions(CallFunctionsRequest) returns (CallFunctionsResponse);
 }
 
 // ───────────────────────────── common ─────────────────────────────
@@ -193,6 +200,9 @@ message DescribeResponse {
   OwnershipCodec ownership_codec = 7;   // 03 § Ownership codec
   string pid_format = 8;           // documentation only; pids are opaque to the engine
   Concurrency concurrency = 9;
+  // 20 § Function entry: function ref ("aws::arn_parse") → info. Absent or
+  // empty: the provider declares no functions (CallFunctions not served).
+  map<string, FunctionInfo> functions = 10;
 }
 
 message TypeInfo {
@@ -202,6 +212,10 @@ message TypeInfo {
   // (19 § Types and the registry). Packaged providers leave it unset (their
   // entries come from the registry bundle).
   JsonValue entry = 2;
+}
+
+message FunctionInfo {
+  string registry_entry_hash = 1;  // "sha256:…" of the function entry this provider implements (20 § Hash check)
 }
 
 message Capabilities {
@@ -695,4 +709,26 @@ message CheckPermissionsResponse {
   string evaluated_principal = 1; // what the provider actually evaluated (a session ARN mapped to its role)
   repeated Result results = 2;
   Error error = 3;                // the check could not run at all: every requirement is UNKNOWN
+}
+
+// ───────────────────────────── CallFunctions (20) ─────────────────────────────
+
+message CallFunctionsRequest {
+  message Call {
+    uint32 call_id = 1;            // echoed in the result; unique within the batch
+    string function = 2;           // bare name ("arn_parse"), as tfplugin: the kind is the process
+    repeated JsonValue args = 3;   // positional; a variadic signature takes the extra trailing args
+  }
+  repeated Call calls = 1;
+}
+
+message CallFunctionsResponse {
+  message Result {
+    uint32 call_id = 1;
+    oneof result {
+      JsonValue value = 2;         // never sensitivity-marked: a function result is plain (20 § Purity contract)
+      Error error = 3;             // INVALID for a bad argument; deterministic, never retried
+    }
+  }
+  repeated Result results = 1;     // one per call, any order
 }
