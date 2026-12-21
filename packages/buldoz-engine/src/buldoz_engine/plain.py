@@ -91,8 +91,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from .backend import BackendClient
 
 __all__ = ["PlainBackend", "PlainOverlayError", "ProviderSchemas", "check_provider_tags", "classify",
-           "fetch_schemas", "find_overlay", "load_cached_schemas", "load_overlay", "schema_cache_dir",
-           "store_schemas", "DEFAULT_PATTERNS"]
+           "fetch_schemas", "find_overlay", "load_cached_schemas", "load_overlay", "marked_plain",
+           "schema_cache_dir", "store_schemas", "DEFAULT_PATTERNS"]
 
 OVERLAY_ENV = "BULDOZ_PLAIN_OVERLAYS"  # os.pathsep-separated directories holding <kind>.json
 SCHEMA_CACHE_ENV = "BULDOZ_SCHEMA_CACHE"  # directory of the schema cache (default: <XDG cache>/buldoz/schemas)
@@ -565,6 +565,16 @@ def _cache_file(key: str) -> Path:
     else:
         name = "k-" + hashlib.sha256(key.encode("utf-8")).hexdigest()
     return schema_cache_dir() / f"{name}.plain"
+
+
+def marked_plain(key: str) -> bool:
+    """Does the schema cache hold the plain marker of the binary ``key``
+    names (an earlier run found it a plain Terraform provider)?"""
+    try:
+        with _cache_file(key).open("rb") as f:
+            return f.read(len(_CACHE_MAGIC)) == _CACHE_MAGIC
+    except OSError:
+        return False
 
 
 def load_cached_schemas(key: str) -> ProviderSchemas | None:

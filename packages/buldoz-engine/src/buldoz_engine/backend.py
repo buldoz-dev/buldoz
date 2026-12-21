@@ -45,7 +45,7 @@ from google.protobuf import timestamp_pb2
 
 from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_provider.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
-from buldoz_provider.goplugin import PluginClient, launch
+from buldoz_provider.goplugin import PluginClient, PluginError, launch
 
 from . import perf
 from . import plain as _plain
@@ -495,12 +495,22 @@ class BackendClient:
                 self._plain = _plain.PlainBackend(self, self._overlay, cached)
                 self.description = self._plain.describe()
                 return self
+        if self._overlay is None and self._schema_key and _plain.marked_plain(self._schema_key):
+            # #40 (multicloud probe G11): a binary known to be a plain Terraform provider is never
+            # launched with AutoMTLS (its P-521 certificate fails the handshake after 30 s)
+            raise PlainProviderUnsupported(self._no_overlay())
         self._socket_dir = tempfile.mkdtemp(prefix="trb-", dir="/tmp")
         os.chmod(self._socket_dir, 0o700)
         env = provider_env(self._env)  # 13 § Provider environment: an allowlist, never os.environ
         with perf.phase("provider.launch"):
-            self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
-                                  socket_dir=self._socket_dir, timeout=self._timeout)
+            try:
+                self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
+                                      socket_dir=self._socket_dir, timeout=self._timeout)
+            except PluginError as exc:
+                if self._overlay is None and "could not connect" in str(exc):
+                    # the AutoMTLS handshake a plain Terraform provider cannot complete
+                    raise PlainProviderUnsupported(f"{exc}: {self._no_overlay()}") from None
+                raise
         self._stub = perf.wrap_stub(pb_grpc.ExtensionStub(self._client.channel))
         with perf.phase("provider.describe"):
             self.description = self._describe()
@@ -590,11 +600,7 @@ class BackendClient:
         except grpc.RpcError as exc:
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 if self._overlay is None:
-                    raise PlainProviderUnsupported(
-                        f"provider for {self.kind!r} has no buldoz.v1 extension (plain Terraform provider) and "
-                        f"no plain-provider overlay ({_plain.OVERLAY_ENV}/{self.kind}.json or the provider's "
-                        "plain_overlay setting)"
-                    ) from None
+                    raise PlainProviderUnsupported(self._no_overlay()) from None
                 return self._start_plain()
             raise BackendError(f"Describe failed for {self.kind}: {exc}") from None
         conc = resp.concurrency
@@ -617,6 +623,11 @@ class BackendClient:
                 "op_family": {t: dict(f.by_op) for t, f in conc.op_family.items()},
             },
         }
+
+    def _no_overlay(self) -> str:
+        return (f"provider for {self.kind!r} has no buldoz.v1 extension (plain Terraform provider) and no "
+                f"plain-provider overlay ({_plain.OVERLAY_ENV}/{self.kind}.json or the provider's plain_overlay "
+                "setting)")
 
     def _start_plain(self) -> dict[str, Any]:
         """The process that answered ``Describe`` is a plain provider: read its

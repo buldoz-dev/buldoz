@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import time
 
 import pytest
 
@@ -768,3 +769,24 @@ def test_apply_streams_results_as_actions_end(project, control):
     slow = next(line for line in applied.stdout.splitlines() if line.startswith("  done      create net/named"))
     assert slow.endswith(" s)") and float(slow.rsplit("(", 1)[1].split()[0]) >= 1.2, slow
     assert "Outputs:" in applied.stdout
+
+
+# --------------------------------------------------------------------------- #40: synth starts no provider
+
+
+def test_synth_starts_no_provider_it_does_not_need(project, tmp_path):
+    """#40: `bdz synth` of a plain-kind project took 31 s — its providers were
+    started beside synth, and a plain provider without its overlay spent 30 s
+    in AutoMTLS handshake retries (`SSLV3_ALERT_HANDSHAKE_FAILURE`) that synth
+    then threw away. A program that reads nothing through a provider launches
+    none: here a provider that would hang is never started."""
+    launched = tmp_path / "launched"
+    project.write_toml()
+    toml = (project.root / "buldoz.toml").read_text()
+    head, _, _ = toml.partition("[providers]")
+    hangs = f'["python", "-c", "open({str(launched)!r}, \'w\'); import time; time.sleep(120)"]'
+    (project.root / "buldoz.toml").write_text(f"{head}[providers]\nfake = {{ command = {hangs} }}\n")
+    began = time.perf_counter()
+    ir = _synth(project)
+    assert time.perf_counter() - began < 20
+    assert ir["resources"] and not launched.exists()

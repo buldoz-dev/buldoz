@@ -225,7 +225,13 @@ class _Starting(Mapping[str, BackendClient]):
     start (process launch, handshake, ``Describe``: ~0.2 s) overlaps synth,
     which needs a provider only at its first inventory or credential call.
     Any access waits for the start and raises its error, as ``_clients``
-    would have. ``on_ready(clients)`` runs on that thread once they are up."""
+    would have. ``on_ready(clients)`` runs on that thread once they are up.
+
+    Without ``start()`` (``bdz synth``), the providers are started by the
+    first access only: a program that reads nothing through a provider
+    launches none, and a provider that cannot start costs nothing (#40: a
+    plain provider without its overlay spent 30 s in a failing TLS handshake
+    behind a synth that never used it)."""
 
     def __init__(self, providers: Mapping[str, Any], registries: Mapping[str, str | Path] | None = None):
         self._providers = providers
@@ -235,12 +241,19 @@ class _Starting(Mapping[str, BackendClient]):
         self._error: BaseException | None = None
         self._done = threading.Event()
         self._thread: threading.Thread | None = None
+        self._kick = threading.Lock()
         self.on_ready: Callable[[Mapping[str, BackendClient]], None] | None = None
 
     def start(self) -> _Starting:
-        self._thread = threading.Thread(target=self._start, name="buldoz-providers", daemon=True)
-        self._thread.start()
+        with self._kick:
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._start, name="buldoz-providers", daemon=True)
+                self._thread.start()
         return self
+
+    @property
+    def started(self) -> bool:
+        return self._thread is not None
 
     def _start(self) -> None:
         try:
@@ -254,6 +267,7 @@ class _Starting(Mapping[str, BackendClient]):
             self._done.set()
 
     def wait(self) -> dict[str, BackendClient]:
+        self.start()  # a no-op once started
         if not self._done.is_set():
             with perf.phase("provider.wait"):
                 self._done.wait()
@@ -272,6 +286,8 @@ class _Starting(Mapping[str, BackendClient]):
 
     def close(self) -> None:
         """Stop the providers this run launched (after their start finished)."""
+        if not self.started:
+            return
         self._done.wait()
         with perf.phase("provider.stop"):
             for client in self._started:
@@ -393,7 +409,8 @@ def _run(
             client.progress = progress
 
     starting.on_ready = ready
-    starting.start()
+    if not synth_only:  # `bdz synth` starts a provider only if the program needs one (#40)
+        starting.start()
     settings.setdefault("refresh_credentials", auth.refresh)
     settings["principals"] = auth.principals
     secret_values = None if no_secrets else SecretValues(secrets, auth=auth, on_value=redactor.add)
