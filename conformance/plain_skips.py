@@ -90,6 +90,7 @@ SKIPS: dict[str, str] = {
     "conformance/backend/test_contract_kit.py::test_extension_off_makes_every_extension_rpc_unimplemented":
         "switches the extension off itself (WP-06)",
     "conformance/sensitive/test_secrets.py::test_sc04_sink_written_before_row": SINKS,
+    "conformance/project/test_pp09_secrets.py::test_pp09_sink_goes_through_the_sinks_backend_not_the_worker": SINKS,
     "conformance/sensitive/test_secrets.py::test_sc10_per_stack_decrypt_rights": KMS,
     "conformance/remote/test_remote.py::test_rv06_generated_secret_needs_decrypt_rights_on_the_producer_key": KMS,
     "conformance/remote/test_remote.py::test_rv10_publishing_through_a_secret_store": SINKS,

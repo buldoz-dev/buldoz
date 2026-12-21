@@ -35,8 +35,11 @@ url = "sqlite:.buldoz/state.db"
 {providers}
 """
 
+# 19 § Allowances (deny-all): the sample writes its store, call log and
+# start markers, and nothing else — declared like any provider would.
 PROVIDER = ('hooks = {{ project = "providers/hooks", '
-            'env = {{ PP_RAN_DIR = "{ran}", PP_STORE = "{store}", PP_CALLS = "{calls}" }} }}')
+            'env = {{ PP_RAN_DIR = "{ran}", PP_STORE = "{store}", PP_CALLS = "{calls}" }}, '
+            'allow = {{ write = ["{ran}", "{store}", "{calls}"] }}{extra} }}')
 
 
 def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -65,9 +68,11 @@ class Project:
         shutil.copy(FIXTURES / "project" / "main.py", root / "main.py")
         self.write_toml()
 
-    def write_toml(self, providers: str | None = None) -> None:
-        line = (PROVIDER.format(ran=self.ran, store=self.store, calls=self.calls_file) if providers is None
-                else providers)
+    def write_toml(self, providers: str | None = None, *, extra: str = "") -> None:
+        """``buldoz.toml`` with the sample provider (``extra``: more keys of
+        its entry, ``, code = [...]``) or the ``providers`` lines given."""
+        line = (PROVIDER.format(ran=self.ran, store=self.store, calls=self.calls_file, extra=extra)
+                if providers is None else providers)
         (self.root / "buldoz.toml").write_text(TOML.replace("{providers}", line), "utf-8")
 
     def program(self, body: str) -> None:

@@ -62,9 +62,9 @@ def worker(tmp_path_factory):
 
     root = tmp_path_factory.mktemp("pp02-kit")
     declaration = root / "hooks.json"
-    declaration.write_text(json.dumps({"kind": "hooks", "project": str(FIXTURES / "project" / "hooks"),
-                                       "code": [], "root": str(root), "allow": {}}), "utf-8")
     store = root / "store"
+    declaration.write_text(json.dumps({"kind": "hooks", "project": str(FIXTURES / "project" / "hooks"),
+                                       "code": [], "root": str(root), "allow": {"write": [str(store)]}}), "utf-8")
     client = launch([sys.executable, "-P", "-m", "buldoz_provider.host", str(declaration)],
                     env={**os.environ, "PP_STORE": str(store)}, versions=(6,), timeout=30)
     try:

@@ -374,7 +374,10 @@ bdz apply <plan> [--expect-hash sha256:…]
 1. Verify `plan_hash` (and `--expect-hash` if given — lets a PR comment pin
    the hash a reviewer approved). Verify `store_id`, `stack`, the embedded
    registry entries, and each provider binary against `inputs.providers`
-   (before starting it).
+   (before starting it). **(PP3)** A project provider's pin is its code
+   fingerprint, recomputed from the checkout without starting its worker
+   nor writing the lock; a mismatch is `planfile.provider_changed`
+   ([19 § Fingerprint and lock](19-project-providers.md#fingerprint-and-lock)).
    **◆ Proposal — authenticated plan files** (security review, 2026-12-17):
    the hash in the name proves nothing against someone who rewrites a plan
    and renames it after its new hash. `bdz plan` writes next to the file a

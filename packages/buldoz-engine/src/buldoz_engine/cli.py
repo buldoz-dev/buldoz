@@ -228,10 +228,13 @@ def env_secrets(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return {f"env:{name}": value for name, value in environ.items()}
 
 
-def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dict[str, Any]:
+def _engine_args(project: Project, args: argparse.Namespace, out: Output, *, plan_file: bool = False
+                 ) -> dict[str, Any]:
     """The engine call's arguments. The run's redactor is made here and used by
     ``out`` from now on: what is printed before the run returns (the plan
-    shown for confirmation, an exception's message) is redacted too (15)."""
+    shown for confirmation, an exception's message) is redacted too (15).
+    ``plan_file``: for ``bdz apply <plan>`` (``Project.providers``: no
+    project worker starts before the plan's pins are checked)."""
     from .crypto import Redactor
 
     secrets = env_secrets()
@@ -249,7 +252,8 @@ def _engine_args(project: Project, args: argparse.Namespace, out: Output) -> dic
     if getattr(args, "permissions_check", None):  # `bdz apply --permissions-check` (18 § Pre-apply check)
         settings["_permissions_check"] = args.permissions_check
     return {
-        "stack": project.stack, "providers": project.providers(), "registries": project.registries,
+        "stack": project.stack, "providers": project.providers(plan_file=plan_file),
+        "registries": project.registries,
         "project": project.name, "config": project.config, "secrets": secrets, "settings": settings,
         # synth's secret() checks a ref exists: env refs and the refs [config] declares
         "answers": {"secrets": sorted(set(secrets) | set(project.secret_refs()))},
@@ -654,7 +658,7 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
 
             if args.target or args.destroy or args.strict:
                 raise CliError("--target, --destroy and --strict are fixed when the plan is made, not at apply")
-            engine = _engine_args(project, args, out)
+            engine = _engine_args(project, args, out, plan_file=True)
             _passphrase(store, args, out, engine["settings"])
             result = apply_plan(args.plan, store=store, providers=engine["providers"], secrets=engine["secrets"],
                                 settings=engine["settings"], expect_hash=args.expect_hash)

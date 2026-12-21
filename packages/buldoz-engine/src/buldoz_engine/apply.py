@@ -82,6 +82,12 @@ def _check_pins(artifact: Mapping[str, Any], providers: Mapping[str, Any], kinds
         else:
             command = spec["command"] if isinstance(spec, Mapping) else list(spec)
             actual = binary_hash(command, spec.get("binary") if isinstance(spec, Mapping) else None)
+        if actual != pins[kind] and isinstance(spec, Mapping) and spec.get("project"):
+            # 19 § Fingerprint and lock: the plan applies only with the code it was made with
+            raise PlanFileError("planfile.provider_changed",
+                                f"project provider {kind!r} ({spec['project']}): its code changed since the plan "
+                                f"was made (fingerprint now {actual}, the plan's {pins[kind]}); no worker was "
+                                "started — restore the code the plan was made with, or make a new plan")
         if actual != pins[kind]:
             raise PlanFileError("planfile.provider_changed",
                                 f"provider binary for {kind!r} is {actual}, the plan was made with {pins[kind]}")

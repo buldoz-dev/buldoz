@@ -14,10 +14,22 @@ hooks, all through environment variables the declaration's ``env`` sets:
 - ``PP_STORE/inject.json``: ``{"<op>:<type>": "<error class>"}`` — the next
   such operation raises that taxonomy class (CF-02 error classes);
 - ``PP_STORE/crash.json``: ``{"<op>:<type>": true}`` — the next such
-  operation does its work, then the worker dies before answering (C2).
+  operation does its work, then the worker dies before answering (C2);
+- ``PP_STORE/env-<pid>.json``: the names of the worker's environment
+  variables, written at import (PP-11);
+- ``PP_SECRET_SHA``: the sha256 of a secret value; each call log line then
+  says whether that value was among the call's arguments (``secret``,
+  PP-09: it reaches the worker only in the apply call).
+
+PP-09 also has it print and log a sensitive input (``Webhook.create``):
+the worker's output must come out redacted.
+
+It writes only under ``PP_STORE``, ``PP_RAN_DIR`` and ``PP_CALLS`` — what
+its declaration allows (19 § Allowances: deny-all by default).
 """
 
 import fcntl
+import hashlib
 import json
 import os
 import time
@@ -31,6 +43,10 @@ _ran = os.environ.get("PP_RAN_DIR")
 if _ran:
     Path(_ran).mkdir(parents=True, exist_ok=True)
     (Path(_ran) / f"{os.getpid()}-{time.time_ns()}").touch()
+
+if os.environ.get("PP_STORE"):
+    Path(os.environ["PP_STORE"]).mkdir(parents=True, exist_ok=True)
+    (Path(os.environ["PP_STORE"]) / f"env-{os.getpid()}.json").write_text(json.dumps(sorted(os.environ)), "utf-8")
 
 _ERRORS = {cls.error_class: cls for cls in (
     project.Transient, project.Throttled, project.AlreadyExists, project.PreconditionFailed,
@@ -73,13 +89,26 @@ def _log(op: str, type_name: str, phase: str, **extra) -> None:
             handle.write(json.dumps({"op": op, "type": type_name, "phase": phase, **extra}) + "\n")
 
 
-def _record(op: str, ctx) -> None:
-    _log(op, ctx.type, ctx.phase)
+def _strings(value) -> list[str]:
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    if isinstance(value, (list, tuple)):
+        return [s for v in value for s in _strings(v)]
+    return [value] if isinstance(value, str) else []
 
 
-def _hooks(op: str, ctx) -> None:
-    """Log the call; raise an injected error (one shot)."""
-    _record(op, ctx)
+def _record(op: str, ctx, args=()) -> None:
+    probe = os.environ.get("PP_SECRET_SHA")
+    extra = {}
+    if probe:
+        extra["secret"] = any(hashlib.sha256(s.encode()).hexdigest() == probe for s in _strings(list(args)))
+    _log(op, ctx.type, ctx.phase, **extra)
+
+
+def _hooks(op: str, ctx, *args) -> None:
+    """Log the call (and whether the PP-09 secret was among ``args``); raise
+    an injected error (one shot)."""
+    _record(op, ctx, args)
     key = f"{op}:{ctx.type}"
     with _locked():
         inject = _load("inject.json")
@@ -139,14 +168,17 @@ class Webhook(_Stored, project.Resource):
     hook_id: project.Output[str] = project.output(identifier=True)
 
     def create(self, desired, ctx):
-        _hooks("create", ctx)
+        _hooks("create", ctx, desired)
+        if desired.get("token"):  # PP-09: printed and logged, it must come out redacted
+            print(f"webhook token {desired['token']}")
+            ctx.log.info("creating a webhook with token %s", desired["token"])
         ident = "wh-" + uuid.uuid4().hex[:10]
         self._put(ident, {**desired, "hook_id": ident})
         _maybe_crash("create", ctx)
         return {"hook_id": ident}
 
     def read(self, identifier, ctx):
-        _hooks("read", ctx)
+        _hooks("read", ctx, identifier)
         values = self._get(identifier["hook_id"])
         return None if values is None else {k: v for k, v in values.items() if k != "token"}
 
@@ -156,14 +188,14 @@ class Webhook(_Stored, project.Resource):
             return [{k: v for k, v in values.items() if k != "token"} for values in _load(self._file()).values()]
 
     def update(self, identifier, desired, prior, ctx):
-        _hooks("update", ctx)
+        _hooks("update", ctx, identifier, desired, prior)
         if self._get(identifier["hook_id"]) is None:
             raise project.NotFound(f"no webhook {identifier['hook_id']}")
         self._put(identifier["hook_id"], {**desired, "hook_id": identifier["hook_id"]})
         _maybe_crash("update", ctx)
 
     def delete(self, identifier, prior, ctx):
-        _hooks("delete", ctx)
+        _hooks("delete", ctx, identifier, prior)
         self._drop(identifier["hook_id"])
         _maybe_crash("delete", ctx)
 
@@ -184,7 +216,7 @@ class Marker(_Stored, project.Resource):
             _save("Marker.history.json", {"calls": history})
 
     def create(self, desired, ctx):
-        _hooks("create", ctx)
+        _hooks("create", ctx, desired)
         ident = "mk-" + uuid.uuid4().hex[:10]
         self._put(ident, {**desired, "marker_id": ident})
         self._history("create", {"marker_id": ident, "note": desired.get("note")})
@@ -192,7 +224,7 @@ class Marker(_Stored, project.Resource):
         return {"marker_id": ident}
 
     def update(self, identifier, desired, prior, ctx):
-        _hooks("update", ctx)
+        _hooks("update", ctx, identifier, desired, prior)
         self._put(identifier["marker_id"], {**desired, "marker_id": identifier["marker_id"]})
         self._history("update", {"marker_id": identifier["marker_id"], "note": desired.get("note"),
                                  "prior_note": prior.get("note")})
@@ -201,7 +233,7 @@ class Marker(_Stored, project.Resource):
     def delete(self, identifier, prior, ctx):
         """Idempotent (19): the identifier may be unknown (an interrupted
         create); ``prior`` carries what was applied."""
-        _hooks("delete", ctx)
+        _hooks("delete", ctx, identifier, prior)
         ident = (identifier or {}).get("marker_id")
         if ident:
             self._drop(ident)
@@ -219,15 +251,15 @@ class ApiKey(_Stored, project.Resource):
     secret: project.Output[str] = project.output(sensitive=True)
 
     def create(self, desired, ctx):
-        _hooks("create", ctx)
+        _hooks("create", ctx, desired)
         ident = "key-" + uuid.uuid4().hex[:10]
         self._put(ident, {**desired, "key_id": ident})
         return {"key_id": ident, "secret": "sk-" + uuid.uuid4().hex}
 
     def read(self, identifier, ctx):
-        _hooks("read", ctx)
+        _hooks("read", ctx, identifier)
         return self._get(identifier["key_id"])
 
     def delete(self, identifier, prior, ctx):
-        _hooks("delete", ctx)
+        _hooks("delete", ctx, identifier, prior)
         self._drop(identifier["key_id"])

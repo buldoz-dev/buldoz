@@ -369,6 +369,11 @@ class PhaseAuth:
 
     def _hand(self, backend_id: str, phase: str, *, again: bool = False) -> None:
         client, config = self._client(backend_id)
+        if getattr(client, "project", False):
+            # 19 § The worker (decided 12-21): a project provider holds no cloud
+            # identity — UpdateCredentials is never sent; cloud credentials reach
+            # it only through its declared pass_env
+            return
         spec = self._spec(backend_id, phase, config)
         if again and hasattr(self._fetch, "forget"):
             self._fetch.forget(spec)  # a refresh asks the source, not its cache

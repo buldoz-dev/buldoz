@@ -508,7 +508,7 @@ class BackendClient:
         with perf.phase("provider.launch"):
             try:
                 self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
-                                      socket_dir=self._socket_dir, timeout=self._timeout)
+                                      socket_dir=self._socket_dir, timeout=self._timeout, **self._worker_output())
             except PluginError as exc:
                 if self._overlay is None and "could not connect" in str(exc):
                     # the AutoMTLS handshake a plain Terraform provider cannot complete
@@ -518,6 +518,14 @@ class BackendClient:
         with perf.phase("provider.describe"):
             self.description = self._describe()
         return self
+
+    def _worker_output(self) -> dict[str, Any]:
+        """19 § The worker: a project worker's output becomes log lines."""
+        if not self.project:
+            return {}
+        from .project_providers import worker_output
+
+        return {"on_stderr": worker_output(self.kind)}
 
     def close(self) -> None:
         if self._plain is not None:
@@ -568,7 +576,7 @@ class BackendClient:
                 pass
             env = provider_env(self._env)
             self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
-                                  socket_dir=self._socket_dir, timeout=self._timeout)
+                                  socket_dir=self._socket_dir, timeout=self._timeout, **self._worker_output())
             self._stub = perf.wrap_stub(pb_grpc.ExtensionStub(self._client.channel))
 
     def upgrade_state(self, type_name: str, version: int, state: Mapping[str, Any]) -> dict[str, Any]:

@@ -40,8 +40,8 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-__all__ = ["StateNewerThanCode", "cache_root", "ensure_bundle", "lock_entry", "source_manifest", "upgrade_rows",
-           "write_declaration"]
+__all__ = ["StateNewerThanCode", "cache_root", "cached_bundle", "ensure_bundle", "lock_entry", "source_manifest",
+           "upgrade_rows", "worker_output", "write_declaration"]
 
 # 19 § Fingerprint and lock: what the canonical source manifest excludes.
 _EXCLUDED_DIRS = ("__pycache__", "node_modules")
@@ -139,7 +139,7 @@ def write_declaration(kind: str, spec: Mapping[str, Any], root: Path) -> Path:
         "project": str(root / str(spec["project"])),
         "code": [str(root / str(c)) for c in spec.get("code") or []],
         "root": str(root),
-        "allow": dict(spec.get("allow") or {}),  # enforced by the host's guard from PP3
+        "allow": _allow(spec.get("allow") or {}, root),  # enforced by the host's guard (19 § Allowances)
     }
     target = root / ".buldoz" / "providers" / f"{kind}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -149,11 +149,31 @@ def write_declaration(kind: str, spec: Mapping[str, Any], root: Path) -> Path:
     return target
 
 
+def _allow(allow: Mapping[str, Any], root: Path) -> dict[str, Any]:
+    """The declaration's ``allow``: as declared, ``read``/``write`` paths made
+    absolute (relative ones are under the project root)."""
+    out = dict(allow)
+    for key in ("read", "write"):
+        if key in out:
+            out[key] = [str(root / str(p)) for p in out[key]]
+    return out
+
+
 def cache_root() -> Path:
     """``~/.cache/buldoz/registry/`` (11 § Pinning and distribution): bundles
     keyed by their root hash."""
     base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
     return base / "buldoz" / "registry"
+
+
+def cached_bundle(kind: str, entry: Mapping[str, Any], lock: Any) -> str | None:
+    """The cached bundle of the provider pinned as ``entry`` when the lock
+    pins exactly it and the cache holds it; None otherwise. Starts nothing."""
+    registry = lock.registry_pin(kind)
+    if lock.provider_pin(kind) != dict(entry) or registry is None or registry.get("version") != entry["fingerprint"]:
+        return None
+    target = cache_root() / registry["root"]
+    return str(target) if (target / "manifest.json").is_file() else None
 
 
 def ensure_bundle(kind: str, entry: Mapping[str, Any], lock: Any, *, locked: bool,
@@ -217,7 +237,7 @@ def _generate(kind: str, command: list[str], env: Mapping[str, str], fingerprint
         with perf.phase("project_provider.describe"):
             try:
                 client = launch(command, env=provider_env(env), versions=(6,), socket_dir=socket_dir,
-                                timeout=30.0)
+                                timeout=30.0, on_stderr=worker_output(kind))
             except PluginError as exc:
                 raise _config_error(f"[providers] {kind}: the worker failed to start: {exc}") from None
             try:
@@ -242,6 +262,22 @@ def _generate(kind: str, command: list[str], env: Mapping[str, str], fingerprint
     if not entries:
         raise _config_error(f"[providers] {kind}: the worker declared no types")
     return _write_cached(kind, entries, fingerprint)
+
+
+def worker_output(kind: str) -> Any:
+    """19 § The worker: a project worker's stdout/stderr are captured as the
+    engine's log lines (``-v`` shows them, redacted by the run's redactor,
+    15 § Redaction; the host already redacts the sensitive values it saw)."""
+    import logging
+
+    log = logging.getLogger("buldoz.engine.project")
+
+    def emit(line: str) -> None:
+        text = line.rstrip("\n")
+        if text.strip():
+            log.info("project provider %s: %s", kind, text)
+
+    return emit
 
 
 def _check_build_rules(kind: str, entries: list[dict[str, Any]]) -> None:
