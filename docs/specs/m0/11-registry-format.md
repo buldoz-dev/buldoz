@@ -249,6 +249,14 @@ keyed by JSON Pointer, the stem in the Python spelling of `names`:
   NOTICE.md                licence notices of upstream content (tfplugin recordings); not hashed, not loaded
 ```
 
+**(design)** A bundle may also carry **function entries**
+([20 § Function entry](20-provider-functions.md#function-entry-registry)):
+`index.json` gains function refs (`aws::arn_parse`) as keys — covered by
+the root hash — each mapping to a content-addressed entry in
+`functions/<hex>.json`; for a plain Terraform provider the recording and
+the generated layer gain `GetFunctions`. Front-ends build `ns.fn.*` stubs
+from the bundle, no provider started.
+
 Reference fixture: [fake-registry/](fake-registry/README.md) (namespace `fake`).
 Loader: `buldoz_core.registry.Bundle` (root and entry hashes, entry schema,
 lazy per-type loading); `write_bundle` writes compiled entries

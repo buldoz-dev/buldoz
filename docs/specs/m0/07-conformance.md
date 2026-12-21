@@ -492,6 +492,15 @@ Spec and full test text: [19 § Conformance](19-project-providers.md#conformance
 live in this suite (the engine repository never depends on a provider
 repository); the contract kit (CF-02) runs against it unchanged.
 
+## FN. Provider functions (`FN-`) — design
+
+Spec and full test text: [20 § Conformance](20-provider-functions.md#conformance-fn-)
+**(proposal, design — nothing implemented)**. The fake declares a covering
+set of functions (plus an `impure_function` control the kit must fail on);
+the catalog's byte-exactness vectors live in
+`conformance/fixtures/functions/vectors.json` and run on both engines and
+every front-end.
+
 ## E. Rebuild (`RB-`)
 
 | ID | Test |

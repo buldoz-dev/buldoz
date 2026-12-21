@@ -253,6 +253,13 @@ an ARN made in this plan sent the ARN unquoted (invalid JSON, then a
 perpetual diff). A `cel` whose env is known is evaluated by the planner, as
 before. Its unknowns are listed in `unknowns` like any other.
 
+**(design)** A `fn` value ([01](01-ir.md#values)) follows the same rule: a
+call whose arguments are known is evaluated at plan (batched, memoized);
+one over an unknown stays `{"$t":"fn",…}` in the artifact (`certain:
+false`), evaluated by the executor at apply, its function entry embedded in
+the plan's `registry`; a function error is a plan error (`plan.function`)
+with the call site. [20 § Evaluation](20-provider-functions.md#evaluation-at-plan-time).
+
 Each entry of `unknowns`:
 
 ```json

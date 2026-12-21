@@ -1,0 +1,581 @@
+# 20 — Provider functions
+
+A **provider function** is a **pure** function a provider declares in its
+schema — name, typed parameters, return type — and the **engine** evaluates
+at plan time. Front-ends generate typed stubs (`aws.fn.arn_parse(...)`,
+`buldoz.fn.cidrsubnet(...)`); a call in the program is an IR **expression
+node**, not a value, so synth makes no provider round-trip and no heavy
+provider is started just to compute a string. A small built-in `buldoz`
+functions provider ships with the engine, behind a strict five-rule line.
+
+Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoine-2026-12-19)
+(**D5**: functions come from providers; supersedes U1's per-SDK
+`buldoz.fn.*` library and its CEL-extension column). Terraform providers'
+functions come free: tfplugin carries `GetFunctions` / `CallFunction` since
+Terraform 1.8 (protocols 5.5 and 6.5; both vendored protos have them).
+
+**(proposal, design)** — whole doc. Nothing here is implemented; the deltas
+this design implies in 01/05/06/07/08/11/12 and the schemas
+(ir.schema.json, lock.schema.json, plan.schema.json, extension.proto, a new
+function-entry schema) are pointer-level until the implementation lands them
+([§ Build order](#build-order)). Open choices were marked ◆ and are decided at the end (12-21).
+
+## What it is, in one example
+
+```python
+# main.py — the program
+from buldoz.providers import aws
+import buldoz
+
+parts = aws.fn.arn_parse(role.arn)                 # typed stub from the bundle
+cidr  = buldoz.fn.cidrsubnet("10.0.0.0/16", 8, 3)  # built-in provider
+subnet = aws.ec2.Subnet("a", vpc_id=vpc.vpc_id, cidr_block=cidr)
+```
+
+The calls emit IR expression nodes:
+
+```jsonc
+{ "$t": "fn", "fn": "aws::arn_parse", "args": [ { "$t": "ref", "address": "iam/role", "path": ["Arn"] } ] }
+{ "$t": "fn", "fn": "buldoz::cidrsubnet@1", "args": ["10.0.0.0/16", 8, 3] }
+```
+
+The **planner** evaluates them: `cidrsubnet` in-engine (built-in),
+`arn_parse` through the provider — batched, memoized by argument hash. A
+known result is a concrete plan value; an unknown argument gives an unknown
+result, late-bound at apply like a `cel` expression
+([08 § Unknowns](08-plan.md#unknowns)).
+
+## What it is not
+
+- **Not a lookup or data source.** A lookup reads the world (an AMI, an HTTP
+  body) and is pinned in the lock because the world changes
+  ([06 § Lock file](06-synth-rpc.md#lock-file)). A function computes; its
+  result follows from its arguments. Pulumi invokes and Terraform data
+  sources stay lookups ([§ Migration](#migration)).
+- **Not a generator.** Anything with randomness, a clock, or key material is
+  a generator or the plan's clock (utilities U3/U5), never a function.
+- **Not CEL.** `cel` stays the engine's expression escape hatch; a function
+  is provider code (or the engine's catalog) with a declared signature.
+  U1's plan to extend the CEL environment with hashes and encoders is
+  dropped: the `fn` node is the late-binding vehicle, and may appear in a
+  `cel` value's `env` like any value.
+- **Not synth code.** Function bodies run in the provider process (or the
+  engine), never in the sandboxed program. The program only builds the node.
+
+## Vocabulary
+
+| Term | Meaning |
+|---|---|
+| function ref | `<ns>::<name>[@<v>]` — namespace (the provider kind), `::`, snake_case name, optional version. Distinct from type refs (one `:`). |
+| function entry | The compiled signature in a registry bundle: params, return, behaviour pointers. Content-addressed like a type entry. |
+| call node | The IR value `{"$t": "fn", …}`. |
+| argument hash | `sha256(JCS([<pinned fn ref>, args]))` — the memoization and batching key. |
+| built-in provider | The `buldoz` functions provider served inside the engine: no process, instant, versioned per function. |
+| the line | The five rules a function must all pass to be built in ([§ The line](#the-line)). |
+
+## Function references and signatures
+
+### Reference grammar
+
+```
+fn-ref  = ns "::" name [ "@" version ]
+ns      = [a-z][a-z0-9]{0,15}        ; the provider kind, as in type refs and the lock
+name    = [a-z][a-z0-9_]*            ; snake_case; what tfplugin GetFunctions returns
+version = 1*DIGIT                    ; behaviour version (built-ins only, decided)
+```
+
+- After resolve, a ref is **fully pinned**, by the type-ref rule
+  ([01 § Type ref](01-ir.md#type-ref)): a ref that is an index key pins to
+  itself; an unversioned ref pins to its only versioned key, or to
+  `manifest.defaults`; ambiguity is `ir.fn_version_ambiguous`, an unknown
+  name `ir.unknown_function`.
+- **Versioning — per function, built-ins only (decided 12-21).** The
+  built-in catalog versions each function (`buldoz::cidrsubnet@1`), exactly
+  like normalizers and `autoname`: a behaviour change is `@2`, opted into,
+  and the vectors pin each version forever. **Provider** functions
+  (installed, plain, project) carry **no** `@v`: their behaviour is already
+  pinned by the provider binary hash (lock `providers`, plan
+  `inputs.providers`) or the project fingerprint, and tfplugin function
+  names have no version slot — inventing one would desynchronize from what
+  `GetFunctions` serves. Alternative: `@v` everywhere, bumped by curation;
+  rejected as proposed because two pins for one behaviour drift apart.
+  **For Antoine**: accept the split, or force `@v` on every function.
+
+### Function entry (registry)
+
+A bundle ([11 § Build output](11-registry-format.md#build-output-bundle))
+may carry function entries next to type entries:
+
+- `index.json` gains the function refs as keys (`aws::arn_parse`,
+  `buldoz::cidrsubnet@1`), each mapping to an entry hash; the **root hash
+  covers them** (it is still the hash of `index.json`). A key containing
+  `::` is a function; loaders that predate functions load entries lazily by
+  type ref and are unaffected.
+- One compiled entry per function in `functions/<hex>.json`, stored as its
+  JCS bytes, `<hex>` = entry hash. Shape (machine-checked by a new
+  `function-entry.schema.json`, validated in CF-01):
+
+```jsonc
+{
+  "function": "buldoz::cidrsubnet@1",
+  "summary": "Calculates a subnet address within a CIDR prefix.",
+  "params": [
+    { "name": "prefix",  "schema": { "type": "string" } },
+    { "name": "newbits", "schema": { "type": "integer" } },
+    { "name": "netnum",  "schema": { "type": "integer" }, "variadic": false }
+  ],
+  "return": { "schema": { "type": "string" } }
+}
+```
+
+- `params` are **positional and named**: the order is the call order, the
+  names are what stubs and diagnostics use. At most the last param may be
+  `variadic: true` (zero or more values of its schema). Schemas use the same
+  JSON-Schema subset as type properties. No param is optional in v1 (a
+  provider wanting defaults declares them in its docs and requires the
+  argument); tfplugin's `allow_null_value` maps to `{"type": ["…", "null"]}`.
+- Entries carry **no** normalizers, defaults, identity or ownership: a
+  function has no object.
+- Layer merge, overrides and provenance work as for type entries
+  ([11 § Overlay files](11-registry-format.md#overlay-files)); authoring key
+  is the function ref.
+
+### Where entries come from
+
+| Provider | Source of the generated layer |
+|---|---|
+| Buldoz providers (native aws, fake) | curated/declared in the provider's registry layers, like its types; the provider's `Describe` names the entry hash it implements ([§ Hash check](#hash-check)). |
+| Plain Terraform providers | the recording ([11 § Generated layer from tfplugin schemas](11-registry-format.md#generated-layer-from-tfplugin-schemas)) gains the proto3-JSON `GetFunctions` answer; `bdz-registry record` records it, the importer maps each tfplugin `FunctionSignature` (parameters, variadic parameter, return type) to an entry. Refs are `<kind>::<name>` (`tfaws::arn_parse`). |
+| Project providers ([19](19-project-providers.md)) | the SDK compiles declared functions into the generated bundle at resolve, fingerprint-pinned like its types ([§ Project providers](#project-providers)). |
+| Built-in `buldoz` | a bundle shipped with (and embedded in) the engine ([§ The built-in provider](#the-built-in-buldoz-functions-provider)). |
+
+Because signatures live **in the bundle**, front-ends build `ns.fn.*` stubs
+exactly as they build resource classes — from `hello.registries`, no
+provider process ([12 § B2](12-frontend.md#b2-modules-and-classes)); `bdz
+sdk stubs` emits a typed `fn` module per namespace the same way.
+
+## IR: the call node
+
+New value tag ([01 § Values](01-ir.md#values)):
+
+```jsonc
+{ "$t": "fn",
+  "fn": "aws::arn_parse",                  // function ref, pinned at resolve
+  "args": [ <Value>, … ],                  // positional, per the signature
+  "origin": { "file": "main.py", "line": 12, "column": 9 }   // optional: the call site
+}
+```
+
+- `args` are ordinary IR values: literals, `ref`, `interp`, `cel`,
+  `autoname`, nested `fn` — anything but a `secret` ref or a
+  sensitive-marked value ([§ Sensitivity](#sensitivity)). A variadic
+  signature takes the extra trailing args.
+- `origin` is the program's call site, carried so a function error names it.
+  Like every origin it is **stripped from the semantic hash**
+  ([01 § Document envelope](01-ir.md#document-envelope) gains "and `fn`
+  values" in its removal list).
+- Validation (Registry layer, [01 § Validation layers](01-ir.md#validation-layers)):
+  the ref pins in the pinned bundle (`ir.unknown_function`,
+  `ir.fn_version_ambiguous`), the arity matches (`ir.fn_arity`), each
+  **literal** argument validates against its param schema
+  (`ir.fn_arg_type`; non-literal values are checked at evaluation), no
+  sensitive argument (`ir.fn_sensitive_arg`). Refs inside `args` are
+  checked and cycle-checked like any ref.
+- A `fn` node may sit anywhere a value may: a property, an `interp` part, a
+  `cel` env binding, `lifecycle.replace_on`, an export, another `fn`'s args.
+
+### Sensitivity
+
+A function argument MUST NOT be sensitive: not a `secret` ref, not a value
+whose sensitivity mark propagated to it ([15 § Sensitivity](15-secrets.md#sensitivity)).
+The result would be a plan-visible derivative of a secret. Refused at synth
+(`fe.sensitive_function_arg`, with the origin) and again at resolve
+(`ir.fn_sensitive_arg`). The ways out are the existing ones: the engine's
+own HMACs (15), generators (utilities U3), or `cel` over the value at apply
+(whose result is HMAC'd when a binding is sensitive). Consequence: `hmac@1`
+is for non-secret keys; keyed derivation from secrets stays engine-owned.
+
+## Evaluation at plan time
+
+Evaluation belongs to the planner's partial evaluation
+(`buldoz_engine.plan`), between resolve and diff:
+
+1. **Bottom-up.** A node's args are resolved first (refs to existing rows,
+   autonames, nested `fn`…). The observable result MUST equal sequential
+   bottom-up evaluation; batching is an optimization.
+2. **Known args → call.** Built-ins are evaluated in-engine. Provider
+   functions are grouped per provider kind and sent **batched**
+   (`CallFunctions`, [§ Wire protocol](#wire-protocol)); one provider
+   process serves every call of its kind, whatever the backend instances —
+   functions take no backend config and no credentials
+   ([§ No credentials](#no-credentials-no-phase)).
+3. **Memoized by argument hash.** Within a run, each distinct
+   `sha256(JCS([<pinned fn ref>, args]))` is evaluated once; every
+   occurrence shares the result. (A cross-run cache is a valid
+   implementation choice — purity makes it safe — but not a contract.)
+4. **The result is a plan value.** It validates against the return schema
+   (else the call fails as below) and is inlined where the node stood —
+   concrete in the plan like an autoname or a derived ARN.
+
+The planner stays a pure function of its inputs: IR, rows, observations,
+registries, **and the pinned function implementations** — the built-in
+catalog version (the engine's, vectors-pinned) and the provider binaries
+pinned in the lock and in plan `inputs.providers`. Same pins → same values.
+
+### Unknowns
+
+An argument containing an unknown (at any depth) makes the call's result
+`{"$t": "unknown", …}` with `certain: false` — even when the unknown it
+came from was certain: a new ARN is certainly new, its parsed `region` need
+not differ. The plan value **stays the expression**, exactly the `cel` rule
+of [08 § Unknowns](08-plan.md#unknowns): `{"$t": "fn", "fn": …, "args":
+[plan values]}`, its args resolved as far as the plan could, listed in the
+plan's `unknowns` with where it flows.
+
+**Late binding.** At apply, once the args are concrete, the executor
+evaluates the node: built-ins in-engine, provider functions through the
+provider — which the apply has anyway (every kind in `inputs.providers` is
+pinned and started on first use; a kind used **only** by late-bound
+functions is started for them, its binary checked like any other). Then the
+envelope rule judges the concrete value as for any late-bound value. The
+plan artifact embeds the function entries of its remaining `fn` values in
+its `registry` section, like type entries, so apply validates the call
+against the same signature with nothing on disk.
+
+### Errors
+
+A function call that fails — a diagnostic from `CallFunction`, a catalog
+error (bad CIDR, invalid template), a return value failing the return
+schema — is **deterministic**: retrying is pointless.
+
+- **At plan**: the plan is refused, `plan.function` (no artifact), naming
+  the node's address and property path, the fn ref, the provider's message
+  and the call-site `origin`:
+  `plan.function: buldoz::cidrsubnet@1 at main.py:12 (network/subnet:a CidrBlock): netnum 300 does not fit in 8 new bits`.
+- **At apply** (late-bound): the action fails (`Invalid` class, no retry),
+  dependents are blocked, independent branches continue; the journal entry
+  closes as for any failed action. The error carries the same naming.
+
+## Synth-time results
+
+A program that **branches on** a function result (truth value, comparison,
+slicing — anything [12 § A4](12-frontend.md#a4-deferred-functions-apply)
+calls inspection) needs the value during synth. That goes through the
+existing synchronous lookup channel, pinned in the lock:
+
+- The front-end sends `lookup` ([06 § Methods](06-synth-rpc.md#methods-synth--engine))
+  with kind `fn:<pinned fn ref>` and `args: {"args": [ … ]}` (positional
+  array wrapped in the lock's args object); every argument must be a
+  literal at synth (`fe.unknown_at_synth` otherwise).
+- Lock entry ([06 § Lock file](06-synth-rpc.md#lock-file)): kind
+  `fn:aws::arn_parse`, `backend` **null** (functions are
+  instance-independent), key `sha256(JCS([kind, null, args, null]))`;
+  the kind pattern of lock.schema.json gains `fn:<ns>::<name>(@<v>)?`.
+- **resolve mode**: hit → answer; miss → the engine starts the provider
+  (built-ins: no process), calls it once, writes the entry.
+- **strict mode** (`--locked`): miss → `LockMiss` with the call's origin,
+  **no provider started** — the synth-cost and reviewed-code properties
+  hold: a pull request cannot make `bdz plan --locked` start anything new,
+  and the lock diff is the review.
+- `bdz lock refresh --kind fn:…` re-resolves — the escape hatch after a
+  provider upgrade that changed a function's behaviour (the diff is the
+  review; the pure contract makes it rare).
+- **Built-ins in the lock too (decided 12-21).** A
+  `fn:buldoz::…@1` result can never change under its version, so its lock
+  entry is noise — but it is the one rule that keeps synth determinism
+  defined by "sources + lock + hello + recorded answers"
+  ([06 § Determinism rules](06-synth-rpc.md#determinism-rules-checked-in-conformance))
+  with no "engine version" term, and strict mode stays miss-or-hit with no
+  special class. Alternative: exempt `buldoz::` kinds from the lock and add
+  the catalog version to the determinism inputs. **For Antoine**: one rule
+  (lock everything, a few noise lines), or the exemption.
+
+A result **not** inspected stays lazy (the node), costs nothing at synth
+and no lock entry. `apply(fn)` over a function result follows A4 unchanged:
+args known → the front-end evaluates through the same `fn:` lookup and runs
+the function for real; args unknown → traced.
+
+## Wire protocol
+
+### Semantic operation
+
+[05 § Operations](05-backend.md#operations) gains one row:
+
+| Op | Req | Purpose |
+|---|---|---|
+| `call_function` | with declared functions | Evaluate pure declared functions; plan time and late binding. |
+
+### No credentials, no phase
+
+Function calls are served **before and without** `ConfigureProvider` /
+`UpdateCredentials`, as Terraform serves provider functions: a function may
+not depend on provider configuration, credentials, or anything but its
+arguments. The extension request carries no `Phase` (the one operation that
+is phase-less); `whoami` is never checked for it. A provider whose function
+touches configuration or I/O fails the kit ([§ Purity contract](#purity-contract-and-kit-checks)).
+
+### buldoz.v1 delta (additive)
+
+```proto
+service Extension {
+  // 20 § Evaluation. Batch of pure function calls; JSON values, taxonomy
+  // errors. Served when DescribeResponse.functions is non-empty. No phase,
+  // no credentials: functions depend on their arguments only.
+  rpc CallFunctions(CallFunctionsRequest) returns (CallFunctionsResponse);
+}
+
+message DescribeResponse {
+  // function ref ("aws::arn_parse") → info; absent/empty = no functions.
+  map<string, FunctionInfo> functions = 10;
+}
+
+message FunctionInfo {
+  string registry_entry_hash = 1;  // "sha256:…" of the function entry implemented (11)
+}
+
+message CallFunctionsRequest {
+  repeated Call calls = 1;
+  message Call {
+    uint32 call_id = 1;      // echoed; unique within the batch
+    string function = 2;     // bare name, as tfplugin: the kind is the process
+    repeated JsonValue args = 3;
+  }
+}
+
+message CallFunctionsResponse {
+  repeated Result results = 1;
+  message Result {
+    uint32 call_id = 1;
+    oneof result {
+      JsonValue value = 2;
+      Error error = 3;       // INVALID for a bad argument; deterministic, never retried
+    }
+  }
+}
+```
+
+### Plain mapping row
+
+[05 § Operation mapping](05-backend.md#operation-mapping) gains:
+
+| Semantic op | Extension (Buldoz providers) | tfplugin6 fallback (plain Terraform providers) | Lost in fallback |
+|---|---|---|---|
+| `call_function` | `CallFunctions` (batch, JSON values, taxonomy errors) | `GetFunctions` at recording time (the generated layer); `CallFunction` per call, arguments and result as cty `DynamicValue`s (msgpack) typed by the signature; `FunctionError` / diagnostics → `Invalid` | batching (one RPC per call); typed errors |
+
+tfplugin5.10 carries the same two RPCs, so protocol-5 providers
+(hashicorp/aws, time…) serve their functions through the existing v5
+fallback layer.
+
+### Hash check
+
+`DescribeResponse.functions[f].registry_entry_hash` is compared, for every
+function the run evaluates (plan or late binding), with the engine's entry
+hash, under the rule of [05 § describe](05-backend.md#describe--description)
+`types[t].registry`: a mismatch refuses the run before any call for those
+functions. Plain providers list nothing (the engine built the entries
+itself); the engine never compares what is not listed.
+
+## The built-in `buldoz` functions provider
+
+Served **inside the engine**: no process, instant, namespace `buldoz`,
+reserved — a `[providers]` entry with key `buldoz` is a configuration
+error. Its bundle ships with the engine, is pinned like any other (IR
+`registries.buldoz`, lock `registries.buldoz`, entries embedded in plans),
+and its root changes only when the catalog does. Front-end surface:
+`buldoz.fn.<name>` (`b.fn.<camelName>` under Deno), stubs from the bundle.
+An engine asked to evaluate a built-in version it does not implement (a
+plan file from a newer engine) refuses before any call, naming the function
+and both versions.
+
+### The line
+
+A function is built in only if **all five** hold (D5):
+
+1. pure and deterministic — no I/O, clock or randomness;
+2. cloud- and OS-neutral;
+3. its exact output matters across languages (byte-identical whatever the
+   front-end: the reason to centralize it);
+4. stable — defined by an RFC or a standard format;
+5. small.
+
+**Confirmed out**: gzip (zlib-version-dependent bytes, fails 4); cloudinit
+(Linux-image-specific, evolving format, fails 2 — a separate opt-in
+function provider later, D9); uuid/random (derived values, D1/U2); TLS and
+passwords (generators, U3); `http`/`external` (lookups, U7); archives
+(assets, U8); cloud helpers like `arn_parse` (the cloud provider's own
+functions). SDKs keep what is native to the language (D4): f-strings, the
+language's JSON, its templating.
+
+### Catalog
+
+Every function: UTF-8 strings in, I-JSON values throughout
+([01 § Values](01-ir.md#values): numbers within ±(2^53−1)); every error
+deterministic with a message naming the argument. Byte-exactness is pinned
+by shared vectors, `conformance/fixtures/functions/vectors.json`
+(`{vectors_version, functions: {ref: [{args, result | error}]}}`), run by
+the Python prototype, the Rust engine and every front-end's eager path —
+the JCS / autoname / U8 discipline.
+
+| Function | Signature | Normative behaviour |
+|---|---|---|
+| `buldoz::base64encode@1` | `(s: string) → string` | RFC 4648 § 4 with padding, over the UTF-8 bytes of `s`. |
+| `buldoz::base64decode@1` | `(s: string) → string` | Strict RFC 4648 § 4 (padding required, no whitespace); the decoded bytes MUST be valid UTF-8, else error. |
+| `buldoz::jsonencode@1` | `(v: any) → string` | **RFC 8785 (JCS)** — canonical: sorted keys, shortest number spelling. Deliberately not Terraform's spelling ([§ Migration](#migration)). |
+| `buldoz::jsondecode@1` | `(s: string) → any` | RFC 8259 parse with I-JSON constraints: duplicate keys refused, numbers within the IR range. |
+| `buldoz::yamlencode@1` | `(v: any) → string` | Deterministic YAML 1.2: block style, 2-space indent, keys in JCS order, numbers/booleans/null as JCS spells them, strings quoted only where YAML requires, trailing newline. The exact style is fixed by the vectors. |
+| `buldoz::yamldecode@1` | `(s: string) → any` | YAML 1.2 **core schema**, exactly one document; aliases allowed, cycles refused; map keys MUST be strings; numbers within the IR range. |
+| `buldoz::sha256@1` / `sha1@1` / `md5@1` | `(s: string) → string` | Lowercase hex digest of the UTF-8 bytes of `s`. |
+| `buldoz::hmac@1` | `(algorithm: "sha256"\|"sha1"\|"md5", key: string, message: string) → string` | RFC 2104 over UTF-8 bytes, lowercase hex. For non-secret keys only ([§ Sensitivity](#sensitivity)). |
+| `buldoz::cidrsubnet@1` | `(prefix: string, newbits: int, netnum: int) → string` | Terraform semantics, IPv4 and IPv6: extend the prefix length by `newbits`, select subnet `netnum` (`0 ≤ netnum < 2^newbits`, `prefixlen + newbits` within the family). The input MUST be canonical (host bits zero — `10.0.0.1/24` is an error; stricter than Terraform on purpose, `cidr@1`'s canonical form). Output canonical, IPv6 per RFC 5952. |
+| `buldoz::cidrhost@1` | `(prefix: string, hostnum: int) → string` | Terraform semantics: host `hostnum` within the prefix; negative counts from the end (`-1` = last). Canonical input required; bare address out. |
+| `buldoz::cidrnetmask@1` | `(prefix: string) → string` | Dotted-decimal mask; IPv4 only (IPv6 is an error, as in Terraform). |
+| `buldoz::templatefile@1` | `(template: string, vars: object) → string` | Full Terraform template syntax over the **text** given ([§ templatefile@1](#templatefile1)). |
+| `buldoz::timeadd@1` | `(timestamp: string, duration: string) → string` | RFC 3339 timestamp plus a duration: ISO 8601 (`PT1H30M`, `-PT20M`) or Go-style (`1h30m`, `-20m`; the D4 migration aid, fixed by vectors). Calendar units (`P1M`, `P1Y`) refused: no fixed length. Output RFC 3339, the input's UTC offset and fractional seconds kept. Never "now": the plan's clock is U5's, not a function. |
+| `buldoz::formatdate@1` | `(spec: string, timestamp: string) → string` | Terraform's `formatdate` specification (`YYYY`, `MM`, `DD`, `hh`, `mm`, `ss`, `ZZZ`, quoted literals…), English names, reproduced by the vectors. RFC 3339 input, its offset honoured. |
+
+### templatefile@1
+
+The engine-side function takes the **template text**: the front-end stub
+`buldoz.fn.templatefile(path, **vars)` reads the file at synth (reads are
+allowed, [06 § Sandbox](06-synth-rpc.md#sandbox)) and emits the node over
+its content — paths never leave synth, so no absolute path can reach the
+IR, the plan or state (the template provider's issue #19, solved by shape).
+
+Scope, normative:
+
+- **Syntax**: the full Terraform template language — `${…}` interpolation,
+  `%{ if }` / `%{ else }` / `%{ endif }`, `%{ for x in … }` / `%{ endfor }`,
+  strip markers (`~`), escapes (`$${`, `%%{`).
+- **Expressions** inside `${}` / `%{}`: the full HCL expression grammar
+  over the given `vars` — literals, attribute and index access, operators,
+  conditionals, `for` expressions and splats.
+- **Function calls** inside a template resolve to the built-in catalog
+  only, by their **Terraform names** (`jsonencode`, `jsondecode`,
+  `yamlencode`, `yamldecode`, `base64encode`, `base64decode`, `sha256`,
+  `sha1`, `md5`, `cidrsubnet`, `cidrhost`, `cidrnetmask`, `timeadd`,
+  `formatdate`); any other name is an error naming the function and this
+  rule. No recursion into `templatefile`.
+- **Unknowns**: a `vars` value that is unknown and is interpolated **as a
+  whole** (`${var}`, `${var.attr}` where the path resolves to the unknown)
+  renders to an `interp` part, so the plan shows the surrounding text with
+  only the unknown named — better than a blob "known after apply". An
+  unknown reached by a directive or inside a computing expression makes the
+  whole result unknown, late-bound at apply ([§ Unknowns](#unknowns)).
+- The rendering is **versioned**: `@1`'s behaviour (escaping included) is
+  frozen by the vectors; a change is `@2` (the template provider's 2.0
+  escaping break, solved by versioning).
+
+## Purity contract and kit checks
+
+The contract, normative for every declared function (providers, project
+providers, the catalog):
+
+1. Same arguments → **byte-identical** result (JCS-compared), across calls,
+   processes, machines and — for the catalog — languages and engines.
+2. No I/O: no network, filesystem, environment, credentials.
+3. No clock, no randomness.
+4. The result depends on the arguments only: not on provider config, not on
+   call order, not on other calls.
+5. Errors are results too: same arguments → the same refusal.
+
+The **contract kit** (CF-02) grows function checks, run against any
+provider that declares functions (the fake declares a covering set,
+including a control `impure_function(on)` that must make the kit fail):
+
+- `GetFunctions` / `Describe.functions` agree with the bundle's entries
+  (names, arity, types, entry hashes);
+- each function called twice with the same vectors → byte-identical
+  results; once on a **fresh process** → identical again;
+- calls served **before** `ConfigureProvider` / `UpdateCredentials` (the
+  kit configures nothing first);
+- an out-of-range argument → a deterministic `Invalid`-class error (plain:
+  a diagnostic), identical when repeated;
+- no sensitivity marks on results (a function result is plain by
+  construction; a provider wanting a sensitive result has a resource or a
+  lookup, not a function).
+
+The engine's memoization means an impure function is also masked within a
+run — the kit, not production, is where impurity must surface.
+
+## Project providers
+
+Spec 19's machinery extends unchanged:
+
+- the SDK adds a declaration (final spelling at implementation, FN7):
+
+  ```python
+  @project.function
+  def normalize_slug(s: str) -> str: ...
+  ```
+
+- the compiled entry lands in the provider's generated bundle at resolve;
+  the ref is `<kind>::<name>`; the **fingerprint** pins the code
+  ([19 § Fingerprint and lock](19-project-providers.md#fingerprint-and-lock)),
+  so plan-time evaluation runs exactly the reviewed code, and `--locked`
+  refuses a fingerprint mismatch **before the worker starts** — also for a
+  synth-time `fn:` lookup miss (strict mode never spawns);
+- calls run in the provider's worker under its allowances (default: no
+  net, no run, no reads outside the boundary — which is also what purity
+  demands); the function checks of the kit run against the suite's sample
+  project provider;
+- function results from project code are engine-evaluated at plan and
+  memoized like any other; the plan pins the fingerprint, and apply
+  recomputes and refuses a mismatch before late binding anything.
+
+## Migration
+
+| From | To | Notes |
+|---|---|---|
+| Terraform `provider::aws::arn_parse(...)` and every provider function | `<kind>.fn.<name>(...)` | free through the plain path: the recording's `GetFunctions` generates the entries, `CallFunction` evaluates. |
+| Terraform core built-ins (`jsonencode`, `base64encode`, `cidrsubnet`, `timeadd`, `formatdate`…) | `buldoz.fn.*`, or the language (D4) | `buldoz::jsonencode@1` is canonical (JCS) where Terraform's is not: an existing value built with Terraform's spelling may show a **one-time diff**, equal under `json_semantic@1` where the property binds it; the importer says so. |
+| `templatefile(path, vars)` / `data "template_file"` | `buldoz.fn.templatefile(path, **vars)` | same `.tftpl` files; full syntax (`@1`). |
+| **Pulumi invokes** (`aws.ec2.get_ami`, `getCallerIdentity`…) and Terraform **data sources** | **not functions** — lookups ([06](06-synth-rpc.md#lock-file)) | they read the world; they stay lock-pinned lookups and data sources, unchanged by this spec. |
+| hashicorp/time functions (`rfc3339_parse`, `duration_parse`…) | free via the plain path (`tftime::…`), or Python's `datetime` (D4) | nothing to build. |
+| cloudinit | a separate opt-in function provider later (D5/D9), or the language's MIME library | **not** built in. |
+| gzip anywhere | nothing | refused by the line (rule 4); U1's "no compression" rule stands. |
+
+## Conformance (`FN-`)
+
+The fake provider declares functions (echo/concat-style, a typed-error one,
+the `impure_function` control); the suite's sample project provider
+declares one. Catalog vectors run on both engines and every front-end.
+
+| ID | Test |
+|---|---|
+| FN-01 | Bundle: function entries validate against `function-entry.schema.json`, index keys with `::` map to them, the root hash covers them (changing one changes the root); the front-end builds `ns.fn.*` stubs (and `bdz sdk stubs` emits them) from the bundle with **no provider process started** (marker file absent); building twice gives the same root. |
+| FN-02 | IR: the `fn` tag validates (ir.schema.json); unknown function, ambiguous version, wrong arity, a literal arg failing its schema, a sensitive arg → `ir.unknown_function` / `ir.fn_version_ambiguous` / `ir.fn_arity` / `ir.fn_arg_type` / `ir.fn_sensitive_arg`, each with the node's origin and the property path; an unversioned ref is pinned at resolve; `origin` on the value is stripped from the semantic hash. |
+| FN-03 | Plan evaluation: known args → the concrete value in the plan (an `fn` over a literal, over a ref to an existing row, nested `fn`, inside an `interp` and a `cel` env); the same call twice in one IR → one provider call (memoized by argument hash); N calls of one kind → one `CallFunctions` batch per dependency wave (call count); built-ins make no process. |
+| FN-04 | Unknowns: an `fn` over an attribute created in the same plan stays `{"$t":"fn",…}` in the artifact (listed in `unknowns`, `certain: false`), the executor evaluates it at apply, the cloud and the row hold the computed value, the next plan is empty — in-process and through a plan file (the function entry embedded, bundle deleted from disk). |
+| FN-05 | Errors: a failing call at plan → `plan.function` naming the fn ref, the address, the property path and the call-site origin, no artifact; late-bound at apply → the action `failed` (`Invalid`, no retry, one call), dependents blocked, independent branches done. |
+| FN-06 | Synth inspection: branching on a provider-function result sends one `fn:` lookup; resolve mode writes the lock entry (kind `fn:<ns>::<name>`, backend null) and a second synth makes no call; strict mode miss → `LockMiss` with the call's origin and **no provider process spawned**; `bdz lock refresh --kind fn:…` re-resolves; ◆ built-in calls per the lock decision. |
+| FN-07 | Catalog vectors: every `buldoz::*@1` function passes `conformance/fixtures/functions/vectors.json` (results and errors, byte-compared) on the Python engine, the Rust engine and each front-end's eager path; `jsonencode` output is JCS; `base64decode` of non-UTF-8 and `cidrsubnet` of a non-canonical prefix are the vectors' errors. |
+| FN-08 | `templatefile@1`: the syntax vectors (directives, strips, escapes, catalog calls by Terraform names) render byte-identically; an unknown interpolated whole → `interp` with the text around it in the plan; an unknown under a directive → the result late-bound, applied correctly; an unknown function name → error naming it; a path never reaches the IR (grep). |
+| FN-09 | Purity kit (CF-02): the fake's functions pass the checks of [§ Purity contract](#purity-contract-and-kit-checks); with `impure_function(on)` the kit fails naming the function; calls are served before any `ConfigureProvider` (call log). |
+| FN-10 | Plain mode (`extension(off)`): the same program evaluates through per-call `CallFunction` (msgpack `DynamicValue`s typed by the signature), same plan values; the recording carries `GetFunctions` and the generated layer builds the same entries (RG-12 extension); a tfplugin5 provider's functions work through the v5 channel. |
+| FN-11 | Hash check: the fake serving another `registry_entry_hash` for a function the run evaluates → plan and apply refused before any call, naming both hashes (the EN-54 rule for functions); a function the run does not use may differ. |
+| FN-12 | Project provider: a declared function lands in the generated bundle, evaluates at plan in the worker, memoizes; editing the function's file changes the fingerprint → `--locked` refuses before spawn (PP-04 rule), a plan file applies only at the pinned fingerprint. |
+| FN-13 | Real providers (`BULDOZ_TEST_REAL_PROVIDERS=1`): a pinned Terraform provider with functions (hashicorp/time) — recording, generated entries, one `CallFunction` through the plain path equals the vector. |
+
+## Build order
+
+Each step is usable on its own. The 01/05/06/07/08/11/12 deltas and the
+schema changes land with the step that implements them.
+
+| # | Step | Repos | Closes |
+|---|---|---|---|
+| FN1 | Registry: `function-entry.schema.json`, entries in bundles (index, build, layers, provenance), recordings gain `GetFunctions`, generated layer for plain providers | buldoz | FN-01 (bundle half), FN-10 (layer half) |
+| FN2 | IR `fn` tag (ir.schema.json), resolve validation, pinning; built-in `buldoz` provider in-engine with the catalog (minus templatefile) + vectors; plan-time evaluation and memoization | buldoz | FN-02, FN-03 (built-ins), FN-07 (minus templatefile) |
+| FN3 | Wire: `CallFunctions` in extension.proto, fake functions + controls, provider SDK serves both services' function RPCs, plain fallback (v6 and v5), hash check, kit checks | buldoz, buldoz-python | FN-03, FN-05 (plan half), FN-09, FN-10, FN-11 |
+| FN4 | Unknowns and late binding: `fn` plan values (plan.schema.json), embedded function entries, executor evaluation, apply-side errors | buldoz | FN-04, FN-05 |
+| FN5 | Front-ends: `ns.fn.*` stubs from the bundle, `bdz sdk stubs`, the `fn:` lookup path and lock kind (lock.schema.json), `fe.sensitive_function_arg`, A8 cases | buldoz-python, buldoz, buldoz-javascript | FN-06, FN-01 (stub half), FN-02 (front-end half) |
+| FN6 | `templatefile@1`: renderer, vectors, front-end file sugar | buldoz, buldoz-python, buldoz-javascript | FN-08, FN-07 (rest) |
+| FN7 | Project-provider functions: SDK declaration, generated-bundle entries, worker evaluation | buldoz-python, buldoz | FN-12 |
+| FN8 | Real-provider check (hashicorp/time recording + plain call) | buldoz | FN-13 |
+
+## Decisions (Antoine, 2026-12-21)
+
+1. **Versioning: `@v` per function, built-ins only.** Provider functions are
+   pinned by the provider's version or fingerprint; Terraform function names
+   have no version slot.
+2. **Built-ins write lock entries like any `fn:`.** One rule for every
+   synth-time call: a catalog change shows up as a reviewable lock diff.
