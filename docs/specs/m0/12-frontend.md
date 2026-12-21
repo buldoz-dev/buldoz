@@ -668,9 +668,12 @@ program that declares nothing is `NoEmit`.
 - ◆ Property and attribute names are **camelCase**: the bundle's `names`
   (the Python spelling, [02](02-registry.md)) with a trailing `_` dropped
   and `_x` → `X` (`queue_name` → `queueName`, `key_` → `key`). The registry
-  names (`QueueName`) are accepted too. Typing is loose for now (attributes
-  and namespace members are `any`); generated `.d.ts` stubs, like `bdz sdk
-  stubs` for Python, are the next step.
+  names (`QueueName`) are accepted too. Typing is loose by itself
+  (attributes and namespace members are `any`); ◆ `bdz sdk stubs` (F2)
+  renders one `.d.ts` per registry bundle — camelCase args and `Output`
+  attributes, `set`/`add` methods, a `ProviderRegistry` augmentation — that
+  a program loads through `compilerOptions.types` for editor completion and
+  `deno check`.
 - `addressOf(resource)` gives the address (01); `resource.id` is the primary
   identifier, as in Python.
 - Compound properties ([A9](#a9-compound-properties)): `set` / `add` and
@@ -720,9 +723,21 @@ program that declares nothing is `NoEmit`.
 - `--seed=1` (06): `Math.random` repeats. Resources, backends and exports
   are emitted sorted; object keys keep insertion order but the IR is
   compared as JCS. A `Set` given as a property is `fe.unordered_collection`.
-- No in-process `testing.synth` yet; buldoz-javascript's `tests/host.ts`
-  is a stand-in for the engine's synth host (the real sandbox flags, FIFOs
-  for the channel) that answers from a case file.
+- ◆ In-process testing (F2), as Python's `buldoz.testing.synth` (B10):
+  `import { synth } from "@buldoz-dev/buldoz/testing"` runs an entry in the
+  test's own Deno process — no engine, no sandbox, no network — lookups and
+  data answered from the given lock only, `known` values and other stacks'
+  values from the arguments, `answers` taking the engine's answer lists;
+  the IR is returned (shape-checked by the caller's assertions; the full
+  01 validation lives in the engine). buldoz-javascript's `tests/host.ts`
+  remains the stand-in for the engine's synth host (the real sandbox
+  flags, FIFOs for the channel), answering from a case file.
+- ◆ Data sources (F2): `export const latestAmi = b.dataSource("latestAmi",
+  async (args) => …)` at a module's top level; calling it sends the `data`
+  RPC ([06 § User data sources](06-synth-rpc.md#user-data-sources), Deno
+  form). One object argument, passed by the engine as the lock entry's
+  `args`; the name is repeated so the engine can check the declaration
+  statically.
 
 ## C5. Contract notes from the second front-end
 

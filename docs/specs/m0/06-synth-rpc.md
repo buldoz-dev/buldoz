@@ -206,6 +206,19 @@ it: a crash never leaves it truncated). Shape:
   file (not a module of the same name already loaded, e.g. the stdlib's);
   (3) the function carries the decorator's marker
   (`__buldoz_data_source__`). Other front-ends set the same marker.
+- ◆ **Deno form** (F2). The TypeScript front-end's registered form is a
+  top-level named export, `export const latestAmi =
+  b.dataSource("latestAmi", async (args) => …)`; the `data` name's module
+  part is the module's root-relative path with `/` → `.` and the suffix
+  dropped (`data/ami.ts` → `data.ami:latestAmi`). The engine checks the
+  declaration statically (the export, the repeated name, a callee named
+  `dataSource`), then runs the engine's Deno worker
+  (`datasource_worker.ts`: `deno run --cached-only --allow-read --allow-net
+  --allow-env`, cwd the program root so the program's `deno.json` resolves
+  imports) with the same stdin/stdout contract and environment as the
+  Python worker; the worker imports the checked file by path and requires
+  the marker on the export. Lock key, `source.hash` and entry shape are
+  identical across runtimes.
 
 ## Sandbox
 

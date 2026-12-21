@@ -240,9 +240,9 @@ def _scrubbed_env(tmp: str, extra: Mapping[str, str] | None = None) -> dict[str,
 
 class _Session:
     def __init__(self, *, hello: dict[str, Any], resolver: Resolver, lock: LockFile, mode: str, root: Path,
-                 deadline: float, env: dict[str, str]):
+                 deadline: float, env: dict[str, str], runtime: str = "python"):
         self.hello, self.resolver, self.lock, self.mode = hello, resolver, lock, mode
-        self.root, self.deadline, self.env = root, deadline, env
+        self.root, self.deadline, self.env, self.runtime = root, deadline, env, runtime
         self.greeted = False
         self.consumed: dict[str, None] = {}  # ordered set
         self.stack_reads: list[dict[str, Any]] = []
@@ -329,26 +329,43 @@ class _Session:
         args = params.get("args", {})
         source_file = self._module_file(name.split(":", 1)[0])
         text = source_file.read_bytes()
-        _check_data_source(source_file, text, name)
+        if self.runtime == "deno":
+            _check_data_source_ts(source_file, text, name)
+        else:
+            _check_data_source(source_file, text, name)
         source = {"module": name, "hash": digest_bytes(text)}
         return self._locked(f"data:{name}", None, args, params.get("origin"),
                             lambda: self._run_datasource(name, args, source_file), source=source)
 
     def _module_file(self, module: str) -> Path:
         base = self.root.joinpath(*module.split("."))
-        for candidate in (base.with_suffix(".py"), base / "__init__.py"):
+        candidates = ([base.with_suffix(suffix) for suffix in DENO_SUFFIXES] if self.runtime == "deno"
+                      else [base.with_suffix(".py"), base / "__init__.py"])
+        for candidate in candidates:
             if candidate.is_file():
                 return candidate
         raise _RpcError("InvalidArgs", f"data source module {module!r} not found under {self.root}")
+
+    def _worker_command(self) -> list[str]:
+        """The data-source worker of the program's runtime (06 § User data
+        sources): outside the sandbox, network allowed. The Deno worker has
+        unrestricted reads and environment, like the Python one — the guard
+        is what the engine puts in its environment, not Deno's flags."""
+        if self.runtime == "deno":
+            worker = Path(__file__).with_name("datasource_worker.ts")
+            return [_deno_executable(), "run", "--quiet", "--no-prompt", "--cached-only", "--no-lock",
+                    "--allow-read", "--allow-net", "--allow-env", str(worker)]
+        return [sys.executable, "-P", "-s", "-m", "buldoz_engine.datasource_worker"]
 
     def _run_datasource(self, name: str, args: Any, source_file: Path):
         from .resolver import Resolved
 
         env = {**self.env, **select(NETWORK_VARS), **self.resolver.datasource_env()}
+        env = {k: v for k, v in env.items() if not k.startswith("BULDOZ_SYNTH_")}  # the channel is synth's
         remaining = max(1.0, self.deadline - time.monotonic())
         try:
             proc = subprocess.run(
-                [sys.executable, "-P", "-s", "-m", "buldoz_engine.datasource_worker"],
+                self._worker_command(),
                 input=json.dumps({"root": str(self.root), "name": name, "file": str(source_file), "args": args}),
                 capture_output=True, text=True, env=env, cwd=self.root, timeout=remaining,
             )
@@ -465,7 +482,7 @@ def _run_synth(entry: Path, root: Path, tmp: str, deadline: float, *, hello: dic
                env: Mapping[str, str] | None) -> SynthResult:
     child_env = _scrubbed_env(tmp, env)
     session = _Session(hello={"synth_version": SYNTH_VERSION, **hello}, resolver=resolver, lock=lock, mode=mode,
-                       root=root, deadline=deadline, env=child_env)
+                       root=root, deadline=deadline, env=child_env, runtime=runtime_of(entry))
 
     parent_sock: Any
     if runtime_of(entry) == "deno":
@@ -592,3 +609,23 @@ def _check_data_source(path: Path, text: bytes, name: str) -> None:
                     return
     raise _RpcError("InvalidArgs", f"{name} is not a data source: decorate a top-level function of "
                                    f"{path.name} with @buldoz.data_source")
+
+
+def _check_data_source_ts(path: Path, text: bytes, name: str) -> None:
+    """The Deno front-end's registered form (06 § User data sources ◆, the
+    Deno paragraph): ``export const <f> = dataSource("<f>", …)`` (also
+    ``b.dataSource`` / ``buldoz.dataSource``) at the top level of the
+    module's file. Read statically, before any of it runs; the worker checks
+    the marker again on the imported export."""
+    function = name.split(":", 1)[1]
+    try:
+        source = text.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _RpcError("InvalidArgs", f"data source module {path.name} is not UTF-8: {exc}") from None
+    escaped = re.escape(function)
+    pattern = (rf"^export\s+(?:const|let|var)\s+{escaped}\s*(?::(?:=>|[^=\n])*)?=\s*(?:[\w$]+\s*\.\s*)?"
+               rf"dataSource\s*\(\s*[\"'`]{escaped}[\"'`]\s*,")
+    if re.search(pattern, source, re.M):
+        return
+    raise _RpcError("InvalidArgs", f"{name} is not a data source: declare it at the top level of "
+                                   f'{path.name} as export const {function} = dataSource("{function}", …)')
