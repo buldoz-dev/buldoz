@@ -19,6 +19,12 @@ A ``[providers] <kind> = { project = "…" }`` entry is resolved here, from
   cache is rebuilt from the code whose fingerprint matches the lock: that
   code is the reviewed code).
 
+PP4 adds the SDK built-ins (``project = "buldoz:command"``, 19 §
+bdz.Command): the boundary is the built-in's package in the installed
+provider SDK — fingerprinted like a directory, its paths written
+``buldoz:<name>/<file>`` in the manifest — and the worker's declaration names
+the built-in (the host imports it) with the allowances it implies.
+
 PP2 adds the state side (19 § State): ``upgrade_rows`` brings the rows a
 project type recorded with an older ``schema_version`` to the declared one
 through the worker's ``UpgradeResourceState``, before observe and plan, and
@@ -79,6 +85,26 @@ def source_manifest(root: Path, directories: Iterable[Path]) -> list[list[Any]]:
     return sorted(entries)
 
 
+def _builtin(project: str) -> Any:
+    """The SDK built-in a ``buldoz:<name>`` boundary names; None for a directory."""
+    if not project.startswith("buldoz:"):
+        return None
+    from buldoz_provider.builtins import BuiltinError, builtin
+
+    try:
+        return builtin(project)
+    except BuiltinError as exc:
+        raise _config_error(f"[providers]: {exc}") from None
+
+
+def builtin_manifest(project: str, directory: Path) -> list[list[Any]]:
+    """The manifest entries of an SDK built-in's package (19 § bdz.Command,
+    PP4): as ``source_manifest``, paths written ``buldoz:<name>/<relative
+    path>`` (the package is not under the project root, and its place in
+    the environment plays no part)."""
+    return [[f"{project}/{rel}", bit, sha] for rel, bit, sha in source_manifest(directory, [directory])]
+
+
 def _lockfile_hash(root: Path) -> str | None:
     """Hash of the project lockfile bytes; None when the project has none."""
     for name in _LOCKFILES:
@@ -107,12 +133,16 @@ def lock_entry(kind: str, spec: Mapping[str, Any], root: Path) -> dict[str, Any]
 
     project_rel = str(spec["project"])
     code_dirs = [str(c) for c in spec.get("code") or []]
-    missing = [p for p in [project_rel, *code_dirs] if not (root / p).is_dir()]
+    found = _builtin(project_rel)
+    boundary = [] if found is not None else [project_rel]
+    missing = [p for p in [*boundary, *code_dirs] if not (root / p).is_dir()]
     if missing:
         raise _config_error(f"[providers] {kind}: directory not found under the project root: "
                             f"{', '.join(missing)}")
     try:
-        manifest = source_manifest(root, [root / p for p in [project_rel, *code_dirs]])
+        manifest = source_manifest(root, [root / p for p in [*boundary, *code_dirs]])
+        if found is not None:  # the built-in's own code, pinned with the code dirs
+            manifest = sorted([*builtin_manifest(project_rel, found.directory), *manifest])
     except OSError as exc:
         raise _config_error(f"[providers] {kind}: cannot fingerprint {project_rel}: {exc}") from None
     entry: dict[str, Any] = {
@@ -134,12 +164,17 @@ def lock_entry(kind: str, spec: Mapping[str, Any], root: Path) -> dict[str, Any]
 def write_declaration(kind: str, spec: Mapping[str, Any], root: Path) -> Path:
     """The ``<declaration.json>`` the worker host takes (19 § The worker),
     under ``.buldoz/providers/`` (regenerated on every resolve)."""
+    project = str(spec["project"])
+    found = _builtin(project)
+    allow = _allow(spec.get("allow") or {}, root)
+    if found is not None:
+        allow.update(found.allow)  # what the built-in implies (bdz.Command: run = true), shown here
     declaration = {
         "kind": kind,
-        "project": str(root / str(spec["project"])),
+        "project": project if found is not None else str(root / project),
         "code": [str(root / str(c)) for c in spec.get("code") or []],
         "root": str(root),
-        "allow": _allow(spec.get("allow") or {}, root),  # enforced by the host's guard (19 § Allowances)
+        "allow": allow,  # enforced by the host's guard (19 § Allowances)
     }
     target = root / ".buldoz" / "providers" / f"{kind}.json"
     target.parent.mkdir(parents=True, exist_ok=True)

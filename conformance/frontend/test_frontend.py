@@ -246,6 +246,7 @@ def test_fe17_resource_options_to_ir(run):
     ("deleted_with", "deleted_with is not supported"),
     ("version", "buldoz.toml"),
     ("credentials", "credentials are not part of the program"),
+    ("dynamic", "write a project provider"),
     ("duplicate", "is declared twice"),
     ("bad-name", "invalid resource name"),
 ])

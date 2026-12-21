@@ -11,7 +11,7 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 "dynamic"). This reverses [12 § B9](12-frontend.md#b9-differences-from-pulumi)'s
 "dynamic providers: not supported".
 
-**(proposal, design)** — except what PP1, PP2 and PP3 landed
+**(proposal, design)** — except what PP1–PP4 landed
 ([§ Build order](#build-order)). PP1: the authoring surface and worker host
 (buldoz-python `buldoz_provider.project` / `buldoz_provider.host`), the
 declaration, fingerprint, bundle-at-resolve, lock entries and front-end
@@ -24,8 +24,12 @@ sample provider in the suite and the contract kit run. PP3: the
 enforcement — the plan pin and its apply refusal, the `--locked` refusal
 before any spawn, the import boundary, the Python guard's allowances, the
 worker environment and identity, secrets in the worker's output (the
-"(PP3, as implemented)" notes below). `bdz.Command` and Deno are PP4–PP5. Open choices for Antoine were marked ◆ and are
-decided at the end (12-21).
+"(PP3, as implemented)" notes below). PP4: the SDK built-ins
+(`project = "buldoz:<name>"`) and `bdz.Command` — the built-in, the
+front-end wrapper `buldoz.command.Command`, callables from `code` dirs —
+with the 12 § B9 and FE-18 text (the "(PP4, as implemented)" notes). Deno
+is PP5. Open choices for Antoine were marked ◆ and are decided at the end
+(12-21).
 
 ## What it is, in one example
 
@@ -112,6 +116,16 @@ cmd   = { project = "buldoz:command", code = ["ops"] }  # SDK built-in + callabl
 A `project` path outside the root, a key used twice, or `source` next to
 `project` is a configuration error.
 
+**(PP4, as implemented) SDK built-ins.** `project = "buldoz:<name>"` names
+a project provider shipped in the provider SDK
+(`buldoz_provider.builtins`; `buldoz:command` is the only one). Its
+boundary is its package in the installed SDK; `code` dirs are the
+project's part of it. An unknown name is a configuration error listing the
+known ones. A built-in implies allowances (`bdz.Command`: `run = true`):
+the engine writes them into the worker's declaration, and an `allow` key
+contradicting one (`allow = { run = false }`) is a configuration error.
+`runtime` is `python` (a Deno built-in comes with PP5).
+
 ## Authoring
 
 The provider SDK (buldoz-python's `buldoz-provider`; the TypeScript
@@ -149,7 +163,9 @@ the contract, the exact spelling is settled at implementation (PP1).
   are `project.Transient`, `project.Throttled`, `project.NotFound`, … (one
   per taxonomy class, `code=` and `retry_after=` optional);
   `project.Context` is `ctx` (`config`, `phase`, `log`, `tmp`, `kind`,
-  `type`). A sensitive input never comes back from the worker (the row keeps
+  `type`; **(PP4)** also `root` and `code`, the project root and the
+  declared `code` dirs as absolute paths, and `deadline`, the action's
+  deadline from `ApplyRequest.deadline` — `None` for reads). A sensitive input never comes back from the worker (the row keeps
   its HMAC); a sensitive output is marked as such. Long operations
   (`poll`) are not served yet.
 - **No `diff` hook.** The engine plans with the registry entry
@@ -169,7 +185,16 @@ the contract, the exact spelling is settled at implementation (PP1).
   create and update, put-style: other keys survive) plus `read` and a
   `list(ctx)` method returning every object's values (the host filters by
   the markers: `observe.selectors: [by_ids, by_owner]`,
-  `tag_on_create: true`). The other facts come with later steps.
+  `tag_on_create: true`). **(PP4)** Also: `timeouts = {"create":
+  "PT10M", …}` → the entry's `timeouts`; `create_before_destroy = False` →
+  `cbd_default` (a replace deletes first); `project.input(name="create")`
+  → the property's name when the attribute cannot carry it (a property
+  named like an operation); `project.Input[typing.Any]` → a property of
+  any JSON type; an operation may return `project.Secret(value)` for an
+  output that is sensitive for this object only (the host lists it in the
+  answer's `sensitive_paths`: the engine seals it as a generated value,
+  and the worker's output redacts it). The other facts come with later
+  steps.
 - **Provider config**: a module-level `project.Provider` subclass may
   declare config fields (an endpoint, a tenant); the program sets them with
   `<ns>.Provider(...)` or config keys, as for any backend
@@ -378,6 +403,10 @@ of `source`/`version`/`hashes`):
   the boundary and the `code` dirs, excluding directories named
   `__pycache__`, `node_modules` or starting with `.`, and `*.pyc` files.
   mtime, OS and checkout path play no part.
+- **(PP4)** For an SDK built-in, the manifest also covers the built-in's
+  package (its files listed as `buldoz:<name>/<relative path>`, same
+  exclusions): editing the SDK's copy changes `code` even when `sdk`
+  (the version) does not.
 - `fingerprint` = `sha256(JCS([project, code_dirs, code, deps, runtime, sdk]))`.
   A runtime or SDK upgrade changes it — on purpose: the worker's behaviour
   may change with either, and the diff is one reviewable line.
@@ -551,8 +580,8 @@ cmd = { project = "buldoz:command", code = ["ops"] }   # allow.run is implied by
 from buldoz.command import Command   # emits a <kind>:Command node (kind: the entry with project = "buldoz:command")
 
 seed = Command("seed-db",
-    create=["./ops/seed.sh", db.endpoint],      # argv (no shell) — or "…" (run with /bin/sh -c), or a callable
-    delete=["./ops/unseed.sh"],
+    create=["./seed.sh", db.endpoint],          # argv (no shell) — or "…" (run with /bin/sh -c), or a callable
+    delete=["./unseed.sh"],                     # relative to dir
     environment={"PGPASSWORD": buldoz.secret_ref("ssm:/db/password")},
     dir="ops",
     triggers=[db.endpoint, schema_hash])
@@ -595,6 +624,89 @@ seed = Command("seed-db",
   provider with a real `read` — then drift, import and rebuild exist.
 - Runs in the project-provider worker with `allow.run` (implied by the
   built-in) and the declared environment; the synth sandbox stays strict.
+
+**(PP4, as implemented)** buldoz-python `buldoz_provider.builtins.command`
+(the provider) and `buldoz.command` (the wrapper); its user docs and the
+migration notes are buldoz-python `docs/command.md`.
+
+- **The entry** (`<kind>:Command`): inputs `create` (required), `update`,
+  `delete` (any JSON value: argv list, string, `{"call": …}`),
+  `environment` (map), `dir` (string), `interpreter` (list, default
+  `["/bin/sh", "-c"]`), `secret_outputs` (below); outputs `id` (random,
+  the identifier), `stdout`, `stderr`; `observe.selectors: []` (not
+  observable), `timeouts` `PT10M` for create, update and delete, and
+  `cbd_default: false` — **a replace runs the delete command, then the
+  create command** (the 12 § A6 default would create first; a command
+  pair is cleanup-then-setup, as `null_resource`'s).
+- **The wrapper** `buldoz.command.Command(name, create=…, update=…,
+  delete=…, environment=…, dir=…, interpreter=…, triggers=…, opts=…,
+  key=…)` emits the node in the namespace whose hello entry the engine
+  marks `"builtin": "command"` (06 § Methods; the only one, or the
+  namespace of `opts.provider`; none → `fe.no_provider` naming the
+  `[providers]` line to add); `buldoz.providers.<kind>.Command` is the same
+  class. Without `update=` it puts every input in
+  `lifecycle.replace_on_paths`; `triggers` become `lifecycle.replace_on`
+  entries (a sensitive literal refused, `fe.sensitive_literal`). A
+  function is recorded as `{"call": "<module>:<qualname>"}` when it is a
+  module-level function of a module under a `code` dir (hello's `code`,
+  absolute paths); one defined in the program, nested, a lambda, or
+  outside the `code` dirs is refused at synth (`fe.invalid_value`).
+  `c.stdout` / `c.stderr` raise `fe.not_referencable` with the
+  data-source / project-provider nudge (12 § A7).
+- **Running** (the worker): argv runs directly; a string runs as
+  `interpreter + [string]`; the command inherits the worker's environment
+  (allowlist + `pass_env`/`env`) without the go-plugin and `BULDOZ_*`
+  variables, plus `environment`; `dir` must stay under the root (else
+  `Invalid`); stdin is `/dev/null`; each command gets its own session, so
+  the deadline (`ApplyRequest.deadline`) kills its whole process group —
+  `Fatal` (`DeadlineExceeded`). A non-zero exit is `Fatal`
+  (`CommandFailed`) quoting the last 20 stderr lines (redacted by the
+  host's and then the engine's redactor). Each output line goes to the
+  worker's log as `<op> \`<command>\` stdout: <line>` (the engine's `-v`
+  lines). A callable is imported in the worker, refused unless its module
+  file is under a `code` dir (`CallableOutsideCode`; a project file
+  outside them is already refused by the import boundary,
+  `CallableRefused`), and called with a `Call` (`op`, `environment`,
+  `dir`, `prior`, `log`, `tmp`, `deadline`); it returns `None` or the text
+  recorded as its stdout. An update without an update command (a node not
+  built by the wrapper) records the inputs and runs nothing.
+- **Delete** runs `prior["delete"]` with `prior`'s `environment`,
+  `dir` and `interpreter`. **Conservative choice:** a secret in
+  `environment` is in the row only as its HMAC (15), so it is **left out**
+  of a delete command's environment (with a warning in the log); see open
+  question 1.
+- **`additional_secret_outputs=["stdout"]`**: the wrapper adds the node's
+  `sensitive_paths` as usual and sets the input `secret_outputs:
+  ["stdout"]` (under `lifecycle.ignore_changes`: changing it never runs
+  anything). The worker then logs only `<redacted> (N bytes,
+  sensitive)`, redacts the error's stderr tail when `stderr` is listed,
+  and returns the digest as `project.Secret`: the row keeps it as an
+  `enc` field. (The engine does not yet seal a read-only output named
+  only by a node's `sensitive_paths`: open question 4.)
+- **Display**: the text is shown with `-v` (and as `log` events with
+  `--json`), never folded into the default apply output yet (open
+  question 2). The replace reason of a trigger change is the engine's
+  `replace_on value changed` — the trigger, not an input (open question
+  3).
+
+**Open questions (PP4)**:
+
+1. *Secrets for a delete command.* Re-resolving a row's secret refs (its
+   HMAC markers keep `ref`) when sending `prior` to a project provider's
+   delete would give the delete command its secrets back; it changes 05's
+   "`Prior.applied`: sensitive values are HMACs, never plaintext" for
+   project providers. Not done.
+2. *Folded output in the default apply display.* `OperationResult.Done`
+   has no message field; showing a folded tail per action needs one (or an
+   engine-side capture of the worker's lines per action).
+3. *Naming which trigger changed.* `replace_on_hash` hashes the whole
+   list; naming the trigger needs per-entry hashes in the row.
+4. *`additional_secret_outputs` on outputs in general.* The executor seals
+   the provider's marks, the registry's and the paths it sent as HMACs, not
+   the node's `sensitive_paths` for an output it did not send (15 §
+   Sensitivity says it should). `bdz.Command` works around it with
+   `project.Secret`; the general fix is an executor change for every
+   provider.
 
 ## Migration
 

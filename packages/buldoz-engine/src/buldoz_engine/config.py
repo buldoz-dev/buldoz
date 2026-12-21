@@ -241,8 +241,9 @@ class Project:
         if bundle_dir is not None:
             self.registries[kind] = bundle_dir
             self.registry_versions[kind] = entry["fingerprint"]
+        # the code dirs, absolute: the front-end checks a bdz.Command callable lies under one (hello, PP4)
         return {"command": command, "env": env, "pin": entry["fingerprint"],
-                "project": str(spec["project"])}
+                "project": str(spec["project"]), "code": [str(self.root / str(c)) for c in spec.get("code") or []]}
 
     def _install(self, kind: str, spec: Mapping[str, Any], lock: Any) -> tuple[Path, str]:
         """Install a plain Terraform provider against its ``buldoz.lock`` pin:
@@ -586,13 +587,26 @@ def _check_project_provider(kind: str, spec: Mapping[str, Any], base: Path, runt
     if not isinstance(project, str) or not project:
         raise ConfigError(f"[providers] {kind}: `project` is a directory under the project root, or "
                           "`buldoz:<name>` for an SDK built-in (19 § Declaration)")
+    allow = spec.get("allow", {})
     if project.startswith("buldoz:"):
-        raise ConfigError(f"[providers] {kind}: built-in project providers ({project}) are not implemented "
-                          "yet (bdz.Command lands with PP4, 19 § Build order)")
-    boundary = (base / project).resolve()
-    if Path(project).is_absolute() or not boundary.is_relative_to(base.resolve()) or boundary == base.resolve():
-        raise ConfigError(f"[providers] {kind}: project {project!r} is outside the project root "
-                          "(the boundary is a directory under it, 19 § Declaration)")
+        # an SDK built-in (19 § bdz.Command, PP4): its code ships with the provider SDK
+        from buldoz_provider.builtins import BuiltinError, builtin
+
+        try:
+            found = builtin(project)
+        except BuiltinError as exc:
+            raise ConfigError(f"[providers] {kind}: {exc} (19 § Declaration)") from None
+        assert found is not None
+        if isinstance(allow, Mapping):
+            for key, value in found.allow.items():
+                if key in allow and allow[key] != value:
+                    raise ConfigError(f"[providers] {kind}: {project} implies `allow.{key} = "
+                                      f"{str(value).lower()}`; drop `{key}` from its `allow` (19 § bdz.Command)")
+    else:
+        boundary = (base / project).resolve()
+        if Path(project).is_absolute() or not boundary.is_relative_to(base.resolve()) or boundary == base.resolve():
+            raise ConfigError(f"[providers] {kind}: project {project!r} is outside the project root "
+                              "(the boundary is a directory under it, 19 § Declaration)")
     worker_runtime = str(spec.get("runtime", runtime))
     if worker_runtime == "deno":
         raise ConfigError(f"[providers] {kind}: deno project providers are not implemented yet "
@@ -606,7 +620,6 @@ def _check_project_provider(kind: str, spec: Mapping[str, Any], base: Path, runt
         resolved = (base / extra).resolve()
         if Path(extra).is_absolute() or not resolved.is_relative_to(base.resolve()):
             raise ConfigError(f"[providers] {kind}: code directory {extra!r} is outside the project root (19)")
-    allow = spec.get("allow", {})
     if not isinstance(allow, Mapping) or not set(allow) <= set(_ALLOW_KEYS):
         raise ConfigError(f"[providers] {kind}: `allow` keys are {', '.join(_ALLOW_KEYS)} (19 § Allowances)")
     if "run" in allow and not isinstance(allow["run"], bool):
