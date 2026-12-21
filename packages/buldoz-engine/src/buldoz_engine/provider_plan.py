@@ -257,7 +257,7 @@ class ProviderPlans:
             if value.get("secret") or value.get("literal"):
                 raise Deferred("a secret this plan does not resolve (--no-secrets)")
             return cty.UNKNOWN
-        if tag in ("cel", "interp"):  # over unknowns (a known one is evaluated by the planner)
+        if tag in ("cel", "interp", "fn"):  # over unknowns (a known one is evaluated by the planner)
             return cty.UNKNOWN
         if tag == "hmac":
             if value.get("v") in plain:

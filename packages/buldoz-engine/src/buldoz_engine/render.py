@@ -101,6 +101,8 @@ def fmt_value(value: Any, spelling: Spelling | None = None) -> str:
             return f"(computed at apply from {', '.join(inputs)})" if inputs else "(computed at apply)"
         if tag == "ref":
             return f"ref({spelling.ref(value.get('address', '?'), value.get('path'))})"
+        if tag == "fn":  # a function call (20): an export definition, or over values known at apply only
+            return f"{value.get('fn')}({', '.join(fmt_value(a, spelling) for a in value.get('args') or [])})"
         if tag == "lit":
             return fmt_value(value.get("v"), spelling)
         if tag == "interp":  # text with parts known only at apply

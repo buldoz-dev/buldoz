@@ -79,10 +79,11 @@ from pathlib import Path
 from typing import Any
 
 from buldoz_core.hashing import digest, digest_bytes
-from buldoz_core.ir import ir_schema, semantic_hash, validate_ir
+from buldoz_core.ir import ir_schema, validate_ir
 
 from . import perf
 from .environment import NETWORK_VARS, select
+from .functions import semantic_hash
 from .lock import LockFile, LockMiss, SensitiveValue
 from .resolver import ResolveFailed, Resolver
 

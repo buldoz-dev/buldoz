@@ -30,7 +30,22 @@ ir.ref_path_empty          a ref with ``path: []`` (◆ DX audit E6): it named t
 ir.property_path_invalid   lifecycle/sinks/sensitive path not a property
 ir.create_only_ignored     a create-only property is behind ignore_changes
 ir.cel_invalid             a ``cel`` value does not compile
+ir.unknown_function        an ``fn`` value's ref is not in its namespace's
+                           pinned bundle (20 § Reference grammar)
+ir.fn_version_ambiguous    unversioned function ref, several versions, no default
+ir.fn_arity                the call's argument count does not fit the signature
+ir.fn_arg_type             a literal argument fails its parameter schema
+ir.fn_sensitive_arg        an argument is a secret ref, or a ref to a sensitive
+                           attribute (20 § Sensitivity)
 =========================  ==================================================
+
+Function calls (``fn`` values, 20 § IR: the call node) are checked where a
+value may hold one — properties, lifecycle (``replace_on``), outputs —
+against the function entries of the namespace's bundle (the built-in
+``buldoz`` bundle is the engine's own, ``functions.builtin_bundle``), whose
+root the IR pins in ``registries`` like a type's; each ref is rewritten to
+its pinned form. Every diagnostic carries the call's ``origin`` when it has
+one (else the node's) and the path of the call.
 """
 
 from __future__ import annotations
@@ -43,6 +58,9 @@ from buldoz_core import Diagnostic
 from buldoz_core.registry import Bundle, RegistryError
 
 from .cel import CelError, check
+from .function_entries import BUILTIN_NS, function_entry
+from .functions import builtin_bundle, check_call, pin_function
+from .sensitive import registry_covers
 
 __all__ = ["pin_type", "resolve"]
 
@@ -133,14 +151,73 @@ def resolve(ir: Mapping[str, Any], registries: Mapping[str, Bundle]) -> tuple[di
     for i, node in enumerate(nodes):
         scopes.append((node.get("properties", {}), ("resources", i, "properties"), node.get("origin")))
         scopes.append((node.get("lifecycle", {}), ("resources", i, "lifecycle"), node.get("origin")))
+    fn_calls: list[tuple[Path, dict[str, Any], Any]] = []  # 20: collected by the same walk
     for value, at, origin in scopes:
-        for path, ref in _refs(value, at):
+        for path, ref in _refs(value, at, fn_calls, origin):
             if not ref.get("path"):
                 diags.append(Diagnostic(
                     "ir.ref_path_empty",
                     f"ref to {ref['address']} has an empty path: name an attribute (the identifier is "
                     "its primary identifier path)", path, origin))
+
+    # 5. function calls (20 § IR: the call node)
+    if fn_calls:
+        by_address = {n["address"]: n for n in nodes}
+        diags.extend(_check_calls(fn_calls, resolved.get("registries") or {}, registries, by_address, entries))
     return resolved, diags
+
+
+def _check_calls(fn_calls: list[tuple[Path, dict[str, Any], Any]], pins: Mapping[str, str],
+                 registries: Mapping[str, Bundle], nodes: Mapping[str, Mapping[str, Any]],
+                 entries: Mapping[str, Mapping[str, Any]]) -> Iterator[Diagnostic]:
+    def sensitive(value: Any) -> str | None:
+        if isinstance(value, list):
+            return next((r for r in map(sensitive, value) if r), None)
+        if not isinstance(value, Mapping):
+            return None
+        tag = value.get("$t")
+        if tag == "secret":
+            return f"secret ref {value.get('ref')}"
+        if tag in ("lit", "nonsensitive", "fn"):  # literal; declassified (15); checked as its own call
+            return None
+        if tag == "ref":
+            path = list(value.get("path") or [])
+            what = f"{value['address']} {path}"
+            if path and registry_covers(entries.get(value["address"]) or {}, path):
+                return f"{what} is sensitive in the registry"
+            marks = (nodes.get(value["address"]) or {}).get("sensitive_paths") or []
+            if path and any(list(m[:len(path)]) == path[:len(m)] for m in marks if m):
+                return f"{what} is marked sensitive by the program"
+            return None
+        return next((r for r in map(sensitive, value.values()) if r), None)
+
+    for path, call, node_origin in fn_calls:
+        origin = call.get("origin") or node_origin
+        ref = call["fn"]
+        ns = ref.split("::", 1)[0]
+        bundle = registries.get(ns) or (builtin_bundle() if ns == BUILTIN_NS else None)
+        if bundle is None:
+            yield Diagnostic("ir.registry_missing", f"{ref}: no registry bundle for namespace {ns!r}",
+                             path + ("fn",), origin)
+            continue
+        if pins.get(ns) != bundle.root:
+            yield Diagnostic("ir.registry_root_mismatch",
+                             f"{ref}: IR pins {ns} registry {pins.get(ns)}, the "
+                             f"{'engine' if ns == BUILTIN_NS else 'opened'} bundle is {bundle.root}",
+                             ("registries", ns), origin)
+            continue
+        pinned, code = pin_function(ref, bundle)
+        if code:
+            yield Diagnostic(code, f"function {ref!r} in registry {ns}@{bundle.version}", path + ("fn",), origin)
+            continue
+        try:
+            entry = function_entry(bundle, pinned)
+        except RegistryError as exc:
+            yield Diagnostic("ir.registry_invalid", str(exc), path + ("fn",), origin)
+            continue
+        call["fn"] = pinned
+        for code, message, rel in check_call(call, entry, sensitive):
+            yield Diagnostic(code, message, path + rel, origin)
 
 
 def _check_node(i: int, node: Mapping[str, Any], entry: Mapping[str, Any]) -> Iterator[Diagnostic]:
@@ -262,7 +339,10 @@ def _deref(node: Any, root: Mapping[str, Any]) -> Any:
     return node
 
 
-def _refs(value: Any, path: Path) -> Iterator[tuple[Path, Mapping[str, Any]]]:
+def _refs(value: Any, path: Path, fn_calls: list | None = None,
+          origin: Any = None) -> Iterator[tuple[Path, Mapping[str, Any]]]:
+    """Refs in ``value``; ``fn`` values met on the way are appended to
+    ``fn_calls`` as ``(path, node, origin)`` (one walk for both)."""
     if isinstance(value, Mapping):
         tag = value.get("$t")
         if tag == "ref":
@@ -270,11 +350,13 @@ def _refs(value: Any, path: Path) -> Iterator[tuple[Path, Mapping[str, Any]]]:
             return
         if tag == "lit":
             return
+        if tag == "fn" and fn_calls is not None:
+            fn_calls.append((path, value, origin))
         for k, v in value.items():
-            yield from _refs(v, path + (k,))
+            yield from _refs(v, path + (k,), fn_calls, origin)
     elif isinstance(value, list):
         for i, v in enumerate(value):
-            yield from _refs(v, path + (i,))
+            yield from _refs(v, path + (i,), fn_calls, origin)
 
 
 def _cel_values(value: Any, path: Path) -> Iterator[tuple[Path, Mapping[str, Any]]]:

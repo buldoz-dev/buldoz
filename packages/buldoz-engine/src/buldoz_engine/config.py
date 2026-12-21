@@ -480,6 +480,8 @@ def _registries(table: Mapping[str, Any], base: Path) -> tuple[dict[str, str], d
     dirs: dict[str, str] = {}
     versions: dict[str, str] = {}
     for ns, value in table.items():
+        if ns == "buldoz":  # 20: the built-in functions bundle ships with the engine
+            raise ConfigError("[registries] buldoz: reserved, the built-in functions bundle is the engine's own")
         if isinstance(value, Mapping):
             if "path" not in value:
                 raise ConfigError(f"[registries] {ns}: a table needs `path`")
@@ -517,6 +519,9 @@ def _providers(table: Mapping[str, Any], base: Path, runtime: str) -> dict[str, 
     for kind, spec in table.items():
         if not _KIND.match(kind):
             raise ConfigError(f"[providers] {kind!r}: a backend kind is lower-case letters and digits")
+        if kind == "buldoz":
+            raise ConfigError("[providers] buldoz: reserved for the engine's built-in functions provider "
+                              "(20 § The built-in buldoz functions provider)")
         if not isinstance(spec, Mapping):
             raise ConfigError(f"[providers] {kind}: expected a table ({{ source = …, version = … }})")
         if sum(key in spec for key in ("source", "command", "project")) != 1:

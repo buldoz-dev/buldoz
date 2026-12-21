@@ -29,6 +29,7 @@ from typing import Any
 from buldoz_store.api import Conflict, NotFound
 
 from .cel import CelError, evaluate
+from .functions import FunctionFailed, Functions
 from .knowledge import interp_text
 from .resolver import ResolveFailed
 from .sensitive import registry_covers
@@ -118,6 +119,7 @@ class _Producer:
         self.rows_used: dict[str, dict[str, Any]] = {}  # stack -> address -> Row
         self.exports_versions: dict[str, int | None] = {}
         self.warnings: list[dict[str, Any]] = []
+        self.functions = Functions(bundles)  # 20: calls in export definitions, memoized per read
 
     def _entry(self, row_data: Mapping[str, Any]) -> Mapping[str, Any]:
         type_ref = row_data.get("type", "")
@@ -283,6 +285,14 @@ class _Evaluator:
                 return evaluate(value["src"], env)
             except CelError as exc:
                 raise ResolveFailed(f"export of {stack}: {exc}") from None
+        if tag == "fn":  # 20: a function call in the definition, evaluated now (built-ins: in-engine)
+            args = [self.value(stack, a) for a in value.get("args") or []]
+            if self.mode == "synth" and _has_sensitive(args):
+                return {"$t": "secret", "ref": "(sensitive)"}
+            try:
+                return self.p.functions.call(value["fn"], args)
+            except FunctionFailed as exc:
+                raise ResolveFailed(f"export of {stack}: {value['fn']}: {exc}") from None
         if tag == "nonsensitive":
             # 15: an explicit declassification by the producer — the value is
             # read in plaintext (needs the secrets phase at synth, proposal)
