@@ -50,7 +50,7 @@ phase). A `--no-secrets` plan cannot seal them and is refused as a file
 | `unknowns` | Every unknown value, where it comes from, what it can cause. |
 | `exports` | Export changes ([16](16-remote-values.md)): `{name, change: added|removed|changed, before?, after?, sensitive, readers: [{stack, run}], origin?}`; definitions only, never values. |
 | `permissions?` | **(proposal, M7.3)** What applying this plan needs, `{requirements, coverage}` ([18 § In the plan artifact](18-permissions.md#in-the-plan-artifact)): present when the run asks for it (`[permissions]` `check` on or `record = true`, `--permissions-check`, `plan --check-permissions`; a plain plan computes nothing) and a provider of the plan serves the permissions capability; covered by `plan_hash`; never a check result, never a secret (refs and key ids only, no values). |
-| `summary` | `counts` per action kind, `strict_findings` (`drift` · `reader_break` · `blocked`, [09](09-drift.md#--strict); `permission_denied` under `--check-permissions`, M7.3), `warnings`, `nonsensitive` uses with origin ([15](15-secrets.md#sensitivity)), `blocked` resources ([03](03-state.md#recover)). |
+| `summary` | `counts` per action kind, `strict_findings` (`drift` · `reader_break` · `blocked` · ◆ `adopt_differs` under `--strict` (proposal, #40: an adopted object that differs from the program; never in a written artifact), [09](09-drift.md#--strict); `permission_denied` under `--check-permissions`, M7.3), `warnings`, `nonsensitive` uses with origin ([15](15-secrets.md#sensitivity)), `blocked` resources ([03](03-state.md#recover)). |
 
 Full shape: [plan.schema.json](plan.schema.json); example:
 [examples/plan.example.json](examples/plan.example.json).
@@ -122,13 +122,14 @@ attributes appear as `enc` fields ([15](15-secrets.md#everything-else-that-persi
 | `release` | `retain_on_delete`: remove markers, tombstone. **◆** (simulation finding F12) The object deleted outside (`NotFound`): nothing to release, tombstone `vanished`. **◆** (F11) Also the source row of an alias whose object is observed absent, whatever its lifecycle ([14](14-stack-moves.md#source-deleted-outside)). |
 | `move` | Alias: `from: {stack, address}` → this address. Rewrites the ownership markers and moves the row, within a stack or between stacks; never a create or delete ([14](14-stack-moves.md)). Follow-up changes are separate actions after it. **◆** (simulation finding F11) Not planned when the source's object is observed absent: a `create` here and a `release` of the source ([14](14-stack-moves.md#source-deleted-outside)). |
 | `await_move` | Source side of a move between stacks (`moved_out`, row still live): no call, never a delete. |
-| `adopt` | Import + write markers. |
+| `adopt` | Import + write markers: one `update` sending the desired properties ([01 § Adopt](01-ir.md#adopt)). ◆ **(proposal, #40)** Its `diff` is what that update changes on the object found: the planner's read diffed two-way against `after` (class `config`, `before` = the value read, absent when the object has none), ownership markers (and an `address_field` the program leaves out) left out; empty when the object already matches. `bdz plan` prints it as an update's diff, or `the object matches the program` when empty. A plain provider's type is planned by the provider too (§ Planner rules): what it plans as it is drops out. A create-only path that differs is a warning (the update cannot change it). |
 | `resume` | Composite in `partial`: run the listed unfinished steps. **◆** Also when the other paths only need a `record` (proposal, review of 12-18): a record would mark the steps applied; the last step writes every input. |
 | `record` | State-only: "converged outside", write `A := D` without any call. Also a **lifecycle-only change** (reason `lifecycle change`): the fields the row keeps for deletion differ from the node's, and the row takes the node's `lifecycle` and `deps` (planner rules). |
 | `revert` | Drift reverted (the default; `--strict` fails instead, [09](09-drift.md)). |
 
 `envelope` exists only on `update`, `revert` and `record`; for the other kinds
-the kind itself is the action.
+the kind itself is the action. ◆ **(proposal, #40)** An `adopt`'s `diff` is
+for review and `--strict` only: the apply sends `after` (01 § Adopt).
 
 **(PP2)** `not_observable: true` marks every action of a type that cannot be
 read ([19 § Not observable resources](19-project-providers.md#not-observable-resources):
@@ -245,7 +246,11 @@ implementation settled:
   `--strict` finding) when they were drift only. Write-only paths and paths
   with an unknown desired value never drop out. A provider-replaced
   object's attributes stay unknown for its dependents (no plan of the new
-  object). ◆ A request the plan cannot fill (`--no-secrets`, no store keys)
+  object). ◆ **(proposal, #40)** An adopt's update is asked too (the
+  object read as the prior state, nothing applied, as the apply's import +
+  update sends it) when the engine's diff of it — markers included — is not
+  empty: paths the provider plans as they are drop out of the adopt's
+  `diff`, its `requires_replace` is a warning. ◆ A request the plan cannot fill (`--no-secrets`, no store keys)
   is planned by the diff alone with a warning (`planned without the
   provider's own plan`), the apply deciding under the envelope rule.
 - Planner errors (no artifact): `plan.invalid_ir`, `plan.registry`,

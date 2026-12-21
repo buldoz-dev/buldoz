@@ -118,3 +118,18 @@ def test_apply_report_lists_what_was_not_streamed_then_the_values():
         "Apply failed.",
     ]
     assert "  done      create dlq (5.1 s)" in render_outcomes(outcomes, "failed")
+
+
+def test_adopt_shows_what_its_update_changes():
+    """#40: an adopt's diff prints as an update's (before: the object found);
+    an empty one says the object already matches."""
+    adopt = {"id": "a1", "kind": "adopt", "address": "legacy", "type": "aws:AWS::SQS::Queue",
+             "reason": "adopt existing object", "after": {"QueueName": "legacy", "VisibilityTimeout": 60},
+             "diff": [{"path": ["VisibilityTimeout"], "class": "config", "before": 30, "after": 60},
+                      {"path": ["RedrivePolicy"], "class": "config", "after": {"maxReceiveCount": 5}}]}
+    lines = render_plan(_plan(actions=[adopt], summary={"counts": {"adopt": 1}})).splitlines()
+    at = lines.index("  < adopt           legacy  (aws:AWS::SQS::Queue)")
+    assert lines[at + 1:at + 4] == ["      reason: adopt existing object", "      visibility_timeout: 30 → 60",
+                                    '      redrive_policy: (absent) → {"maxReceiveCount": 5}']
+    lines = render_plan(_plan(actions=[{**adopt, "diff": []}], summary={"counts": {"adopt": 1}})).splitlines()
+    assert lines[at + 2] == "      the object matches the program (its update writes the ownership markers only)"

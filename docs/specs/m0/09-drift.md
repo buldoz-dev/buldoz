@@ -41,7 +41,13 @@ other tools, controllers or humans on paths Buldoz never set are
   artifact written (plan) or no cloud call made (apply). Strict findings
   are: every drift row of the table above; a delete, replace, move or
   export change that breaks another stack's reads ([16 § Readers](16-remote-values.md#readers));
-  resources blocked by an unfinished operation ([03 § Recover](03-state.md#recover)).
+  resources blocked by an unfinished operation ([03 § Recover](03-state.md#recover));
+  ◆ **(proposal, #40)** an adopt whose object differs from the program
+  (`adopt_differs`: its `diff`, ownership markers apart, is not empty,
+  [01 § Adopt](01-ir.md#adopt)) — a strict adopt adopts only an object that
+  already matches. Not drift (nothing was applied), and reported under
+  `--strict` only, so never in a written artifact (as `permission_denied`):
+  by default the adopt's update makes the object match.
 - Typical uses: CI gate on the main branch, scheduled drift check
   (`bdz plan --strict` in a cron, alert on exit 3).
 - `--strict` with `--refresh=none` is refused: drift cannot be asserted from

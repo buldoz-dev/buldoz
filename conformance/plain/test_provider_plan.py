@@ -9,6 +9,7 @@ from __future__ import annotations
 import shutil
 
 import pytest
+from engine.conftest import INSTANCE as ENGINE_INSTANCE
 from engine.conftest import PROGRAMS, Engine
 
 from buldoz_engine.backend import ProviderError
@@ -189,3 +190,31 @@ def test_wp13_an_order_only_set_difference_is_no_change():
     entries = [{"path": [p], "class": "config", "before": None, "after": None} for p in ("names", "grants", "order")]
     kept, dropped = filter_diff(entries, answer, {})
     assert [e["path"] for e in dropped] == [["names"], ["grants"]] and [e["path"] for e in kept] == [["order"]]
+
+
+# --------------------------------------------------------------------------- #40: adopt
+
+
+def test_wp13_adopt_is_planned_by_the_provider_from_the_object_read(tf_engine, control, monkeypatch):
+    """An adopt's update is planned by the provider too, from the object the
+    adopt read (the imported prior): what it plans as it is (its own
+    spelling) is no difference."""
+    from buldoz_engine import provider_plan
+
+    seen: list[list[str]] = []
+    real = provider_plan.ProviderPlans.plan_many
+
+    def spy(self, requests, **kwargs):
+        seen.append(sorted(r.address for r in requests))
+        return real(self, requests, **kwargs)
+
+    monkeypatch.setattr(provider_plan.ProviderPlans, "plan_many", spy)
+    control.control("create", instance=ENGINE_INSTANCE, type="fake:Single", properties={"Name": "legacy-s", "Value": "hello"})
+    plan = tf_engine.plan("adopt.py", case="single")  # the program spells it HELLO: StateFunc, the same value
+    [action] = by_address(plan)["legacy_s"]
+    assert action["kind"] == "adopt" and action["diff"] == []
+    assert ["anchor", "legacy_s"] in seen
+    assert tf_engine.run("adopt.py", plan_only=True, strict=True, case="single")["status"] != "strict"
+    [action] = by_address(tf_engine.plan("adopt.py", case="single", value="bye"))["legacy_s"]
+    assert action["diff"] == [{"path": ["Value"], "class": "config", "before": "hello", "after": "bye"}]
+

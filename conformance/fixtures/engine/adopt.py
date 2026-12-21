@@ -13,3 +13,11 @@ if case == "adopt":
 
 if case == "shared":  # EN-12: the same program applied from two stores
     fake.Named("shared", name="shared-1", target="t")
+
+if case == "tagged":  # #40: what an adopt changes
+    legacy = fake.Tagged("legacy_t", name="legacy-t", size=int(config.get("size") or "2"),
+                         opts=ResourceOptions(import_=Adopt(config.get("legacy_id"))))
+
+if case == "single":  # #40, plain providers: the provider's plan of the adopt's update (its spelling)
+    fake.Single("legacy_s", name="legacy-s", value=config.get("value") or "HELLO",
+                opts=ResourceOptions(import_=Adopt("legacy-s")))

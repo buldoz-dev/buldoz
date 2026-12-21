@@ -461,7 +461,8 @@ no-op, and nothing of it is loaded by `bdz --help` / `--version`.
 `0` success / nothing to do · `1` error · `2` changes planned (`plan
 --detailed-exitcode`; resource actions or, **(proposal)**, export changes
 alone — not under `--target`, which leaves exports untouched) · `3` strict findings under `--strict` (drift, a
-change breaking another stack's reads, blocked resources) · `4` stale plan
+change breaking another stack's reads, blocked resources, ◆ an adopted
+object that differs from the program, #40) · `4` stale plan
 or plan already applied · `5` lease held by another run · `6` apply
 finished with some actions `failed`, `stale`, `exceeded` or `blocked` (the
 rest applied) · `7` **(proposal, M6)** reconcile iteration ended with a plan
