@@ -56,7 +56,7 @@ from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .moves import child_of, move_refusal
 from .observe import not_observable, observation_hash
-from .provider_plan import Deferred, filter_diff
+from .provider_plan import Deferred, Request, filter_diff
 from .registry_pins import registry_banner
 from .remote import output_sensitive
 from .resolve import resolve
@@ -470,6 +470,7 @@ def plan(
                 if found:
                     decisions[address] = _adopt_decision(
                         node, obs, entries[address], codec_for(node["backend"]), store_id, stack, warnings)
+                    knowledge.adopted.add(address)  # its read is authoritative (#40)
                 elif node["adopt"].get("if_missing", "fail") == "create":
                     decisions[address] = {"kind": "create", "reason": "adopt target missing: create"}
                     knowledge.replaced.add(address)
@@ -481,6 +482,7 @@ def plan(
                 # object (our store, stack and address markers) and no row
                 # tracks it: adopt it, a create would duplicate it
                 decisions[address] = {"kind": "adopt", "identifier": obs["identifier"], "unrecorded": True}
+                knowledge.adopted.add(address)
             elif address in vanished:
                 decisions[address] = {"kind": "create", "reason": f"alias source {vanished[address]} was deleted "
                                                                   "outside: created here, no move (14)"}
@@ -515,6 +517,7 @@ def plan(
     plain_nodes = {a for a, n in nodes.items() if provider_plans.serves(n)} if provider_plans is not None else set()
     deferred: list[tuple[str, str]] = []
     forced: dict[str, set[str]] = {}  # address -> properties the provider may replace it for (unknown values)
+    adopt_diffs: dict[str, list[dict[str, Any]]] = {}  # address -> what an adopt's update changes (#40)
 
     def decide(address: str, result: NodeDiff) -> None:
         row = effective_rows[address]
@@ -547,10 +550,45 @@ def plan(
                        stored=row.get("observed") if existing else None,
                        private=row.get("private") if existing else None)
 
+    def adopted(address: str, entries_: list[dict[str, Any]]) -> None:
+        """What the adopt of ``address`` changes (#40). The apply always sends
+        its update (markers at least): its provider-computed attributes may
+        change, as an updated object's; its read-only ones are as read."""
+        adopt_diffs[address] = entries_
+        knowledge.updated.add(address)
+        knowledge.invalidate()
+
     for level in _levels(order, nodes):
         pending: list[Any] = []
         for address in level:
             node = nodes[address]
+            if decisions.get(address, {}).get("kind") == "adopt":
+                try:
+                    desired = _with_markers(knowledge.desired(address), entries[address], codec_for(node["backend"]),
+                                            store_id, stack, address)
+                except UnresolvableRef as exc:
+                    raise PlanError.one("plan.unresolvable", str(exc), node.get("origin")) from None
+                found = observations[address]
+                result = diff_node(address=address, desired=desired, applied={}, observed=found.get("properties") or {},
+                                   entry=entries[address], lifecycle=node.get("lifecycle", {}), ctx=ctx[address],
+                                   knowledge=knowledge, applied_unknown=True)
+                if result.replace_reasons:
+                    warnings.append({"address": address, "message": (
+                        f"{address}: the adopted object differs on create-only properties "
+                        f"({'; '.join(result.replace_reasons)}): the adopt's update cannot change them")})
+                markers = _marker_paths(node, entries[address], codec_for(node["backend"]))
+                shown = [{**e, "class": "config"} for e in result.entries if tuple(e["path"]) not in markers]
+                if address in plain_nodes and result.entries:
+                    # the provider plans the adopt's update from the object read (tf-aws step 5)
+                    pending.append(Request(
+                        address=address, type=node["type"], backend=node["backend"], entry=entries[address],
+                        existing=True, desired=_sendable(desired, entries[address], knowledge, address),
+                        identifier=found.get("identifier") or (node.get("adopt") or {}).get("identifier"),
+                        applied={}, observed=dict(knowledge.observed_props(address) or {})))
+                    adopt_diffs[address] = shown
+                    continue
+                adopted(address, shown)
+                continue
             if address in decisions and decisions[address]["kind"] != "replace":
                 if decisions[address]["kind"] == "create" and address in plain_nodes:
                     try:
@@ -594,12 +632,26 @@ def plan(
             address, answer = req.address, answers[req.address]
             if isinstance(answer, Deferred):
                 deferred.append((address, str(answer)))
-                if req.existing:
+                if decisions.get(address, {}).get("kind") == "adopt":  # the engine's diff alone
+                    adopted(address, adopt_diffs[address])
+                elif req.existing:
                     decide(address, diffs[address])
                 continue
             if isinstance(answer, Exception):
                 raise PlanError.one("plan.provider", f"{address}: the provider refused to plan it: "
                                     f"{getattr(answer, 'message', None) or answer}", nodes[address].get("origin"))
+            if decisions.get(address, {}).get("kind") == "adopt":
+                # what the provider plans as it is drops out; its planned values
+                # are what dependents see of the adopted object (#40)
+                kept, _ = filter_diff(adopt_diffs[address], answer, entries[address])
+                if answer.requires_replace:
+                    warnings.append({"address": address, "message": (
+                        f"{address}: the provider requires a new object for "
+                        f"{', '.join('/'.join(map(str, p)) for p in answer.requires_replace)}: the adopt's update "
+                        "cannot change the adopted object there")})
+                knowledge.provider_planned[address] = answer
+                adopted(address, kept)
+                continue
             if not req.existing:  # a create: what dependents see of the new object
                 knowledge.provider_planned[address] = answer
                 continue
@@ -614,6 +666,13 @@ def plan(
     for address in order:  # in dependency order, whatever the levels
         if address in drifted:
             strict_findings.append({"kind": "drift", "address": address, "message": f"{address} drifted"})
+        if strict and adopt_diffs.get(address) and nodes[address].get("adopt"):
+            # a strict adopt adopts an object that already matches (#40): the
+            # ownership markers apart, its update would change it. Under
+            # --strict only, so never in a written artifact (as permission_denied)
+            paths = ", ".join("/".join(map(str, e["path"])) for e in adopt_diffs[address])
+            strict_findings.append({"kind": "adopt_differs", "address": address,
+                                    "message": f"{address}: the adopted object differs from the program ({paths})"})
     if deferred:
         warnings.append({"message": "planned without the provider's own plan (" + deferred[0][1] + "): "
                                     + ", ".join(sorted(a for a, _ in deferred)) + "; the apply plans them with "
@@ -671,7 +730,10 @@ def plan(
                 reason = "adopt the object a create whose outcome was lost made (it carries this address's markers)"
             if decision.get("takeover"):
                 reason += f" (takeover from store {decision['takeover'].get('managed_by')})"
-            add({**base, "kind": "adopt", "after": after, "reason": reason}, "main")
+            # what the adopt's update changes, as an update's diff (#40): before =
+            # the object read, ownership markers left out (every adopt writes them)
+            add({**base, "kind": "adopt", "after": after, "reason": reason,
+                 "diff": copy.deepcopy(adopt_diffs.get(address, []))}, "main")
         elif decision["kind"] == "replace":
             row = effective_rows[address]
             if lifecycle.get("protect"):
@@ -1087,6 +1149,21 @@ def _extra_children(found: Mapping[str, Any], child_entry: Mapping[str, Any], st
         if natural and {p: props.get(p) for p in natural} in desired_keys:
             continue  # the program is about to declare it: the create will meet it (AlreadyExists)
         out.append(item)
+    return out
+
+
+def _marker_paths(node: Mapping[str, Any], entry: Mapping[str, Any], codec: Mapping[str, Any]) -> set[tuple[Any, ...]]:
+    """Diff paths of what ``_with_markers`` adds: the ownership marker tags,
+    and the ``address_field`` when the program leaves it out (#40: an
+    adopt's diff leaves them out, every adopt writes them)."""
+    own = entry.get("ownership") or {}
+    tag_prop = (own.get("tag_property") or [None])[0]
+    if not tag_prop or own.get("strategy") not in ("tags", "natural_key"):
+        return set()
+    out: set[tuple[Any, ...]] = {(tag_prop, key) for key in codec["keys"].values()}
+    field_path = own.get("address_field")
+    if field_path and field_path[0] not in (node.get("properties") or {}):
+        out.add((field_path[0],))
     return out
 
 

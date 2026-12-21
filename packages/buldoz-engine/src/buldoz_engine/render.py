@@ -250,6 +250,8 @@ def render_plan(plan: Mapping[str, Any], *, plan_hash: str = "", plan_path: str 
             lines.append(f"      from: {src.get('stack', plan.get('stack'))}/{src.get('address')}")
         if action["kind"] in ("create", "replace.create") and not action.get("diff"):
             lines += _create_lines(plan, action, spelling, verbose)
+        if action["kind"] == "adopt" and action.get("diff") == []:  # #40: the object found already matches
+            lines.append("      the object matches the program (its update writes the ownership markers only)")
         for change in action.get("diff") or []:
             before = fmt_value(change.get("before"), spelling) if "before" in change else "(absent)"
             after = fmt_value(change.get("after"), spelling) if "after" in change else "(absent)"

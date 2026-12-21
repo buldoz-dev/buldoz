@@ -221,7 +221,7 @@ actions only ([08 § Actions](08-plan.md#actions)):
 | `update`, `revert` | `update:<step>` for each step in `steps`, or the update entries whose covered paths intersect the `diff` paths (non-composite types); `tag`/`untag` when tag paths differ |
 | `resume` | the listed unfinished steps |
 | `delete`, `replace.delete` | `delete` and each non-optional delete step (an optional one only when the node opts in); `poll` if `lro` |
-| `adopt` | `import`, then `tag` (markers) |
+| `adopt` | `import`, then `tag` (markers); ◆ **(proposal, #40)** plus the type's update operations (composites: its update steps) when the adopt's `diff` has a path beyond the tags: the update changes the object found |
 | `move` | `tag` and `untag` on the object, with the source stack's markers on the resource and the destination's in the request |
 | `release` | `untag` of the marker keys |
 | `record`, `await_move` | none |

@@ -143,3 +143,56 @@ def test_marker_drift_is_reverted(engine, control):
     assert tags_of(by_name(control, "tags-1"))["buldoz:stack"] == STACK
     assert tags_of(by_name(control, "kept-1"))["buldoz:address"] == "kept"
     assert engine.plan("lifecycle.py")["actions"] == []
+
+
+# --------------------------------------------------------------------------- #40: adopt diff, adopted values
+
+
+def legacy_tagged(control, size: int = 2, tags: dict[str, str] | None = None):
+    """A fake:Tagged (provider-assigned Id) created out of band."""
+    return control.control("create", instance=INSTANCE, type="fake:Tagged", properties={
+        "Name": "legacy-t", "Size": size, "Tags": [{"Key": k, "Value": v} for k, v in (tags or {}).items()]})
+
+
+def adopt_action(plan):
+    [action] = [a for a in plan["actions"] if a["address"] == "legacy_t"]
+    assert action["kind"] == "adopt"
+    return action
+
+
+def test_adopt_of_a_matching_object_shows_no_diff(engine, control):
+    obj = legacy_tagged(control, tags={"team": "data"})  # a tag the program leaves out: not ours
+    plan = engine.plan(ADOPT, case="tagged", legacy_id=obj["identifier"]["Id"])
+    assert adopt_action(plan)["diff"] == []  # the ownership markers apart
+    assert not plan["summary"]["strict_findings"]
+    strict = engine.run(ADOPT, plan_only=True, strict=True, case="tagged", legacy_id=obj["identifier"]["Id"])
+    assert strict["status"] != "strict"  # markers only: a strict adopt passes
+
+
+def test_adopt_of_a_differing_object_shows_the_diff_and_fails_strict(engine, control):
+    obj = legacy_tagged(control, size=5)
+    legacy_id = obj["identifier"]["Id"]
+    plan = engine.plan(ADOPT, case="tagged", legacy_id=legacy_id)
+    assert adopt_action(plan)["diff"] == [{"path": ["Size"], "class": "config", "before": 5, "after": 2}]
+    assert not plan["summary"]["strict_findings"]  # a finding under --strict only (never in a plan file)
+    strict = engine.run(ADOPT, plan_only=True, strict=True, case="tagged", legacy_id=legacy_id)
+    assert strict["status"] == "strict"
+    [finding] = strict["summary"]["strict_findings"]
+    assert finding["kind"] == "adopt_differs" and finding["address"] == "legacy_t" and "Size" in finding["message"]
+    assert_done(engine.run(ADOPT, case="tagged", legacy_id=legacy_id))  # without --strict: adopted, then updated
+    assert by_name(control, "legacy-t")["properties"]["Size"] == 2
+    assert engine.plan(ADOPT, case="tagged", legacy_id=legacy_id)["actions"] == []
+
+
+def test_adopted_object_values_are_known_at_plan(engine, control):
+    obj = legacy_tagged(control)
+    plan = engine.plan(ADOPT, case="tagged", legacy_id=obj["identifier"]["Id"])
+    [consumer] = [a for a in plan["actions"] if a["address"] == "consumer"]
+    assert consumer["after"]["Target"] == obj["properties"]["Arn"]  # read-only: as the adopt read it
+    # provider-computed: the adopt's update (its markers) rewrites it
+    [follower] = [a for a in plan["actions"] if a["address"] == "follower"]
+    [label] = follower["after"]["Labels"]
+    assert label["$t"] == "unknown" and label["from"] == {"address": "legacy_t", "path": ["Endpoint"]}
+    result = engine.run(ADOPT, case="tagged", legacy_id=obj["identifier"]["Id"])
+    assert_done(result)
+    assert by_name(control, "consumer-1")["properties"]["Target"] == obj["properties"]["Arn"]

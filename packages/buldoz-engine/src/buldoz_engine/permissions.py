@@ -993,6 +993,10 @@ def _action_ops(action: Mapping[str, Any], entry: Mapping[str, Any], table: Mapp
         ops += [(op, False) for op in _delete_ops(entry)]
     elif kind == "adopt":  # import, then the update with the markers (untagged types: no marker write)
         ops += [("import", False)] + ([("update:tags" if composite else "tag", False)] if tagged else [])
+        tag_prop = (_ownership(entry).get("tag_property") or [None])[0]
+        if {str((d.get("path") or [""])[0]) for d in action.get("diff") or []} - {tag_prop}:
+            # the object differs from the program beyond its tags (#40): the update changes it
+            ops += [(op, False) for op in _update_ops(entry, table)] or [("update", False)]
     elif kind == "move":  # the markers' values change, never their keys: a tag call (◆ M7.2)
         ops += [("update:tags" if composite else "tag", False)] if tagged else []
     elif kind == "release" and tagged:

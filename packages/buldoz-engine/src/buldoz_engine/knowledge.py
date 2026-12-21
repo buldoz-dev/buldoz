@@ -17,6 +17,9 @@ A value is known when it is:
 - an attribute of an existing ``live`` row whose object this plan neither
   creates nor replaces (and, for ``provider_computed`` attributes, does not
   update);
+- an attribute of an object this plan adopts (01 § Adopt, #40): the adopt
+  read is authoritative — read-only attributes as read (``provider_computed``
+  ones are unknown: the adopt's update, always sent, may change them);
 - an attribute a plain provider's plan of the object (create or update)
   says is known (tf-aws step 5: its defaults, what it keeps); one it plans
   unknown is unknown.
@@ -190,6 +193,9 @@ class Knowledge:
         # (tf-aws step 5): address -> ``provider_plan.Answer``. What a
         # dependent sees of the object: a planned value, or unknown.
         self.provider_planned: dict[str, Any] = {}
+        # Addresses whose object this plan adopts (01 § Adopt, #40): no live
+        # row, but the planner read the object (``observations``).
+        self.adopted: set[str] = set()
         self._resolved: dict[str, dict[str, Any]] = {}
         self._resolving: set[str] = set()
         self.nonsensitive: list[dict[str, Any]] = []
@@ -417,16 +423,19 @@ class Knowledge:
             value = planned.value(path)
             if value is not _MISSING_PLANNED:
                 return unknown(address, path) if first_unknown(value) else value
-        if self.existing_object(address):
+        adopted = address in self.adopted
+        if adopted or self.existing_object(address):
             meta = entry.get("properties", {}).get(f"/{prop}", {})
             if meta.get("provider_computed") and address in self.updated:
                 return unknown(address, path)
             observed = self.observed_props(address) or {}
             value = _get(observed, path)
+            # an adopted object has no row of its own (a gone one says nothing of it)
+            row = {} if adopted else self.rows[address]
             if value is _MISSING:  # generated secrets are never read back: the row keeps them (enc)
-                value = _get((self.rows[address].get("observed") or {}), path)
+                value = _get((row.get("observed") or {}), path)
             if value is _MISSING:
-                value = _get((self.rows[address].get("applied_inputs") or {}), path)
+                value = _get((row.get("applied_inputs") or {}), path)
             if isinstance(value, Mapping) and value.get("$t") == "enc":
                 # 15: a generated secret of another row — compared through its
                 # HMAC; apply decrypts that row's field (plan schema hmac.from).
@@ -451,6 +460,8 @@ class Knowledge:
         value: a new object's provider-assigned attributes always do."""
         meta = self.entries.get(address, {}).get("properties", {}).get(f"/{path[0]}" if path else "/", {})
         if meta.get("provider_computed"):
+            return False
+        if address in self.adopted:  # an existing object, read by the plan (#40)
             return False
         return address in self.replaced or not self.row_live(address)
 
