@@ -2,10 +2,13 @@
 real ``bdz`` script in a project directory. The registry cache and the
 worker-start marker (``PP_RAN_DIR``, one file per worker import) live under
 the test's tmp dir, so launches are counted and nothing touches the user's
-``~/.cache``."""
+``~/.cache``. The sample provider's own store (``PP_STORE``, JSON per type)
+and its call log (``PP_CALLS``: ``{op, type, phase}`` per operation) live
+there too (fixtures/project/hooks)."""
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -32,7 +35,8 @@ url = "sqlite:.buldoz/state.db"
 {providers}
 """
 
-PROVIDER = 'hooks = {{ project = "providers/hooks", env = {{ PP_RAN_DIR = "{ran}" }} }}'
+PROVIDER = ('hooks = {{ project = "providers/hooks", '
+            'env = {{ PP_RAN_DIR = "{ran}", PP_STORE = "{store}", PP_CALLS = "{calls}" }} }}')
 
 
 def clean_env(extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -55,19 +59,81 @@ class Project:
         self.root = root
         self.cache = root / "xdg-cache"
         self.ran = root / "ran"
+        self.store = root / "pp-store"
+        self.calls_file = root / "pp-calls.jsonl"
         shutil.copytree(FIXTURES / "project" / "hooks", root / "providers" / "hooks")
         shutil.copy(FIXTURES / "project" / "main.py", root / "main.py")
         self.write_toml()
 
     def write_toml(self, providers: str | None = None) -> None:
-        line = PROVIDER.format(ran=self.ran) if providers is None else providers
+        line = (PROVIDER.format(ran=self.ran, store=self.store, calls=self.calls_file) if providers is None
+                else providers)
         (self.root / "buldoz.toml").write_text(TOML.replace("{providers}", line), "utf-8")
 
-    def bdz(self, *args: str, timeout: float = 180) -> Result:
-        env = clean_env({"XDG_CACHE_HOME": str(self.cache), "PP_RAN_DIR": str(self.ran)})
-        proc = subprocess.run([str(BDZ), *args], cwd=self.root, env=env,
+    def program(self, body: str) -> None:
+        """Replace ``main.py`` (``from buldoz.providers import hooks`` prepended)."""
+        (self.root / "main.py").write_text("from buldoz import export  # noqa: F401\n"
+                                           "from buldoz.providers import hooks\n" + body, "utf-8")
+
+    def bdz(self, *args: str, timeout: float = 180, env: dict[str, str] | None = None) -> Result:
+        full = clean_env({"XDG_CACHE_HOME": str(self.cache), "PP_RAN_DIR": str(self.ran), **(env or {})})
+        proc = subprocess.run([str(BDZ), *args], cwd=self.root, env=full,
                               capture_output=True, text=True, timeout=timeout)
         return Result(proc.returncode, proc.stdout, proc.stderr)
+
+    def ok(self, *args: str, **kwargs) -> Result:
+        """``bdz`` that must succeed (exit 0)."""
+        result = self.bdz(*args, **kwargs)
+        assert result.code == 0, f"bdz {' '.join(args)} -> {result.code}\n{result.stdout}\n{result.stderr}"
+        return result
+
+    def plan(self, *args: str, **kwargs) -> dict:
+        """``bdz plan --json`` → the plan artifact (its ``plan`` event)."""
+        result = self.bdz("plan", "--json", *args, **kwargs)
+        for line in result.stdout.splitlines():
+            event = json.loads(line)
+            if event.get("event") == "plan":
+                return {**event, "_code": result.code}
+        raise AssertionError(f"no plan event (exit {result.code})\n{result.stdout}\n{result.stderr}")
+
+    # -- the sample provider's side --------------------------------------------------
+
+    def calls(self) -> list[dict]:
+        """The call log so far (and truncate it): ``[{op, type, phase}]``."""
+        if not self.calls_file.is_file():
+            return []
+        lines = self.calls_file.read_text("utf-8").splitlines()
+        self.calls_file.write_text("", "utf-8")
+        return [json.loads(line) for line in lines if line]
+
+    def objects(self, type_name: str) -> dict:
+        """The provider's own store of a type (``Webhook``…): ``{id: values}``."""
+        file = self.store / f"{type_name}.json"
+        return json.loads(file.read_text("utf-8")) if file.is_file() else {}
+
+    def edit(self, type_name: str, ident: str, **values) -> None:
+        """Change an object out of band, in the provider's own store."""
+        data = self.objects(type_name)
+        data[ident].update(values)
+        (self.store / f"{type_name}.json").write_text(json.dumps(data), "utf-8")
+
+    def marker_history(self) -> list[dict]:
+        file = self.store / "Marker.history.json"
+        return json.loads(file.read_text("utf-8"))["calls"] if file.is_file() else []
+
+    def control(self, name: str, value: dict) -> None:
+        """``inject.json`` / ``crash.json`` of the sample provider (one shot each)."""
+        self.store.mkdir(parents=True, exist_ok=True)
+        (self.store / f"{name}.json").write_text(json.dumps(value), "utf-8")
+
+    def row(self, address: str) -> dict:
+        """The state row of ``address`` (``bdz state show --json``)."""
+        result = self.ok("state", "show", address, "--json")
+        for line in result.stdout.splitlines():
+            event = json.loads(line)
+            if event.get("event") == "row":
+                return event["data"]
+        raise AssertionError(result.stdout)
 
     @property
     def worker_starts(self) -> int:
