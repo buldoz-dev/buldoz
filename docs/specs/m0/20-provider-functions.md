@@ -18,7 +18,7 @@ Terraform 1.8 (protocols 5.5 and 6.5; both vendored protos have them).
 this design implies in 01/05/06/07/08/11/12 and the schemas
 (ir.schema.json, lock.schema.json, plan.schema.json, extension.proto, a new
 function-entry schema) are pointer-level until the implementation lands them
-([§ Build order](#build-order)). Open choices for Antoine are marked ◆.
+([§ Build order](#build-order)). Open choices were marked ◆ and are decided at the end (12-21).
 
 ## What it is, in one example
 
@@ -81,7 +81,7 @@ result, late-bound at apply like a `cel` expression
 fn-ref  = ns "::" name [ "@" version ]
 ns      = [a-z][a-z0-9]{0,15}        ; the provider kind, as in type refs and the lock
 name    = [a-z][a-z0-9_]*            ; snake_case; what tfplugin GetFunctions returns
-version = 1*DIGIT                    ; behaviour version (built-ins; ◆ below for others)
+version = 1*DIGIT                    ; behaviour version (built-ins only, decided)
 ```
 
 - After resolve, a ref is **fully pinned**, by the type-ref rule
@@ -89,7 +89,7 @@ version = 1*DIGIT                    ; behaviour version (built-ins; ◆ below f
   itself; an unversioned ref pins to its only versioned key, or to
   `manifest.defaults`; ambiguity is `ir.fn_version_ambiguous`, an unknown
   name `ir.unknown_function`.
-- ◆ **Versioning — per function, built-ins only (recommendation).** The
+- **Versioning — per function, built-ins only (decided 12-21).** The
   built-in catalog versions each function (`buldoz::cidrsubnet@1`), exactly
   like normalizers and `autoname`: a behaviour change is `@2`, opted into,
   and the vectors pin each version forever. **Provider** functions
@@ -280,7 +280,7 @@ existing synchronous lookup channel, pinned in the lock:
 - `bdz lock refresh --kind fn:…` re-resolves — the escape hatch after a
   provider upgrade that changed a function's behaviour (the diff is the
   review; the pure contract makes it rare).
-- ◆ **Built-ins in the lock too (recommendation: yes).** A
+- **Built-ins in the lock too (decided 12-21).** A
   `fn:buldoz::…@1` result can never change under its version, so its lock
   entry is noise — but it is the one rule that keeps synth determinism
   defined by "sources + lock + hello + recorded answers"
@@ -572,12 +572,10 @@ schema changes land with the step that implements them.
 | FN7 | Project-provider functions: SDK declaration, generated-bundle entries, worker evaluation | buldoz-python, buldoz | FN-12 |
 | FN8 | Real-provider check (hashicorp/time recording + plain call) | buldoz | FN-13 |
 
-## ◆ Decisions for Antoine
+## Decisions (Antoine, 2026-12-21)
 
-1. **Versioning** ([§ Reference grammar](#reference-grammar)): `@v` per
-   function for built-ins only (provider functions pinned by binary hash /
-   fingerprint) — recommended — or `@v` on every function.
-2. **Built-ins in the lock** ([§ Synth-time results](#synth-time-results)):
-   synth-time `buldoz::` evaluations write lock entries like any `fn:`
-   (one rule, a little noise) — recommended — or are exempt (the catalog
-   version then joins the determinism inputs).
+1. **Versioning: `@v` per function, built-ins only.** Provider functions are
+   pinned by the provider's version or fingerprint; Terraform function names
+   have no version slot.
+2. **Built-ins write lock entries like any `fn:`.** One rule for every
+   synth-time call: a catalog change shows up as a reviewable lock diff.
