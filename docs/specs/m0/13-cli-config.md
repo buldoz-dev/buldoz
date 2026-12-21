@@ -253,8 +253,9 @@ reader needs it (human output; `--json` only gains fields):
   written. The `python` runtime spells properties that way
   ([12 § B2](12-frontend.md#b2-modules-and-classes)); the JSON keeps the
   registry names. ◆ A `deno` program spells them in camelCase
-  ([12 § C2](12-frontend.md#c2-names)); the display still uses the snake
-  spelling for now (a follow-up: pick the spelling from `[project] runtime`).
+  ([12 § C2](12-frontend.md#c2-names)): the display picks the spelling from
+  `[project] runtime` (`visibilityTimeout`; a plan file shown outside a
+  project falls back to the snake spelling).
 - **A create lists its inputs**, one leaf a line (`redrive_policy.max_receive_count: 5`),
   without the engine's ownership markers (`buldoz:…` tags, `buldoz-…`
   labels), sensitive values as `(sensitive)`; folded past 12 lines, all

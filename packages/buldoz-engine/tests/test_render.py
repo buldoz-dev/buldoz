@@ -74,6 +74,22 @@ def test_plan_lists_create_inputs_unknowns_and_export_values_in_the_program_spel
     assert "      VisibilityTimeout: 30 → 60" in registry and "    dlq.Arn → queue.RedrivePolicy" in registry
 
 
+def test_deno_plan_spells_properties_in_camel_case():
+    """13 § Program spelling (F2): a `[project] runtime = "deno"` program
+    reads its paths back in camelCase (12 § C2); map keys stay as written."""
+    text = render_plan(_plan(), runtime="deno", export_values={"queue_name": "q-x2"})
+    lines = text.splitlines()
+    queue = lines[lines.index("  + create          queue  (aws:AWS::SQS::Queue)") + 1:][:5]
+    assert queue == ["      reason: new resource", '      queueName: "q-x2"',
+                     "      redrivePolicy.deadLetterTargetArn: (known after apply: dlq.arn)",
+                     "      redrivePolicy.maxReceiveCount: 5",
+                     "      visibilityTimeout: (sensitive)"]
+    assert "      visibilityTimeout: 30 → 60" in lines
+    assert '      tags.owner: "a" → "b"' in lines  # a map key is not a registry name: kept
+    assert "    dlq.arn → queue.redrivePolicy" in lines
+    assert "  export dlq_url: added = (known after apply: dlq.queueUrl)" in lines
+
+
 def test_create_inputs_fold_past_the_limit_unless_verbose():
     from buldoz_engine.render import CREATE_LINES
 

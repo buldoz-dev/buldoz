@@ -165,6 +165,18 @@ class _LogLines(logging.Handler):
 # --------------------------------------------------------------------------- helpers
 
 
+def _runtime_or_default(args: argparse.Namespace) -> str:
+    """The project's ``runtime`` for display spelling (13 § Program spelling);
+    ``python`` when the command runs outside a project (a plan file is
+    self-contained)."""
+    from .config import ConfigError
+
+    try:
+        return _project(args).runtime
+    except (CliError, ConfigError):
+        return "python"
+
+
 def _project(args: argparse.Namespace) -> Project:
     from .config import ConfigError, load_project
 
@@ -354,12 +366,12 @@ def _plan_event(out: Output, result: Any) -> None:
               exports=_with_values(result.plan.get("exports", []), values), changes=_changes(result.plan))
 
 
-def _show_plan(out: Output, result: Any) -> None:
+def _show_plan(out: Output, result: Any, runtime: str = "python") -> None:
     from .render import render_plan
 
     _plan_event(out, result)
     out.text(render_plan(result.plan, plan_hash=result.plan_hash, plan_path=result.plan_path, verbose=out.verbose,
-                         export_values=getattr(result, "export_values", None)))
+                         runtime=runtime, export_values=getattr(result, "export_values", None)))
 
 
 def _permissions_event(out: Output, check: Mapping[str, Any] | None) -> None:
@@ -575,7 +587,7 @@ def cmd_plan(args: argparse.Namespace, out: Output) -> int:
         store.close()
     if result.status == "refused":
         raise CliError(result.message)
-    _show_plan(out, result)
+    _show_plan(out, result, project.runtime)
     _show_check(out, result.permissions_check)
     if result.status == "strict":
         out.error(result.message)
@@ -590,13 +602,15 @@ def cmd_plan(args: argparse.Namespace, out: Output) -> int:
     return EXIT_CHANGES if args.detailed_exitcode and any(_changes(result.plan).values()) else EXIT_OK
 
 
-def _confirming(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> dict[str, Any]:
+def _confirming(out: Output, args: argparse.Namespace, state: dict[str, Any],
+                runtime: str = "python") -> dict[str, Any]:
     """The run settings of ``bdz apply`` / ``bdz destroy`` without a plan file."""
-    confirm = _confirm(out, args, state)
+    confirm = _confirm(out, args, state, runtime)
     return {"_confirm": confirm, "_export_values": state["values"]}
 
 
-def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> Callable[[Mapping[str, Any]], bool]:
+def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any],
+             runtime: str = "python") -> Callable[[Mapping[str, Any]], bool]:
     """The confirmation of ``bdz apply`` without a plan file. Pass
     ``_export_values: state["values"]`` with it: the planner fills it."""
     from .plan import plan_hash
@@ -611,7 +625,8 @@ def _confirm(out: Output, args: argparse.Namespace, state: dict[str, Any]) -> Ca
                   subtrees=artifact.get("subtrees"), actions=[_action_brief(a) for a in artifact.get("actions", [])],
                   summary=artifact.get("summary", {}), exports=_with_values(artifact.get("exports", []), values),
                   changes=_changes(artifact))
-        out.text(render_plan(artifact, plan_hash=digest_, verbose=out.verbose, export_values=values))
+        out.text(render_plan(artifact, plan_hash=digest_, verbose=out.verbose, runtime=runtime,
+                             export_values=values))
         if args.expect_hash and args.expect_hash != digest_:
             state["stale"] = f"the plan is {digest_}, not the expected {args.expect_hash}: nothing applied"
             return False
@@ -647,11 +662,11 @@ def cmd_apply(args: argparse.Namespace, out: Output) -> int:
             return _report_apply(out, result, _applied_outputs(project, store, args, out, result))
         state: dict[str, Any] = {}
         result = _run(project, args, out, store, strict=args.strict, refresh=args.refresh, targets=_targets(args),
-                      destroy=args.destroy, settings_extra=_confirming(out, args, state))
+                      destroy=args.destroy, settings_extra=_confirming(out, args, state, project.runtime))
         values = _applied_outputs(project, store, args, out, result)
     finally:
         store.close()
-    return _apply_result(out, result, state, values)
+    return _apply_result(out, result, state, values, project.runtime)
 
 
 def _applied_outputs(project: Project, store: Store, args: argparse.Namespace, out: Output,
@@ -663,7 +678,8 @@ def _applied_outputs(project: Project, store: Store, args: argparse.Namespace, o
     return _stack_outputs(project, store, args, out)
 
 
-def _apply_result(out: Output, result: Any, state: Mapping[str, Any], values: Mapping[str, Any] | None) -> int:
+def _apply_result(out: Output, result: Any, state: Mapping[str, Any], values: Mapping[str, Any] | None,
+                  runtime: str = "python") -> int:
     """``bdz apply`` / ``bdz destroy`` without a plan file: the run's result."""
     if result.status == "declined":
         if "stale" in state:
@@ -672,7 +688,7 @@ def _apply_result(out: Output, result: Any, state: Mapping[str, Any], values: Ma
         out.error(state.get("declined") or result.message)
         return EXIT_ERROR
     if result.status == "strict":
-        _show_plan(out, result)
+        _show_plan(out, result, runtime)
         out.error(result.message)
         return EXIT_STRICT
     if result.status == "refused":
@@ -680,7 +696,7 @@ def _apply_result(out: Output, result: Any, state: Mapping[str, Any], values: Ma
             return _report_apply(out, result, values)
         raise CliError(result.message)
     if result.status == "finished" and not result.actions and "plan_hash" not in state:
-        _show_plan(out, result)
+        _show_plan(out, result, runtime)
     return _report_apply(out, result, values)
 
 
@@ -701,10 +717,10 @@ def cmd_destroy(args: argparse.Namespace, out: Output) -> int:
         synth_error = None
         if args.from_state:
             result = _run(project, args, out, store, from_state=True,
-                          settings_extra=_confirming(out, args, state), **common)
+                          settings_extra=_confirming(out, args, state, project.runtime), **common)
         else:
             try:
-                result = _run(project, args, out, store, settings_extra=_confirming(out, args, state),
+                result = _run(project, args, out, store, settings_extra=_confirming(out, args, state, project.runtime),
                               **common)
             except SynthError as exc:
                 synth_error = exc
@@ -720,11 +736,11 @@ def cmd_destroy(args: argparse.Namespace, out: Output) -> int:
             out.text("Destroying from the stack's state instead (the resources and backend instances its rows "
                      "recorded). Review the plan below.")
             result = _run(project, args, out, store, from_state=True,
-                          settings_extra=_confirming(out, args, state), **common)
+                          settings_extra=_confirming(out, args, state, project.runtime), **common)
         values = _applied_outputs(project, store, args, out, result)
     finally:
         store.close()
-    return _apply_result(out, result, state, values)
+    return _apply_result(out, result, state, values, project.runtime)
 
 
 def cmd_show(args: argparse.Namespace, out: Output) -> int:
@@ -738,7 +754,8 @@ def cmd_show(args: argparse.Namespace, out: Output) -> int:
         out.event("plan", plan_hash=digest_, plan_path=str(path), stack=artifact.get("stack"),
                   actions=[_action_brief(a) for a in artifact.get("actions", [])], summary=artifact.get("summary"),
                   exports=artifact.get("exports", []), changes=_changes(artifact))
-        out.text(render_plan(artifact, plan_hash=digest_, plan_path=str(path), verbose=out.verbose))
+        out.text(render_plan(artifact, plan_hash=digest_, plan_path=str(path), verbose=out.verbose,
+                             runtime=_runtime_or_default(args)))
         return EXIT_OK
     return _state_show(args, out, args.what, reveal=False, render=render_row)
 
