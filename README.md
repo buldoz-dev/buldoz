@@ -58,8 +58,10 @@ commit no longer match. A contract change: change it here, sync it there
 [buldoz-dev/buldoz-javascript](https://github.com/buldoz-dev/buldoz-javascript)
 (the TypeScript front-end, under Deno) copies its contracts the same way
 (`deno task sync --from ../buldoz`); ◆ this repository does not pin it: its
-programs for the front-end cases run here only when Deno and a checkout are
-at hand (`conformance/frontend/test_deno.py`, `BULDOZ_JAVASCRIPT`).
+programs for the front-end cases and its Deno project-provider host run here
+only when Deno and a checkout are at hand (`conformance/frontend/test_deno.py`,
+`conformance/project/test_pp10_deno.py`, `BULDOZ_JAVASCRIPT`); CI runs the
+engine's side against a stand-in `deno`.
 
 | Path | What |
 |---|---|

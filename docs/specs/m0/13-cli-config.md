@@ -121,12 +121,13 @@ base = "web_identity"
   ```
 
   - `project` is the boundary: a directory under the project root holding a
-    Python package (or, later, a Deno module directory), or `buldoz:<name>`
+    Python package (or a Deno module directory, its `mod.ts`), or `buldoz:<name>`
     for an SDK built-in (`buldoz:command`, `bdz.Command`; it implies its
     allowances — `run = true` — and a contrary `allow` key is an error,
     [19 § Declaration](19-project-providers.md#declaration)). Required;
     exclusive with `source` and `command` — exactly one of the three.
-  - `runtime` (`python` | `deno`; default `[project] runtime`), `code`
+  - `runtime` (`python` | `deno`; default `[project] runtime`; an SDK
+    built-in always runs on `python`), `code`
     (extra fingerprinted, importable directories under the root, default
     `[]`), and `allow` (worker allowances: `run`, `net`, `read`, `write`,
     `env`; default none of them — deny all) are per
