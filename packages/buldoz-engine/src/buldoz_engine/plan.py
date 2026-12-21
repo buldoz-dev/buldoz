@@ -10,8 +10,7 @@ plan.invalid_ir             the IR fails shape/graph validation (01)
 plan.registry               the Registry layer refused the IR (resolve.py codes)
 plan.unresolvable           a value cannot be resolved (bad ref, CEL error)
 plan.function               a function call failed (20 § Errors): the fn ref, the call site,
-                            the address and property path, the function's message; or (until
-                            build-order step FN4) its result is needed before apply
+                            the address and property path, the function's message
 plan.provider               a plain provider's PlanResourceChange answered an error (tf-aws step 5)
 plan.protected              delete, replace or possible replace of a protected
                             resource (PL-10)
@@ -55,8 +54,15 @@ from buldoz_core.registry import Bundle
 
 from . import perf
 from .diff import NodeDiff, diff_node, tags_from_map, tags_to_map
-from .functions import Functions, has_calls, provider_function_refs, semantic_hash
-from .knowledge import FunctionCallError, Knowledge, UnresolvableRef, contains_unknown, first_unknown
+from .functions import Functions, calls, provider_function_refs, semantic_hash
+from .knowledge import (
+    FunctionCallError,
+    Knowledge,
+    UnresolvableRef,
+    certainty,
+    contains_unknown,
+    unknowns_in,
+)
 from .markers import DEFAULT_CODEC as _MARKER_DEFAULT
 from .markers import encode as encode_marker
 from .moves import child_of, move_refusal
@@ -232,8 +238,8 @@ def _provider_diff(result: NodeDiff, answer: Any, entry: Mapping[str, Any], desi
                    unknown_paths=list(result.unknown_paths), desired_change=result.desired_change)
     for path in answer.requires_replace:
         top = str(path[0]) if path else ""
-        unk = first_unknown(desired.get(top)) if top in desired else None
-        if unk and not knowledge.certain(unk["from"]["address"], tuple(unk["from"]["path"])):
+        unk, certain = certainty(knowledge, desired.get(top)) if top in desired else (None, False)
+        if unk and not certain:
             out.uncertain_replace.append({"path": list(path), "from": dict(unk["from"])})
         elif top in answer.unresolved:  # its prior value was sent null: the provider may be wrong
             out.uncertain_replace.append({"path": list(path), "from": {"address": address, "path": list(path)}})
@@ -272,19 +278,6 @@ def _function_errors(planner: Any) -> Any:
             origin = exc.origin if isinstance(exc.origin, Mapping) else None
             raise PlanError.one("plan.function", str(exc), origin) from None
     return wrapper
-
-
-def _late_bound_calls(actions: list[dict[str, Any]], apply_nodes: Mapping[str, Any],
-                      deferred: list[tuple[str, tuple, str, Any]]) -> None:
-    """20 § Unknowns: a call over a value known only at apply stays an ``fn``
-    plan value; evaluating it at apply is build-order step FN4, so a plan
-    that still holds one is refused, naming the first call."""
-    holders = [a.get("after") for a in actions] + [apply_nodes]
-    if not any(has_calls(h) for h in holders if h):
-        return  # the unknowns were filled later in the planning (a dependency planned after)
-    address, path, ref, origin = deferred[0]
-    raise FunctionCallError(ref, address, path, origin, "an argument is known only after apply; evaluating "
-                            "function calls at apply (late binding) is build-order step FN4")
 
 
 @_function_errors
@@ -1031,8 +1024,8 @@ def plan(
             **({"skipped": skipped} if skipped else {}),
         },
     }
-    if knowledge.functions.deferred:  # 20 § Unknowns: late binding is FN4
-        _late_bound_calls(artifact["actions"], artifact["nodes"], knowledge.functions.deferred)
+    if knowledge.functions.deferred:  # 20 § Unknowns: the calls left for apply, their entries embedded
+        _embed_functions(artifact, knowledge.functions)
     if strict and strict_findings:
         raise PlanError(
             [Diagnostic("plan.strict_findings", f"{f['kind']}: {f['message']}") for f in strict_findings], artifact
@@ -1295,9 +1288,9 @@ def _replace_on_changed(node: Mapping[str, Any], row: Mapping[str, Any], knowled
         return False
     resolved = [knowledge.resolve_value(v, node["address"], ("lifecycle", "replace_on", i))
                 for i, v in enumerate(values)]
-    unk = first_unknown(resolved)
+    unk, certain = certainty(knowledge, resolved)  # under a function call: may keep its value (20)
     if unk:
-        if knowledge.certain(unk["from"]["address"], tuple(unk["from"]["path"])):
+        if certain:
             return True
         return dict(unk["from"])
     previous = row.get("replace_on_hash")
@@ -1516,7 +1509,7 @@ def _unknowns(actions, diffs, knowledge, by_node, nodes, entries, forced=None) -
         entry = entries.get(action["address"], {})
         create_only = {p[0] for p in entry.get("create_only") or []} | (forced or {}).get(action["address"], set())
         for prop, value in after.items():
-            for unk in _all_unknowns(value):
+            for unk, in_call in unknowns_in(value):
                 src = unk["from"]
                 key = (src["address"], repr(src["path"]))
                 item = flows.setdefault(key, {"value": {"address": src["address"], "path": list(src["path"])},
@@ -1524,22 +1517,10 @@ def _unknowns(actions, diffs, knowledge, by_node, nodes, entries, forced=None) -
                 effect = "replace" if prop in create_only and action["kind"] not in ("create", "replace.create") else "update"
                 item["flows_into"].append({
                     "action": action["id"], "path": [prop], "effect": effect,
-                    "certain": knowledge.certain(src["address"], tuple(src["path"])),
+                    # 20 § Unknowns: a function result over it need not differ
+                    "certain": not in_call and knowledge.certain(src["address"], tuple(src["path"])),
                 })
     return [flows[k] for k in sorted(flows)]
-
-
-def _all_unknowns(value: Any) -> list[dict[str, Any]]:
-    out = []
-    if isinstance(value, Mapping):
-        if value.get("$t") == "unknown":
-            return [value]
-        for sub in value.values():
-            out += _all_unknowns(sub)
-    elif isinstance(value, list):
-        for sub in value:
-            out += _all_unknowns(sub)
-    return out
 
 
 def _export_changes(outputs: Mapping[str, Any], current: Mapping[str, Any],
@@ -1667,6 +1648,19 @@ def _apply_nodes(actions, nodes, knowledge, decisions) -> dict[str, Any]:
             item["adopt"] = {"identifier": copy.deepcopy(decisions[address]["identifier"])}
         out[address] = item
     return out
+
+
+def _embed_functions(artifact: dict[str, Any], functions: Functions) -> None:
+    """20 § Unknowns: the function entries of the ``fn`` values left for apply
+    (actions' ``after``, nodes' ``replace_on``) join the plan's ``registry``
+    under their refs, so apply checks each call against the signature it was
+    planned with, nothing on disk (08 § Artifact)."""
+    holders = [a.get("after") for a in artifact["actions"]]
+    holders += [n.get("replace_on") for n in artifact["nodes"].values()]
+    refs = {call["fn"] for holder in holders if holder for _, call in calls(holder, ())}
+    for ref in sorted(refs):
+        artifact["registry"][ref] = {"entry_hash": functions.entry_hash(ref),
+                                     "entry": copy.deepcopy(dict(functions.entry(ref)))}
 
 
 def _embed_registry(actions, state, registries) -> dict[str, Any]:

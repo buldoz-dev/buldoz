@@ -26,14 +26,17 @@ A value is known when it is:
 - a function call (``fn``, 20) whose arguments are known: evaluated bottom-up
   through ``functions.Functions``, memoized by argument hash (provider
   functions batched per dependency level by the planner). One over an
-  unknown stays ``{"$t": "fn", "fn": …, "args": [plan values]}`` (like a
-  ``cel``), which holds that unknown; the planner refuses it until late
-  binding lands (build-order step FN4). A failing call raises
-  ``FunctionCallError`` (the planner's ``plan.function``).
+  unknown stays ``{"$t": "fn", "fn": …, "args": [plan values], "origin"?}``
+  (like a ``cel``), which holds that unknown: the executor evaluates it at
+  apply (late binding, FN4). A failing call raises ``FunctionCallError``
+  (the planner's ``plan.function``).
 
 Anything else is unknown. ``certain(address, path)`` says whether an unknown
 value will certainly differ from the current one (a new object always gets a
-new provider-assigned id) or only may (``provider_computed``).
+new provider-assigned id) or only may (``provider_computed``);
+``certainty(knowledge, value)`` judges a whole plan value: an unknown under
+a function call never certainly changes the result (20 § Unknowns: a new
+ARN is certainly new, its parsed region need not differ).
 """
 
 from __future__ import annotations
@@ -41,7 +44,7 @@ from __future__ import annotations
 import hashlib
 import hmac as _hmac
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 from buldoz_core import canonicalize, digest
@@ -60,6 +63,7 @@ __all__ = [
     "Knowledge",
     "KnowledgeResolver",
     "UnresolvableRef",
+    "certainty",
     "contains_unknown",
     "first_unknown",
     "hmac_value",
@@ -131,6 +135,43 @@ def first_unknown(value: Any) -> dict[str, Any] | None:
             if found:
                 return found
     return None
+
+
+def unknowns_in(value: Any, in_call: bool = False) -> Iterator[tuple[dict[str, Any], bool]]:
+    """Every ``unknown`` in a plan value, in order, with whether it sits in a
+    function call's arguments (``fn``, at any depth)."""
+    if isinstance(value, Mapping):
+        tag = value.get("$t")
+        if tag == "unknown":
+            yield dict(value), in_call
+            return
+        if tag == "lit":
+            return
+        for sub in value.values():
+            yield from unknowns_in(sub, in_call or tag == "fn")
+    elif isinstance(value, list):
+        for sub in value:
+            yield from unknowns_in(sub, in_call)
+
+
+def certainty(knowledge: Any, value: Any) -> tuple[dict[str, Any] | None, bool]:
+    """(the unknown that decides, whether ``value`` certainly changes): the
+    first unknown outside any function call decides by
+    ``knowledge.certain``; one only under calls never certainly changes the
+    value — a function result over a new value need not differ (20 §
+    Unknowns). (None, False) without unknowns."""
+    first = None
+    for unk, in_call in unknowns_in(value):
+        if not in_call:
+            return unk, bool(knowledge.certain(unk["from"]["address"], tuple(unk["from"]["path"])))
+        first = first or unk
+    return first, False
+
+
+def _sensitive_unknown(value: Any) -> bool:
+    """An unknown standing for a sensitive value (a secret a plan without
+    secrets did not resolve, a sensitive literal it could not hash)."""
+    return any(u.get("secret") or u.get("literal") for u, _ in unknowns_in(value))
 
 
 def hmac_value(key_id: str, key: bytes, value: Any, ref: str | None = None) -> dict[str, Any]:
@@ -305,8 +346,8 @@ class Knowledge:
             for p in parts:
                 if isinstance(p, Mapping) and p.get("$t") == "interp":
                     flat.extend(p["parts"])
-                elif isinstance(p, Mapping) and p.get("$t") in ("unknown", "hmac", "cel"):
-                    flat.append(p)  # a cel over unknowns: evaluated at apply, its text spliced there
+                elif isinstance(p, Mapping) and p.get("$t") in ("unknown", "hmac", "cel", "fn"):
+                    flat.append(p)  # a cel or a call over unknowns: evaluated at apply, its text spliced there
                 elif not _known_part(p):
                     first = first_unknown(p)
                     flat.append(first or unknown(address, path))
@@ -369,16 +410,22 @@ class Knowledge:
         call — memoized by argument hash in ``self.functions``."""
         ref = value["fn"]
         args = [self.resolve_value(a, address, path) for a in value.get("args") or []]
-        if first_unknown(args):
-            # 20 § Unknowns: the plan value stays the expression, its args as far
-            # as the plan could resolve them; late binding at apply is FN4
-            self.functions.deferred.append((address, tuple(path), ref, value.get("origin")))
-            return {"$t": "fn", "fn": ref, "args": args}
         for i, arg in enumerate(args):
-            if marker_paths(arg):  # an HMAC: a value derived from a secret (20 § Sensitivity)
+            # an HMAC: a value derived from a secret; a secret or sensitive literal
+            # this plan could not read (--no-secrets) (20 § Sensitivity)
+            if marker_paths(arg) or _sensitive_unknown(arg):
                 raise FunctionCallError(ref, address, path, value.get("origin"),
                                         f"argument {i + 1} is sensitive: a function result would be a plan-visible "
                                         "derivative of a secret")
+        if first_unknown(args):
+            # 20 § Unknowns: the plan value stays the expression, its args as far
+            # as the plan could resolve them; the executor evaluates it at apply
+            # (late binding), its call site kept for the error it may give there
+            self.functions.deferred.append((address, tuple(path), ref, value.get("origin")))
+            out = {"$t": "fn", "fn": ref, "args": args}
+            if isinstance(value.get("origin"), Mapping):
+                out["origin"] = dict(value["origin"])
+            return out
         plain = [_unlit(a) for a in args]
         try:
             result = self.functions.call(ref, plain)

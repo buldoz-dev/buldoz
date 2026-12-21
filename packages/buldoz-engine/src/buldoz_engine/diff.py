@@ -46,7 +46,7 @@ from typing import Any
 
 from buldoz_core import canonicalize
 
-from .knowledge import Knowledge, contains_unknown, first_unknown, hmac_value
+from .knowledge import Knowledge, certainty, contains_unknown, first_unknown, hmac_value
 from .normalize import nested_defaults, normalize_property
 from .sensitive import (
     MISSING,
@@ -371,8 +371,9 @@ def _change(
     if not replace_trigger:
         return
     if unk:
+        unk, certain = certainty(knowledge, after)  # a function result over it may keep its value (20)
         src = unk["from"]
-        if knowledge.certain(src["address"], tuple(src["path"])):
+        if certain:
             out.replace_reasons.append(f"{'/'.join(map(str, path))} depends on a value that changes ({src['address']})")
         else:
             out.uncertain_replace.append({"path": list(path), "from": src})

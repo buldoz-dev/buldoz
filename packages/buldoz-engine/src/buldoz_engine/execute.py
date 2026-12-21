@@ -14,7 +14,12 @@ Per action (03 § Write protocol)::
 The DAG of ``after_actions`` is executed with a thread pool, bounded per
 backend by ``Describe.concurrency.max_inflight``. A failed action blocks its
 dependents; independent branches continue. Late binding: ``unknown`` values
-in an action's ``after`` are filled from the results of the actions before it.
+in an action's ``after`` are filled from the results of the actions before it;
+a ``cel`` or ``fn`` plan value over them is evaluated then (20 § Unknowns,
+FN4: a function call through ``functions.Functions`` — built-ins in the
+engine, provider functions through their provider — memoized, so each
+distinct call runs once per run; a failing call fails its action, class
+``Invalid``, never retried, before anything is journaled or sent).
 
 Error reactions (step 8b, 05 § Error taxonomy) live in ``_call``/``_attempts``:
 retries with the same ``client_token`` and the journal ``attempt`` counter,
@@ -75,7 +80,8 @@ from .credentials import CredentialError, CredentialsExpired
 from .crypto import Keys, Redactor, enc_fields, is_enc, reencrypt
 from .diff import diff_node
 from .faults import FaultyStore, faults
-from .knowledge import contains_unknown, hmac_value, interp_text
+from .functions import FunctionFailed, Functions, has_calls
+from .knowledge import FunctionCallError, contains_unknown, hmac_value, interp_text
 from .markers import marker_tags
 from .moves import acquire_ordered, moved_dest_row, purge_tombstones, rewrite_tag_list, source_wants
 from .observe import not_observable
@@ -377,6 +383,11 @@ class Executor:
         # plaintexts the planner of this run hashed (secrets, sensitive literals, derived values)
         for value in (settings.get("_plain") or {}).values():
             self._remember_plain(value)
+        # 20 § Unknowns (FN4): late-bound function calls — the run's evaluator
+        # (the planner's in-process: its memo; a plan file's: its embedded
+        # entries), one call at a time (memoized: each distinct call once)
+        self.functions: Functions = settings.get("_functions") or Functions(registries, providers=clients.get)
+        self._fn_lock = threading.Lock()
         self._ir_nodes: dict[str, Mapping[str, Any]] = {}
         for node in (ir or {}).get("resources", []):
             self._ir_nodes[node["address"]] = node
@@ -999,6 +1010,10 @@ class Executor:
             if refs:
                 out["refs"] = refs
             return out
+        if tag == "fn":
+            return self._late_call(value, address, path)
+        if tag == "lit":  # data, whatever its keys: never filled
+            return value
         if tag == "interp":
             parts = [self._fill(p, address, for_send=for_send, path=path) for p in value["parts"]]
             if all(not (isinstance(p, Mapping) and "$t" in p) for p in parts):  # a map value is text too
@@ -1043,6 +1058,33 @@ class Executor:
                     return self._plain[value["v"]]
             raise ExecutionError(f"{address} {list(path)}: no plaintext for this sensitive value")
         return {k: self._fill(v, address, for_send=for_send, path=path + (k,)) for k, v in value.items()}
+
+    def _late_call(self, value: Mapping[str, Any], address: str, path: tuple) -> Any:
+        """20 § Unknowns (FN4): an ``fn`` plan value, evaluated now that its
+        arguments are known, as the planner evaluates a known one — the same
+        result for sending and storing (a function result is never
+        sensitive). A sensitive argument (a value filled from a sensitive
+        attribute or a generated secret) or a failing call fails the action:
+        ``ProviderError`` of class ``Invalid`` naming the fn ref, the call
+        site, the address and the path (20 § Errors), never retried."""
+        ref, origin = value["fn"], value.get("origin")
+
+        def failed(message: str) -> ProviderError:
+            return ProviderError("Invalid", str(FunctionCallError(ref, address, path, origin, message)),
+                                 code="function")
+
+        args = [self._fill(a, address, for_send=False, path=path) for a in value.get("args") or []]
+        for i, arg in enumerate(args):
+            if _hmacs(arg):
+                raise failed(f"argument {i + 1} is sensitive: a function result would be a plan-visible "
+                             "derivative of a secret (20 § Sensitivity)")
+        with self._fn_lock:
+            try:
+                result = self.functions.call(ref, [_unlit(a) for a in args])
+            except FunctionFailed as exc:
+                raise failed(str(exc)) from None
+        # a result holding "$t" keys (jsondecode of such a text) is data, as in the plan
+        return {"$t": "lit", "v": result} if _has_tag(result) else result
 
     def _remember_plain(self, value: Any, *, redact: bool = True) -> None:
         """Index a sensitive plaintext by its HMAC (the plan carries HMACs only)
@@ -1143,6 +1185,9 @@ class Executor:
         """(what is sent, what is stored as applied_inputs)."""
         after = action.get("after") or {}
         address = action["address"]
+        replace_on = (self.nodes.get(address) or {}).get("replace_on")
+        if has_calls(replace_on):  # 20 § Unknowns: its calls fail the action before any call, not after
+            self._fill(replace_on, address, for_send=False, path=("lifecycle", "replace_on"))
         send = {k: self._fill(v, address, for_send=True, path=(k,)) for k, v in after.items()}
         applied = {k: self._fill(v, address, for_send=False, path=(k,)) for k, v in after.items()}
         return send, applied
@@ -2974,6 +3019,25 @@ def _literal(value: Any) -> Any:
         items = {k: _literal(v) for k, v in value.items()}
         return _NOT_LITERAL if any(i is _NOT_LITERAL for i in items.values()) else items
     return value
+
+
+def _unlit(value: Any) -> Any:
+    """A filled value with its ``lit`` escapes unwrapped: the plain data a function receives."""
+    if isinstance(value, Mapping):
+        if value.get("$t") == "lit":
+            return value.get("v")
+        return {k: _unlit(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_unlit(v) for v in value]
+    return value
+
+
+def _has_tag(value: Any) -> bool:
+    if isinstance(value, Mapping):
+        return "$t" in value or any(_has_tag(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_tag(v) for v in value)
+    return False
 
 
 def _hmacs(value: Any) -> list[Mapping[str, Any]]:

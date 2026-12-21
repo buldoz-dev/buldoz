@@ -8,10 +8,15 @@ artifact. In 08's order:
    and the stack; once the store's HMAC key is known, its ``.auth`` sidecar
    (``check_plan_auth``) unless ``--expect-hash`` vouches for it;
 2. refuse a plan a run already applied (exit 4);
-3. check each provider binary against the plan's pin **before starting it**;
-   start each with the plan's embedded entries of its namespace as its
+3. check each provider binary against the plan's pin **before starting it**
+   — the backends' kinds, and those whose functions the plan left for apply
+   (20 § Unknowns, FN4: a kind used only by late-bound calls is started for
+   them); start each with the plan's embedded entries of its namespace as its
    bundle (``BULDOZ_<KIND>_REGISTRY``) and check the registry entry hash it
-   reports for each of them (05 § describe); ``whoami``; recover the stack;
+   reports for each of them (05 § describe) and for each of its embedded
+   functions (20 § Hash check); a built-in function version this engine
+   does not implement refuses the plan before anything starts; ``whoami``;
+   recover the stack;
 4. under the executor's leases, the **row check**: every row of the planned
    subtrees, every foreign row and export set the plan read, must still have
    the planned version → otherwise abort before any cloud call (exit 4);
@@ -42,11 +47,14 @@ from .backend import (
     ReadRetry,
     RegistryMismatch,
     binary_hash,
+    check_function_entries,
     check_registry_entries,
 )
 from .credentials import CredentialError, PhaseAuth, SecretValues, secret_refs
 from .crypto import EncryptionError, Redactor, SealedStore, harden_process
 from .execute import Executor, StalePlan, new_run_id
+from .function_entries import BUILTIN_NS
+from .functions import Functions
 from .knowledge import hmac_value
 from .migrate import MigratingStore
 from .observe import observation_hash, observe, observe_children
@@ -108,8 +116,27 @@ def _embedded_bundle(registry: EmbeddedRegistry, out: Path) -> str:
     directory (11 § Build output) for its provider (``BULDOZ_<KIND>_REGISTRY``,
     05 § describe): it builds its calls from the entries the plan was made
     with, a project layer included, without the bundle on disk."""
-    write_bundle(out, ns=registry.ns, version="plan", entries=[registry.entry(t) for t in registry.index])
+    write_bundle(out, ns=registry.ns, version="plan", entries=[registry.entry(t) for t in registry.types()])
     return str(out)
+
+
+def _late_bound_functions(registries: Mapping[str, EmbeddedRegistry]) -> dict[str, str]:
+    """``{ref: entry hash}`` of the function entries a plan embeds (20 §
+    Unknowns): the calls it left for apply. A built-in version this engine
+    does not implement (a plan from a newer engine) refuses the plan, naming
+    the function and both versions (20 § The built-in provider)."""
+    from .builtin_functions import CATALOG
+
+    out: dict[str, str] = {}
+    for registry in registries.values():
+        for ref in registry.functions():
+            if ref.split("::", 1)[0] == BUILTIN_NS and ref not in CATALOG:
+                name = ref.split("@", 1)[0]
+                mine = sorted(r for r in CATALOG if r.split("@", 1)[0] == name)
+                raise PlanFileError("planfile.registry", f"the plan calls {ref} at apply; this engine does not "
+                                    f"implement it (it implements {', '.join(mine) or 'no version of it'})")
+            out[ref] = registry.index[ref]
+    return out
 
 
 def _apply_plan(path: str | Path, **kwargs: Any) -> RunResult:
@@ -155,8 +182,11 @@ def _apply_plan_in(
                          plan_path=str(path),
                          message=f"plan {plan_hash} already applied by run {previous.get('run_id')}")
     registries = EmbeddedRegistry.from_plan(artifact)
+    late_bound = _late_bound_functions(registries)
     backends: dict[str, Mapping[str, Any]] = dict(artifact["backends"])
     kinds = {spec["kind"] for spec in backends.values()}
+    # 20 § Unknowns: the provider of a function left for apply is started for it, its binary checked
+    kinds |= {ref.split("::", 1)[0] for ref in late_bound} - {BUILTIN_NS}
     _check_pins(artifact, providers, kinds)
     for backend_id, spec in ((settings.get("encryption") or {}).get("backends") or {}).items():
         backends.setdefault(backend_id, spec)
@@ -165,10 +195,12 @@ def _apply_plan_in(
     redactor = settings.setdefault("_redactor", Redactor())
 
     # each provider gets the entries the plan embeds for its namespace (05 § describe)
-    bundles = {ns: _embedded_bundle(reg, bundle_root / ns) for ns, reg in registries.items()}
+    bundles = {ns: _embedded_bundle(reg, bundle_root / ns) for ns, reg in registries.items() if reg.types()}
     clients, started = _clients({k: v for k, v in providers.items() if k in kinds}, bundles)
     try:  # 05 § describe: the providers implement the entries embedded in the plan
-        check_registry_entries(clients, {t: h for reg in registries.values() for t, h in reg.index.items()})
+        check_registry_entries(clients, {t: reg.index[t] for reg in registries.values() for t in reg.types()})
+        # 20 § Hash check: and the functions the plan left for apply, before any call
+        check_function_entries(clients, {r: h for r, h in late_bound.items() if r.split("::", 1)[0] != BUILTIN_NS})
     except RegistryMismatch as exc:
         for client in started:
             client.close()
@@ -267,6 +299,12 @@ def _apply_plan_in(
                 return refused(str(exc))
             settings.pop("_plan_warnings", None)
 
+        # 20 § Unknowns (FN4): late-bound calls with the plan's embedded entries,
+        # through this apply's providers (a caller's Functions: its counters)
+        functions = settings.get("_functions") or Functions()
+        functions.registries = dict(registries)
+        functions.providers = clients.get
+        settings["_functions"] = functions
         run_id = new_run_id()
         executor = Executor(
             store=store, clients=clients, backends=backends, ir=None, registries=registries, store_id=store_id,
