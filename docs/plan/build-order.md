@@ -166,6 +166,14 @@ M7.3 done 2026-12-19 ([18 § M7.3 as built](../specs/m0/18-permissions.md#m73-as
 
 What replaces hashicorp/random, null, time, local, external, template, tls, archive, http and cloudinit (derived values, generators, the plan's clock, pinned lookups, assets), with its own build order: [utilities.md](utilities.md).
 
+### Project providers (proposal, design)
+
+Providers written in the project's own code (utilities D3 / D3 amended), run
+by the engine as providers over the one wire protocol, pinned by a code
+fingerprint in the lock; `bdz.Command` as the first built-in. Design, spec
+deltas and its own build order (PP1–PP5):
+[19-project-providers.md](../specs/m0/19-project-providers.md#build-order).
+
 ## Notes on order
 
 - Step 1 established the test conventions every later step follows:

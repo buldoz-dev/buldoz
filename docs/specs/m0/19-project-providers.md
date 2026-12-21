@@ -1,0 +1,542 @@
+# 19 — Project providers
+
+A **project provider** is a provider written in the project's own code, next
+to the program: a resource type with real create/read/update/delete, run by
+the engine like any provider — diffable, journaled, recovered, owned —
+instead of untracked commands. It is pinned by a **code fingerprint** in the
+lock file, so a plan applies exactly the code it was reviewed with.
+
+Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoine-2026-12-19)
+(D3, D3 amended, the "project providers" name — not "inline", not
+"dynamic"). This reverses [12 § B9](12-frontend.md#b9-differences-from-pulumi)'s
+"dynamic providers: not supported".
+
+**(proposal, design)** — whole doc. Nothing here is implemented; the deltas
+this design implies in 01/03/05/06/07/11/12/13 are pointer-level until the
+implementation lands them ([§ Build order](#build-order)). Open choices for
+Antoine are marked ◆ and gathered at the end.
+
+## What it is, in one example
+
+```python
+# providers/hooks/__init__.py — the provider, next to the program
+from buldoz_provider import project
+
+class Webhook(project.Resource):
+    schema_version = 1
+    url: project.Input[str]
+    token: project.Input[str] = project.input(sensitive=True, required=False)
+    hook_id: project.Output[str] = project.output(identifier=True)
+
+    def create(self, desired, ctx): ...     # calls an internal API
+    def read(self, identifier, ctx): ...    # omit it → the type is not observable
+    def update(self, identifier, desired, prior, ctx): ...
+    def delete(self, identifier, prior, ctx): ...
+```
+
+```toml
+# buldoz.toml
+[providers]
+hooks = { project = "providers/hooks", allow = { net = ["hooks.internal"] } }
+```
+
+```python
+# main.py — the program
+from buldoz.providers import hooks
+hook = hooks.Webhook("deploy", url=f"https://hooks.internal/{stage}")
+```
+
+The engine starts a **worker** process for the provider, fingerprints its
+code into `buldoz.lock`, generates its registry entries into a bundle, and
+from there everything is the ordinary machine: three-way diff, plan
+artifact, journal and write protocol, recover, moves, `--strict`.
+
+## What it is not
+
+- **Not synth code.** The program's sandbox stays strict
+  ([06 § Sandbox](06-synth-rpc.md#sandbox)); provider code runs only in the
+  engine-run worker, at plan reads and at apply. Processes are spawned only
+  in engine-run workers (the data-source worker of
+  [06](06-synth-rpc.md#user-data-sources), this one) — never in synth.
+- **Not a packaged provider.** No registry address, no version, no release:
+  the code is the project's, pinned by its content. A provider worth sharing
+  between projects graduates to a real provider repository.
+- **Not the way to a cloud.** A resource a real provider serves (or could)
+  belongs there: it gets observe-by-owner, permissions, normalizers and a
+  nightly. Project providers are for the small, local, or internal things —
+  and the docs of `bdz.Command` say so
+  ([§ bdz.Command](#bdzcommand-the-first-built-in)).
+
+## Vocabulary
+
+| Term | Meaning |
+|---|---|
+| project provider | A provider whose code lives in the project (or ships with the SDK), declared in `buldoz.toml` with `project =`. |
+| boundary | The declared directory (plus `code` extras) the provider's code must stay inside; the unit the fingerprint covers. |
+| fingerprint | Hash pinning the provider's code, its third-party dependencies (the project's lockfile) and its runtime ([§ Fingerprint and lock](#fingerprint-and-lock)). |
+| worker | The engine-run process serving the provider over the ordinary wire protocol ([§ The worker](#the-worker)). |
+| not observable | A type without `read`: no drift, no refresh, no rebuild from the cloud ([§ Not observable resources](#not-observable-resources)). |
+| built-in project provider | One shipped with the front-end SDK, declared as `project = "buldoz:<name>"`; `bdz.Command` is the first. |
+
+## Declaration
+
+A project provider is a `[providers]` entry ([13 § Providers](13-cli-config.md#providers))
+with `project =` instead of `source`/`version`. The key is, as for every
+provider, the backend kind and the type namespace.
+
+```toml
+[providers]
+hooks = { project = "providers/hooks" }                 # package under the project root
+cmd   = { project = "buldoz:command", code = ["ops"] }  # SDK built-in + callable dirs
+```
+
+| Key | Meaning |
+|---|---|
+| `project` | The boundary: a directory under the project root holding a Python package (or a Deno module directory), or `buldoz:<name>` for an SDK built-in. Required; exclusive with `source`. |
+| `runtime` | `python` or `deno`; default `[project] runtime`. |
+| `code` | Extra directories under the root fingerprinted with the boundary and importable in the worker — for `bdz.Command` callables ([§ bdz.Command](#bdzcommand-the-first-built-in)). Default `[]`. |
+| `allow` | Worker allowances ([§ Allowances](#allowances)): `run` (spawn processes), `net` (hosts, or `true`), `read` / `write` (paths), `env` (names or prefixes). Default: none of them. |
+| `pass_env`, `env` | As for any provider ([13 § Provider environment](13-cli-config.md#provider-environment)). |
+
+A `project` path outside the root, a key used twice, or `source` next to
+`project` is a configuration error.
+
+## Authoring
+
+The provider SDK (buldoz-python's `buldoz-provider`; the TypeScript
+equivalent later) gives a `project.Resource` base class; the surface below is
+the contract, the exact spelling is settled at implementation (PP1).
+
+- **Inputs and outputs** are declared fields (type, required, sensitive,
+  `identifier=True` on the output(s) forming the primary identifier). The
+  SDK compiles them into a registry entry; no JSON Schema is written by hand
+  and nothing CloudFormation-shaped exists anywhere.
+- **Operations** map one to one onto [05](05-backend.md)'s semantics,
+  through the SDK host:
+
+  | Method | Backend op | Notes |
+  |---|---|---|
+  | `create(desired, ctx)` | `apply(create)` | returns the identifier and the output values; a long operation may return a token and implement `poll`. |
+  | `read(identifier, ctx)` | `observe(by_ids)`, `import` | optional; omitted → the type is **not observable**. Returns the observation or `None` (absent). |
+  | `update(identifier, desired, prior, ctx)` | `apply(update)` | optional; omitted → every input is `create_only` (changes replace). |
+  | `delete(identifier, prior, ctx)` | `apply(delete)` | optional; omitted → delete is state-only (nothing to tear down). MUST be idempotent (absent → done). |
+  | `check(desired, ctx)` | `validate` | optional; SDK default accepts. |
+  | `upgrade(state, from_version)` | tfplugin6 `UpgradeResourceState` | optional; with `schema_version` ([§ State](#state)). |
+
+  `ctx` carries the backend config, the phase, a logger and a temp dir —
+  never engine internals. Errors are raised as SDK error classes mapping to
+  the [05 taxonomy](05-backend.md#error-taxonomy); anything else is `Fatal`
+  with the (redacted) traceback.
+- **No `diff` hook.** The engine plans with the registry entry
+  (`create_only`, defaults, normalizers from the catalog — never user code
+  in normalization, [11 § Catalog](11-registry-format.md#catalog)); there is
+  no `plan_resource`. Pulumi's `check`/`diff` pair is replaced by the entry
+  plus `check`.
+- **Declared entry facts**, all optional: `create_only` paths, `defaults`,
+  catalog normalizer bindings, `identity` (`assigned: provider` default;
+  `derived` with a `derive` expression; `natural_key`), `ownership`
+  (`state_only` default; `tags` when the resource really carries tags the
+  provider can search by — then `rebuild` works), `timeouts`, `lro` ops,
+  `api_calls` strings for [18](18-permissions.md), `consistency` pairs.
+- **Provider config**: a module-level `project.Provider` subclass may
+  declare config fields (an endpoint, a tenant); the program sets them with
+  `<ns>.Provider(...)` or config keys, as for any backend
+  ([12 § B6](12-frontend.md#b6-providers)). Fields named in
+  `identity_config` become part of pids; default none.
+
+## Types and the registry
+
+- **◆ Namespacing.** Each project provider is its own namespace: the
+  `[providers]` key names the kind and the types are `hooks:Webhook`,
+  `cmd:Command` — exactly the rule every provider follows
+  ([13 § Providers](13-cli-config.md#providers)), so nothing downstream
+  changes (IR-10, pids, `[providers]` coexistence). Rejected alternative: a
+  single reserved `project:` namespace with provider-qualified names
+  (`project:hooks.Webhook`) — one more naming scheme, and two project
+  providers would share a kind while running in two workers.
+- **Bundle at resolve.** The engine computes the fingerprint, then (resolve
+  mode, on a cache miss) starts the worker once, reads the compiled entries
+  it declares (`Describe`, [§ The worker](#the-worker)), validates each
+  against `registry-entry.schema.json` and the build rules, and writes an
+  ordinary bundle ([11 § Build output](11-registry-format.md#build-output-bundle)):
+  index, content-addressed entries, manifest whose `version` is the
+  fingerprint. The bundle is cached in `~/.cache/buldoz/registry/<root>/`
+  and pinned like any other: root hash in the IR's `registries` and in
+  `buldoz.lock` (`registries.<ns>`), entries embedded in plan files, the
+  per-type `registry` hash check of
+  [05 § describe](05-backend.md#describe--description) included. Same
+  fingerprint → same root, bit for bit.
+- **Front-end**: classes come from the bundle like every namespace
+  (`buldoz.providers.hooks.Webhook`, `b.providers.hooks` under Deno); when a
+  type is used and no provider is declared in the program, the front-end
+  emits the backend `{"kind": "<ns>", "config": {}}`. Built-ins may ship a
+  typed wrapper (`buldoz.command.Command`).
+- **Strict mode runs only reviewed code.** Under `--locked`, the computed
+  fingerprint must equal the pinned one before the worker ever starts: a
+  mismatch is a `LockMiss`-class refusal naming the provider and the changed
+  hash, with **no process spawned**. A pull request that edits provider code
+  cannot make `bdz plan --locked` execute it; the lock diff is the review.
+  (A lost bundle cache is rebuilt by starting the worker whose fingerprint
+  matches the lock: that code is the reviewed code.) Resolve mode starts the
+  worker and updates the lock, as for any lock entry.
+
+## The worker
+
+One process per declared project provider ([◆](#-decisions-for-antoine): not
+pooled), engine-managed, speaking the one wire protocol
+([05 § Wire protocol](05-backend.md#wire-protocol)) — go-plugin handshake,
+tfplugin6 **plus** `buldoz.v1`, AutoMTLS with P-256 — through an SDK **host**
+that loads the boundary package and serves its resource classes. The engine
+has one client; the contract kit (CF-02) runs against a project provider
+unchanged.
+
+- **Launch.** Python: the synth interpreter (the project's environment),
+  `python -P -m buldoz_provider.host <declaration.json>`. Deno:
+  `deno run <allowance flags> --cached-only jsr:@buldoz-dev/buldoz/provider-host <declaration.json>`
+  (flags from `allow`, [§ Allowances](#allowances)). Started lazily before
+  the first call that needs it (bundle generation, a plan read, an apply
+  action), stopped at the end of the run.
+- **Lifecycle.** Crash or unreachable RPC → `Transient` / `Fatal` per
+  [05 § Errors in fallback](05-backend.md#errors-in-fallback); the engine
+  restarts the worker at most once per action, and the journal and recover
+  rules already cover a mutation whose answer was lost. Timeouts are the
+  action's deadline ([05 § apply](05-backend.md#applyrequest--done--pending--error));
+  a worker still running at the engine's shutdown is killed after a grace
+  period (its journal entry stays open for recover).
+- **Environment**: exactly [13 § Provider environment](13-cli-config.md#provider-environment)
+  (allowlist + `pass_env` + `env` + `BULDOZ_<KIND>_REGISTRY`), never
+  `BULDOZ_PASSPHRASE`, plus a per-run temp dir. Worker stdout/stderr are
+  captured as logs and **redacted** ([15 § Redaction](15-secrets.md#redaction));
+  process hygiene (no core dumps) applies as to any provider.
+- **Phases and credentials.** Calls carry their phase as usual (reads
+  `observe`, mutations `apply`), but the worker holds **no cloud identity**:
+  `UpdateCredentials` is never sent, and `whoami` (SDK-provided) answers a
+  static principal (`project:<ns>`) with an empty `identity`, so the
+  [10](10-credentials.md#identity-check-whoami) check passes trivially.
+  ◆ Cloud credentials: in v1 a project provider that must call a cloud gets
+  them only the explicit way — `pass_env = ["AWS_*"]` and its own SDK chain
+  — which the review of `buldoz.toml` shows; per-phase `UpdateCredentials`
+  for project providers is a possible v2, not proposed now.
+- **Concurrency**: `describe.concurrency` from the SDK (default
+  `max_inflight: 8`; a provider may declare less).
+
+### Allowances
+
+The worker is outside the synth sandbox, but what it may do is **declared**
+in the entry's `allow` table and enforced by the runtime guard — Deno's
+permission flags there, the SDK host's audit-hook guard in Python (an
+accident-proofing guard, not a security boundary, as in
+[06 § Sandbox](06-synth-rpc.md#sandbox)).
+
+| `allow` key | Deno flags | Python guard |
+|---|---|---|
+| *(default)* | `--deny-net --deny-run --deny-ffi --deny-sys`, read: boundary + `code` dirs + temp dir + registry bundle, write: temp dir | same refusals via audit hook (socket, subprocess/fork, writes outside the temp dir) |
+| `run = true` | `--allow-run` | subprocess/exec allowed |
+| `net = ["host", …]` / `true` | `--allow-net=<hosts>` | sockets allowed (hosts not enforced ◆: the hook sees addresses late; documented) |
+| `read` / `write` = paths | added to `--allow-read/-write` | allowed under those paths |
+| `env = ["NAME", "PFX_*"]` | `--allow-env=<names>` | nothing to enforce (the environment is already scrubbed; this widens `pass_env` matching for the guard's report) |
+
+◆ **Default allowances**: the table's first row — read the boundary and the
+temp dir, nothing else — is the proposed default. Alternative: default
+`net = true` (most project providers call something); rejected as proposed,
+because the declaration is the review surface: a provider that talks to the
+network should say so in `buldoz.toml`.
+
+## Import boundary
+
+The fingerprint covers the **declared** boundary, not "whatever the code
+imports", so the host refuses imports from outside it:
+
+- allowed: the boundary (and `code` dirs), the standard library, installed
+  third-party packages (pinned by the project lockfile hash, below), the
+  provider SDK;
+- refused: any module whose file resolves under the project root but outside
+  the boundary — `ProviderImportOutsideBoundary`, naming the importing file,
+  the module, and the two ways out (move it into the boundary, or list its
+  directory in `code`).
+
+Python enforces it in the host's import hook (checked at import time, before
+the module runs); Deno by walking the module graph before serving (a dynamic
+`import()` outside is refused by the read allowance anyway). The same check
+runs for `bdz.Command` callables (their module must be under a `code` dir).
+
+Limitation, stated in the docs: the engine hashes the project **lockfile**
+(`uv.lock`, `deno.lock`, `package-lock.json`), not the installed
+environment; an environment drifted from its lockfile is not detected.
+
+## Fingerprint and lock
+
+`buldoz.lock`'s `providers.<kind>` entry takes a **project** shape (instead
+of `source`/`version`/`hashes`):
+
+```jsonc
+"providers": {
+  "hooks": {
+    "project": "providers/hooks",
+    "code_dirs": [],                       // the entry's `code`
+    "runtime": "python 3.13.1",            // interpreter that runs the worker
+    "sdk": "buldoz-provider 0.4.0",        // provider SDK version
+    "code": "sha256:…",                    // manifest hash of the boundary + code dirs
+    "deps": "sha256:…",                    // hash of the project lockfile bytes; null when none
+    "fingerprint": "sha256:…"              // see below
+  }
+}
+```
+
+- `code` = `sha256(JCS(manifest))` where the manifest is the **canonical
+  source manifest** of [U8](../../plan/utilities.md#u8-content-addressed-assets):
+  sorted `(relative path, exec bit, sha256(content))` over every file under
+  the boundary and the `code` dirs, excluding directories named
+  `__pycache__`, `node_modules` or starting with `.`, and `*.pyc` files.
+  mtime, OS and checkout path play no part.
+- `fingerprint` = `sha256(JCS([project, code_dirs, code, deps, runtime, sdk]))`.
+  A runtime or SDK upgrade changes it — on purpose: the worker's behaviour
+  may change with either, and the diff is one reviewable line.
+- **Where it is pinned and checked**:
+
+  | Place | Rule |
+  |---|---|
+  | `buldoz.lock` `providers.<kind>` | resolve mode writes it; `--locked` refuses a mismatch **before starting the worker** ([§ Types and the registry](#types-and-the-registry)). |
+  | `buldoz.lock` `registries.<ns>` | the generated bundle's root, `version` = the fingerprint. |
+  | IR `registries.<ns>` | the bundle root, as for any namespace. |
+  | plan `inputs.providers.<kind>` | the fingerprint (where packaged providers pin a binary hash, [08 § Artifact](08-plan.md#artifact)). **Plan→apply refusal**: apply recomputes it from the checkout and refuses a mismatch before any call and before the worker starts — the plan is applied with exactly the code it was made with. |
+  | state rows | the fingerprint that last applied the row ([§ State](#state)). |
+
+- **The plan file is self-sufficient, the code is not in it.** Applying a
+  plan with project-provider actions needs the project checkout (the
+  boundary at the pinned fingerprint) on the applying machine — the stated
+  exception to [08](08-plan.md#principles)'s "never needs the program": no
+  synth runs, but the worker's code must be present, exactly as a packaged
+  provider's binary must be installable. The fingerprint check is what makes
+  that safe. The same holds for `bdz destroy` and for deleting rows whose
+  node left the program: the declaration and the code must still exist
+  (refused naming the provider otherwise).
+
+## Plan and apply semantics
+
+Nothing new: a project provider is a backend. Diffs are the three-way table
+of [03](03-state.md#three-way-diff) with the entry's normalizers and
+defaults; actions are journaled with the write protocol
+([03 § Write protocol](03-state.md#write-protocol)); crash points and
+recover apply; `replace_on`, `protect`, `retain_on_delete`, `depends_on`,
+timeouts, aliases and moves within a stack work unchanged; `--strict`,
+`--target`, plan files, the observation and secrets checks of
+[08 § Apply](08-plan.md#apply) apply as to any type.
+
+Provider-specific points:
+
+- **Ownership** defaults to `state_only` ([02 § Ownership strategy](02-registry.md#ownership-strategy)):
+  the state row is the proof, `rebuild` reports the rows as not recoverable
+  and keeps them. A type that declares `tags` ownership (its `read`/search
+  can filter by the markers) gets `by_owner` observe and rebuild like any
+  tagged type.
+- **Identity** defaults to `assigned: provider` (the create returns the
+  identifier); pids are `<kind>/<type>/<JCS of the identity attributes>`
+  (the engine-built format of [05 § Operation mapping](05-backend.md#operation-mapping),
+  with no account/region parts unless the provider declares
+  `identity_config`).
+- **Adopt / import** work for observable types (`read` serves `import`);
+  refused for not-observable ones (below).
+- **Moves between stacks**: allowed for `tags`-ownership types (the marker
+  rewrite has something to rewrite); a `state_only` type moves with the row
+  only, markers step skipped ([14](14-stack-moves.md)).
+
+### Not observable resources
+
+A type whose provider has no `read` compiles to an entry with
+`observe.selectors: []` — **not observable**, the honest version of what
+`null_resource` + provisioners always were:
+
+- the planner never reads it: `O := A`, the diff is desired vs applied
+  two-way; **no drift, ever**, and `--strict` has nothing to fail on;
+- `bdz refresh` and the plan's refresh skip it; the apply-time observation
+  check ([08 § Apply](08-plan.md#apply) step 5) skips its actions;
+- `adopt` / `import` are refused (`plan.not_observable`): there is nothing
+  to read;
+- `rebuild` keeps its rows (`state_only` already does);
+- the plan marks such actions `not observable` so a reviewer knows the
+  engine is trusting the row.
+
+**Recover** deviates from the default rules, because an interrupted
+operation on an unobservable resource can be neither verified nor safely
+re-sent, and may have had side effects:
+
+| Interrupted | Resolution |
+|---|---|
+| create, update | entry `abandoned`, row kept **`tainted`** (reason `action interrupted`). Recover itself never re-runs anything ([03 § Recover](03-state.md#recover) still holds: it only fixes state); the **next plan** shows a visible `replace` (reason `action interrupted`) — delete first (cleanup), then create. |
+| delete | entry `abandoned`, row back to its prior status; the next plan deletes again. Delete handlers MUST therefore be idempotent (the SDK docs and `bdz.Command`'s say so). |
+
+## State
+
+Rows of a project provider's types add two columns to
+[03 § resources](03-state.md#resources):
+
+| Column | Meaning |
+|---|---|
+| `provider_fingerprint` | The fingerprint of the code that last applied the row (provenance; `bdz state show` prints it). There is **no old-code replay**: the current code acts on rows older code wrote. |
+| `provider_schema` | The type's declared `schema_version` at last apply. |
+
+**Schema upgrades.** A breaking change to a type's state shape bumps its
+`schema_version` and implements `upgrade(state, from_version)`, exactly
+Terraform's model: when a row's `provider_schema` is older than the declared
+version, the engine calls the worker's upgrade (tfplugin6
+`UpgradeResourceState`, which the host already serves) on the row's
+`applied_inputs` and `private` before diffing, and writes the upgraded form
+with the row's next write. A row **newer** than the declared version is
+refused ("provider code older than its state"). A shape change without a
+version bump is on the author — the plan will show it as a change, never
+silently coerce.
+
+## Secrets
+
+The classes of [15 § Storage classes](15-secrets.md#storage-classes) apply
+unchanged:
+
+- a **sensitive input** (a `secret` ref, a marked literal) reaches the
+  worker only inside the `apply` call that needs it, in memory; the row
+  keeps the HMAC; the worker's logs are redacted;
+- a **sensitive declared output** is the *generated* class: an `enc` field,
+  or a **sink** when the node declares one (`sinks=` — the sink write goes
+  through the backend owning the URI, never through the project provider);
+- a lookup-style result that is sensitive is refused unless it is a
+  `secret` ref, as everywhere (SC-06).
+
+## Permissions and credentials
+
+By default a project provider needs **nothing**: no cloud identity, no
+requirement — `bdz permissions show` reports its backend with empty
+requirements (coverage `registry`, from entries whose `api_calls` are
+empty). A provider that does call a cloud (through `pass_env` credentials,
+◆ above) SHOULD declare `api_calls` strings per operation in its entries, so
+[18](18-permissions.md#where-requirements-come-from)'s registry level
+reports them; serving the full `permissions` capability from the SDK is
+possible later, not required.
+
+## `bdz.Command`, the first built-in
+
+`bdz.Command` ships with the provider SDK as a **ready-made project
+provider** — one mechanism, the familiar entry point (Pulumi's
+`command.local.Command`, Terraform's `null_resource` + `local-exec`,
+[U6](../../plan/utilities.md#u6-command-) as decided in
+[D3 amended](../../plan/utilities.md#decided-antoine-2026-12-19)). This
+section is normative for it.
+
+**Declaration and use:**
+
+```toml
+[providers]
+cmd = { project = "buldoz:command", code = ["ops"] }   # allow.run is implied by this built-in
+```
+
+```python
+from buldoz.command import Command   # emits a <kind>:Command node (kind: the entry with project = "buldoz:command")
+
+seed = Command("seed-db",
+    create=["./ops/seed.sh", db.endpoint],      # argv (no shell) — or "…" (run with /bin/sh -c), or a callable
+    delete=["./ops/unseed.sh"],
+    environment={"PGPASSWORD": buldoz.secret_ref("ssm:/db/password")},
+    dir="ops",
+    triggers=[db.endpoint, schema_hash])
+```
+
+**Inputs** (the registry entry the SDK declares):
+
+| Input | Meaning |
+|---|---|
+| `create` | Required. An argv list (executed directly, no shell), a string (run with `/bin/sh -c`, `interpreter=` to override), or a **callable**. A callable is recorded as `{"call": "module:function"}`; its module MUST lie under a `code` dir (fingerprinted, import-boundary checked) and is imported and called in the worker. |
+| `update` | Optional, same forms. Present: input changes plan an `update` that runs it. Absent: the front-end sets `lifecycle.replace_on_paths` over every input, so **any change replaces** (delete, then create) — `triggers` semantics for the inputs themselves. |
+| `delete` | Optional, same forms. Runs on delete and on the delete half of a replace; kept in the row's `applied_inputs`, so it runs after the node leaves the program (the `prior` of the delete call carries it). MUST be idempotent. Absent: delete is state-only. |
+| `triggers` | Any values (refs, file hashes); front-end sugar for `lifecycle.replace_on` — a change plans a replace, and the plan names the trigger as the reason. |
+| `environment` | Map of name → value or `secret` ref; refs resolved at apply, in the worker's memory only (the row keeps HMACs). |
+| `dir` | Working directory, relative to the project root; default the root. |
+
+**Semantics:**
+
+- **Not observable** ([§ Not observable resources](#not-observable-resources)):
+  no read, no drift, no rebuild from the cloud; created once, run again only
+  when its inputs or triggers change. The plan says so.
+- The command text is an ordinary input: a change is a visible plan diff;
+  the code behind a callable (and the SDK's own code) is pinned by the
+  fingerprint in the lock. Together, nothing a `Command` runs can change
+  without a reviewable diff.
+- A non-zero exit is `Fatal` (no retry), with the exit code and a redacted
+  stderr tail in the error; the action's deadline
+  (`lifecycle.timeouts`, default `PT10M` per op) kills the process
+  (`Transient` is never used: the engine must not re-run a command on its
+  own). A crash mid-command follows the not-observable recover rule: row
+  `tainted`, the next plan shows the replace, the delete command runs first.
+- **Outputs** `stdout` and `stderr` are **recorded, not referencable**:
+  shown in the apply output (folded; whole with `-v`), stored in the row as
+  their sha256 digests (change detection and audit, never the text —
+  commands can be huge), `(sensitive)` when listed in
+  `additional_secret_outputs` (then even the display is redacted). A ref to
+  them is refused at synth with the nudge: a result the program needs is a
+  data source ([06 § User data sources](06-synth-rpc.md#user-data-sources),
+  D6); a script that manages something with state deserves its own project
+  provider with a real `read` — then drift, import and rebuild exist.
+- Runs in the project-provider worker with `allow.run` (implied by the
+  built-in) and the declared environment; the synth sandbox stays strict.
+
+## Migration
+
+| From | To | Notes |
+|---|---|---|
+| `null_resource` / `terraform_data` + `triggers` only | no node: consumers' `replace_on` | already decided ([utilities § 2](../../plan/utilities.md#2-null-and-terraform_data)); the importer seeds `replace_on_hash`. |
+| `null_resource` + `local-exec` provisioner | `bdz.Command` | `command` → `create` (string form keeps shell semantics; `interpreter` maps), `when = destroy` → `delete`, `environment` → `environment` (secrets become refs), `working_dir` → `dir`, `triggers` → `triggers`. On-destroy provisioners now run after the node leaves the program (the row keeps the delete command) — terraform#13549 solved by design. `when = update` → `update`. |
+| Pulumi dynamic providers (`pulumi.dynamic.ResourceProvider`) | a project provider | `create`/`read`/`update`/`delete` map one to one; `check` → `check` + the declared schema; `diff` disappears (the engine diffs with the entry: `create_only`, normalizers). The serialized-closure model disappears too: code is pinned by fingerprint in the lock, not captured into state — nothing secret or stale ever lives in a state file. |
+| scottwinkler/shell (`shell_script`) | a project provider (or `bdz.Command` when there is no state) | `lifecycle_commands` create/read/update/delete map one to one; its JSON-on-stdout state becomes declared outputs; `read` makes the type observable, so drift works where the shell provider only re-read on refresh. |
+| `external` as a pseudo-resource | `bdz.Command` or a project provider | reads stay data sources (D6, [U7](../../plan/utilities.md#u7-engine-lookups-pinned-in-the-lock)); only effects belong here. |
+
+## Conformance (`PP-`)
+
+Contract kit reuse first: a **sample project provider lives in the
+conformance suite** (the engine repository never depends on a provider
+repository; the suite's sample plays the role the fake plays for packaged
+providers, [07 § Fake backend](07-conformance.md#fake-backend)) — one
+observable type, one not-observable one, one with a sensitive output, plus
+`bdz.Command` through a pinned buldoz-python.
+
+| ID | Test |
+|---|---|
+| PP-01 | Declaration and bundle: a Python project provider declared with `project =` resolves — worker started once, entries validated against `registry-entry.schema.json`, bundle written and cached, root pinned in IR and lock, fingerprint in `providers.<kind>` — and the front-end builds its classes from the bundle; building twice from the same code gives the same root, bit for bit; `project` outside the root, or next to `source`, refused. |
+| PP-02 | Contract: the sample provider passes the contract kit (CF-02, both services); a full run of its types converges (create, update, replace, delete, plan empty after each apply); errors raised in the provider map to their taxonomy classes; worker crash at C2 on a create of the observable type → recover per [03](03-state.md#recover), no duplicate. |
+| PP-03 | Fingerprint: editing one byte of one file in the boundary (content, not mtime) changes `code` and the fingerprint; the same tree at another path and on another machine gives the same fingerprint; `__pycache__` and `.pyc` do not count; editing the project lockfile changes `deps`; a runtime or SDK version change changes the fingerprint. |
+| PP-04 | Stale code refused: `--locked` with a fingerprint differing from the lock → refused naming the provider, **no worker process spawned** (marker file absent); resolve mode re-resolves and the lock diff shows it. A plan file applied after the boundary changed → refused before any call and before the worker starts; restored → the same plan applies. |
+| PP-05 | Import boundary: a provider module importing a project file outside the boundary → refused at load, naming the file and both ways out; stdlib and installed third-party imports pass; a `code` dir makes its modules importable and fingerprinted. |
+| PP-06 | State: an applied row records `provider_fingerprint` and `provider_schema`; bumping `schema_version` with an `upgrade` → the next plan upgrades the row once (worker's `UpgradeResourceState` called with the recorded version) and is empty; a row whose `provider_schema` is newer than the declared version → refused. |
+| PP-07 | Not observable: the type without `read` is never observed (call log: no observe, no apply-time observation check for it), diffs D vs A, never drifts, passes `--strict`, is skipped by `bdz refresh`; `adopt`/`import` refused (`plan.not_observable`); rebuild keeps its rows; the plan marks its actions `not observable`. |
+| PP-08 | Observable type: out-of-band change through the provider's own store → drift reverted by default, `--strict` exit 3; with declared `tags` ownership, rebuild restores the rows; `state_only` types are reported not recoverable and kept. |
+| PP-09 | Secrets: a `secret` ref input reaches the worker only in the apply call (call log), the row holds the HMAC; a sensitive declared output lands as an `enc` field (sink variant: `put_secret` through the sink's backend, not the worker); SC-05-style grep over store, journal, plan file, lock, logs **and the worker's captured stdout/stderr** finds no plaintext. |
+| PP-10 | Allowances: default — the Deno worker's command line denies net/run/ffi/sys and reads only the boundary + temp dir; the Python guard refuses `subprocess` without `allow.run` and sockets without `allow.net`, each with a message naming the `allow` key; declared allowances appear in the flags / are accepted by the guard. |
+| PP-11 | Worker environment and identity: the environment is the allowlist (+ declared `pass_env`/`env`), never `BULDOZ_PASSPHRASE` or another provider's credentials; `UpdateCredentials` is never sent; `whoami` answers the static principal and the identity check passes; calls are recorded with their phase. |
+| PP-12 | `bdz.Command`: create runs the argv once (exit 0), second plan empty; a `triggers` change plans a replace naming the trigger; with `update=` an input change runs only the update command; without it, any change replaces; node removed from the program → the delete command from the row runs; string form goes through the shell, argv form does not; a callable outside the `code` dirs is refused. |
+| PP-13 | `bdz.Command` interrupted: worker killed mid-create → recover closes the entry `abandoned`, row `tainted`, **nothing re-run by recover** (call log); the next plan shows `replace (action interrupted)` and the apply runs delete then create; a non-zero exit is `Fatal` with the redacted stderr tail; the deadline kills a hanging command. |
+| PP-14 | `bdz.Command` outputs: `stdout`/`stderr` stored as digests only (never the text), shown with `-v`, `(sensitive)` when marked; a ref to them is refused at synth with the data-source / real-provider nudge; a secret in `environment` is HMAC in `applied_inputs` and absent from logs. |
+
+## Build order
+
+Each step is usable on its own; none blocks other milestones. The 01/03/05/06/11/12/13
+spec deltas and the FE-18 text land with the step that implements them.
+
+| # | Step | Repos | Closes |
+|---|---|---|---|
+| PP1 | SDK authoring surface + worker host (Python): `project.Resource`, compiled entries, go-plugin server, static `whoami`; engine: declaration, fingerprint, bundle at resolve, lock `providers`/`registries` entries, front-end classes from the bundle | buldoz-python, buldoz | PP-01, PP-03 |
+| PP2 | Engine integration: planner/executor/journal/recover over project types, not-observable semantics, state columns + schema upgrades; sample provider in the suite, contract kit run | buldoz | PP-02, PP-06, PP-07, PP-08 |
+| PP3 | Enforcement: plan pin + apply refusal, `--locked` refusal before spawn, import boundary, Python guard allowances, worker environment, secrets | buldoz, buldoz-python | PP-04, PP-05, PP-09, PP-10 (Python), PP-11 |
+| PP4 | `bdz.Command` (built-in provider, front-end wrapper, callables via `code`), migration notes in the SDK docs; 12 § B9 and FE-18 final text | buldoz-python, buldoz | PP-12, PP-13, PP-14 |
+| PP5 | Deno project providers: host under Deno, allowance flags, buldoz-javascript surface | buldoz-javascript, buldoz | PP-10 (Deno) |
+
+## ◆ Decisions for Antoine
+
+1. **Namespacing** ([§ Types and the registry](#types-and-the-registry)):
+   one namespace per project provider, named by its `[providers]` key
+   (recommended), vs a single reserved `project:` namespace with qualified
+   type names.
+2. **Default allowances** ([§ Allowances](#allowances)): deny-everything
+   default with declared opt-ins (recommended), vs network on by default.
+3. **Cloud credentials** ([§ The worker](#the-worker)): v1 = `pass_env`
+   only, no per-phase `UpdateCredentials` for project providers
+   (recommended); revisit if real demand shows up.
+4. **Worker pooling** ([§ The worker](#the-worker)): one worker per declared
+   provider (recommended) vs one pooled host process serving several — fewer
+   processes, but allowances, fingerprints and crash blast radius would mix.

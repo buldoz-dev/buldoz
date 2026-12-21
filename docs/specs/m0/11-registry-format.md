@@ -29,6 +29,11 @@ Merged in this order, later wins:
 | 3 | `extracted` | separate package, from Terraform providers (aws, azurerm) | MPL-2.0 | defaults and diff-suppress knowledge turned into normalizer bindings |
 | 4 | `project` | the user's repo (`registry/` next to the program) | user's | local fixes; rare |
 
+A **project provider**'s namespace gets its bundle generated at resolve from
+the entries its worker declares, cached and pinned like any other
+([19 § Types and the registry](19-project-providers.md#types-and-the-registry),
+design).
+
 ### Overlay files
 
 One YAML file per type per layer (`curated/aws/AWS/S3/Bucket.yaml`). Authoring

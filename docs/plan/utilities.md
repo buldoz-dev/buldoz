@@ -939,6 +939,7 @@ Each step is usable on its own; none blocks the M6/M7 work.
   instead of untracked commands. This reverses spec 12's "dynamic providers:
   not supported" (§ B9, FE-18) and needs its own design (worker lifecycle,
   sandbox, how the IR names a project provider type, rebuild/ownership).
+  **Designed (12-21):** [specs/m0/19-project-providers.md](../specs/m0/19-project-providers.md).
 - **D4 (was ◆7):** templates follow Pulumi. After looking at Pulumi: Pulumi
   ships no `templatefile` in its SDKs; programs use the language's own
   templating (f-strings, `string.Template`, Jinja2 in Python; template literals

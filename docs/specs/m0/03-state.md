@@ -158,6 +158,11 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `content_version` | int | Incremented on every write **except** observation-only writes (refresh, re-observation). Plans pin this, not `row_version`, so a refresh does not make approved plans stale ([08](08-plan.md#preconditions)); observation changes are caught by the observation check instead. |
 | `row_schema` | int | Schema version of this row (lazy migration). |
 
+**(design, [19 § State](19-project-providers.md#state))** Rows of a project
+provider's types will also record `provider_fingerprint` (the code
+fingerprint that last applied the row) and `provider_schema` (the type's
+declared schema version, driving `UpgradeResourceState`-style upgrades).
+
 Status meanings:
 
 - `creating`: create intent journaled, outcome not yet confirmed.

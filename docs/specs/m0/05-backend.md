@@ -10,7 +10,9 @@ This doc defines the **semantics** (the operations below). On the wire, every
 backend is a provider process speaking the Terraform plugin protocol
 (tfplugin6), and Buldoz's own providers add an extension service; there is
 **one** client in the engine and no separate "Terraform adapter" backend
-([§ Wire protocol](#wire-protocol)).
+([§ Wire protocol](#wire-protocol)). A **project provider** — written in the
+project's own code — is served through the same contract and wire protocol
+by an SDK host process ([19](19-project-providers.md), design).
 
 ## Operations
 
