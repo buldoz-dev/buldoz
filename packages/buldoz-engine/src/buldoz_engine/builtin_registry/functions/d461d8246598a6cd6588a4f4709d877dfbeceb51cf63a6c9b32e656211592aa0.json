@@ -1,0 +1,1 @@
+{"function":"buldoz::sha256@1","params":[{"description":"The text to hash.","name":"s","schema":{"type":"string"}}],"return":{"schema":{"type":"string"}},"summary":"SHA-256 of a string's UTF-8 bytes, lowercase hex."}

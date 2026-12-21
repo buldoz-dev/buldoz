@@ -1,0 +1,1 @@
+{"function":"buldoz::md5@1","params":[{"description":"The text to hash.","name":"s","schema":{"type":"string"}}],"return":{"schema":{"type":"string"}},"summary":"MD5 of a string's UTF-8 bytes, lowercase hex."}
