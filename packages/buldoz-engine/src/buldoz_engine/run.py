@@ -397,7 +397,9 @@ def _run(
     # 15 § Keys: the backend serving a kms: KEK must be known before the
     # program runs (rows are read, and decrypted in `full` mode, first).
     all_backends.update((settings.get("encryption") or {}).get("backends") or {})
-    auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
+    # STS sessions are named buldoz-<id> (10): the reconciler's run id, else a fresh one
+    auth = PhaseAuth(settings.get("credentials"), clients, all_backends,
+                     run_id=settings.get("_run_id") or new_run_id(), on_secret=redactor.add)
 
     read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆: the executor's retry settings
     progress = progress_of(settings)  # the CLI's status line (13 § Status line), else a no-op
@@ -405,6 +407,7 @@ def _run(
     def ready(started_clients: Mapping[str, BackendClient]) -> None:
         for kind, client in started_clients.items():
             client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+            client.freshener = auth.fresh
             client.read_retry = read_retry
             client.progress = progress
 
@@ -412,6 +415,7 @@ def _run(
     if not synth_only:  # `bdz synth` starts a provider only if the program needs one (#40)
         starting.start()
     settings.setdefault("refresh_credentials", auth.refresh)
+    settings.setdefault("fresh_credentials", auth.fresh)
     settings["principals"] = auth.principals
     secret_values = None if no_secrets else SecretValues(secrets, auth=auth, on_value=redactor.add)
 

@@ -169,12 +169,14 @@ def _apply_plan_in(
         return RunResult("refused", artifact, plan_hash, {}, plan_path=str(path), message=str(exc))
     # 10: credentials per phase, from this job's configuration — never from the
     # plan, so a deploy job applies with other identities than the PR job (CR-07).
-    auth = PhaseAuth(settings.get("credentials"), clients, backends)
+    auth = PhaseAuth(settings.get("credentials"), clients, backends, on_secret=redactor.add)
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+        client.freshener = auth.fresh
         client.read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆
         client.progress = progress_of(settings)
     settings.setdefault("refresh_credentials", auth.refresh)
+    settings.setdefault("fresh_credentials", auth.fresh)
     settings["principals"] = auth.principals
     secret_values = SecretValues(secrets, auth=auth, on_value=redactor.add)
     # 15 (step 14): the store keys — HMAC key, data keys for sealed literals

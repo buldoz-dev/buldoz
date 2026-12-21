@@ -729,6 +729,9 @@ class PlainBackend:
         self.schemas = schemas
         self.protocol_version = schemas.protocol
         self._spare: _Instance | None = None  # see adopt
+        # instances replaced by new credentials: calls already sent on them
+        # finish there (a refresh before expiry, 10 § Expiry); closed with the backend
+        self._retired: list[_Instance] = []
         schema = schemas.provider_schema
         self._schema = schema
         meta = schemas.provider_metadata
@@ -848,6 +851,8 @@ class PlainBackend:
     def close(self) -> None:
         with self._lock:
             instances, self._instances = list(self._instances.values()), {}
+            instances += self._retired
+            self._retired = []
             if self._spare is not None:
                 instances.append(self._spare)
                 self._spare = None
@@ -967,13 +972,16 @@ class PlainBackend:
     def update_credentials(self, backend_id: str, config: Mapping[str, Any], phase: str,
                            credentials: Mapping[str, Any]) -> None:
         """10 § Backend contract impact: the (backend, phase) instance is
-        restarted with the new credentials on its next use."""
+        restarted with the new credentials on its next use. The old process is
+        retired, not stopped: calls in flight on it (other workers, when the
+        credentials are refreshed before they expire) finish there; it is
+        stopped with the backend."""
         key = (backend_id, phase)
         with self._lock:
             self._credentials[key] = dict(credentials)
             old = self._instances.pop(key, None)
-        if old is not None:
-            old.close()
+            if old is not None:
+                self._retired.append(old)
 
     def whoami(self, backend_id: str, config: Mapping[str, Any], phase: str) -> dict[str, Any]:
         from .backend import IdentityUnavailable

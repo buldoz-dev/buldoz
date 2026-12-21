@@ -766,6 +766,7 @@ def rebuild(
     auth = PhaseAuth(settings.get("credentials"), clients, all_backends)
     for kind, client in clients.items():
         client.refresher = lambda backend_id, phase, kind=kind: auth.refresh(kind, backend_id, phase)
+        client.freshener = auth.fresh
         client.read_retry = ReadRetry.from_settings(settings)  # 05 § observe ◆
         client.progress = progress
     try:

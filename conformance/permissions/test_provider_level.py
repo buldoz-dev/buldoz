@@ -39,7 +39,7 @@ class Perms:
         for phase in PHASES:
             path = tmp_path / f"{phase}.json"
             path.write_text(json.dumps({"principal": principal(phase), "account": ACCOUNT,
-                                        "access_key_id": f"PMAK{phase.upper()}", "secret_key": f"pm-{phase}",
+                                        "access_key_id": f"PMAK{phase.upper()}", "secret_key": f"pm-secret-{phase}",
                                         "session": f"{phase}-1"}))
             extra.append(f'[credentials."{BACKEND}".{phase}]\nsource = "file"\npath = "{path}"\n')
         shutil.copy(FIXTURES / "permissions" / "kinds.py", project.root / "kinds.py")

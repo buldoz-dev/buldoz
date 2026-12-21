@@ -435,6 +435,9 @@ class BackendClient:
         # identify, events, secrets): ``refresher(backend_id, phase)`` hands the
         # phase fresh credentials; the call is retried once (step 12).
         self.refresher: Any = None
+        # 10 § Expiry during long runs: ``freshener(backend_id, phase)`` before a
+        # read refreshes credentials that expire soon (PhaseAuth.fresh)
+        self.freshener: Any = None
         # 05 § observe ◆: incomplete reads of a retryable class are read again
         # (the run sets it from its settings, ReadRetry.from_settings).
         self.read_retry = ReadRetry()
@@ -675,16 +678,19 @@ class BackendClient:
         return out
 
     def update_credentials(self, backend_id: str, config: Mapping[str, Any], phase: str,
-                           credentials: Mapping[str, Any]) -> None:
-        """Hand (backend, phase) its credentials (10 § Backend contract impact).
-        The values are sensitive: they cross the plugin channel only."""
+                           credentials: Mapping[str, Any], *, expires_at: float | None = None) -> None:
+        """Hand (backend, phase) its credentials (10 § Backend contract impact),
+        with their expiry (epoch seconds) when they have one. The values are
+        sensitive: they cross the plugin channel only."""
         if self._plain is not None:  # one instance per (backend, phase), restarted
             self._plain.update_credentials(backend_id, config, phase, credentials)
             self.forget_identity(backend_id, phase)
             return
-        resp = self.stub.UpdateCredentials(pb.UpdateCredentialsRequest(
-            phase=_PHASES[phase], backend=_backend(backend_id, config), credentials=_jv(dict(credentials)),
-        ), timeout=self._timeout)
+        request = pb.UpdateCredentialsRequest(
+            phase=_PHASES[phase], backend=_backend(backend_id, config), credentials=_jv(dict(credentials)))
+        if expires_at is not None:
+            request.expires_at.CopyFrom(_ts(expires_at))
+        resp = self.stub.UpdateCredentials(request, timeout=self._timeout)
         if resp.HasField("error"):
             raise _error(resp.error)
         self.forget_identity(backend_id, phase)
@@ -776,6 +782,8 @@ class BackendClient:
     def _observe_once(self, backend_id: str, config: Mapping[str, Any], requests: list[Mapping[str, Any]],
                       phase: str) -> list[dict[str, Any]]:
         """One read of ``requests`` (and one more after a credential refresh, 10 § Expiry)."""
+        if self.freshener is not None:
+            self.freshener(backend_id, phase)
         if self._plain is not None:
             plain = self._plain
             out = plain.observe(backend_id, config, requests, phase)
