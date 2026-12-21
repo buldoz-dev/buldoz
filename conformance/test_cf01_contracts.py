@@ -117,6 +117,14 @@ def test_fake_function_entries(path):
     assert entry["function"] == f"fake::{path.stem}"
 
 
+@pytest.mark.parametrize("path", sorted((SPECS / "builtin-functions").glob("*.json")), ids=lambda p: p.name)
+def test_builtin_function_entries(path):
+    """The built-in catalog's signatures (20 § Catalog) are complete entries, one per file, versioned."""
+    entry = load_json(path)
+    assert errors("function-entry.schema.json", entry) == []
+    assert entry["function"] == f"buldoz::{path.stem}@1"
+
+
 def test_lock_example_and_key_derivation():
     lock = load_json(SPECS / "examples" / "buldoz.lock.example.json")
     assert errors("lock.schema.json", lock) == []
