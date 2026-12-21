@@ -1,0 +1,76 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "buldoz": "sha256:2917c043051f6dcd3628fd69399d51ae19c510f32963ef5cb303d8a59d361ae5",
+    "fake": "sha256:2074648bc6e77451d536a2e81519ebf59ea91e0f502251ae63bff4eb8717b934"
+  },
+  "resources": [
+    {
+      "address": "enc",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "enc",
+        "Target": {
+          "$t": "fn",
+          "args": [
+            {
+              "$t": "fn",
+              "args": [
+                {
+                  "a": 1
+                }
+              ],
+              "fn": "buldoz::jsonencode@1"
+            }
+          ],
+          "fn": "buldoz::base64encode@1"
+        }
+      },
+      "type": "fake:Named"
+    },
+    {
+      "address": "pol",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "pol",
+        "Policy": {
+          "digest": {
+            "$t": "interp",
+            "parts": [
+              "sha-",
+              {
+                "$t": "fn",
+                "args": [
+                  "abc"
+                ],
+                "fn": "buldoz::sha256@1"
+              }
+            ]
+          }
+        },
+        "Target": {
+          "$t": "fn",
+          "args": [
+            "10.0.0.0/16",
+            8,
+            3
+          ],
+          "fn": "buldoz::cidrsubnet@1"
+        }
+      },
+      "type": "fake:Named"
+    }
+  ],
+  "stack": "demo"
+}

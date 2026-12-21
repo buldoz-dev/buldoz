@@ -1,0 +1,1 @@
+{"function":"fake::coalesce","params":[{"name":"value","schema":{"type":["string","null"]}},{"name":"fallback","schema":{"type":"string"}}],"return":{"schema":{"type":"string"}},"summary":"The value, or the fallback when the value is null."}

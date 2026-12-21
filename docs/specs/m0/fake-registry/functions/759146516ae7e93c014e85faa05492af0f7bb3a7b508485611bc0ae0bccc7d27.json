@@ -1,0 +1,1 @@
+{"description":"The parts joined by the separator, in order; no part gives the empty string.","function":"fake::concat","params":[{"name":"separator","schema":{"type":"string"}},{"description":"The strings to join.","name":"parts","schema":{"type":"string"},"variadic":true}],"return":{"schema":{"type":"string"}},"summary":"Joins strings with a separator."}

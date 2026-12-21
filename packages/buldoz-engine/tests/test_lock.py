@@ -22,7 +22,9 @@ def test_packaged_lock_schema_matches_the_spec():
 
 def test_spec_example_loads_and_keys_verify():
     lock = LockFile.load(SPECS / "examples" / "buldoz.lock.example.json")
-    assert len(lock.entries) == 7
+    assert len(lock.entries) == 8
+    [fn] = [e for e in lock.entries.values() if e["kind"].startswith("fn:")]  # 20 § Synth-time results
+    assert "backend" not in fn and fn["args"] == {"args": ["10.0.0.0/16", 8, 3]}
 
 
 def test_key_derivation():

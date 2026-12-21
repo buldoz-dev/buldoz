@@ -19,7 +19,8 @@ CTX = {"partition": "aws", "account": "123456789012", "region": "eu-west-3"}
 def _derives():
     files = glob.glob(str(SPECS / "examples" / "registry-entry.*.json"))
     index = json.loads((SPECS / "fake-registry" / "index.json").read_text())
-    files += [str(SPECS / "fake-registry" / "types" / (h.split(":", 1)[1] + ".json")) for h in index.values()]
+    files += [str(SPECS / "fake-registry" / "types" / (h.split(":", 1)[1] + ".json"))
+              for t, h in index.items() if not t.partition(":")[2].startswith(":")]  # types, not functions (20)
     for f in files:
         entry = json.loads(Path(f).read_text())
         for attr, expr in entry.get("derive", {}).items():
@@ -58,7 +59,9 @@ def test_fake_cel_lite_agrees():
     from buldoz_fake.cel_lite import evaluate as lite
 
     index = json.loads((SPECS / "fake-registry" / "index.json").read_text())
-    for h in index.values():
+    for t, h in index.items():
+        if t.partition(":")[2].startswith(":"):  # a function ref (20)
+            continue
         entry = json.loads((SPECS / "fake-registry" / "types" / (h.split(":", 1)[1] + ".json")).read_text())
         for expr in entry.get("derive", {}).values():
             env = {"props": {"Name": "thing"}, **CTX}

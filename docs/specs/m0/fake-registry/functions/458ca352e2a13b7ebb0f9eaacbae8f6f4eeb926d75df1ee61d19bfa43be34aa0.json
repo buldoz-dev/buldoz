@@ -1,0 +1,1 @@
+{"description":"The decimal number the text spells, from 1 to 65535; anything else is a deterministic error naming the argument.","function":"fake::parse_port","params":[{"name":"text","schema":{"type":"string"}}],"return":{"schema":{"type":"number"}},"summary":"Parses a TCP or UDP port number."}

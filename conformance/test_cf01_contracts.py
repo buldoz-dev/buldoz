@@ -149,12 +149,20 @@ class TestFakeRegistryBundle:
         assert adapter.canonicalize(index) == raw_index.rstrip(b"\n"), "index.json must be stored as JCS bytes"
         manifest = load_json(self.root / "manifest.json")
         assert manifest["root"] == jcs_hash(index)
-        types = index.get("types", index)
+        types = {k: v for k, v in index.items() if not k.partition(":")[2].startswith(":")}
         assert types, "empty bundle"
         for type_name, entry_hash in types.items():
             entry = load_json(self.root / "types" / (entry_hash.split(":", 1)[1] + ".json"))
             assert jcs_hash(entry) == entry_hash, type_name
             assert errors("registry-entry.schema.json", entry) == [], type_name
+        # 20 (FN5): the fake's declared functions are in the bundle, as the overlays give them
+        functions = {k: v for k, v in index.items() if k.partition(":")[2].startswith(":")}
+        assert sorted(functions) == sorted(f"fake::{p.stem}" for p in (SPECS / "fake-functions").glob("*.json"))
+        for ref, entry_hash in functions.items():
+            entry = load_json(self.root / "functions" / (entry_hash.split(":", 1)[1] + ".json"))
+            assert jcs_hash(entry) == entry_hash, ref
+            assert entry == load_json(SPECS / "fake-functions" / f"{ref.split('::')[1]}.json"), ref
+            assert errors("function-entry.schema.json", entry) == [], ref
 
     def test_manifest_file_hashes(self):
         import hashlib
@@ -169,7 +177,9 @@ class TestFakeRegistryBundle:
         vectors = load_json(self.root / "normalizers" / "vectors.json")["normalizers"]
         index = json.loads((self.root / "index.json").read_text("utf-8"))
         missing = set()
-        for entry_hash in index.get("types", index).values():
+        for type_name, entry_hash in index.items():
+            if type_name.partition(":")[2].startswith(":"):  # a function (20): no normalizers
+                continue
             entry = load_json(self.root / "types" / (entry_hash.split(":", 1)[1] + ".json"))
             for meta in entry.get("properties", {}).values():
                 for ref in meta.get("normalize", []):

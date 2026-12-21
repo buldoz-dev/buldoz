@@ -79,4 +79,6 @@ def test_fn01_root_covers_function_entries_and_builds_are_deterministic(tmp_path
     assert {k for k in a if a[k] != c[k]} == {"fake::echo"}  # only that entry's hash, and the root
 
     alone = build(_layers()[:1], ns="fake", version="0")
-    assert alone.root == Bundle.open(FAKE).root  # no functions: the bundle of before functions
+    # no functions: the bundle of before functions (the fixture's types layer, FN5); with them, the fixture
+    assert alone.root == Bundle.open(FAKE).manifest["layers"][0]["hash"]
+    assert build(_layers(), ns="fake", version="2026.12.0").root == Bundle.open(FAKE).root

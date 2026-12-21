@@ -158,6 +158,18 @@
         "exporting_stack_id": "arn:aws:cloudformation:eu-west-3:123456789012:stack/legacy-network/5f1c2a90-8b3e-11ef-9a1d-0a1b2c3d4e5f"
       },
       "resolved_at": "2026-12-04T09:12:05Z"
+    },
+    "sha256:fedd72b3e85c76601d2018902df4cca9535b5b9775e68dc455fa3a39bff174cb": {
+      "kind": "fn:buldoz::cidrsubnet@1",
+      "args": {
+        "args": [
+          "10.0.0.0/16",
+          8,
+          3
+        ]
+      },
+      "value": "10.0.3.0/24",
+      "resolved_at": "2026-12-04T09:12:07Z"
     }
   },
   "providers": {

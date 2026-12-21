@@ -28,9 +28,9 @@ generated layer rebuilds the same entries (FN-10). The fake evaluates them
 | `fake::parse_port` | `(text: string) → number` | the deterministic, typed error of an out-of-range argument (FN3) |
 | `fake::split` | `(separator: string, text: string) → list(string)` | a collection result |
 
-These are not in [fake-registry/](../fake-registry/README.md) yet: that
-bundle is copied into the language repositories, whose loaders listed every
-index key as a type. The Python ones leave function refs out since FN3
-(buldoz-core `Bundle.types()`); the bundle gains the function entries once
-the JavaScript loader does too. Tests build the fake's types and these
-entries into one bundle (`conformance/functions/conftest.py`) ([11 § Build output](../11-registry-format.md#build-output-bundle)).
+They are in [fake-registry/](../fake-registry/README.md) since FN5 (its
+second curated layer), so every language copy of that bundle carries them:
+the Python loaders leave function refs out of type lists since FN3
+(buldoz-core `Bundle.types()`), the JavaScript one since FN5. Front-ends
+type them as `fake.fn.<name>` (`providers.fake.fn.<camelName>` under Deno),
+from the bundle, with no provider process ([12 § B7](../12-frontend.md)).

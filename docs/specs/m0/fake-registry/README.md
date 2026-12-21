@@ -11,11 +11,18 @@ and satisfies the semantic rules listed in that schema's description.
 ```
 manifest.json            ns, version, root hash, hashes of the side files, engine compatibility,
                          backend_defaults {"partition": "fake"} (12 § B6)
-index.json               type → entry hash, sorted
+index.json               type or function ref → entry hash, sorted
 types/<hex>.json         one entry per type; file name = entry hash without "sha256:"
+functions/<hex>.json     one entry per declared function (20, since FN5), the same naming
 normalizers/vectors.json test vectors of every normalizer the entries reference
 provenance.json          side table: every entry is layer "curated", hand-written
 ```
+
+The functions (`fake::concat`, `coalesce`, `echo`, `parse_port`, `split`)
+are the second curated layer, [fake-functions/](../fake-functions/README.md);
+an index key whose namespace is followed by `::` is a function ref, every
+other key a type ([20 § Function refs](../20-provider-functions.md#reference-grammar)).
+Language loaders leave function refs out of their type lists.
 
 ## Types
 
@@ -60,8 +67,10 @@ Edit an entry, recompute its hash, rename its file, update `index.json`,
 the manifest's `root` and `files`. The registry build tool does all of it:
 copy `types/*.json` and `normalizers/vectors.json` into a directory, edit,
 and run `python -m buldoz_registry build --ns fake --version <v> --out <dir>
-curated:<that directory>` (the build checks every rule of
-[registry-entry.schema.json](../registry-entry.schema.json); rebuilding the
-unchanged fixture gives its current root, a conformance test). Keep the
+curated:<that directory> curated:docs/specs/m0/fake-functions` (the build
+checks every rule of [registry-entry.schema.json](../registry-entry.schema.json)
+and [function-entry.schema.json](../function-entry.schema.json); rebuilding
+the unchanged fixture from both layers gives its current root, a
+conformance test). Keep the
 hand-written `provenance.json` and manifest `layers` wording, or take the
 tool's.
