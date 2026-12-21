@@ -179,11 +179,13 @@ class Project:
                     lock = _load_lock(self.lock_path)
                 out[kind] = self._project_provider(kind, spec, env, lock)
                 continue
+            # 05 § Plain-provider overlay: the entry's own, else BULDOZ_PLAIN_OVERLAYS (#40)
+            overlay = {"plain_overlay": spec["plain_overlay"]} if spec.get("plain_overlay") else {}
             if "command" in spec:
                 command = [str(c) for c in spec["command"]]
                 if command and command[0] in ("python", "python3"):
                     command[0] = sys.executable
-                item: dict[str, Any] = {"command": command, "env": env}
+                item: dict[str, Any] = {"command": command, "env": env, **overlay}
                 if spec.get("binary"):
                     item["binary"] = str(self.root / spec["binary"])
                 out[kind] = item
@@ -207,7 +209,7 @@ class Project:
             # (tf-aws.md § Design 2) and as the plan's pin, the installer having checked the executable
             # against it (no per-run hash of the executable, 13 § Providers)
             out[kind] = {"command": [str(path)], "env": env, "binary": str(path), "schema_key": zip_hash,
-                         "pin": zip_hash}
+                         "pin": zip_hash, **overlay}
         if lock is not None and lock.changed:
             lock.save()
         return out
@@ -524,6 +526,12 @@ def _providers(table: Mapping[str, Any], base: Path, runtime: str) -> dict[str, 
             raise ConfigError(f"[providers] {kind}: `pass_env` is a list of variable names or prefixes (`AWS_*`)")
         if not isinstance(spec.get("env", {}), Mapping):
             raise ConfigError(f"[providers] {kind}: `env` is a table of variable values")
+        overlay = spec.get("plain_overlay")
+        if overlay is not None:
+            if "project" in spec or not isinstance(overlay, str) or not overlay:
+                raise ConfigError(f"[providers] {kind}: `plain_overlay` is the path of a plain-provider overlay "
+                                  "(05), for a `source` or `command` provider")
+            spec = {**spec, "plain_overlay": str((base / overlay).expanduser().resolve())}
         if "project" in spec:
             _check_project_provider(kind, spec, base, runtime)
             out[kind] = dict(spec)

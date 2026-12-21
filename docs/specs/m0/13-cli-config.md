@@ -104,6 +104,12 @@ base = "web_identity"
   say) can coexist.
 - `source` is a Buldoz provider name or a Terraform registry address
   (`registry.opentofu.org/<ns>/<name>`); `version` is exact.
+- **(proposal, #40)** `plain_overlay` (a `source` or `command` entry): the
+  path of the plain-provider overlay ([05](05-backend.md#plain-provider-overlay)),
+  relative to the project root; without it, `<kind>.json` in the
+  `BULDOZ_PLAIN_OVERLAYS` directories. A binary the schema cache marks as
+  a plain provider and whose overlay is not found is refused before
+  launch.
 - A **project provider** is declared with `project =` instead of
   `source`/`version`: code next to the program, run by an engine-managed
   worker and pinned by a **code fingerprint** in `buldoz.lock`
@@ -314,7 +320,7 @@ errors (`LockMiss`, `InvalidIR`, `NoEmit`, `Timeout`, …) keep their code.
 | Command | Does | Spec |
 |---|---|---|
 | `bdz init` | Create `buldoz.toml`, `main.py`, `.gitignore` entry. | |
-| `bdz synth [--out f]` | Run synth, print/write the IR. | 06, 12 |
+| `bdz synth [--out f]` | Run synth, print/write the IR. A provider is started only when the program reads through it (an inventory, a lookup's credentials) **(proposal, #40)**. | 06, 12 |
 | `bdz plan [--out f] [--strict] [--refresh auto\|full\|none] [--no-secrets] [--target p…] [--detailed-exitcode] [--check-permissions]` | Synth + observe + plan. Writes nothing to the store. ◆ **(DX audit E2)** Except, on an empty local store, the store keys a plan file needs to seal a sensitive literal (passphrase KEK, [15](15-secrets.md#prototype-decisions-step-14-proposals)). **(proposal, M7.3)** `--check-permissions`: computes the plan's `permissions` field (otherwise only with `[permissions]` `check` on or `record = true`) and checks it against the identities that will apply it, a "Permissions" section and a `permissions.check` event; a denial is a `permission_denied` strict finding ([18 § plan --check-permissions](18-permissions.md#bdz-plan---check-permissions)). | 08, 09, 10, 18 |
 | `bdz apply [plan] [--expect-hash h] [--yes] [--strict] [--target p…] [--destroy] [--permissions-check off\|warn\|enforce]` | Apply a plan file, or plan+confirm+apply. `--destroy` plans as if the program declared nothing (all owned resources deleted, `protect` still applies). **◆** A plan file needs its `.auth` sidecar, or `--expect-hash` ([08 § Apply](08-plan.md#apply)). **(proposal, M7.3)** `--permissions-check` overrides `[permissions] check` (default `off`: no check call) for this run (08 step 4b). | 08, 18 |
 | `bdz destroy [--yes] [--target p…] [--refresh auto\|full\|none] [--from-state]` | **◆ Proposal (DX audit E3)** `apply --destroy` under its own name; the plan's reasons read `destroy` (also for `plan --destroy`), and a `protect`ed resource is refused with "cannot be destroyed (remove `protect` first)". When the program does not synthesize, the stack is destroyed from its **state**: an IR declaring nothing, whose backend instances are the ones the rows recorded (`backend_config`, [03](03-state.md#resources)); on a terminal after a warning naming the synth error and the usual confirmation of the plan, otherwise (`--yes`, `--json`, no terminal) only with `--from-state`: a script never falls back silently. `--from-state` does not run the program at all. A live row written by an engine that did not record its backend instance refuses the destroy from the state. | 08 |

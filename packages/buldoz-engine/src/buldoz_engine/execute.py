@@ -339,6 +339,8 @@ class Executor:
         self.consistency_cap = float(settings.get("consistency_cap", 5.0))
         self.max_inflight: Mapping[str, int] = settings.get("max_inflight") or {}
         self.refresh_credentials: Callable[..., None] | None = settings.get("refresh_credentials")
+        # 10 § Expiry during long runs: (backend, phase) → credentials refreshed if they expire soon
+        self.fresh_credentials: Callable[[str, str], None] | None = settings.get("fresh_credentials")
         # ◆ DX audit E5: called (on the scheduling thread) with each outcome as its action ends
         self.on_outcome: Callable[[ActionOutcome], None] | None = settings.get("_on_outcome")
         # 13 § Status line: actions started/finished, waits (a no-op without the CLI's line)
@@ -1411,6 +1413,8 @@ class Executor:
         attempt = 0
         refreshed = False
         while True:
+            if self.fresh_credentials is not None:  # before expiry, not after a failed call (10 § Expiry)
+                self.fresh_credentials(action["backend"], "apply")
             if limiter is not None:
                 limiter.acquire()
             with inflight if inflight is not None else _nullcontext():

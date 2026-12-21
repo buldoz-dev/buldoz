@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from buldoz_engine.backend import BackendClient, ProviderError
+from buldoz_engine.backend import BackendClient, PlainProviderUnsupported, ProviderError
 from buldoz_engine.plain import (
     PlainOverlayError,
     _fill_blocks,
@@ -350,6 +350,23 @@ def test_wp11_cached_schemas_start_without_a_process(plain_cloud, control, cache
         assert second.rpc_log.count("ConfigureProvider") == 2  # one process per (backend, phase)
     finally:
         second.close()
+
+
+def test_wp11_a_plain_marker_without_an_overlay_is_refused_before_any_launch(plain_cloud, cache, monkeypatch,
+                                                                              tmp_path):
+    """#40 (multicloud probe G11): a binary the schema cache marks plain, its
+    overlay not found, is refused at once. It used to be launched with
+    AutoMTLS, which a Go provider's P-521 certificate fails: 30 s of TLS
+    handshake retries (`bdz synth` without BULDOZ_PLAIN_OVERLAYS)."""
+    start(plain_cloud, schema_key="test:marked").close()  # an earlier run marked it plain
+    monkeypatch.delenv("BULDOZ_PLAIN_OVERLAYS", raising=False)
+    launched = tmp_path / "launched"
+    hangs = [sys.executable, "-c", f"open({str(launched)!r}, 'w'); import time; time.sleep(60)"]
+    client = BackendClient("fake", hangs, schema_key="test:marked")
+    began = time.perf_counter()
+    with pytest.raises(PlainProviderUnsupported, match="plain_overlay"):
+        client.start()
+    assert time.perf_counter() - began < 1 and not launched.exists()
 
 
 def test_wp11_a_damaged_cache_entry_is_fetched_again(plain_cloud, cache):

@@ -9,7 +9,8 @@ entry validates against [registry-entry.schema.json](../registry-entry.schema.js
 and satisfies the semantic rules listed in that schema's description.
 
 ```
-manifest.json            ns, version, root hash, hashes of the side files, engine compatibility
+manifest.json            ns, version, root hash, hashes of the side files, engine compatibility,
+                         backend_defaults {"partition": "fake"} (12 § B6)
 index.json               type → entry hash, sorted
 types/<hex>.json         one entry per type; file name = entry hash without "sha256:"
 normalizers/vectors.json test vectors of every normalizer the entries reference

@@ -28,7 +28,9 @@ and [15 § Plan without secrets](../specs/m0/15-secrets.md#plan-without-secrets)
   short-lived credentials next to the run). **(proposal)** `static` and
   `file` join 10's source list. The AWS sources (`profile:`,
   `web_identity`, `assume_role`) need STS: refused with a message naming M2,
-  never silently ambient.
+  never silently ambient. **Since #40** `profile:<name>` and `assume_role`
+  are implemented (botocore; 10 § Configuration), `web_identity` still
+  refused.
 
 ### `PhaseAuth`: one identity per (backend, phase)
 

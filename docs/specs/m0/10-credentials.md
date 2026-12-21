@@ -1,8 +1,9 @@
 # 10 — Credentials per phase
 
 Answers open question 4. **(proposal)** — whole doc. Implemented in the
-prototype by step 12 ([plan](../../plan/step12-credentials.md)): the AWS
-sources (STS) come with M2.
+prototype by step 12 ([plan](../../plan/step12-credentials.md)); the AWS
+sources `assume_role` and `profile:<name>` since buldoz#40 (`web_identity`
+not yet).
 
 ## Principles
 
@@ -89,6 +90,39 @@ default `buldoz-<run_id>`, `duration`). Other kinds define their own
 (Azure: managed identity, workload identity federation; GCP: ADC,
 impersonation).
 
+**(proposal, #40)** What the AWS sources hand the provider, and how:
+
+- `profile:<name>`: the named profile of the AWS shared config and
+  credentials files, resolved by the AWS SDK (static keys,
+  `credential_process`, SSO, `role_arn` + `source_profile` chains). The
+  engine reads the profile only: never the `AWS_ACCESS_KEY_ID` family of
+  environment variables, nor the instance or container role a profile
+  without credentials would fall back to (refused: "holds no credentials").
+  The files' locations follow the SDK (`AWS_CONFIG_FILE`,
+  `AWS_SHARED_CREDENTIALS_FILE`).
+- `assume_role`: STS `AssumeRole` signed with the credentials of `base` —
+  `"ambient"` (default; the SDK default chain, environment variables
+  included), `"profile:<name>"`, or a table holding any source (`static`,
+  `file`, another `assume_role`: role chaining). `role_arn` is required;
+  `duration` is seconds or ISO 8601 (default `PT1H`); `session_name`
+  defaults to `buldoz-<id>`, the run's id when the reconciler names it,
+  else a fresh one per engine run; optional `region` names the STS region
+  (default: the backend config's `region`, else `us-east-1`: a regional
+  endpoint, never the global one). The typical member-account setup:
+
+  ```toml
+  [credentials."aws.sandbox".default]
+  source = "assume_role"
+  role_arn = "arn:aws:iam::992382842455:role/OrganizationAccountAccessRole"
+  base = "profile:management"     # or "ambient" under aws-vault exec
+  ```
+
+- Both hand `{access_key_id, secret_access_key, session_token?}` with the
+  session's expiry (`expires_at` of `UpdateCredentials`); one STS session
+  serves every (backend, phase) with the same source while it is not
+  about to expire. A failure names the role or profile and the AWS error
+  code, never key material.
+
 Kind-independent sources **(proposal, step 12)**: `static` (a `credentials`
 table handed as is; tests) and `file` (`path` to a JSON object re-read at
 every fetch, so a refresh sees a new session; a CI job can drop short-lived
@@ -96,7 +130,8 @@ credentials there). Both are what the engine hands through
 `UpdateCredentials`; `ambient` hands nothing (the provider's own chain).
 
 The engine holds credentials in memory only. It never writes them to state,
-journal, plan, logs or the lock file.
+journal, plan, logs or the lock file; their secret parts (secret keys,
+session tokens) join the run's redaction set ([15](15-secrets.md#redaction)).
 
 ## Identity check (`whoami`)
 
@@ -124,7 +159,12 @@ partition + account, Azure tenant + subscription, GCP project.
 ## Expiry during long runs
 
 - STS sessions expire (1 h default for chained roles). The engine refreshes
-  each phase's credentials before expiry from its `base`.
+  each phase's credentials before expiry from its `base`: **(proposal,
+  #40)** before each executor call and each read, credentials that expire
+  within 5 minutes are fetched again (a new `AssumeRole`) and handed over;
+  credentials without an expiry (`static`, `file`, static profile keys)
+  are not. A plain provider's instance for that (backend, phase) is
+  replaced, the old process finishing the calls already sent to it.
 - A provider error meaning "credentials expired" (`ExpiredToken`,
   `RequestExpired`) is mapped by the backend to `Transient` with
   `refresh_credentials: true`: the engine refreshes, retries once with the

@@ -46,9 +46,12 @@ def test_failures_name_the_phase_never_the_content(tmp_path):
     assert "phase apply of backend aws.paris" in str(exc.value) and "TOPSECRET" not in str(exc.value)
     with pytest.raises(CredentialError, match="missing"):
         fetch_credentials({"source": "file", "path": str(tmp_path / "missing.json")}, "b", "observe")
-    for source in ("assume_role", "web_identity", "profile:dev"):
-        with pytest.raises(CredentialError, match="M2"):
-            fetch_credentials({"source": source}, "b", "apply")
+    with pytest.raises(CredentialError, match="not implemented yet"):
+        fetch_credentials({"source": "web_identity"}, "b", "apply")
+    with pytest.raises(CredentialError, match="role_arn"):
+        fetch_credentials({"source": "assume_role"}, "b", "apply")
+    with pytest.raises(CredentialError, match="profile:<name>"):
+        fetch_credentials({"source": "profile"}, "b", "apply")
     with pytest.raises(CredentialError, match="unknown credential source"):
         fetch_credentials({"source": "carrier-pigeon"}, "b", "apply")
 

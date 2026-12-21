@@ -173,7 +173,8 @@ def nested_registry(tmp: Path) -> Path:
     shutil.copy(REGISTRY / "normalizers" / "vectors.json", curated / "normalizers" / "vectors.json")
     shutil.copy(FIXTURES / "secrets_nested" / "fake-function.json", curated / "fake-function.json")
     adapter.registry_build([("curated", str(curated))], ns="fake", version="2026.12.0-nested",
-                           out_dir=str(root / "bundle"))
+                           out_dir=str(root / "bundle"),
+                           backend_defaults=adapter.fake_backend_defaults())
     return root / "bundle"
 
 

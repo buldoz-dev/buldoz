@@ -208,3 +208,28 @@ def test_cli_build_and_overlay(tmp_path, capsys):
                  str(tmp_path / "r.json"), "--"]) == 2
     with pytest.raises(SystemExit):
         main(["build", "--ns", "x", "--version", "0", "--out", str(tmp_path / "y"), f"curated:tfplugin:{RANDOM}"])
+
+
+def test_backend_defaults_of_an_aws_provider_reach_the_manifest(tmp_path, capsys):
+    """#40, 11 § Build output: a generated layer from a provider named `aws`
+    carries `backend_defaults: {partition: aws}` (front-ends default a tfaws
+    backend's partition to it, not to the namespace); another provider's
+    carries none; `--backend-default` sets or overrides a key."""
+    doc = load_recording(RANDOM)
+    aws = tmp_path / "aws.json"
+    write_recording(aws, {**doc, "provider": "registry.opentofu.org/hashicorp/aws"})
+
+    def manifest(name: str, *args: str) -> dict:
+        out = tmp_path / name
+        assert main(["build", "--ns", "tfx", "--version", "1", "--out", str(out), *args]) == 0, capsys.readouterr()
+        return json.loads((out / "manifest.json").read_text())
+
+    assert manifest("aws", f"generated:tfplugin:{aws}")["backend_defaults"] == {"partition": "aws"}
+    assert "backend_defaults" not in manifest("random", f"generated:tfplugin:{RANDOM}")
+    assert manifest("gov", "--backend-default", "partition=aws-us-gov", "--backend-default", "region=us-gov-west-1",
+                    f"generated:tfplugin:{aws}")["backend_defaults"] == {"partition": "aws-us-gov",
+                                                                         "region": "us-gov-west-1"}
+    assert Bundle.open(tmp_path / "aws").root == Bundle.open(tmp_path / "random").root  # outside the root
+    with pytest.raises(SystemExit, match="KEY=VALUE"):
+        main(["build", "--ns", "tfx", "--version", "1", "--out", str(tmp_path / "bad"), "--backend-default", "x",
+              f"generated:tfplugin:{RANDOM}"])

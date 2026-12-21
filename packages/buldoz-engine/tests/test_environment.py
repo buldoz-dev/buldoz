@@ -83,7 +83,15 @@ def test_providers_pass_env_and_aws_default(engine_env, tmp_path):
     assert environment.default_pass_env("registry.opentofu.org/hashicorp/random") == ()
 
 
-@pytest.mark.parametrize("entry", ['fake = { command = ["p"], pass_env = "AWS_*" }',
+def test_providers_keep_their_plain_overlay_relative_to_the_project(tmp_path):
+    """#40 (multicloud probe G11): ``plain_overlay`` reaches the provider spec
+    (it was dropped, so only ``BULDOZ_PLAIN_OVERLAYS`` could name an overlay)."""
+    project = _project(tmp_path, 'fake = { command = ["prov"], plain_overlay = "overlays/fake.json" }')
+    assert project.providers()["fake"]["plain_overlay"] == str((tmp_path / "overlays" / "fake.json").resolve())
+
+
+@pytest.mark.parametrize("entry", ['fake = { command = ["p"], plain_overlay = 1 }',
+                                   'fake = { command = ["p"], pass_env = "AWS_*" }',
                                    'fake = { command = ["p"], pass_env = [""] }',
                                    'fake = { command = ["p"], env = ["A=1"] }'])
 def test_providers_env_settings_are_checked(tmp_path, entry):

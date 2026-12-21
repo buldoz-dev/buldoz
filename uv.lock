@@ -86,6 +86,7 @@ name = "buldoz-engine"
 version = "0.1.0"
 source = { editable = "packages/buldoz-engine" }
 dependencies = [
+    { name = "botocore" },
     { name = "buldoz-core" },
     { name = "buldoz-provider" },
     { name = "buldoz-store" },
@@ -96,6 +97,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "botocore", specifier = ">=1.35.36" },
     { name = "buldoz-core", editable = "../buldoz-python/packages/buldoz-core" },
     { name = "buldoz-provider", editable = "../buldoz-python/packages/buldoz-provider" },
     { name = "buldoz-store", editable = "packages/buldoz-store" },

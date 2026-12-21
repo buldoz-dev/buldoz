@@ -45,7 +45,7 @@ from google.protobuf import timestamp_pb2
 
 from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
 from buldoz_provider.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
-from buldoz_provider.goplugin import PluginClient, launch
+from buldoz_provider.goplugin import PluginClient, PluginError, launch
 
 from . import perf
 from . import plain as _plain
@@ -435,6 +435,9 @@ class BackendClient:
         # identify, events, secrets): ``refresher(backend_id, phase)`` hands the
         # phase fresh credentials; the call is retried once (step 12).
         self.refresher: Any = None
+        # 10 § Expiry during long runs: ``freshener(backend_id, phase)`` before a
+        # read refreshes credentials that expire soon (PhaseAuth.fresh)
+        self.freshener: Any = None
         # 05 § observe ◆: incomplete reads of a retryable class are read again
         # (the run sets it from its settings, ReadRetry.from_settings).
         self.read_retry = ReadRetry()
@@ -495,12 +498,22 @@ class BackendClient:
                 self._plain = _plain.PlainBackend(self, self._overlay, cached)
                 self.description = self._plain.describe()
                 return self
+        if self._overlay is None and self._schema_key and _plain.marked_plain(self._schema_key):
+            # #40 (multicloud probe G11): a binary known to be a plain Terraform provider is never
+            # launched with AutoMTLS (its P-521 certificate fails the handshake after 30 s)
+            raise PlainProviderUnsupported(self._no_overlay())
         self._socket_dir = tempfile.mkdtemp(prefix="trb-", dir="/tmp")
         os.chmod(self._socket_dir, 0o700)
         env = provider_env(self._env)  # 13 § Provider environment: an allowlist, never os.environ
         with perf.phase("provider.launch"):
-            self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
-                                  socket_dir=self._socket_dir, timeout=self._timeout)
+            try:
+                self._client = launch(self._command, env=env, auto_mtls=self._auto_mtls, versions=(5, 6),
+                                      socket_dir=self._socket_dir, timeout=self._timeout)
+            except PluginError as exc:
+                if self._overlay is None and "could not connect" in str(exc):
+                    # the AutoMTLS handshake a plain Terraform provider cannot complete
+                    raise PlainProviderUnsupported(f"{exc}: {self._no_overlay()}") from None
+                raise
         self._stub = perf.wrap_stub(pb_grpc.ExtensionStub(self._client.channel))
         with perf.phase("provider.describe"):
             self.description = self._describe()
@@ -590,11 +603,7 @@ class BackendClient:
         except grpc.RpcError as exc:
             if exc.code() == grpc.StatusCode.UNIMPLEMENTED:
                 if self._overlay is None:
-                    raise PlainProviderUnsupported(
-                        f"provider for {self.kind!r} has no buldoz.v1 extension (plain Terraform provider) and "
-                        f"no plain-provider overlay ({_plain.OVERLAY_ENV}/{self.kind}.json or the provider's "
-                        "plain_overlay setting)"
-                    ) from None
+                    raise PlainProviderUnsupported(self._no_overlay()) from None
                 return self._start_plain()
             raise BackendError(f"Describe failed for {self.kind}: {exc}") from None
         conc = resp.concurrency
@@ -617,6 +626,11 @@ class BackendClient:
                 "op_family": {t: dict(f.by_op) for t, f in conc.op_family.items()},
             },
         }
+
+    def _no_overlay(self) -> str:
+        return (f"provider for {self.kind!r} has no buldoz.v1 extension (plain Terraform provider) and no "
+                f"plain-provider overlay ({_plain.OVERLAY_ENV}/{self.kind}.json or the provider's plain_overlay "
+                "setting)")
 
     def _start_plain(self) -> dict[str, Any]:
         """The process that answered ``Describe`` is a plain provider: read its
@@ -664,16 +678,19 @@ class BackendClient:
         return out
 
     def update_credentials(self, backend_id: str, config: Mapping[str, Any], phase: str,
-                           credentials: Mapping[str, Any]) -> None:
-        """Hand (backend, phase) its credentials (10 § Backend contract impact).
-        The values are sensitive: they cross the plugin channel only."""
+                           credentials: Mapping[str, Any], *, expires_at: float | None = None) -> None:
+        """Hand (backend, phase) its credentials (10 § Backend contract impact),
+        with their expiry (epoch seconds) when they have one. The values are
+        sensitive: they cross the plugin channel only."""
         if self._plain is not None:  # one instance per (backend, phase), restarted
             self._plain.update_credentials(backend_id, config, phase, credentials)
             self.forget_identity(backend_id, phase)
             return
-        resp = self.stub.UpdateCredentials(pb.UpdateCredentialsRequest(
-            phase=_PHASES[phase], backend=_backend(backend_id, config), credentials=_jv(dict(credentials)),
-        ), timeout=self._timeout)
+        request = pb.UpdateCredentialsRequest(
+            phase=_PHASES[phase], backend=_backend(backend_id, config), credentials=_jv(dict(credentials)))
+        if expires_at is not None:
+            request.expires_at.CopyFrom(_ts(expires_at))
+        resp = self.stub.UpdateCredentials(request, timeout=self._timeout)
         if resp.HasField("error"):
             raise _error(resp.error)
         self.forget_identity(backend_id, phase)
@@ -765,6 +782,8 @@ class BackendClient:
     def _observe_once(self, backend_id: str, config: Mapping[str, Any], requests: list[Mapping[str, Any]],
                       phase: str) -> list[dict[str, Any]]:
         """One read of ``requests`` (and one more after a credential refresh, 10 § Expiry)."""
+        if self.freshener is not None:
+            self.freshener(backend_id, phase)
         if self._plain is not None:
             plain = self._plain
             out = plain.observe(backend_id, config, requests, phase)

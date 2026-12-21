@@ -291,6 +291,8 @@ keyed by JSON Pointer, the stem in the Python spelling of `names`:
 <ns>-<version>/
   manifest.json            ns, version (2026.12.1), root hash, layer sources+hashes, engine,
                            defaults? {"ns:Name": "ns:Name@v"} when several versions of a type exist (01 § Type ref)
+                           backend_defaults? {config key: value}: backend config front-ends set on the
+                           namespace's providers (12 § B6), e.g. {"partition": "aws"} (see below)
                            compatibility, files: {path → hash} for vectors.json and provenance.json
   index.json               type or function ref → entry hash, sorted (stored as its JCS bytes)
   types/<hex>.json         one merged entry per type, stored as its JCS bytes; <hex> = entry hash
@@ -328,6 +330,20 @@ deterministically.
 - **Root hash** = hash of `index.json` (which lists every entry hash, of
   types and functions): a Merkle root. `vectors.json` and `provenance.json` are not covered by it; the
   manifest's `files` hashes cover them. That is the value pinned in the IR's `registries`.
+- **(proposal, #40)** `backend_defaults`: what a front-end puts in the
+  config of a provider of this namespace (12 § B6) for every key the
+  program does not set — the provider identity facts a program should not
+  have to repeat, `{"partition": "aws"}` for an AWS-flavoured kind (the
+  native `aws` or a plain `tfaws`). Layers carry it (a later layer wins per
+  key; `bdz-registry build --backend-default key=value` last): the
+  generated layer from CloudFormation schemas, and from a tfplugin
+  recording whose provider is named `aws` (`<host>/hashicorp/aws`), sets
+  `{"partition": "aws"}`. Not
+  covered by the root, like `layers`: a change shows in the IR's
+  `backends`, hence in the plan. A bundle without it gives no default but
+  the `aws` namespace's `partition: aws` (bundles built before the key);
+  never the namespace itself (it was `partition: "tfaws"` for a tfaws
+  backend).
 - Content-addressed entries: two revisions that share a type share its file.
 - The engine loads `manifest` + `index` at startup (tens of KB) and each type
   entry on first use. The Rust engine may repack the bundle (mmap); only the

@@ -58,7 +58,8 @@ def _bundle_without_mode_normalizer(tmp: Path) -> Path:
         "override": {"base": digest(tagged["properties"]["/Mode"]), "reason": "RG-07: no normalizer bound"}}}}))
     out = tmp / "bundle-no-normalizer"
     adapter.registry_build([("curated", str(curated)), ("project", str(project))], ns="fake",
-                           version="2026.12.0-rg07", out_dir=str(out))
+                           version="2026.12.0-rg07", out_dir=str(out),
+                           backend_defaults=adapter.fake_backend_defaults())
     return out
 
 

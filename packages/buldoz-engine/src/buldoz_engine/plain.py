@@ -91,8 +91,8 @@ if TYPE_CHECKING:  # pragma: no cover
     from .backend import BackendClient
 
 __all__ = ["PlainBackend", "PlainOverlayError", "ProviderSchemas", "check_provider_tags", "classify",
-           "fetch_schemas", "find_overlay", "load_cached_schemas", "load_overlay", "schema_cache_dir",
-           "store_schemas", "DEFAULT_PATTERNS"]
+           "fetch_schemas", "find_overlay", "load_cached_schemas", "load_overlay", "marked_plain",
+           "schema_cache_dir", "store_schemas", "DEFAULT_PATTERNS"]
 
 OVERLAY_ENV = "BULDOZ_PLAIN_OVERLAYS"  # os.pathsep-separated directories holding <kind>.json
 SCHEMA_CACHE_ENV = "BULDOZ_SCHEMA_CACHE"  # directory of the schema cache (default: <XDG cache>/buldoz/schemas)
@@ -567,6 +567,16 @@ def _cache_file(key: str) -> Path:
     return schema_cache_dir() / f"{name}.plain"
 
 
+def marked_plain(key: str) -> bool:
+    """Does the schema cache hold the plain marker of the binary ``key``
+    names (an earlier run found it a plain Terraform provider)?"""
+    try:
+        with _cache_file(key).open("rb") as f:
+            return f.read(len(_CACHE_MAGIC)) == _CACHE_MAGIC
+    except OSError:
+        return False
+
+
 def load_cached_schemas(key: str) -> ProviderSchemas | None:
     """The cached schemas of the binary ``key`` names, or None (absent, or
     unreadable: a damaged entry is removed and fetched again)."""
@@ -719,6 +729,9 @@ class PlainBackend:
         self.schemas = schemas
         self.protocol_version = schemas.protocol
         self._spare: _Instance | None = None  # see adopt
+        # instances replaced by new credentials: calls already sent on them
+        # finish there (a refresh before expiry, 10 § Expiry); closed with the backend
+        self._retired: list[_Instance] = []
         schema = schemas.provider_schema
         self._schema = schema
         meta = schemas.provider_metadata
@@ -838,6 +851,8 @@ class PlainBackend:
     def close(self) -> None:
         with self._lock:
             instances, self._instances = list(self._instances.values()), {}
+            instances += self._retired
+            self._retired = []
             if self._spare is not None:
                 instances.append(self._spare)
                 self._spare = None
@@ -957,13 +972,16 @@ class PlainBackend:
     def update_credentials(self, backend_id: str, config: Mapping[str, Any], phase: str,
                            credentials: Mapping[str, Any]) -> None:
         """10 § Backend contract impact: the (backend, phase) instance is
-        restarted with the new credentials on its next use."""
+        restarted with the new credentials on its next use. The old process is
+        retired, not stopped: calls in flight on it (other workers, when the
+        credentials are refreshed before they expire) finish there; it is
+        stopped with the backend."""
         key = (backend_id, phase)
         with self._lock:
             self._credentials[key] = dict(credentials)
             old = self._instances.pop(key, None)
-        if old is not None:
-            old.close()
+            if old is not None:
+                self._retired.append(old)
 
     def whoami(self, backend_id: str, config: Mapping[str, Any], phase: str) -> dict[str, Any]:
         from .backend import IdentityUnavailable
