@@ -126,6 +126,7 @@ name = "buldoz-provider"
 version = "0.1.0"
 source = { editable = "../buldoz-python/packages/buldoz-provider" }
 dependencies = [
+    { name = "buldoz-core" },
     { name = "cryptography" },
     { name = "grpcio" },
     { name = "grpcio-health-checking" },
@@ -135,6 +136,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "buldoz-core", editable = "../buldoz-python/packages/buldoz-core" },
     { name = "cryptography", specifier = ">=44" },
     { name = "grpcio", specifier = ">=1.86.0" },
     { name = "grpcio-health-checking", specifier = ">=1.86.0" },

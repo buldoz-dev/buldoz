@@ -485,12 +485,18 @@ as met by a requirement writing no such request tag.
 | PM-19 | Move between stacks: source and destination tag conditions | ✅ M7.2 (◆ "the destination's document alone": each stack's own stack-mode document refuses the rewrite, the source's through the marker guard; the move plan's document, both stacks in one statement, applies it) |
 | PM-20 | Engine requirements: S3 store `state_read`/`state_write` on its prefix, SQLite none | ✅ M7.1 (plan mode with `--store s3://…`: the requirements come from the URL, no store call) |
 
-## PP. Project providers (`PP-`) — design
+## PP. Project providers (`PP-`)
 
-Spec and full test text: [19 § Conformance](19-project-providers.md#conformance-pp-)
-**(proposal, design — nothing implemented)**. A sample project provider will
-live in this suite (the engine repository never depends on a provider
-repository); the contract kit (CF-02) runs against it unchanged.
+Spec and full test text: [19 § Conformance](19-project-providers.md#conformance-pp-).
+The sample project provider lives in this suite
+(`conformance/fixtures/project`; the engine repository never depends on a
+provider repository); the contract kit (CF-02) runs against it unchanged.
+
+| ID | Status |
+|---|---|
+| PP-01 Declaration and bundle | ✅ PP1 (`conformance/project`) |
+| PP-03 Fingerprint | ✅ PP1 (`conformance/project`) |
+| PP-02, PP-04 … PP-14 | **(proposal, design)** — PP2–PP5 ([19 § Build order](19-project-providers.md#build-order)) |
 
 ## FN. Provider functions (`FN-`) — design
 

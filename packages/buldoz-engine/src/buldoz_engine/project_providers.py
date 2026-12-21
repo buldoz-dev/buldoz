@@ -1,0 +1,278 @@
+"""Project providers in the engine (19, PP1): the code fingerprint, the
+bundle generated at resolve, and the lock's ``providers``/``registries``
+entries.
+
+A ``[providers] <kind> = { project = "…" }`` entry is resolved here, from
+``Project.providers()`` (config.py):
+
+- the **fingerprint** pins the declared code (the canonical source manifest
+  of U8 over the boundary and the ``code`` dirs), the project lockfile, the
+  runtime and the SDK (19 § Fingerprint and lock);
+- on a cache miss the engine starts the **worker** once, reads the compiled
+  entries from ``Describe`` (``TypeInfo.entry``, 05 § describe), validates
+  them and writes an ordinary bundle whose manifest ``version`` is the
+  fingerprint, cached in ``~/.cache/buldoz/registry/<root>/``
+  (11 § Pinning and distribution);
+- resolve mode pins ``providers.<kind>`` (project shape) and
+  ``registries.<kind>`` in ``buldoz.lock``; strict mode (``--locked``)
+  refuses a mismatch **before any worker process starts** (a lost bundle
+  cache is rebuilt from the code whose fingerprint matches the lock: that
+  code is the reviewed code).
+
+Everything here is lazy: a project without ``project =`` entries never
+imports this module (perf: `bdz --help`, plan_noop budgets).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import shutil
+import tempfile
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+from typing import Any
+
+__all__ = ["cache_root", "ensure_bundle", "lock_entry", "source_manifest", "write_declaration"]
+
+# 19 § Fingerprint and lock: what the canonical source manifest excludes.
+_EXCLUDED_DIRS = ("__pycache__", "node_modules")
+# 19 § Import boundary: the engine hashes the project lockfile, not the
+# installed environment (the stated limitation).
+_LOCKFILES = ("uv.lock", "deno.lock", "package-lock.json")
+
+
+def _config_error(message: str) -> Exception:
+    from .config import ConfigError
+
+    return ConfigError(message)
+
+
+# --------------------------------------------------------------------------- fingerprint
+
+
+def source_manifest(root: Path, directories: Iterable[Path]) -> list[list[Any]]:
+    """The canonical source manifest of U8, as 19 § Fingerprint and lock pins
+    it: sorted ``[relative path, exec bit, sha256(content)]`` over every file
+    under ``directories``, excluding directories named ``__pycache__``,
+    ``node_modules`` or starting with ``.``, and ``*.pyc`` files. Paths are
+    relative to the project ``root``; mtime, OS and checkout path play no
+    part."""
+    entries: list[list[Any]] = []
+    for directory in directories:
+        for dirpath, dirnames, filenames in os.walk(directory):
+            dirnames[:] = sorted(d for d in dirnames if d not in _EXCLUDED_DIRS and not d.startswith("."))
+            for name in filenames:
+                if name.endswith(".pyc"):
+                    continue
+                file = Path(dirpath) / name
+                entries.append([file.relative_to(root).as_posix(), bool(file.stat().st_mode & 0o100),
+                                hashlib.sha256(file.read_bytes()).hexdigest()])
+    return sorted(entries)
+
+
+def _lockfile_hash(root: Path) -> str | None:
+    """Hash of the project lockfile bytes; None when the project has none."""
+    for name in _LOCKFILES:
+        file = root / name
+        if file.is_file():
+            return "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest()
+    return None
+
+
+def _runtime_label() -> str:
+    """The interpreter that runs the worker — the synth interpreter (19 § The
+    worker): this process's."""
+    return f"python {platform.python_version()}"
+
+
+def _sdk_label() -> str:
+    from importlib.metadata import version
+
+    return f"buldoz-provider {version('buldoz-provider')}"
+
+
+def lock_entry(kind: str, spec: Mapping[str, Any], root: Path) -> dict[str, Any]:
+    """The ``providers.<kind>`` project shape (19 § Fingerprint and lock),
+    fingerprint included, computed from the checkout — never from a process."""
+    from buldoz_core.hashing import digest
+
+    project_rel = str(spec["project"])
+    code_dirs = [str(c) for c in spec.get("code") or []]
+    missing = [p for p in [project_rel, *code_dirs] if not (root / p).is_dir()]
+    if missing:
+        raise _config_error(f"[providers] {kind}: directory not found under the project root: "
+                            f"{', '.join(missing)}")
+    try:
+        manifest = source_manifest(root, [root / p for p in [project_rel, *code_dirs]])
+    except OSError as exc:
+        raise _config_error(f"[providers] {kind}: cannot fingerprint {project_rel}: {exc}") from None
+    entry: dict[str, Any] = {
+        "project": project_rel,
+        "code_dirs": code_dirs,
+        "runtime": _runtime_label(),
+        "sdk": _sdk_label(),
+        "code": digest(manifest),
+        "deps": _lockfile_hash(root),
+    }
+    entry["fingerprint"] = digest([entry["project"], entry["code_dirs"], entry["code"], entry["deps"],
+                                   entry["runtime"], entry["sdk"]])
+    return entry
+
+
+# --------------------------------------------------------------------------- declaration and bundle
+
+
+def write_declaration(kind: str, spec: Mapping[str, Any], root: Path) -> Path:
+    """The ``<declaration.json>`` the worker host takes (19 § The worker),
+    under ``.buldoz/providers/`` (regenerated on every resolve)."""
+    declaration = {
+        "kind": kind,
+        "project": str(root / str(spec["project"])),
+        "code": [str(root / str(c)) for c in spec.get("code") or []],
+        "root": str(root),
+        "allow": dict(spec.get("allow") or {}),  # enforced by the host's guard from PP3
+    }
+    target = root / ".buldoz" / "providers" / f"{kind}.json"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps(declaration, indent=2, sort_keys=True) + "\n"
+    if not target.is_file() or target.read_text("utf-8") != body:
+        target.write_text(body, "utf-8")
+    return target
+
+
+def cache_root() -> Path:
+    """``~/.cache/buldoz/registry/`` (11 § Pinning and distribution): bundles
+    keyed by their root hash."""
+    base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "buldoz" / "registry"
+
+
+def ensure_bundle(kind: str, entry: Mapping[str, Any], lock: Any, *, locked: bool,
+                  command: list[str], env: Mapping[str, str]) -> tuple[str, str]:
+    """``(bundle directory, root hash)`` for the provider pinned as ``entry``.
+
+    Resolve mode generates the bundle on a cache miss (the worker starts
+    once) and pins the lock; strict mode refuses any mismatch before a
+    worker could start."""
+    fingerprint = entry["fingerprint"]
+    pinned = lock.provider_pin(kind)
+    registry = lock.registry_pin(kind)
+    if locked:
+        if pinned is None or "fingerprint" not in pinned:
+            raise _config_error(f"[providers] {kind}: project provider is not pinned in buldoz.lock "
+                                "(run without --locked to resolve it)")
+        if pinned != dict(entry):
+            changed = sorted(k for k in entry if pinned.get(k) != entry[k])
+            raise _config_error(
+                f"[providers] {kind}: the project provider changed since buldoz.lock pinned it "
+                f"(computed fingerprint {fingerprint}, pinned {pinned.get('fingerprint')}; changed: "
+                f"{', '.join(changed)}); no worker was started (run without --locked to re-resolve)")
+        if registry is None or registry.get("version") != fingerprint:
+            raise _config_error(f"[providers] {kind}: registries.{kind} is not pinned in buldoz.lock "
+                                "(run without --locked to resolve it)")
+        target = cache_root() / registry["root"]
+        if not (target / "manifest.json").is_file():
+            # A lost cache: rebuild by starting the worker whose fingerprint
+            # matches the lock — that code is the reviewed code (19).
+            root = _generate(kind, command, env, fingerprint)
+            if root != registry["root"]:
+                raise _config_error(f"[providers] {kind}: rebuilt bundle root {root} differs from the "
+                                    f"pinned {registry['root']} (run without --locked to re-resolve)")
+        return str(target), registry["root"]
+
+    if pinned == dict(entry) and registry is not None and registry.get("version") == fingerprint:
+        target = cache_root() / registry["root"]
+        if (target / "manifest.json").is_file():
+            return str(target), registry["root"]  # cache hit: no worker starts
+    root = _generate(kind, command, env, fingerprint)
+    lock.pin_provider(kind, entry)
+    lock.pin_registry(kind, fingerprint, root)
+    return str(cache_root() / root), root
+
+
+def _generate(kind: str, command: list[str], env: Mapping[str, str], fingerprint: str) -> str:
+    """Start the worker once, read its compiled entries from ``Describe``
+    (``TypeInfo.entry``), validate them, write and cache the bundle
+    (19 § Types and the registry); returns the root hash."""
+    from buldoz_provider.gen.buldoz.v1 import extension_pb2 as pb
+    from buldoz_provider.gen.buldoz.v1 import extension_pb2_grpc as pb_grpc
+    from buldoz_provider.goplugin import PluginError, launch
+
+    from . import perf
+    from .environment import provider_env
+
+    entries: list[dict[str, Any]] = []
+    socket_dir = tempfile.mkdtemp(prefix="trb-", dir="/tmp")
+    os.chmod(socket_dir, 0o700)
+    try:
+        with perf.phase("project_provider.describe"):
+            try:
+                client = launch(command, env=provider_env(env), versions=(6,), socket_dir=socket_dir,
+                                timeout=30.0)
+            except PluginError as exc:
+                raise _config_error(f"[providers] {kind}: the worker failed to start: {exc}") from None
+            try:
+                stub = pb_grpc.ExtensionStub(client.channel)
+                response = stub.Describe(pb.DescribeRequest(), timeout=30.0)
+            except Exception as exc:  # grpc.RpcError: no buldoz.v1, crash…
+                raise _config_error(f"[providers] {kind}: Describe failed: {exc}") from None
+            finally:
+                client.shutdown(wait=False)
+    finally:
+        shutil.rmtree(socket_dir, ignore_errors=True)
+    for name in sorted(response.types):
+        info = response.types[name]
+        if not info.entry.json:
+            raise _config_error(f"[providers] {kind}: the worker declared no compiled entry for {name} "
+                                "(TypeInfo.entry, 05 § describe)")
+        compiled = json.loads(info.entry.json)
+        if not name.startswith(f"{kind}:") or compiled.get("type") != name:
+            raise _config_error(f"[providers] {kind}: the worker declared {name!r} outside its namespace "
+                                f"(the [providers] key names the kind and the namespace, 19)")
+        entries.append(compiled)
+    if not entries:
+        raise _config_error(f"[providers] {kind}: the worker declared no types")
+    return _write_cached(kind, entries, fingerprint)
+
+
+def _check_build_rules(kind: str, entries: list[dict[str, Any]]) -> None:
+    """The build rules of 11 (registry-entry.schema.json's top-level
+    description). ``buldoz-registry`` depends on the engine, so the import is
+    lazy; without the build tool installed the schema validation of
+    ``write_bundle`` still runs."""
+    try:
+        from buldoz_registry.checks import check_entries
+    except ImportError:
+        return
+    diags = check_entries({e["type"]: e for e in entries}, ns=kind, vectors={}, check_vectors=True)
+    if diags:
+        first = "; ".join(f"{d.code}: {d.message}" for d in diags[:5])
+        raise _config_error(f"[providers] {kind}: the declared entries violate the build rules: {first}")
+
+
+def _write_cached(kind: str, entries: list[dict[str, Any]], fingerprint: str) -> str:
+    from buldoz_core.registry import RegistryError, write_bundle
+
+    _check_build_rules(kind, entries)
+    base = cache_root()
+    base.mkdir(parents=True, exist_ok=True)
+    build = Path(tempfile.mkdtemp(prefix=".build-", dir=base))
+    try:
+        try:
+            root = write_bundle(build, ns=kind, version=fingerprint, entries=entries)
+        except RegistryError as exc:
+            raise _config_error(f"[providers] {kind}: invalid registry entry: {exc}") from None
+        target = base / root
+        if not (target / "manifest.json").is_file():
+            try:
+                os.rename(build, target)  # same filesystem: atomic publish
+                return root
+            except OSError:
+                if not (target / "manifest.json").is_file():
+                    raise
+        return root
+    finally:
+        shutil.rmtree(build, ignore_errors=True)

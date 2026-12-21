@@ -30,9 +30,16 @@ Merged in this order, later wins:
 | 4 | `project` | the user's repo (`registry/` next to the program) | user's | local fixes; rare |
 
 A **project provider**'s namespace gets its bundle generated at resolve from
-the entries its worker declares, cached and pinned like any other
-([19 § Types and the registry](19-project-providers.md#types-and-the-registry),
-design).
+the entries its worker declares (`Describe`'s `TypeInfo.entry`,
+[05 § describe](05-backend.md#describe--description)): each entry is
+validated against `registry-entry.schema.json` and the build rules, then
+written as an ordinary bundle whose manifest `version` is the provider's
+**fingerprint** — same fingerprint, same root, bit for bit. The bundle is
+cached in `~/.cache/buldoz/registry/<root>/` and pinned like any other:
+root in the IR's `registries` and in `buldoz.lock` (`registries.<ns>`)
+([19 § Types and the registry](19-project-providers.md#types-and-the-registry)).
+Its layers list is empty (no generated/curated/extracted/project layers:
+the worker's compiled entries are the whole content).
 
 ### Overlay files
 

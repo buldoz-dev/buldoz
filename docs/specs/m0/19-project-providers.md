@@ -11,10 +11,15 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 "dynamic"). This reverses [12 § B9](12-frontend.md#b9-differences-from-pulumi)'s
 "dynamic providers: not supported".
 
-**(proposal, design)** — whole doc. Nothing here is implemented; the deltas
-this design implies in 01/03/05/06/07/11/12/13 are pointer-level until the
-implementation lands them ([§ Build order](#build-order)). Open choices for
-Antoine were marked ◆ and are decided at the end (12-21).
+**(proposal, design)** — except what PP1 landed
+([§ Build order](#build-order)): the authoring surface and worker host
+(buldoz-python `buldoz_provider.project` / `buldoz_provider.host`), the
+declaration, fingerprint, bundle-at-resolve, lock entries and front-end
+classes (with the 05/06/11/13 deltas' real text). Planner/executor
+semantics, enforcement and `bdz.Command` are PP2–PP5: in PP1 a project type
+can be declared, fingerprinted, bundled, locked and synthesized into IR,
+but applying its actions fails with a clear NotImplemented error. Open
+choices for Antoine were marked ◆ and are decided at the end (12-21).
 
 ## What it is, in one example
 

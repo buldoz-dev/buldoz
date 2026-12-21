@@ -88,6 +88,13 @@ its entries from that bundle when the variable is set (`buldoz/aws`:
 does not list, or lists without a hash (a plain Terraform provider: the
 engine builds those entries itself), are not compared.
 
+A **project provider** ([19](19-project-providers.md)) also sets
+`TypeInfo.entry`: the compiled registry entry itself, which the engine reads
+at resolve (and only then) to generate the namespace's bundle
+([19 § Types and the registry](19-project-providers.md#types-and-the-registry));
+`registry_entry_hash` is that entry's hash and is compared as above.
+Packaged providers leave `entry` unset.
+
 ### `identify(type, desired, backend_config, mode) → Identity`
 
 `mode`:

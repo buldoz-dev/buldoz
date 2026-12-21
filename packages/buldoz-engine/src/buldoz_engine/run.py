@@ -355,9 +355,14 @@ def _run(
     store_id = meta["store_id"]
     redactor = settings.setdefault("_redactor", Redactor())
 
+    # A project provider's namespace is marked for the front-end: a type used
+    # with no declared provider then emits {"kind": ns, "config": {}} (19).
+    project_ns = {kind for kind, spec in providers.items()
+                  if isinstance(spec, Mapping) and spec.get("project")}
     hello = {
         "stack": stack, "project": project, "backends": {}, "config": dict(config or {}),
-        "registries": {ns: {"root": json.loads((Path(p) / "manifest.json").read_text())["root"], "path": str(p)}
+        "registries": {ns: {"root": json.loads((Path(p) / "manifest.json").read_text())["root"], "path": str(p),
+                            **({"project": True} if ns in project_ns else {})}
                        for ns, p in registries.items()},
     }
     known_stacks = store.list_stacks()

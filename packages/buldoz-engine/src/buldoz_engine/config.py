@@ -174,6 +174,11 @@ class Project:
         for kind, spec in self.provider_specs.items():
             pass_env = [*default_pass_env(spec.get("source")), *spec.get("pass_env", [])]
             env = {**select(pass_env), **{k: str(v) for k, v in (spec.get("env") or {}).items()}}
+            if "project" in spec:
+                if lock is None:
+                    lock = _load_lock(self.lock_path)
+                out[kind] = self._project_provider(kind, spec, env, lock)
+                continue
             if "command" in spec:
                 command = [str(c) for c in spec["command"]]
                 if command and command[0] in ("python", "python3"):
@@ -206,6 +211,27 @@ class Project:
         if lock is not None and lock.changed:
             lock.save()
         return out
+
+    def _project_provider(self, kind: str, spec: Mapping[str, Any], env: dict[str, str], lock: Any
+                          ) -> dict[str, Any]:
+        """A ``project =`` provider (19, PP1): fingerprint the declared code,
+        generate (or reuse) its bundle, pin the lock, and hand ``run`` the
+        worker command. The namespace's bundle goes into ``self.registries``
+        (the kind is the namespace), so the front-end builds its classes and
+        the IR pins the root like any other (19 § Types and the registry);
+        ``pin`` is the fingerprint, what a plan pins for the kind
+        (19 § Fingerprint and lock)."""
+        from . import project_providers
+
+        entry = project_providers.lock_entry(kind, spec, self.root)
+        declaration = project_providers.write_declaration(kind, spec, self.root)
+        command = [sys.executable, "-P", "-m", "buldoz_provider.host", str(declaration)]
+        bundle_dir, _ = project_providers.ensure_bundle(kind, entry, lock, locked=self.locked,
+                                                        command=command, env=env)
+        self.registries[kind] = bundle_dir
+        self.registry_versions[kind] = entry["fingerprint"]
+        return {"command": command, "env": env, "pin": entry["fingerprint"],
+                "project": str(spec["project"])}
 
     def _install(self, kind: str, spec: Mapping[str, Any], lock: Any) -> tuple[Path, str]:
         """Install a plain Terraform provider against its ``buldoz.lock`` pin:
@@ -369,7 +395,7 @@ def load_project(
                           f"{' / '.join(_ENTRY_SUFFIXES[runtime])} (13)")
 
     registries, versions = _registries(merged.get("registries") or {}, base)
-    providers = _providers(merged.get("providers") or {})
+    providers = _providers(merged.get("providers") or {}, base, runtime)
 
     refresh = dict(merged.get("refresh") or {})
     try:
@@ -482,7 +508,7 @@ def _registries(table: Mapping[str, Any], base: Path) -> tuple[dict[str, str], d
     return dirs, versions
 
 
-def _providers(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+def _providers(table: Mapping[str, Any], base: Path, runtime: str) -> dict[str, dict[str, Any]]:
     """``[providers]``: the key is the backend kind (13 § Providers)."""
     out: dict[str, dict[str, Any]] = {}
     seen_sources: dict[tuple[str, str], str] = {}
@@ -491,13 +517,17 @@ def _providers(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             raise ConfigError(f"[providers] {kind!r}: a backend kind is lower-case letters and digits")
         if not isinstance(spec, Mapping):
             raise ConfigError(f"[providers] {kind}: expected a table ({{ source = …, version = … }})")
-        if ("command" in spec) == ("source" in spec):
-            raise ConfigError(f"[providers] {kind}: exactly one of `source` or `command`")
+        if sum(key in spec for key in ("source", "command", "project")) != 1:
+            raise ConfigError(f"[providers] {kind}: exactly one of `source`, `command` or `project` (13, 19)")
         pass_env = spec.get("pass_env", [])
         if not isinstance(pass_env, list) or not all(isinstance(p, str) and p for p in pass_env):
             raise ConfigError(f"[providers] {kind}: `pass_env` is a list of variable names or prefixes (`AWS_*`)")
         if not isinstance(spec.get("env", {}), Mapping):
             raise ConfigError(f"[providers] {kind}: `env` is a table of variable values")
+        if "project" in spec:
+            _check_project_provider(kind, spec, base, runtime)
+            out[kind] = dict(spec)
+            continue
         if "command" in spec:
             if not isinstance(spec["command"], list) or not spec["command"]:
                 raise ConfigError(f"[providers] {kind}: `command` is a non-empty list")
@@ -520,3 +550,51 @@ def _providers(table: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
                 seen_sources[key] = kind
         out[kind] = dict(spec)
     return out
+
+
+_ALLOW_KEYS = ("run", "net", "read", "write", "env")  # 19 § Allowances
+
+
+def _check_project_provider(kind: str, spec: Mapping[str, Any], base: Path, runtime: str) -> None:
+    """A ``project =`` entry (19 § Declaration): the boundary stays under the
+    project root; ``runtime``, ``code`` and ``allow`` are shaped as declared.
+    Fingerprinting and the worker are ``Project.providers()``'s
+    (project_providers.py): nothing here hits the disk beyond the path check."""
+    project = spec["project"]
+    if not isinstance(project, str) or not project:
+        raise ConfigError(f"[providers] {kind}: `project` is a directory under the project root, or "
+                          "`buldoz:<name>` for an SDK built-in (19 § Declaration)")
+    if project.startswith("buldoz:"):
+        raise ConfigError(f"[providers] {kind}: built-in project providers ({project}) are not implemented "
+                          "yet (bdz.Command lands with PP4, 19 § Build order)")
+    boundary = (base / project).resolve()
+    if Path(project).is_absolute() or not boundary.is_relative_to(base.resolve()) or boundary == base.resolve():
+        raise ConfigError(f"[providers] {kind}: project {project!r} is outside the project root "
+                          "(the boundary is a directory under it, 19 § Declaration)")
+    worker_runtime = str(spec.get("runtime", runtime))
+    if worker_runtime == "deno":
+        raise ConfigError(f"[providers] {kind}: deno project providers are not implemented yet "
+                          "(PP5, 19 § Build order)")
+    if worker_runtime != "python":
+        raise ConfigError(f"[providers] {kind}: runtime {worker_runtime!r}: use python or deno (19)")
+    code = spec.get("code", [])
+    if not isinstance(code, list) or not all(isinstance(c, str) and c for c in code):
+        raise ConfigError(f"[providers] {kind}: `code` is a list of directories under the project root (19)")
+    for extra in code:
+        resolved = (base / extra).resolve()
+        if Path(extra).is_absolute() or not resolved.is_relative_to(base.resolve()):
+            raise ConfigError(f"[providers] {kind}: code directory {extra!r} is outside the project root (19)")
+    allow = spec.get("allow", {})
+    if not isinstance(allow, Mapping) or not set(allow) <= set(_ALLOW_KEYS):
+        raise ConfigError(f"[providers] {kind}: `allow` keys are {', '.join(_ALLOW_KEYS)} (19 § Allowances)")
+    if "run" in allow and not isinstance(allow["run"], bool):
+        raise ConfigError(f"[providers] {kind}: `allow.run` is true or false (19 § Allowances)")
+    if "net" in allow and allow["net"] is not True and not _string_list(allow["net"]):
+        raise ConfigError(f"[providers] {kind}: `allow.net` is true or a list of hosts (19 § Allowances)")
+    for key in ("read", "write", "env"):
+        if key in allow and not _string_list(allow[key]):
+            raise ConfigError(f"[providers] {kind}: `allow.{key}` is a list of strings (19 § Allowances)")
+
+
+def _string_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) and v for v in value)
