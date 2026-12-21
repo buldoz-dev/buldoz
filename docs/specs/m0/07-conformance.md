@@ -327,7 +327,7 @@ extension-only tests are skipped with their reason from
 | RG-09 | **(proposal)** Generated layer from a whole `CloudformationSchema.zip`: non-provisionable schemas (no create or read handler, nested primary identifier) and generated-only types failing a rule are skipped with their reasons (`skip_invalid`), never failing the build; a curated type's diagnostic still fails it; reserved/keyword top-level names get `_`; two types bound to one Python class are both skipped. |
 | RG-10 | **(proposal)** Nested defaults ([02 § properties](02-registry.md)): a default at a pointer below a top-level property (`/Encryption/Algorithm`, `*` for list elements) fills a key missing from an object that is there, on both sides of the diff and of the post-apply check. The fake leaving out that nested key (`respell omit:Algorithm=AES256`): without the default → a perpetual-diff suspect and a `revert` at every plan (the AWS Budget of the M4 night of 12-16); with it (project layer) → nothing reported, next plan empty. A composite between steps is not checked (its later steps set the rest). |
 | RG-11 | **(proposal, tf-aws step 4)** Generated layer from the fake's tfplugin schema (served in-process): every type imported, none skipped, no notes; computed-only → `read_only`, optional+computed → `provider_computed`, `sensitive`, `write_only` as the fake declares them; an identity from the identity schema whose attributes are all required → `derived` + `natural_key` (`natural_key` ownership); with the fake's quirks an SDKv2 `id` becomes the identity, list and set blocks arrays of objects (`uniqueItems` for sets); each generated schema's implied cty type equals the provider's (`block_type`). Generated + a curated layer (tag ownership of the dynamic `Tags`, global location, natural keys, with overrides) → bundle → `plain_overlay` = the checked-in fake overlay for every type (keyed by tf type), plus `list_complete: false` for every listed type; curated per-type keys win; that overlay serves a create, an owner search, a read and a delete through the plain path. |
-| RG-12 | **(proposal, tf-aws step 4)** A recorded provider schema, offline (`registry/upstream/tfplugin/hashicorp-random-3.6.3.json`, MPL-2.0): the type without `id` or identity schema (`random_bytes`) skipped with its reason; the bundle's root is pinned and identical across builds; `random_password`: `id` identity assigned by the provider, `state_only`, no bulk, `result`/`bcrypt_hash` sensitive and read-only, `required` = `length`, map and list attributes typed; the bundle carries the licence notice (`NOTICE.md`, manifest layer source, provenance per type); implied cty types equal the provider's; the overlay generated from the bundle is WP-01's hand-written one; the recording round-trips through its wire form and is refused without a licence. |
+| RG-12 | **(proposal, tf-aws step 4)** A recorded provider schema, offline (`registry/upstream/tfplugin/hashicorp-random-3.6.3.json`, MPL-2.0): the type without `id` or identity schema (`random_bytes`) skipped with its reason; the bundle's root is pinned and identical across builds; `random_password`: `id` identity assigned by the provider, `state_only`, no bulk, `result`/`bcrypt_hash` sensitive and read-only, `required` = `length`, map and list attributes typed; the bundle carries the licence notice (`NOTICE.md`, manifest layer source, provenance per type); implied cty types equal the provider's; the overlay generated from the bundle is WP-01's hand-written one; the recording round-trips through its wire form and is refused without a licence; it carries the provider's `GetFunctions` answer (`{}`: random declares no function), so the bundle has no function entry (FN-10's layer half covers a provider with functions). |
 | RG-13 | **(proposal, tf-aws step 4)** The recording equals the live provider's answers (`bdz-registry record` on the installed `hashicorp/random` 3.6.3, list order of `GetMetadata` aside), and the overlay generated from its bundle runs a `random_password` create and read through `BackendClient`. Needs network: `BULDOZ_TEST_REAL_PROVIDERS=1`. |
 | RG-14 | ◆ **(12-19)** `methods` (11 § Front-end methods): derived for top-level objects (`set_`) and lists at depth 1–2 (`add_`, singular stems), none for read-only paths or the tag property; a layer's exception renames (naming overlay) or removes (`null`) one; colliding derived methods are left out; an exception at a path that cannot have a method (`unknown_method`) or giving a name twice (`method_collision`) fails the build. |
 
@@ -501,11 +501,17 @@ provider repository); the contract kit (CF-02) runs against it unchanged.
 ## FN. Provider functions (`FN-`) — design
 
 Spec and full test text: [20 § Conformance](20-provider-functions.md#conformance-fn-)
-**(proposal, design — nothing implemented)**. The fake declares a covering
-set of functions (plus an `impure_function` control the kit must fail on);
-the catalog's byte-exactness vectors live in
+**(proposal, design)**. The fake declares a covering set of functions
+([fake-functions/](fake-functions/README.md); FN3 adds an `impure_function`
+control the kit must fail on); the catalog's byte-exactness vectors live in
 `conformance/fixtures/functions/vectors.json` and run on both engines and
 every front-end.
+
+| ID | Status |
+|---|---|
+| FN-01 Bundle half | ✅ FN1 (`conformance/registry/test_fn01_function_entries.py`) |
+| FN-10 Layer half (RG-12 extension: recordings carry `GetFunctions`, the generated layer builds the declared entries, v6 and v5) | ✅ FN1 (`conformance/plain/test_fn10_generated_functions.py`) |
+| FN-01 stub half, FN-02 … FN-13, FN-10 plain evaluation | **(proposal, design)** — FN2–FN8 ([20 § Build order](20-provider-functions.md#build-order)) |
 
 ## E. Rebuild (`RB-`)
 
