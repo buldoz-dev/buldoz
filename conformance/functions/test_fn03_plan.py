@@ -1,5 +1,5 @@
-"""FN-03 (built-ins; provider functions through CallFunctions are FN3),
-FN-05 (plan half, built-ins): function calls are evaluated by the planner
+"""FN-03 (built-ins; provider functions through their provider:
+test_fn03_provider.py), FN-05 (plan half, built-ins): function calls are evaluated by the planner
 (20 § Evaluation at plan time). Known arguments → the concrete value in the
 plan — an ``fn`` over a literal, over a ref to an existing row, nested,
 inside an ``interp`` and a ``cel`` env; each distinct call is evaluated once
@@ -137,12 +137,14 @@ def test_fn05_a_call_over_a_value_known_only_at_apply_is_refused_until_fn4():
     assert exc.codes == ["plan.function"] and "FN4" in str(exc) and "dst" in str(exc)
 
 
-def test_fn05_provider_functions_wait_for_fn3(fake_with_functions):
+def test_fn05_a_provider_function_without_its_provider_is_plan_function(fake_with_functions):
+    # provider functions are evaluated by their provider (test_fn03_provider.py): a planner given none
     root, path = fake_with_functions
     the_ir = ir(node("a", "Opaque", {"Payload": fn("fake::concat", "-", "a", "b")}))
     the_ir["registries"] = {"fake": root, "buldoz": BUILTIN_ROOT}
     exc = refused(the_ir, registries={"fake": path})
-    assert exc.codes == ["plan.function"] and "FN3" in str(exc) and "fake::concat" in str(exc)
+    assert exc.codes == ["plan.function"] and "fake::concat" in str(exc)
+    assert "no provider of namespace 'fake'" in str(exc)
 
 
 def test_fn05_a_registry_refusal_is_plan_registry():

@@ -23,6 +23,18 @@ REGISTRY = Path(__file__).resolve().parents[2] / "docs" / "specs" / "m0" / "fake
 INSTANCE = {"partition": "fake", "account": "111111111111", "region": "eu-west-3"}
 
 
+# 20 § Purity contract: arguments each fake function is called with (FN-09),
+# and out-of-range ones it must refuse deterministically.
+FUNCTION_VECTORS = {
+    "fake::concat": [["-", "a", "b"], [","], ["", "x", "y", "z"]],
+    "fake::coalesce": [[None, "fallback"], ["value", "fallback"]],
+    "fake::echo": [["s"], [7], [2.5], [True], [None], [[1, "x", None]], [{"k": {"n": [1, 2]}}]],
+    "fake::parse_port": [["443"], ["65535"]],
+    "fake::split": [[",", "a,b,,c"], ["--", "x"]],
+}
+FUNCTION_REFUSALS = {"fake::parse_port": [["0"], ["65536"], ["http"], [""]], "fake::split": [["", "abc"]]}
+
+
 class FakeDriver:
     """Contract-kit driver for the fake provider: faults go through the daemon's control API."""
 
@@ -71,6 +83,34 @@ class FakeDriver:
         self.control.control("fail", op=op, type=type_name, times=1,
                              error={"class": error_class, "code": code, "message": f"injected {error_class}"})
         return code
+
+    # -- functions (20 § Purity contract and kit checks, FN-09) ---------------------
+
+    def function_entries(self) -> dict:
+        """The fake's declared function entries (the bundle the engine builds from them)."""
+        from buldoz_fake.functions import declared_functions
+
+        return declared_functions()
+
+    def function_vectors(self) -> dict:
+        return FUNCTION_VECTORS
+
+    def function_refusals(self) -> dict:
+        return FUNCTION_REFUSALS
+
+    @contextlib.contextmanager
+    def fresh_channel(self):
+        """A new fake provider process on the same cloud, asked nothing yet."""
+        socket_dir = tempfile.mkdtemp(prefix="tff-", dir="/tmp")
+        os.chmod(socket_dir, 0o700)
+        client = launch([sys.executable, "-m", "buldoz_fake.provider"], auto_mtls=True, socket_dir=socket_dir,
+                        env={**os.environ, "BULDOZ_FAKE_SOCKET": self.control.socket_path,
+                             "BULDOZ_FAKE_REGISTRY": str(REGISTRY)})
+        try:
+            yield client.channel
+        finally:
+            client.shutdown()
+            shutil.rmtree(socket_dir, ignore_errors=True)
 
     # -- PlainDriver (07 § Plain-provider mode) -----------------------------------
 
