@@ -357,7 +357,8 @@ partial-ownership design, out of scope here.
 (`aws_s3_bucket_versioning`, `aws_s3_bucket_server_side_encryption_configuration`,
 `aws_s3_bucket_public_access_block`, `aws_s3_bucket_lifecycle_configuration`,
 `aws_s3_bucket_cors_configuration`…) configure one setting of the bucket's
-cloud object. Principle for a converter (none exists yet): such a resource
+cloud object. Principle for a converter (designed in
+[tf-convert.md](../../plan/tf-convert.md), not built): such a resource
 becomes a method call on the parent declared in the same program
 (`b.set_versioning(…)`, `b.set_encryption(…)`, one `b.add_lifecycle_rule(…)`
 per `rule` block, or `set_lifecycle(rules=[…])`); its `bucket = aws_s3_bucket.b.id`

@@ -1,0 +1,956 @@
+# Terraform conversion: `bdz convert` (design, proposal)
+
+`bdz convert` reads a Terraform configuration once and writes a Buldoz
+program in Python or TypeScript that the user then owns, as `pulumi convert`
+and `cdktf convert` do. Paired with `bdz import terraform` (state migration,
+its own design), converted code plus imported state gives a **zero-diff
+migration**: the first plan adopts every object and changes nothing.
+
+Branch `plan/tf-convert`. Status: **design, proposal**. No converter code
+exists. Open choices are marked ◆ and gathered in
+[§ Decisions for Antoine](#-decisions-for-antoine).
+
+Context: [01](../specs/m0/01-ir.md) (addresses, adopt, aliases),
+[12](../specs/m0/12-frontend.md) (the front-ends the output targets; § A9
+already states the principle for Terraform's split S3 resources),
+[20](../specs/m0/20-provider-functions.md) (built-in functions,
+`templatefile@1`), [19](../specs/m0/19-project-providers.md) (`bdz.Command`),
+[utilities.md](utilities.md) (what replaces random/null/time/tls/…, D1–D14),
+[tf-aws.md](tf-aws.md) and [step17-plain.md](step17-plain.md) (the plain
+path), [multicloud-probe.md](multicloud-probe.md) (D1: natural identity +
+`read_id`), buldoz#40 (gaps found porting a real stack), and in buldoz-aws
+`docs/plan/aws-coverage.md` with its ranking
+(`docs/plan/aws-coverage/ranking.csv`).
+
+## Summary
+
+- **One-shot, not a front-end.** No HCL front-end, now or later. The output
+  is ordinary, idiomatic Buldoz code with comments pointing at the Terraform
+  origin (`main.tf:12`). After conversion the Terraform files can be deleted.
+- **Native types first.** A Terraform AWS resource becomes the
+  CloudFormation-typed `aws:` resource (served natively or by the Cloud
+  Control tier; the provider picks per resource). If the type has no
+  equivalent, it becomes a Buldoz mechanism (asset, Settle, adopt, exclusive
+  collection, `bdz.Command`) or falls back to `tfaws:` (the plain path). A
+  `TODO` comes last. Non-AWS providers use the generic plain path
+  (`tf<name>:` types).
+- **The type and attribute knowledge is a provider artifact.** buldoz-aws
+  generates and curates a **tfmap** (Terraform type and attribute →
+  CloudFormation type, property path, transform, identifier) next to its
+  mappings, and ships it in the `aws` bundle. The converter reads it the
+  way synth reads bundles. The engine defines the format and the fake bundle
+  carries a small tfmap, so the engine never depends on a provider repository.
+- **Modules.** A local module becomes one component class in its own file.
+  A registry or git module is fetched at its pinned version and converted
+  **specialized** to its call's input values. Curated components replace the
+  most-used modules later. A `TODO` stub is written only when fetching or
+  converting fails.
+- **Address map.** For every Terraform address (or instance pattern) the
+  converter records its Buldoz address, or the parent property it was folded
+  into. `bdz import terraform` reads that map and adopts each object under its
+  new name.
+- **Measured reach** (ranking of 785 searched Terraform AWS types, weighted
+  by GitHub usage): 84.6 % are `same` types (83.9 % served by the `aws`
+  bundle today, 30.8 % natively); 13.3 % are `property` relations (folded
+  into a parent); 2.1 % are `none` (mechanisms or `tfaws`).
+- **Tested by round trip.** Every golden case is converted, synthesized in
+  both languages to the same IR, and on Floci: `tofu apply` → `bdz convert` →
+  `bdz import terraform` → `bdz plan --strict` must show no changes.
+
+## Decided (Antoine, 2026-12-22)
+
+The framing this plan follows; not reopened here.
+
+1. **No live HCL front-end.** A one-shot converter reads `.tf` files, plus
+   `.tfvars`, `.terraform.lock.hcl` and `.terraform/modules` when present. It
+   writes a Python or TypeScript program the user owns.
+2. **Native types as the target**, through the coverage ranking's
+   Terraform → CloudFormation type map plus an attribute-level mapping that
+   providers publish. Types with no native or Cloud Control tier fall back to
+   `tfaws:` and are flagged. Group-3 types (not resources in Buldoz's model)
+   map to the matching mechanism. Non-AWS providers use the plain path.
+3. **Paired with `bdz import terraform`** (utilities D13: keep values by
+   default, warn about plaintext secrets read from tfstate, offer rotation).
+   The first real port (an organization member account stack, buldoz#40)
+   reached zero diff with 27 adopts on native types.
+4. **Modules**:
+   - local modules become components;
+   - registry and git modules are converted specialized to their call;
+   - curated components come later;
+   - `TODO` only on failure;
+   - an address map is written for the importer.
+
+## Scope
+
+In scope:
+
+- The Terraform and OpenTofu configuration language of their current
+  releases: resources, data sources, variables, locals, outputs,
+  providers, modules, meta-arguments, `moved`/`import`/`removed`/`check`
+  blocks, provisioners, and the built-in functions.
+- The AWS provider (`hashicorp/aws` 5.x and 6.x) on native types. Every
+  other provider on the plain path.
+- Python and TypeScript output. Python comes first; both share one pipeline
+  and differ only in the printer.
+
+Non-goals:
+
+- **Reading or writing state.** That is `bdz import terraform`. The converter
+  never opens a tfstate. Its only link to the importer is the address map.
+- **Running anything.** No `terraform init`, no plan, no provider calls
+  except recording a provider's schema (§ [Inputs](#inputs)), and no data
+  source evaluation. HCL is data here.
+- **Round-tripping back to HCL**, or keeping the two in sync.
+- **Terragrunt**, CDKTF and Terraform JSON syntax (`*.tf.json`). JSON syntax
+  is cheap to add later because it shares the configuration model.
+- **Equivalence of behaviour Terraform has and Buldoz deliberately does
+  not.** For example: replacement order defaults (12 § A6), state-only
+  values (utilities), and exclusive lists where Terraform attached items one
+  by one. The report names every such difference
+  (§ [The report](#the-report)).
+
+## Inputs
+
+| Input | Used for |
+|---|---|
+| `*.tf` in the directory, and in each module directory reached | the configuration |
+| `terraform.tfvars`, `*.auto.tfvars` | base values: `[config]` in `buldoz.toml`, and values for partial evaluation |
+| `--env <name>=<file>.tfvars` (repeatable) | `[env.<name>] config` overlays (13): one per Terraform var file |
+| `.terraform.lock.hcl` | exact provider versions (which schema to read; `[providers]` versions of plain providers) |
+| `.terraform/modules/modules.json` | the module versions actually installed (exact pins for registry modules with a range constraint) |
+| provider schemas | which names are blocks or attributes, list/set/map nesting, computed attributes, data source shapes. AWS: the `tfaws` generated bundle (buldoz-aws, MPL package). Other providers, or another AWS version: a recording (`bdz-registry record`, tf-aws step 4), cached by zip hash. Recording starts the provider binary once, after the signature check of 13 § Providers. `--offline` uses the cache or fails. |
+| registry bundles (`[registries]`, or `--registries ns=path`) | the target types: class and property names (`names`), `methods` (12 § A9), read-only and required properties, autoname facts, and the **tfmap** |
+
+## CLI
+
+```
+bdz convert <dir> [--lang python|typescript] [--out <dir>] [--dry-run]
+                  [--env <name>=<file.tfvars>]… [--stack <name>] [--project <name>]
+                  [--registries <ns>=<path>]… [--kind <provider>=<key>]… [--offline]
+                  [--prefer-native] [--fail-on-todo] [--report <file>] [--json]
+```
+
+- `<dir>` is the root module. `--out` defaults to `<dir>/buldoz`. The
+  converter refuses to write into a non-empty directory unless it holds an
+  earlier conversion's `tf-address-map.json` (a re-run overwrites only
+  generated files).
+- `--dry-run` writes nothing. It prints the report (human text, or one
+  `convert.report` event with `--json`) and exits.
+- `--prefer-native` keeps a resource native even when it sets an attribute
+  with no CloudFormation equivalent, dropping that attribute with a `TODO`.
+  The default falls the resource back to `tfaws`; see ◆3 and
+  [§ Unmappable attributes](#unmappable-attributes).
+- Exit status: 0 when the program was written (or, with `--dry-run`, could
+  be), even with `TODO`s; 1 on an error (unparsable file, a module the
+  configuration cannot load); 3 with `--fail-on-todo` when anything needs a
+  human.
+- `bdz convert` is a lazy subcommand of the engine CLI: the `--help` and
+  `--version` budget (13) stays untouched.
+
+## Pipeline
+
+```
+parse (HCL → syntax tree with positions and comments)
+  → load (root + local modules + fetched modules → configuration model)
+  → evaluate (partial evaluation: known / unknown / symbolic values)
+  → classify (tfmap: each resource and data source → target, each attribute → path + transform)
+  → lower (language-neutral program model: statements, expressions, components, comments)
+  → print (Python | TypeScript)  +  address map  +  report
+```
+
+- The **configuration model** is Terraform's (blocks, references,
+  meta-arguments), with source ranges on every node.
+- The **program model** is the converter's own small AST. It holds
+  declarations, loops, conditionals, calls, literals, references, f-string
+  parts and comments. It is language-neutral: the two printers are its only
+  language-specific code. It is not the IR; the IR comes from running the
+  generated program.
+- Package: `packages/buldoz-convert` in this repository (◆5), Python, with no
+  dependency on any provider package. It reads bundles through
+  `buldoz_core.registry` and records schemas through `buldoz-registry`.
+
+## HCL parsing
+
+The parser must give a full expression tree (templates with `%{ }`
+directives, heredocs, for-expressions, splats), source positions for the
+origin comments, and preferably comments, so the user's own comments carry
+over.
+
+| Candidate | Licence | Fidelity | Positions, comments | Cost |
+|---|---|---|---|---|
+| **tree-sitter-hcl** (PyPI `tree-sitter-hcl` 1.2.0 + `tree-sitter` 0.27) | Apache-2.0 grammar, MIT bindings | concrete syntax tree of the whole language (templates, heredocs, for, splats); error-tolerant, so a broken file still yields a partial tree and a precise error | yes, both | compiled wheels; the same grammar has Rust bindings for a Rust engine later |
+| **python-hcl2** (8.3.0) | MIT | its dict API turns expressions back into `"${…}"` strings that would need parsing again; its Lark tree has structure. Template directive coverage to be checked. | positions on the Lark tree; comments dropped by the lexer | pure Python |
+| **Go helper over hashicorp/hcl v2** (+ `terraform-config-inspect`) | MPL-2.0 (unmodified library; notices shipped) | the reference implementation | yes; comments need hclwrite | a Go toolchain in CI and a binary per platform to ship, beside a Python prototype and a planned Rust engine |
+
+**Proposal (◆1):** tree-sitter-hcl. Add a **dev-only fidelity oracle**: a CI
+job parses the golden corpus with hashicorp/hcl (`go run` of a 50-line
+dumper, not shipped) and compares the expression trees, so grammar gaps
+surface as test failures. python-hcl2 is the fallback if the wheels prove a
+problem on some platform.
+
+## Partial evaluation
+
+The evaluator gives every expression one of three statuses:
+
+- **known**: a value, computed at convert time;
+- **config-dependent**: known at synth through `Config` (a variable);
+- **unknown**: depends on a resource attribute or a data source.
+
+It implements Terraform's type conversions (cty) and the built-in functions
+over known values: Python versions of the Terraform functions, tested
+against vectors recorded from `tofu console`.
+
+Where it is used:
+
+- **Classification.** It finds which resources a `count`/`for_each` can
+  create, which branch of a conditional is live, and which attributes are
+  set to what. This is needed to pick a target type.
+- **Registry-module specialization**
+  (§ [Registry and git modules](#registry-and-git-modules)).
+- **Folding when it reads better**: a literal `jsonencode({...})` into an
+  object property, `toset([...])` of literals, `"${"a"}b"`. It does not
+  fold away variables. Converted root and local modules stay generic and
+  read config, so the program keeps its parameters.
+
+**Binding-time analysis** (for specialization) marks each module input:
+
+- **structural** if it reaches a `count`, a `for_each`, a conditional that
+  selects resources, blocks or `dynamic` content, or a nested module call's
+  structural input;
+- **data** otherwise (it only flows into property values).
+
+## Expressions
+
+| HCL | Python | TypeScript | Notes |
+|---|---|---|---|
+| `aws_s3_bucket.logs.arn` | `logs.arn` | `logs.arn` | the attribute through the tfmap's `refs` (`id` is per type: a name, an ARN, a URL, a composite) |
+| `aws_subnet.private[*].id` | `[s.subnet_id for s in private]` | `private.map((s) => s.subnetId)` | also legacy `.*` |
+| `[for s in var.subnets : s.cidr if s.public]` | list comprehension | `.filter().map()` | `{for …}` → dict comprehension; grouping `...` → a `_tf.group_by` helper |
+| `"${var.name}-logs"` | `f"{name}-logs"` | `` `${name}-logs` `` | tokens carry unknowns (12 § A3) |
+| `%{ if … }` / `%{ for … }` in strings | an expression when the condition or collection is known at synth; otherwise `buldoz.fn.templatefile` over the inline text | same | |
+| `cond ? a : b`, `cond` known at synth | `a if cond else b` | `cond ? a : b` | |
+| `cond ? a : b`, `cond` unknown | `cel("cond ? a : b", …)` | `b.cel(…)` | lazy, evaluated by the engine (12 § B3) |
+| `count.index`, `each.key`, `each.value` | the loop variables | same | |
+| `local.x` | a module-level variable (or a local in a component's `__init__`) | `const` | topologically sorted, source order otherwise |
+| `var.x` (root) | `config.require("x")` / `.get("x", default)`, typed (`require_int`, `get_bool`, `get_object`) | `config.require*` | `sensitive = true` → `require_secret` (the value becomes `{ secret = "…" }` in `buldoz.toml`; never copied from tfvars, flagged); `validation` blocks → a synth-time check raising with the error message |
+| `var.x` (module) | a typed keyword parameter, with the default | same | |
+| `path.module`, `path.root` | `Path(__file__).parent` / the project root | `new URL(".", import.meta.url)` | `path.cwd` flagged |
+| `terraform.workspace` | `config.get("workspace", "default")`, one `[env.<ws>]` per workspace given | same | |
+| `output` (root) | `export(name, value)` | `b.export(…)` | `sensitive = true` → `Output.secret` |
+| `output` (module) | a component attribute | same | |
+
+**Functions** follow a ladder; the first rung that fits wins:
+
+1. **Known at synth: the language.** String and collection functions
+   (`format`, `join`, `split`, `replace`, `lower`, `merge`, `concat`,
+   `flatten`, `lookup`, `element`, `keys`, `zipmap`, `coalesce`, `try`,
+   `can`, `tolist`/`toset`/`tomap`, …) become Python/TS expressions or small
+   helpers in the generated `_tf` module (`flatten`, `setproduct`,
+   `chunklist`, Terraform's `merge` precedence). Pure functions with an
+   unambiguous stdlib equivalent (`uuidv5`, `urlencode`, `filesha256` over a
+   file read at synth) go here too.
+2. **String building over unknowns** (`format`, `join` of a known-length
+   list): an f-string or template literal, which gives an `interp`.
+3. **A built-in catalog function** (`buldoz.fn.*`: base64, JSON/YAML,
+   hashes, CIDR, `templatefile`, `timeadd`, `formatdate`) evaluated by the
+   engine, so unknown arguments are fine. Two known differences are fixed or
+   flagged:
+   - `jsonencode` is JCS. Where the target property is an object, it
+     disappears altogether (the tfmap's `json_string` codec).
+   - `cidrsubnet` needs a canonical prefix: a literal is canonicalized, an
+     unknown is flagged.
+4. **A provider function**: `provider::aws::arn_parse` becomes
+   `aws.fn.arn_parse` if the native bundle declares it, else
+   `tfaws.fn.arn_parse` (free through the plain path, 20).
+5. **Inspection of unknowns** (`split`, `element`, `length`, `regex`,
+   `substr`, comparisons over a resource attribute): `cel(…)` with the
+   operands in `env` (CEL's string extension covers most of these).
+6. **No equivalent by design**:
+   - `timestamp()`, `plantimestamp()` → `bdz:Timestamp` (U5);
+   - `uuid()` → `buldoz.unique` (U2);
+   - `bcrypt` → a generator (U3);
+   - `file()`, `fileset()`, `filebase64()` → reads at synth (allowed, 06);
+   - `base64gzip` → refused by the line (gzip, 20); kept only when the
+     input is known, with a perpetual-diff warning;
+   - `sensitive()` / `nonsensitive()` → `Output.secret` / `Output.unsecret`.
+
+   A target that is not built yet becomes a `TODO` carrying the expression.
+7. **`TODO`**: the original expression kept in a comment, and the property
+   set to `None` (Python) or `undefined` (TS) so the program still runs.
+
+## Blocks and meta-arguments
+
+| Terraform | Buldoz | Notes |
+|---|---|---|
+| `count = n` | `for i in range(n): X(name, key=str(i), …)` | address `name:i` |
+| `count = cond ? 1 : 0` (an on/off toggle; also `count = 1`) | `if cond:` (or unconditional), **no key** | address `name`; the map turns `name[0]` into it |
+| `for_each = set/map` | `for k, v in …: X(name, key=slug(k), …)` | keys outside 01's key charset are slugged (§ [Addresses](#addresses-and-the-address-map)) |
+| `depends_on = [aws_x.y]` | `depends_on=[y]` | |
+| `depends_on = [module.m]` | `depends_on=[m]` | needs the front-end delta "a component in `depends_on` stands for its resources" (Pulumi's semantics); until then `[*m.resources]` |
+| `provider = aws.use1` | `provider=use1` | |
+| `lifecycle.prevent_destroy` | `protect=True` | |
+| `lifecycle.ignore_changes = [a, b.c]` / `all` | `ignore_changes=[mapped paths]` / `"all"` | paths through the tfmap; an attribute with no target path is dropped with a note |
+| `lifecycle.replace_triggered_by` | `replacement_trigger` / `replace_on` | a whole resource → its primary identifier; an attribute → that ref |
+| `lifecycle.create_before_destroy` | nothing, or `delete_before_replace` | Buldoz's default (12 § A6) is kept. `true` on a literal natural key is refused by the planner (01), so it is dropped and flagged. `false` where Buldoz would create first → `delete_before_replace=True`. |
+| `precondition` / `postcondition` | a synth-time check when its operands are known at synth; otherwise a `TODO` (CEL policies come later) | |
+| `timeouts { create = "30m" }` | `custom_timeouts=CustomTimeouts(create="30m")` | |
+| `dynamic "rule" { for_each … content {…} }` | a comprehension building the list property (or a loop of `add_<item>` calls on a folded parent) | |
+| `provisioner "local-exec"` | `bdz.Command` (19 § Migration: `command` → `create`, `when = destroy` → `delete`, `environment`, `working_dir` → `dir`) | the `[providers]` line for `buldoz:command` is added |
+| `provisioner "remote-exec"` / `"file"` / `connection` | `TODO` with the commands; suggests `bdz.Command` over ssh or a project provider | |
+| `moved { from, to }` | address-map entries for **both** addresses (tfstate may still hold the old one) | no alias in code: the program is new |
+| `import { to, id }` | `import_=Adopt(identifier)` on the target, the id translated by the tfmap's `import` rule | the user declared the adoption, so it stays visible in the code |
+| `removed { from; lifecycle { destroy = false } }` | address-map `skip` entry | the importer leaves the object alone |
+| `check` blocks | report only | |
+| `terraform { required_providers }` | `[providers]` (plain providers with their exact version from the lock file) | |
+| `terraform { backend }` | report: where the state is, for `bdz import terraform`; a suggested `[store]` | |
+
+## Providers, backends and credentials
+
+- **Default provider.** The unaliased `provider "aws"` becomes config keys
+  `aws:region`, `aws:account`, `aws:default_tags` when its settings are known
+  at convert time (the front-end builds `aws.default` from them, 12 § B6).
+  Otherwise it becomes an explicit `aws.Provider("default", …)`.
+- **Aliased providers.** Each becomes `aws.Provider("<alias>", …)`, and each
+  resource gets `provider=`.
+- **Account.** It is required (01: part of every pid) and Terraform does not
+  state it. The converter takes it from `allowed_account_ids`, else from a
+  literal `assume_role.role_arn`, else writes a config key
+  (`<alias>_account`) left empty for `bdz import terraform` to fill from the
+  ARNs in state.
+- **Per-resource region** (provider v6 `region` argument): one extra backend
+  per (account, region) pair seen (tf-aws ◆7: one backend, one region).
+- **Credentials never go into the program** (12 § B6). `assume_role`,
+  `profile` and `web_identity` become a `[credentials."aws.<alias>".*]` block
+  in `buldoz.toml` (10). Static keys are refused and flagged, never copied.
+  A `role_arn` computed from a resource (`arn:aws:iam::${aws_organizations_account.this.id}:role/…`)
+  becomes a config-built ARN, flagged.
+  - Dependency: the `assume_role` and `profile` credential sources are not
+    built yet (buldoz#40, first gap).
+- **`default_tags`** go into the provider's `default_tags`. **`ignore_tags`**
+  is partial ownership of foreign tags: flagged.
+- **Module `providers = { aws.x = aws.y }`** passes providers to the
+  component (`opts=ResourceOptions(providers={"x": y})`), and the module's
+  `configuration_aliases` become those names inside the component.
+
+## Types: the mapping and the fallback ladder
+
+### The ladder
+
+For each Terraform resource:
+
+| Rung | Target | When | In code |
+|---|---|---|---|
+| 1 | `aws:` CloudFormation type, native tier | tfmap relation `same`, every attribute set maps (or `--prefer-native`) | `aws.<svc>.<Type>(…)` |
+| 2 | same `aws:` type, Cloud Control tier | same, the type or a property is not native | identical code: the provider falls back per resource (aws-coverage ◆1); the report names the tier and its caveats (`cc_update = N`: every change replaces) |
+| 3 | a parent's property | relation `property`, the parent declared in the program | constructor argument or `set_<prop>`/`add_<item>` on the parent (12 § A9) |
+| 4 | a Buldoz mechanism | group 3 | [§ Group 3](#group-3-not-resources-in-buldozs-model) |
+| 5 | `tfaws:<tf_type>` | no CloudFormation equivalent and no mechanism; an unmappable attribute that holds state; a `property` whose parent the program does not declare; a mechanism not built yet | `tfaws.aws_x(…)` with Terraform's attribute names, as-is (the form the first real port used); the `[providers] tfaws` line added |
+| 6 | `TODO` stub | nothing above applies (a provider schema that cannot be had offline, a parse failure) | a comment with the original block and a `raise NotImplementedError` guard behind a flag |
+
+Native and Cloud Control give the same code. The tier is the provider's
+choice per resource and can change as types are promoted, without touching
+the converted program.
+
+### The tfmap artifact
+
+**Where.** Generated drafts and curated overlays live in buldoz-aws
+`registry/tfmap/`, next to the mappings and curated layers. The build writes
+`tfmap.json` into the `aws` bundle:
+
+- it is listed in the manifest's `files` with its hash, like `vectors.json`
+  and `provenance.json`;
+- it is **not** covered by the root hash. It is convert-time knowledge, so
+  editing it must not move every program's registry pin or raise the plan's
+  registry banner.
+
+The engine owns the format (`docs/specs/m0/tfmap.schema.json`, plus an 11
+delta). The fake bundle carries a tfmap for the fake's plain twin, and the
+converter's engine tests run on it.
+
+**Format** (one entry per Terraform type):
+
+```jsonc
+{
+  "tfmap_version": 1,
+  "provider": "hashicorp/aws",                 // registry namespace/name; host-independent
+  "tested_against": ["5.100.0", "6.75.0"],     // schema versions the curated entries were checked on
+  "types": {
+    "aws_sqs_queue": {
+      "target": { "type": "aws:AWS::SQS::Queue" },
+      "attrs": {
+        "name":                       { "path": ["QueueName"] },
+        "name_prefix":                { "autoname_prefix": true },          // name omitted → autoname with this prefix (12 § A5)
+        "visibility_timeout_seconds": { "path": ["VisibilityTimeout"] },
+        "redrive_policy":             { "path": ["RedrivePolicy"], "codec": "json_string" },
+        "tags":                       { "tags": true },                    // map form (12 § B6)
+        "policy":                     { "split": "aws_sqs_queue_policy" }  // inline attr → its own node
+      },
+      "refs":   { "id": ["QueueUrl"], "url": ["QueueUrl"], "arn": ["Arn"], "name": ["QueueName"] },
+      "import": { "identifier": { "QueueUrl": "$id" } },                   // TF import id → primary identifier
+      "drop":   { }                                                        // behaviour-only attrs, with the reason
+    },
+    "aws_iam_role_policy_attachment": {
+      "target": { "property": ["ManagedPolicyArns"], "parent": "aws_iam_role",
+                  "parent_by": { "role": "name" }, "item": "$policy_arn", "exclusive": true }
+    },
+    "aws_s3_bucket_versioning": {
+      "target": { "property": ["VersioningConfiguration"], "parent": "aws_s3_bucket",
+                  "parent_by": { "bucket": "id" } },
+      "attrs": { "versioning_configuration.status": { "path": ["Status"] } }
+    },
+    "aws_internet_gateway": {
+      "target": { "type": "aws:AWS::EC2::InternetGateway",
+                  "extra": [{ "suffix": "attachment", "type": "aws:AWS::EC2::VPCGatewayAttachment",
+                              "when": "vpc_id", "props": { "VpcId": "$vpc_id", "InternetGatewayId": "$self.InternetGatewayId" } }] }
+    },
+    "aws_s3_object":                  { "target": { "mechanism": "asset" } },
+    "aws_acm_certificate_validation": { "target": { "mechanism": "settle", "of": "certificate_arn" } },
+    "aws_default_vpc":                { "target": { "mechanism": "adopt_default", "type": "aws:AWS::EC2::VPC" } }
+  }
+}
+```
+
+**Transform vocabulary** (closed, versioned with `tfmap_version`):
+
+- `path`: rename and nesting (`a.b` attribute paths on the Terraform side,
+  JSON Pointer-like arrays on the CloudFormation side).
+- Nested blocks: a single block becomes an object, a list or set of blocks
+  becomes a list of objects.
+- `codec`: `json_string` ↔ object, which is what IAM, SQS and SNS policy
+  documents need.
+- `value`: an enum or bool remap, e.g. `enabled = true` → `Status: "Enabled"`.
+- `tags`: map ↔ `[{Key, Value}]`.
+- `autoname_prefix`.
+- `split`: an inline attribute becomes its own node.
+- `extra`: one Terraform resource becomes several nodes.
+- `drop`: a behaviour-only attribute, with its reason (`force_destroy`,
+  `skip_destroy`, `apply_immediately`, `wait_for_*`).
+- `state_only`: no CloudFormation equivalent, but cloud state (§ [Unmappable attributes](#unmappable-attributes)).
+
+An attribute missing from an entry counts as unmapped. An entry whose
+`tested_against` does not cover the configuration's provider version is used
+with a warning.
+
+**How it is made** (buldoz-aws, like the mapping drafts of aws-coverage):
+
+- **Type level.** The ranking's `tf_type → cfn_type, relation` columns
+  (785 types; `mapped_by` hand 662, heuristic 64) give the type entries.
+  Unranked types get the same service + name heuristic.
+- **Attribute level.** A generator matches the tfaws generated bundle's
+  attribute tree against the CloudFormation schema: snake ↔ Pascal names,
+  the `names` table, units in names, nesting by shape.
+- **Curated overlays** fix what the generator gets wrong. They are reviewed
+  against vectors: a Terraform resource's planned values (recorded with
+  `PlanResourceChange` through the tfaws plain path) must convert to the
+  same cloud object as the native resource. On Floci, the round trip of
+  § [Testing](#testing) checks it end to end.
+- **Order**: by usage, like the native batches. Ranks 1–50 first, the
+  `property` rows with them (attachments, the S3 splits, which add up to
+  more uses than `aws_s3_bucket` itself), then by batch. A type without a
+  curated entry still converts through its generated one, flagged
+  `generated` in the report.
+
+**Licence (◆2).** The tfmap holds Terraform type and attribute names and
+their structure, and none of the schema's descriptions. Two options:
+
+- **Apache-2.0 inside the `aws` bundle** (proposed): names and shapes are
+  interface facts;
+- **beside the tfaws generated bundle in its MPL package**, matching how the
+  schema itself ships.
+
+This ties to aws-coverage ◆10 (Terraform's provider as documentation or not
+at all).
+
+### Relation `property`: folding into the parent
+
+- **Parent in the program.** The parent is found through the reference that
+  names it, in the tfmap's `parent_by` (`role = aws_iam_role.worker.name`).
+  The child becomes:
+  - a constructor argument when the child is unconditional and in the same
+    module;
+  - otherwise a `set_<prop>` / `add_<item>` call (12 § A9). These may come
+    from anywhere before synth ends, including inside a loop or a module
+    given the parent.
+
+  References through module outputs are followed to the resource. A module
+  component exposes the resource objects its outputs name, so a root-level
+  `aws_s3_bucket_versioning` on `module.s3.bucket_id` becomes
+  `s3.bucket.set_versioning(…)`.
+- **Exclusive lists.** Folding `aws_iam_role_policy_attachment` into
+  `ManagedPolicyArns` makes the list exclusive, so a policy attached by hand
+  is detached. The report says so per parent. The `*_exclusive` types say it
+  outright and need nothing more.
+- **Parent not in the program.** This covers another stack, a data source,
+  and a parent that falls back itself. Partial ownership is not designed
+  (12 § A9), so the child goes to `tfaws:` (rung 5), flagged.
+
+### Group 3: not resources in Buldoz's model
+
+| Terraform | Mechanism | Built today? | Until it is |
+|---|---|---|---|
+| `aws_s3_object`, `aws_s3_bucket_object`, `aws_dynamodb_table_item` (data) | assets (U8) for files; items: `TODO` | no | `tfaws:` |
+| `aws_acm_certificate_validation`, `aws_ses_domain_identity_verification` (waits) | no node: dependents get `depends_on=[Settle(cert, …)]` (D7); refs to the wait's outputs become the certificate's | no | `tfaws:` |
+| `aws_default_vpc`/`_subnet`/`_security_group`/`_route_table`/`_network_acl` | the CloudFormation type with `import_=Adopt(…)` and `retain_on_delete=True` (Terraform never deletes them); the identifier comes from the importer | adopt: yes | — |
+| `aws_ec2_tag`, `aws_autoscaling_group_tag`, provider `ignore_tags` (foreign tags) | partial ownership (not designed) | no | `tfaws:` |
+| `*_exclusive` (`aws_iam_role_policy_attachments_exclusive`, …) | the parent's list property, exclusive by nature | yes | — |
+| `aws_lambda_invocation` (an effect) | `bdz.Command`, or a data source when only the result is read (D6) | Command: yes (PP4) | — |
+| accepters, account and organization settings (group 2: real objects CloudFormation does not model) | native types of the G2 batches (aws-coverage) | no | `tfaws:` |
+
+### Unmappable attributes
+
+Some attributes have no CloudFormation path. A `drop` attribute is pure
+Terraform behaviour, and dropping it is always fine (`force_destroy` reads as
+"the engine empties the bucket", a note). A `state_only` attribute holds
+cloud state that CloudFormation does not model. If a resource sets one to a
+non-default value, keeping it native would silently lose that state.
+Proposal (◆3): **such a resource falls back to `tfaws:`**, flagged with the
+attribute. `--prefer-native` keeps it native and leaves a `TODO` at the
+attribute instead. Each flagged attribute is input to aws-coverage's
+property track.
+
+### Data sources
+
+| Data source kind | Target |
+|---|---|
+| `aws_iam_policy_document` (pure) | a **literal dict** in the code, rendered by the data source's own rules (default `Effect`, empty `Sid`, single values as strings, set ordering). The rules are pinned by vectors recorded through the tfaws plain path (`ReadDataSource`), so the document equals the policy Terraform wrote. `source_policy_documents`/`override_*` merge at convert time when known, else `TODO`. |
+| `aws_caller_identity`, `aws_region`, `aws_partition` | the backend's `account`, `region` and `partition` (known at plan, part of every pid) |
+| a single object by id or filters that has a CloudFormation type (`aws_vpc`, `aws_subnet`, `aws_iam_role`, …) | `Type.get(name, id)` (inventory RPC, lock-pinned) when the id is known; a filter becomes `buldoz.inventory(type, filter)` |
+| lookups that read the world (`aws_ami`, `aws_availability_zones`, `aws_ssm_parameter`, `aws_secretsmanager_secret_version` (→ a `secret` ref, never a value), …) | the provider's lookups (`aws.ec2.get_ami`, 12 § B7), lock-pinned |
+| anything else | `tfaws` data source as a lookup (`ReadDataSource`, 05 operation mapping), lock-pinned |
+| `terraform_remote_state` | in the same conversion run (several dirs) → `StackReference(stack).get_output(…)`. Otherwise (◆4) a generated `@buldoz.data_source` reading the outputs from the S3 or local tfstate (lock-pinned, an interim bridge), or a `TODO` naming the stack to migrate. |
+| `external` | a generated `@buldoz.data_source` running the program (D6) |
+
+Dependency: lookups served **through providers** are not built. The engine's
+`ProviderResolver` serves only `inventory` today; the native AWS lookups and
+the plain `ReadDataSource` path are both needed
+(§ [Dependencies](#dependencies-on-other-work)).
+
+### Utility providers
+
+These follow utilities.md's migration table:
+
+- random → `buldoz.unique` (U2) or `bdz:Password`/`bdz:Bytes` (U3);
+- `null_resource`/`terraform_data` → the consumers' `replace_on`, or
+  `bdz.Command` when a provisioner is attached;
+- `time_*` → `bdz:Timestamp` and `lifecycle.rotate`;
+- `local_file` → an export plus `[outputs] files`;
+- `template_file` → `buldoz.fn.templatefile`;
+- `tls_*` → `bdz:` generators;
+- `archive_file` → an asset;
+- `http`, `dns` → `bdz.*` lookups;
+- `cloudinit` → the opt-in function provider.
+
+The converter checks the pinned bundles for each target (the built-in `bdz`
+bundle, the `buldoz` functions bundle). When a target is missing, it falls
+back to the plain provider (`tfrandom:`, `tftls:`, …), which is utilities'
+own interim answer, and flags it.
+
+### Other providers
+
+The generic plain path works for any provider:
+
+- kind `tf<local name>` (`google` → `tfgoogle`), or the `[providers]` key
+  the user passes with `--kind google=gcp`;
+- classes and attributes as-is (`tfgoogle.google_compute_network(…)`), with
+  the identity mapping: no tfmap needed;
+- `[providers]` with the source and the exact version from
+  `.terraform.lock.hcl`.
+
+A provider with native Buldoz types (GCP and Azure later, multicloud D3)
+publishes its own tfmap, and its types climb the same ladder.
+
+## Modules
+
+### Local modules
+
+`source = "./modules/x"` (or `../`) becomes one file:
+
+- `modules/x.py` (`modules/x.ts`), holding a component class, `X`;
+- variables become typed keyword parameters with their defaults;
+- outputs become attributes;
+- resources become children (`parent=self`);
+- nested modules become nested components;
+- `count`/`for_each` on the call becomes a loop of components with keys;
+- `providers = {…}` becomes the component's providers.
+
+A module that declares **no resource** (only locals and outputs: a
+conventions module) becomes a plain function returning a small dataclass.
+It contributes no address segment. A module called from several places is
+converted once.
+
+### Registry and git modules
+
+1. **Pin.**
+   - The exact version comes from `.terraform/modules/modules.json`, else
+     the highest version matching `version =` (registry protocol, recorded
+     in the report).
+   - A git source needs a `ref` (tag or commit); its commit is recorded.
+     An unpinned ref is converted with a warning.
+2. **Fetch** into a cache keyed by source and version. The download is
+   untrusted data: archive path checks, a size cap, no symlinks out, nothing
+   run, only parsed.
+3. **Specialize** to the call, with binding-time analysis (§ [Partial evaluation](#partial-evaluation)):
+   - structural inputs are bound to the call's values: resources with a
+     statically zero or empty `count`/`for_each` are dropped, known
+     conditionals and `dynamic` blocks folded, unused variables and outputs
+     removed;
+   - data inputs stay parameters.
+
+   Calls with the same structural values share one specialized component. A
+   structural input that is not known at convert time (it depends on a
+   resource) is kept generic, flagged.
+4. **Write** `modules/<registry ns>_<name>.py` (`terraform_aws_modules_vpc.py`).
+   Its header names the source, version, commit or archive hash, and the
+   calls it was specialized for. The result is the user's code, not a copy
+   of upstream: their licence notice (Apache-2.0 for terraform-aws-modules
+   and cloudposse) is kept in the header.
+5. **Failure** (no network with `--offline` and no cache, an unparsable
+   module, an unknown provider): a `TODO` stub component with the same
+   parameters and outputs (from the module's `variables`/`outputs` if
+   readable), raising at synth. The report lists it.
+
+### Curated components (later)
+
+A curated Buldoz component replaces a module call whose source and version
+range it declares (for example terraform-aws-modules/vpc). Its inputs map to
+the component's arguments, and it ships its own address map from module
+internals to its resources, so the import still adopts everything. Which
+modules to curate first needs **module popularity**. `module-usage.json`
+lists the 202 module repositories surveyed (59 terraform-aws-modules, 143
+cloudposse) and the resource types they use, not how often each module is
+called. Adding the registry's download counts to the ranking script gives
+the order.
+
+## Addresses and the address map
+
+### Deriving addresses
+
+- **Name.** The Terraform resource name, if it fits 01's name grammar;
+  a leading `_` is dropped.
+- **Name collisions.** Terraform names are unique per type, Buldoz addresses
+  per stack. The very common `this`, from registry modules, is the usual
+  case. Two nodes with the same name in one scope become
+  `<name>-<type stem>`, the stem being the CloudFormation type's last
+  segment in kebab case (`this-role`, `this-managed-policy`). A tie on that
+  takes the Terraform type.
+- **Modules.** A module call's name is the component's segment:
+  `module.vpc.aws_subnet.private` → `vpc/private`.
+- **Keys.** `count` gives `:<index>`. `for_each` gives `:<key>` when the key
+  fits the key charset (`[A-Za-z0-9_.@+=-]`). Otherwise the key is slugged:
+  other characters become `-`, with an 8-hex digest of the original key
+  when slugs collide (`arn:aws:iam::aws:policy/ReadOnlyAccess` →
+  `arn-aws-iam--aws-policy-ReadOnlyAccess`). The front-end refuses an
+  invalid key instead of mangling it (01), so the generated code calls the
+  `_tf.key()` helper and the map records the rule.
+- **Python and TS identifiers** come from the same names (snake_case,
+  keyword suffix), and are unique per scope.
+
+### Format
+
+`tf-address-map.json`, written next to the program. JSON with sorted keys,
+schema `docs/specs/m0/tf-address-map.schema.json`, owned by the engine as a
+contract shared with the importer.
+
+```jsonc
+{
+  "address_map_version": 1,
+  "source": { "root": ".", "sources_hash": "sha256:…" },        // the .tf files converted
+  "stack": "demo",
+  "entries": [
+    { "tf": "aws_sqs_queue.jobs",
+      "nodes": [{ "address": "jobs", "type": "aws:AWS::SQS::Queue", "backend": "aws.default" }] },
+    { "tf": "module.alarms[0].aws_cloudwatch_metric_alarm.depth",
+      "nodes": [{ "address": "alarms/depth", "type": "aws:AWS::CloudWatch::Alarm", "backend": "aws.default" }] },
+    { "tf": "aws_subnet.private[<i>]",                            // instance pattern, expanded against the state
+      "nodes": [{ "address": "private:<i>", "type": "aws:AWS::EC2::Subnet", "backend": "aws.default" }] },
+    { "tf": "aws_iam_role_policy.inline[<k>]", "key": "slug",
+      "nodes": [{ "address": "inline:<k>", "type": "aws:AWS::IAM::RolePolicy", "backend": "aws.default" }] },
+    { "tf": "aws_internet_gateway.main",
+      "nodes": [{ "address": "main", "type": "aws:AWS::EC2::InternetGateway", "backend": "aws.default" },
+                { "address": "main-attachment", "type": "aws:AWS::EC2::VPCGatewayAttachment", "backend": "aws.default" }] },
+    { "tf": "aws_iam_role_policy_attachment.worker[<k>]",
+      "property_of": { "address": "worker", "path": ["ManagedPolicyArns"], "item": "$policy_arn" } },
+    { "tf": "aws_iam_role.legacy_name", "moved_to": "aws_iam_role.worker" },
+    { "tf": "aws_s3_bucket.scratch", "skip": "removed block" },
+    { "tf": "data.aws_caller_identity.current", "skip": "data source" }
+  ]
+}
+```
+
+- **Patterns.** `<i>` and `<k>` stand for the instance key in the state. A
+  pattern is used when the instances are not enumerable at convert time:
+  keys from a variable without a value, from a lookup. Explicit entries win
+  over patterns.
+- **What the importer does with it**:
+  - for each state instance, find its entry and target nodes;
+  - compute each node's identifier from the instance's attributes by the
+    tfmap's `import` rules;
+  - adopt it under the new address;
+  - for `property_of`, check that the item is in the parent object it
+    adopted, which keeps the plan zero-diff;
+  - report every state instance no entry covers.
+
+  How adoption is recorded (rows written into the store, or adopt
+  declarations) is the importer's design. This map is the whole contract.
+- **Stable across re-runs.** The same input gives a byte-identical map and
+  program, which makes re-conversion after a Terraform edit a reviewable
+  diff.
+
+## Output layout and code style
+
+```
+buldoz/
+  buldoz.toml            project, [config] from tfvars, [env.*] from --env files, [providers], [registries],
+                         [credentials.*] from provider assume_role/profile, a commented [store] suggestion
+  main.py                the root module (or one module per .tf file, below)
+  network.py, iam.py     one per root .tf file when the files' references form no cycle; files in a cycle merge
+  modules/
+    queue_alarms.py      a local module: component class
+    terraform_aws_modules_vpc.py   a registry module, specialized; header names source, version, hash, calls
+  _tf.py                 small helpers the code uses (key slug, merge, flatten, group_by), owned by the user
+  tf-address-map.json    for bdz import terraform
+  CONVERSION.md          the report's checklist (what needs a human), to delete when done
+```
+
+TypeScript gives the same tree with `.ts` files and a `deno.json`.
+
+Style rules:
+
+- **Idiomatic first.** Snake_case properties from the bundle's `names` in
+  Python, camelCase in TS (12 § C2). Map-form tags. Nested constructor
+  arguments over `set_` calls when both work. Literals folded where that
+  reads better. Loops stay loops: no unrolling.
+- **Origin comments.** Each declaration is preceded by
+  `# main.tf:12 aws_s3_bucket.logs`. The user's own HCL comments are carried
+  to the same place.
+- **Deterministic printer**, in the formatting `ruff format` and
+  `deno fmt` leave unchanged, so goldens compare bytes.
+- **The generated program must synth** with zero `fe.*` errors under
+  `buldoz.testing.synth` and Deno's `testing.synth`, and pass `ruff check`
+  and `deno check` with `bdz sdk stubs`.
+
+**Example.** Input:
+
+```hcl
+# main.tf
+variable "stage" { type = string }
+
+data "aws_iam_policy_document" "assume" {
+  statement {
+    actions = ["sts:AssumeRole"]
+    principals {
+      type        = "Service"
+      identifiers = ["lambda.amazonaws.com"]
+    }
+  }
+}
+
+resource "aws_iam_role" "worker" {
+  name               = "worker-${var.stage}"
+  assume_role_policy = data.aws_iam_policy_document.assume.json
+}
+
+resource "aws_iam_role_policy_attachment" "worker" {
+  for_each   = toset(["arn:aws:iam::aws:policy/AWSLambdaExecute"])
+  role       = aws_iam_role.worker.name
+  policy_arn = each.key
+}
+
+resource "aws_sqs_queue" "jobs" {
+  name                       = "jobs-${var.stage}"
+  visibility_timeout_seconds = 60
+}
+
+module "alarms" {
+  source     = "./modules/queue_alarms"
+  count      = var.stage == "prod" ? 1 : 0
+  queue_name = aws_sqs_queue.jobs.name
+}
+
+output "queue_url" { value = aws_sqs_queue.jobs.url }
+```
+
+Output (Python):
+
+```python
+"""Converted from Terraform by bdz convert (source: ., see tf-address-map.json)."""
+from buldoz import Config, export
+from buldoz.providers import aws
+
+from modules.queue_alarms import QueueAlarms
+
+config = Config()
+stage = config.require("stage")  # main.tf:2 variable "stage"
+
+# main.tf:4 data "aws_iam_policy_document" "assume"
+assume = {
+    "Version": "2012-10-17",
+    "Statement": [{"Sid": "", "Effect": "Allow", "Action": "sts:AssumeRole",
+                   "Principal": {"Service": "lambda.amazonaws.com"}}],
+}
+
+# main.tf:14 aws_iam_role.worker
+# main.tf:19 aws_iam_role_policy_attachment.worker → managed_policy_arns (exclusive: see CONVERSION.md)
+worker = aws.iam.Role(
+    "worker",
+    role_name=f"worker-{stage}",
+    assume_role_policy_document=assume,
+    managed_policy_arns=["arn:aws:iam::aws:policy/AWSLambdaExecute"],
+)
+
+# main.tf:25 aws_sqs_queue.jobs
+jobs = aws.sqs.Queue("jobs", queue_name=f"jobs-{stage}", visibility_timeout=60)
+
+# main.tf:30 module "alarms"
+if stage == "prod":
+    alarms = QueueAlarms("alarms", queue_name=jobs.queue_name)
+
+export("queue_url", jobs.queue_url)  # main.tf:37 output "queue_url"
+```
+
+The account and region come from `buldoz.toml` (`aws:region`, and
+`aws:account` left for the importer to fill). The address map sends
+`module.alarms[0].…` to `alarms/…` and `aws_iam_role_policy_attachment.worker[<k>]`
+into `worker`'s `ManagedPolicyArns`.
+
+## The report
+
+One JSON document (`--report`, or the `convert.report` event), rendered as
+text on the terminal and as `CONVERSION.md`'s checklist:
+
+- **Summary**:
+  - counts per rung: native, Cloud Control, folded, mechanism, `tfaws`,
+    plain non-AWS, `TODO`;
+  - modules: local, specialized (source, version, hash), stubbed;
+  - functions by ladder rung.
+- **Per resource and data source**: Terraform address, origin `file:line`,
+  target (type, tier, address or parent path), and the reason for any
+  fallback (`no CloudFormation equivalent`, `state_only attribute
+  max_allocated_storage`, `parent not in the program`, `assets not built`,
+  `tfmap entry generated, not curated`).
+- **Needs a human**, the checklist:
+  - `TODO`s;
+  - unknown-dependent expressions turned into `cel()`;
+  - credentials to set up (`assume_role` → `[credentials]`), and empty
+    config keys the importer fills;
+  - sensitive variables (secret refs to create);
+  - provisioners left as `TODO`;
+  - `terraform_remote_state` bridges;
+  - `precondition`s not converted.
+- **Behaviour differences**, each once, with the resources concerned:
+  - lists that became exclusive;
+  - `jsonencode` canonical spelling (a one-time diff only where no semantic
+    normalizer binds the property, 20 § Migration);
+  - replacement order defaults;
+  - `force_destroy`-style drops;
+  - adopt writes the three ownership markers on taggable objects (watch tag
+    quotas and tag policies).
+
+## Testing
+
+**1. Construct cases** (`conformance/fixtures/convert/<case>/`, engine
+repo). Each case holds a small Terraform input, the expected IR and the
+expected address map, against the fake bundle and its tfmap. Each
+case is converted to Python **and** TypeScript; both programs are
+synthesized, and both IRs must equal the expected IR. That is the A8
+discipline: the IR is the language-neutral check, and the printed code is
+golden-compared per language besides. Cases cover:
+
+- every expression and meta-argument row above;
+- the function ladder;
+- the address rules (collisions, slugs, patterns);
+- folding;
+- local modules, specialization and its dedupe.
+
+**2. Parser fidelity.** The golden corpus parsed by tree-sitter-hcl and,
+in the dev-only oracle job, by hashicorp/hcl, with the trees compared. The
+evaluator's Terraform functions are checked against vectors recorded with
+`tofu console`.
+
+**3. Real public stacks** (buldoz-aws, which has the AWS bundle and Floci):
+
+- terraform-aws-modules examples and cloudposse modules (Apache-2.0),
+  pinned by commit and fetched into a CI cache, never vendored;
+- the conversion of every example must produce a program that synths, with
+  its report snapshotted (rung counts) so coverage regressions show;
+- private stacks (the first real port included) are acceptance runs on a
+  laptop only, never committed.
+
+**4. Round trip on Floci** (buldoz-aws, per push for a small set, weekly for
+the corpus):
+
+1. `tofu apply` the stack against Floci (OpenTofu, MPL, run as a tool);
+2. `bdz convert`;
+3. `bdz import terraform` with the address map;
+4. `bdz plan --strict`.
+
+The plan must hold only adopts, and no `adopt_differs` finding
+(01 § Adopt, #40); then `bdz apply` and a second plan must be empty. This
+checks the tfmap's paths, transforms and import rules together, which is
+how curated entries are accepted.
+
+**5. Real AWS**: one round-trip stack in the nightly, on cheap types, once
+import exists.
+
+## Dependencies on other work
+
+| Needed by conversion | State | Without it |
+|---|---|---|
+| `bdz import terraform` (own design, D13) | not designed | the program is written; adoption is by hand (`import_=` per resource), as in the first port |
+| `assume_role` / `profile` credential sources (#40) | not built | a wrapper script hands sessions through `source = "file"` (#40's workaround) |
+| adopt diff in the plan, `adopt_differs` (#40, 01 ◆) | proposal | zero diff is checked by script against the state |
+| lookups served by providers (06 `lookup`: native AWS lookups, plain `ReadDataSource`) | not built (`ProviderResolver` serves `inventory` only) | data sources other than inventory reads become `TODO`s |
+| `depends_on` a component (front-end delta, both languages) | not built | `depends_on=[*m.resources]` |
+| U2 `unique`, U3 generators, U5 timestamp, U7 `bdz.*` lookups, U8 assets, D7 `Settle` | not built | the plain utility providers and `tfaws:` (utilities' interim answer) |
+| `templatefile@1` (FN6) | being built | `TODO` on templates over unknowns |
+| tfmap in the `aws` bundle (buldoz-aws) | this plan | every AWS resource converts to `tfaws:` (rung 5) |
+
+## Build order
+
+Each step is one PR and usable alone. Engine steps test on the fake only;
+AWS content and Floci round trips are in buldoz-aws.
+
+| # | Step | Repos | Done when |
+|---|---|---|---|
+| C0 | This plan | buldoz | merged with ◆ decided |
+| C1 | **Contracts**: `tfmap.schema.json`, the 11 delta (`tfmap.json` in bundles, listed in `files`, outside the root), `tf-address-map.schema.json`; the fake bundle's tfmap and a recorded schema of the fake's plain twin | buldoz (copies in buldoz-python where its loader reads bundles) | CF-01 validates both schemas; the fake bundle builds with its tfmap |
+| C2 | **Parse, load, evaluate**: tree-sitter-hcl front, configuration model (root + local modules), partial evaluator with the Terraform function subset and its `tofu console` vectors, classification through the tfmap, `bdz convert --dry-run` (report only) | buldoz (`packages/buldoz-convert`) | parser corpus + oracle job; evaluator vectors; report snapshot on the fake |
+| C3 | **Python printer, plain targets**: every resource on its plain `tf<name>:` type (identity mapping), expressions, meta-arguments, variables/tfvars → config, outputs → exports, providers → backends and `buldoz.toml`, address map | buldoz | construct cases (Python half) synth to the expected IR; any provider converts end to end on the plain path |
+| C4 | **Native targeting** from the tfmap: rungs 1–3 (types, attribute transforms, `split`/`extra`, folding into parents, exclusivity flags), `--prefer-native`, the report's tiers | buldoz | construct cases on the fake's tfmap |
+| C5 | **AWS tfmap**: generator from the tfaws bundle + CloudFormation schemas + the ranking, curated overlays for ranks 1–50 and their `property` rows, `aws_iam_policy_document` vectors, built into the `aws` bundle | buldoz-aws | public example corpus converts and synths; tfmap coverage table in its plan |
+| C6 | **Local modules** → components; nested modules, loops of modules, provider passing, references through outputs to resources | buldoz | construct cases |
+| C7 | **TypeScript printer** | buldoz (Deno in CI, as the front-end cases) | every construct case: Python and TS synth to the same IR |
+| C8 | **Registry and git modules**: pinning, fetch cache, binding-time specialization, dedupe, stubs on failure | buldoz | specialization cases; terraform-aws-modules/vpc and /iam examples convert in buldoz-aws |
+| C9 | **Data sources and group 3**: policy documents, backend facts, `Type.get`/inventory, lookups (after provider lookups land), `terraform_remote_state` (◆4), group-3 mechanisms as each lands (assets, Settle, unique, generators), `bdz.Command` for provisioners | buldoz, buldoz-aws | construct cases; mechanism rows move from `tfaws` to their target in the snapshot |
+| C10 | **Round trip**: Floci job (`tofu apply` → convert → import → `plan --strict` empty) per push on a small set, weekly on the corpus; one nightly stack on real AWS | buldoz-aws | needs `bdz import terraform` |
+| C11 | **Curated components** for the top modules (popularity from registry downloads added to the ranking), each with its address map | buldoz-aws (or a components package, decided then) | first component replaces terraform-aws-modules/vpc calls with a zero-diff round trip |
+
+C3 comes before C4 on purpose. The plain path needs no mapping, so the
+printer, the address map and the report are proven on the simplest target,
+and it is already the right answer for every non-AWS provider. Native
+targeting is then a classification change, not a rewrite.
+
+## ◆ Decisions for Antoine
+
+1. **HCL parser**: tree-sitter-hcl, plus a dev-only hashicorp/hcl oracle in
+   CI (proposed: full syntax tree, positions and comments, Apache, Rust
+   bindings later). Alternatives: python-hcl2 (pure Python, comments lost),
+   or a shipped Go helper over hashicorp/hcl (reference fidelity, a Go
+   binary per platform).
+2. **tfmap licence and place**: Apache-2.0 in the `aws` bundle (proposed:
+   names and shapes, no descriptions), or in the MPL package beside the
+   tfaws generated bundle. Related to aws-coverage ◆10.
+3. **A resource setting a `state_only` attribute** (cloud state with no
+   CloudFormation path): fall back to `tfaws:` (proposed: nothing lost
+   silently; `--prefer-native` opts out per run), or stay native and leave
+   a `TODO` at the attribute.
+4. **`terraform_remote_state` of a stack not migrated in the same run**: a
+   generated `@buldoz.data_source` reading its outputs from the tfstate,
+   lock-pinned, as an interim bridge for staged migrations (proposed), or a
+   `TODO` until that stack migrates (then `StackReference`).
+5. **Where the converter lives**: `packages/buldoz-convert` in the engine
+   repository behind `bdz convert` (proposed: it reads bundles and records
+   schemas with the engine's tools, and its fixtures sit with the
+   language-neutral cases), or a repository of its own depending on
+   buldoz-core and buldoz-registry. A Rust engine would keep calling the
+   Python converter, as it would `bdz-registry`.

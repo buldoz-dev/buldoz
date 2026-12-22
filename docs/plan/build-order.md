@@ -200,6 +200,16 @@ call node, `fe.sensitive_function_arg`, inspection through lock-pinned
 `hello.registries.buldoz`; the fake's functions in the fake registry
 bundle; the A8 cases) is done.
 
+### Terraform conversion (proposal, design)
+
+`bdz convert`: a one-shot Terraform → Buldoz converter (decided 12-22: no
+HCL front-end) writing a Python or TypeScript program the user owns,
+targeting native `aws:` types through a provider-published Terraform
+mapping (tfmap), with local modules as components, registry modules
+specialized to their call, and an address map for `bdz import terraform`.
+Design, ◆ decisions and its own build order (C0–C11):
+[tf-convert.md](tf-convert.md).
+
 ## Notes on order
 
 - Step 1 established the test conventions every later step follows:
