@@ -6,9 +6,9 @@ and `cdktf convert` do. Paired with `bdz import terraform` (state migration,
 its own design), converted code plus imported state gives a **zero-diff
 migration**: the first plan adopts every object and changes nothing.
 
-Branch `plan/tf-convert`. Status: **design, proposal**. No converter code
-exists. Open choices are marked ◆ and gathered in
-[§ Decisions for Antoine](#-decisions-for-antoine).
+Branch `plan/tf-convert`. Status: **design, decided** (Antoine, 12-22). No
+converter code exists. The choices are gathered in
+[§ Decisions](#decisions-antoine-12-22).
 
 Context: [01](../specs/m0/01-ir.md) (addresses, adopt, aliases),
 [12](../specs/m0/12-frontend.md) (the front-ends the output targets; § A9
@@ -130,7 +130,7 @@ Non-goals:
 bdz convert <dir> [--lang python|typescript] [--out <dir>] [--dry-run]
                   [--env <name>=<file.tfvars>]… [--stack <name>] [--project <name>]
                   [--registries <ns>=<path>]… [--kind <provider>=<key>]… [--offline]
-                  [--prefer-native] [--fail-on-todo] [--report <file>] [--json]
+                  [--fail-on-todo] [--report <file>] [--json]
 ```
 
 - `<dir>` is the root module. `--out` defaults to `<dir>/buldoz`. The
@@ -139,16 +139,17 @@ bdz convert <dir> [--lang python|typescript] [--out <dir>] [--dry-run]
   generated files).
 - `--dry-run` writes nothing. It prints the report (human text, or one
   `convert.report` event with `--json`) and exits.
-- `--prefer-native` keeps a resource native even when it sets an attribute
-  with no CloudFormation equivalent, dropping that attribute with a `TODO`.
-  The default falls the resource back to `tfaws`; see ◆3 and
-  [§ Unmappable attributes](#unmappable-attributes).
+- A resource that sets an attribute its native type does not serve yet
+  stays native: the attribute becomes a `TODO` and the report lists it for
+  aws-coverage's property track (◆3, [§ Unmappable attributes](#unmappable-attributes)).
 - Exit status: 0 when the program was written (or, with `--dry-run`, could
   be), even with `TODO`s; 1 on an error (unparsable file, a module the
   configuration cannot load); 3 with `--fail-on-todo` when anything needs a
   human.
-- `bdz convert` is a lazy subcommand of the engine CLI: the `--help` and
-  `--version` budget (13) stays untouched.
+- `bdz convert` is a lazy subcommand of the engine CLI, served by the
+  optional `buldoz-convert` package when installed (◆5; without it the
+  command says how to install it). The `--help` and `--version` budget (13)
+  stays untouched.
 
 ## Pipeline
 
@@ -168,8 +169,9 @@ parse (HCL → syntax tree with positions and comments)
   parts and comments. It is language-neutral: the two printers are its only
   language-specific code. It is not the IR; the IR comes from running the
   generated program.
-- Package: `packages/buldoz-convert` in this repository (◆5), Python, with no
-  dependency on any provider package. It reads bundles through
+- Repository: **`buldoz-dev/buldoz-convert`** (◆5), Python, with no
+  dependency on any provider package. Provider-specific data (the tfmap) comes
+  from the providers' bundles (◆2). It reads bundles through
   `buldoz_core.registry` and records schemas through `buldoz-registry`.
 
 ## HCL parsing
@@ -185,7 +187,7 @@ over.
 | **python-hcl2** (8.3.0) | MIT | its dict API turns expressions back into `"${…}"` strings that would need parsing again; its Lark tree has structure. Template directive coverage to be checked. | positions on the Lark tree; comments dropped by the lexer | pure Python |
 | **Go helper over hashicorp/hcl v2** (+ `terraform-config-inspect`) | MPL-2.0 (unmodified library; notices shipped) | the reference implementation | yes; comments need hclwrite | a Go toolchain in CI and a binary per platform to ship, beside a Python prototype and a planned Rust engine |
 
-**Proposal (◆1):** tree-sitter-hcl. Add a **dev-only fidelity oracle**: a CI
+**Decided (◆1):** tree-sitter-hcl. Add a **dev-only fidelity oracle**: a CI
 job parses the golden corpus with hashicorp/hcl (`go run` of a 50-line
 dumper, not shipped) and compares the expression trees, so grammar gaps
 surface as test failures. python-hcl2 is the fallback if the wheels prove a
@@ -343,11 +345,11 @@ For each Terraform resource:
 
 | Rung | Target | When | In code |
 |---|---|---|---|
-| 1 | `aws:` CloudFormation type, native tier | tfmap relation `same`, every attribute set maps (or `--prefer-native`) | `aws.<svc>.<Type>(…)` |
+| 1 | `aws:` CloudFormation type, native tier | tfmap relation `same` (an attribute the type does not serve yet becomes a `TODO`, ◆3) | `aws.<svc>.<Type>(…)` |
 | 2 | same `aws:` type, Cloud Control tier | same, the type or a property is not native | identical code: the provider falls back per resource (aws-coverage ◆1); the report names the tier and its caveats (`cc_update = N`: every change replaces) |
 | 3 | a parent's property | relation `property`, the parent declared in the program | constructor argument or `set_<prop>`/`add_<item>` on the parent (12 § A9) |
 | 4 | a Buldoz mechanism | group 3 | [§ Group 3](#group-3-not-resources-in-buldozs-model) |
-| 5 | `tfaws:<tf_type>` | no CloudFormation equivalent and no mechanism; an unmappable attribute that holds state; a `property` whose parent the program does not declare; a mechanism not built yet | `tfaws.aws_x(…)` with Terraform's attribute names, as-is (the form the first real port used); the `[providers] tfaws` line added |
+| 5 | `tfaws:<tf_type>` | no CloudFormation equivalent and no mechanism; a `property` whose parent the program does not declare; a mechanism not built yet | `tfaws.aws_x(…)` with Terraform's attribute names, as-is (the form the first real port used); the `[providers] tfaws` line added |
 | 6 | `TODO` stub | nothing above applies (a provider schema that cannot be had offline, a parse failure) | a comment with the original block and a `raise NotImplementedError` guard behind a flag |
 
 Native and Cloud Control give the same code. The tier is the provider's
@@ -518,20 +520,17 @@ alias contradicts the tfmap, and the 15 existing curated entries move into
 the per-type files as seeds. Spec 11's row changes to say so; the "did you
 mean" behaviour is unchanged.
 
-**Place, format and licence (◆2).** The tfmap holds Terraform type and
-attribute names and their structure, and none of the schema's
-descriptions. Proposed:
+**Place, format and licence (◆2, decided).** The tfmap holds Terraform type
+and attribute names and their structure, and none of the schema's
+descriptions. Each provider publishes its own; the converter only reads
+bundles (no dependency on provider code). For AWS:
 
 - one YAML file per Terraform type under `registry/aws/terraform/`;
 - compiled into the Apache-2.0 `aws` bundle, outside the root hash.
 
-Alternatives:
-
-- a `terraform:` section inside each CloudFormation type's curated file.
-  This is awkward for the 92 `property` rows and group 3, which have no
-  file of their own.
-- shipping the compiled map in the MPL package beside the tfaws generated
-  bundle, matching how the schema itself ships.
+The map is versioned with the types it targets: when a native type gains a
+property, the same buldoz-aws PR updates the map, and the read oracle runs
+in buldoz-aws CI. GCP and Azure follow the same pattern in their repos.
 
 The licence half ties to aws-coverage ◆10 (Terraform's provider as
 documentation or not at all).
@@ -578,10 +577,11 @@ Terraform behaviour, and dropping it is always fine (`force_destroy` reads as
 "the engine empties the bucket", a note). A `state_only` attribute holds
 cloud state that CloudFormation does not model. If a resource sets one to a
 non-default value, keeping it native would silently lose that state.
-Proposal (◆3): **such a resource falls back to `tfaws:`**, flagged with the
-attribute. `--prefer-native` keeps it native and leaves a `TODO` at the
-attribute instead. Each flagged attribute is input to aws-coverage's
-property track.
+Decided (◆3): **the resource stays native and the attribute becomes a
+`TODO`** (original value in the comment). The report lists it under "needs a
+human" (applying without handling it changes the object, e.g. spot →
+on-demand), and each one is input to aws-coverage's property track; once the
+native type serves it, a re-run converts it. `--fail-on-todo` makes CI stop.
 
 ### Data sources
 
@@ -592,7 +592,7 @@ property track.
 | a single object by id or filters that has a CloudFormation type (`aws_vpc`, `aws_subnet`, `aws_iam_role`, …) | `Type.get(name, id)` (inventory RPC, lock-pinned) when the id is known; a filter becomes `buldoz.inventory(type, filter)` |
 | lookups that read the world (`aws_ami`, `aws_availability_zones`, `aws_ssm_parameter`, `aws_secretsmanager_secret_version` (→ a `secret` ref, never a value), …) | the provider's lookups (`aws.ec2.get_ami`, 12 § B7), lock-pinned |
 | anything else | `tfaws` data source as a lookup (`ReadDataSource`, 05 operation mapping), lock-pinned |
-| `terraform_remote_state` | in the same conversion run (several dirs) → `StackReference(stack).get_output(…)`. Otherwise (◆4) a generated `@buldoz.data_source` reading the outputs from the S3 or local tfstate (lock-pinned, an interim bridge), or a `TODO` naming the stack to migrate. |
+| `terraform_remote_state` | in the same conversion run (several dirs) → `StackReference(stack).get_output(…)`. Otherwise (◆4, decided) a generated `@buldoz.data_source` reading the outputs from the S3 or local tfstate (lock-pinned, an interim bridge for staged migrations). |
 | `external` | a generated `@buldoz.data_source` running the program (D6) |
 
 Dependency: lookups served **through providers** are not built. The engine's
@@ -900,11 +900,11 @@ text on the terminal and as `CONVERSION.md`'s checklist:
   - functions by ladder rung.
 - **Per resource and data source**: Terraform address, origin `file:line`,
   target (type, tier, address or parent path), and the reason for any
-  fallback (`no CloudFormation equivalent`, `state_only attribute
-  max_allocated_storage`, `parent not in the program`, `assets not built`,
+  fallback (`no CloudFormation equivalent`, `parent not in the program`, `assets not built`,
   `tfmap entry generated, not curated`).
 - **Needs a human**, the checklist:
-  - `TODO`s;
+  - `TODO`s, including `state_only` attributes the native type does not
+    serve yet (◆3);
   - unknown-dependent expressions turned into `cel()`;
   - credentials to set up (`assume_role` → `[credentials]`), and empty
     config keys the importer fills;
@@ -987,21 +987,22 @@ round-trip stack on cheap types once import exists.
 
 ## Build order
 
-Each step is one PR and usable alone. Engine steps test on the fake only;
-AWS content and Floci round trips are in buldoz-aws.
+Each step is one PR and usable alone. Converter steps test on the fake's
+bundle only; AWS content (the tfmap) and Floci round trips are in buldoz-aws.
+C1's contracts stay in the engine repo (canonical specs).
 
 | # | Step | Repos | Done when |
 |---|---|---|---|
 | C0 | This plan | buldoz | merged with ◆ decided |
 | C1 | **Contracts**: `tfmap.schema.json`, the 11 delta (`tfmap.json` in bundles, listed in `files`, outside the root; `classic_aliases`' Terraform half generated from it), `tf-address-map.schema.json`; the fake bundle's tfmap and a recorded schema of the fake's plain twin | buldoz (copies in buldoz-python where its loader reads bundles) | CF-01 validates both schemas; the fake bundle builds with its tfmap |
-| C2 | **Parse, load, evaluate**: tree-sitter-hcl front, configuration model (root + local modules), partial evaluator with the Terraform function subset and its `tofu console` vectors, classification through the tfmap, `bdz convert --dry-run` (report only) | buldoz (`packages/buldoz-convert`) | parser corpus + oracle job; evaluator vectors; report snapshot on the fake |
-| C3 | **Python printer, plain targets**: every resource on its plain `tf<name>:` type (identity mapping), expressions, meta-arguments, variables/tfvars → config, outputs → exports, providers → backends and `buldoz.toml`, address map | buldoz | construct cases (Python half) synth to the expected IR; any provider converts end to end on the plain path |
-| C4 | **Native targeting** from the tfmap: rungs 1–3 (types, attribute transforms, `split`/`extra`, folding into parents, exclusivity flags), `--prefer-native`, the report's tiers | buldoz | construct cases on the fake's tfmap |
+| C2 | **Parse, load, evaluate**: tree-sitter-hcl front, configuration model (root + local modules), partial evaluator with the Terraform function subset and its `tofu console` vectors, classification through the tfmap, `bdz convert --dry-run` (report only) | buldoz-convert | parser corpus + oracle job; evaluator vectors; report snapshot on the fake |
+| C3 | **Python printer, plain targets**: every resource on its plain `tf<name>:` type (identity mapping), expressions, meta-arguments, variables/tfvars → config, outputs → exports, providers → backends and `buldoz.toml`, address map | buldoz-convert | construct cases (Python half) synth to the expected IR; any provider converts end to end on the plain path |
+| C4 | **Native targeting** from the tfmap: rungs 1–3 (types, attribute transforms, `split`/`extra`, folding into parents, exclusivity flags), `TODO`s for attributes not served yet, the report's tiers | buldoz-convert | construct cases on the fake's tfmap |
 | C5 | **AWS tfmap**: per-type files `registry/aws/terraform/`, generator (tfaws bundle × CloudFormation schemas × ranking × `classic_aliases` seeds), the read oracle (tfaws read vs native read, Floci per push, real AWS nightly), curated and verified entries for ranks 1–50 and their `property` rows, `aws_iam_policy_document` vectors, `tfmap.json` in the `aws` bundle, `classic_aliases` generated from it, the ranking's `tfmap` column | buldoz-aws | public example corpus converts and synths; ranks 1–50 `verified` |
-| C6 | **Local modules** → components; nested modules, loops of modules, provider passing, references through outputs to resources | buldoz | construct cases |
-| C7 | **TypeScript printer** | buldoz (Deno in CI, as the front-end cases) | every construct case: Python and TS synth to the same IR |
-| C8 | **Registry and git modules**: pinning, fetch cache, binding-time specialization, dedupe, stubs on failure | buldoz | specialization cases; terraform-aws-modules/vpc and /iam examples convert in buldoz-aws |
-| C9 | **Data sources and group 3**: policy documents, backend facts, `Type.get`/inventory, lookups (after provider lookups land), `terraform_remote_state` (◆4), group-3 mechanisms as each lands (assets, Settle, unique, generators), `bdz.Command` for provisioners | buldoz, buldoz-aws | construct cases; mechanism rows move from `tfaws` to their target in the snapshot |
+| C6 | **Local modules** → components; nested modules, loops of modules, provider passing, references through outputs to resources | buldoz-convert | construct cases |
+| C7 | **TypeScript printer** | buldoz-convert (Deno in CI) | every construct case: Python and TS synth to the same IR |
+| C8 | **Registry and git modules**: pinning, fetch cache, binding-time specialization, dedupe, stubs on failure | buldoz-convert | specialization cases; terraform-aws-modules/vpc and /iam examples convert in buldoz-aws |
+| C9 | **Data sources and group 3**: policy documents, backend facts, `Type.get`/inventory, lookups (after provider lookups land), `terraform_remote_state` (◆4), group-3 mechanisms as each lands (assets, Settle, unique, generators), `bdz.Command` for provisioners | buldoz-convert, buldoz-aws | construct cases; mechanism rows move from `tfaws` to their target in the snapshot |
 | C10 | **Round trip**: Floci job (`tofu apply` → convert → import → `plan --strict` empty) per push on a small set, weekly on the corpus; one nightly stack on real AWS | buldoz-aws | needs `bdz import terraform` |
 | C11 | **Curated components** for the top modules (popularity from registry downloads added to the ranking), each with its address map | buldoz-aws (or a components package, decided then) | first component replaces terraform-aws-modules/vpc calls with a zero-diff round trip |
 
@@ -1010,31 +1011,21 @@ printer, the address map and the report are proven on the simplest target,
 and it is already the right answer for every non-AWS provider. Native
 targeting is then a classification change, not a rewrite.
 
-## ◆ Decisions for Antoine
+## Decisions (Antoine, 12-22)
 
 1. **HCL parser**: tree-sitter-hcl, plus a dev-only hashicorp/hcl oracle in
-   CI (proposed: full syntax tree, positions and comments, Apache, Rust
-   bindings later). Alternatives: python-hcl2 (pure Python, comments lost),
-   or a shipped Go helper over hashicorp/hcl (reference fidelity, a Go
-   binary per platform).
-2. **tfmap place, format and licence**: one YAML file per Terraform type
-   in buldoz-aws `registry/aws/terraform/`, compiled into the Apache-2.0
-   `aws` bundle outside the root hash (proposed: names and shapes, no
-   descriptions). Alternatives: a `terraform:` section in each
-   CloudFormation type's curated file (awkward for `property` rows and
-   group 3), or the compiled map in the MPL package beside the tfaws
-   generated bundle. The licence half relates to aws-coverage ◆10.
-3. **A resource setting a `state_only` attribute** (cloud state with no
-   CloudFormation path): fall back to `tfaws:` (proposed: nothing lost
-   silently; `--prefer-native` opts out per run), or stay native and leave
-   a `TODO` at the attribute.
+   CI.
+2. **tfmap**: each provider publishes its own in its repo and bundle; for
+   AWS, one YAML file per Terraform type in buldoz-aws
+   `registry/aws/terraform/`, compiled into the `aws` bundle outside the root
+   hash (names and shapes, no descriptions; licence half per aws-coverage
+   ◆10). The converter reads bundles only.
+3. **An attribute the native type does not serve yet**: the resource stays
+   native, the attribute becomes a `TODO` listed in the report and fed to
+   the property track (no `tfaws` fallback, no `--prefer-native` flag).
 4. **`terraform_remote_state` of a stack not migrated in the same run**: a
-   generated `@buldoz.data_source` reading its outputs from the tfstate,
-   lock-pinned, as an interim bridge for staged migrations (proposed), or a
-   `TODO` until that stack migrates (then `StackReference`).
-5. **Where the converter lives**: `packages/buldoz-convert` in the engine
-   repository behind `bdz convert` (proposed: it reads bundles and records
-   schemas with the engine's tools, and its fixtures sit with the
-   language-neutral cases), or a repository of its own depending on
-   buldoz-core and buldoz-registry. A Rust engine would keep calling the
-   Python converter, as it would `bdz-registry`.
+   generated, lock-pinned `@buldoz.data_source` reading its outputs from the
+   tfstate.
+5. **Where the converter lives**: its own repository,
+   `buldoz-dev/buldoz-convert`, depending on buldoz-core and
+   buldoz-registry; `bdz convert` uses it when installed.
