@@ -141,6 +141,9 @@ def test_python_program_through_the_engine_host(name, tmp_path):
                 assert errors[-1]["origin"]["file"] == "main.py"
             return
         assert "ir" in expect, f"expected {expect['error']['code']}, got an IR"
+        text = json.dumps(result["ir"], ensure_ascii=False)
+        assert str(work) not in text and str(work.resolve()) not in text  # no absolute path in the IR (01)
+        assert ".tftpl" not in text  # FN-08: templatefile's path stays in synth, its text is the argument
         runs.append(adapter.canonicalize(result["ir"]))
         assert semantic(result["ir"]) == load_json(CASES_DIR / name / expect["ir"])
     assert len(set(runs)) == 1  # repeat: byte-identical (SY-01)
@@ -153,6 +156,19 @@ def test_case_json_is_deterministic_pretty_json():
         for path in (CASES_DIR / name).glob("*.json"):
             text = path.read_text("utf-8")
             assert text == json.dumps(json.loads(text), indent=2, sort_keys=True, ensure_ascii=False) + "\n", path
+
+
+def test_fn_templatefile_case_carries_the_file_text():
+    """FN-08 seen from the fixtures: the call's first argument is the file's
+    text byte for byte (its CR LF kept), the vars one object; no path."""
+    expected = load_json(CASES_DIR / "fn-templatefile" / "expected.ir.json")
+    [web] = [n for n in expected["resources"] if n["address"] == "web"]
+    call = web["properties"]["Target"]
+    assert call["fn"] == "buldoz::templatefile@1"
+    assert call["args"][0] == "port=${port}\n%{ for n in names ~}\nhost ${n}\n%{ endfor ~}\nbucket=${bucket}\r\n"
+    assert call["args"][1] == {"bucket": {"$t": "ref", "address": "b", "path": ["Value"]}, "names": ["a", "b"],
+                               "port": 8080}
+    assert "tftpl" not in json.dumps(expected)
 
 
 def test_fn_inspect_case_consumes_the_inspected_calls_only():

@@ -97,5 +97,8 @@ def test_builtin_functions_augment_the_sdk_interface():
     assert "    cidrsubnet(prefix: Input<string>, newbits: Input<number>, netnum: Input<number>): Output<string>;" in text
     assert "(buldoz::cidrsubnet@1) */" in text  # the pinned ref the call records
     assert 'hmac(algorithm: Input<"sha256" | "sha1" | "md5">' in text
+    # templatefile is the front-end's file sugar (20 § templatefile@1): a path, the vars as one object
+    assert "    templatefile(path: string | URL, vars?: Record<string, unknown>): Output<string>;" in text
+    assert "(buldoz::templatefile@1) */" in text
     # no resource types: the built-in bundle has functions only
     assert "Providers" not in text

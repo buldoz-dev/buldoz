@@ -5,7 +5,9 @@ variant: ``calls`` (provider calls: nested, memoized, over a ref),
 ``refused`` (a call the fake refuses), ``echo`` (the program uses fake::echo
 only), ``late`` (calls over an id the cloud assigns at create: evaluated at
 apply, FN4), ``late_refused`` (one of those the fake refuses at apply, a
-resource depending on it, an independent one)."""
+resource depending on it, an independent one), ``template`` (templatefile@1
+over that id: interpolated whole — an ``interp`` in the plan — and under a
+directive — late-bound, FN6)."""
 from buldoz import Config
 from buldoz.output import Output, to_ir
 from buldoz.providers import fake
@@ -46,3 +48,15 @@ if case == "late_refused":
     port = fake.Opaque("port", payload=fn("fake::parse_port", src.id, line=9))  # the id is no port number
     fake.Opaque("after_port", payload=port.id)  # depends on the failed action: blocked
     fake.Opaque("independent", payload="i")  # an independent branch: done
+
+if case == "template":
+    from buldoz._program import program
+
+    program().registries_used.add("buldoz")  # the IR pins the built-in bundle (what buldoz.fn does)
+    src = fake.Opaque("src", payload="p")
+    # the id interpolated whole: the plan shows the text around it
+    fake.Opaque("whole", payload=fn("buldoz::templatefile@1", "id=${id} port=${port}\n", {"id": src.id, "port": 8080},
+                                    line=4))
+    # the id under a directive: the whole result is late-bound
+    fake.Opaque("directive", payload=fn("buldoz::templatefile@1", '%{ if id != "" }ok:${id}%{ else }none%{ endif }',
+                                        {"id": src.id}, line=5))

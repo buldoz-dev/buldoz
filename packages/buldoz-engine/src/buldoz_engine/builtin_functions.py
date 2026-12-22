@@ -13,7 +13,8 @@ JSON values in, a plain JSON value out. A refused argument raises
 (``functions.Functions``) validate the arguments against the entry's param
 schemas first, so implementations only check what a schema cannot.
 
-``templatefile@1`` is build-order step FN6.
+``templatefile@1`` renders Terraform's template language (``templates``,
+FN6); inside a template, calls reach this catalog by Terraform names.
 """
 
 from __future__ import annotations
@@ -625,6 +626,21 @@ def formatdate(spec: str, timestamp: str) -> str:
     return "".join(out)
 
 
+# --------------------------------------------------------------------------- templatefile (FN6)
+
+
+def templatefile(template: str, vars: dict[str, Any]) -> str:  # noqa: A002 - the parameter's name
+    """20 § templatefile@1: Terraform's template language over the text given."""
+    from .templates import TemplateError, render
+
+    try:
+        return render(template, vars)
+    except TemplateError as exc:
+        raise CatalogError(str(exc)) from None
+    except RecursionError:
+        raise CatalogError("template: nested too deeply to render") from None
+
+
 # --------------------------------------------------------------------------- the catalog
 
 CATALOG: dict[str, Callable[..., Any]] = {
@@ -643,4 +659,5 @@ CATALOG: dict[str, Callable[..., Any]] = {
     "buldoz::cidrnetmask@1": cidrnetmask,
     "buldoz::timeadd@1": timeadd,
     "buldoz::formatdate@1": formatdate,
+    "buldoz::templatefile@1": templatefile,
 }
