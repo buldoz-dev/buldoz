@@ -1,0 +1,13 @@
+# fake_opaque → fake:Opaque: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Opaque'}
+  attrs:
+    Payload:
+      path: [Payload]
+  ignore: [Id]
+  refs:
+    Id: [Id]
+    Payload: [Payload]
+  import:
+    id: $Id
+    identifier: {Id: $Id}

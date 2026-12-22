@@ -16,6 +16,8 @@ types/<hex>.json         one entry per type; file name = entry hash without "sha
 functions/<hex>.json     one entry per declared function (20, since FN5), the same naming
 normalizers/vectors.json test vectors of every normalizer the entries reference
 provenance.json          side table: every entry is layer "curated", hand-written
+tfmap.json               the Terraform map of the fake's plain twin (11 § Terraform map), compiled
+                         from fake-tfmap/; in manifest.files, outside the root
 ```
 
 The functions (`fake::concat`, `coalesce`, `echo`, `parse_port`, `split`)
@@ -53,8 +55,8 @@ ownership markers in `Tags` (`list_kv`, `set@1` with `set_key: ["Key"]`).
   gives the same value.
 - Root hash (manifest `root`, the value pinned in an IR's `registries`) =
   hash of `index.json`.
-- `manifest.files` holds the hashes of `normalizers/vectors.json` and
-  `provenance.json`, which the root does not cover.
+- `manifest.files` holds the hashes of `normalizers/vectors.json`,
+  `provenance.json` and `tfmap.json`, which the root does not cover.
 - JCS assumption: these documents contain no floating-point numbers and only
   ASCII object keys, so RFC 8785 output equals
   `json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)`.
@@ -67,10 +69,11 @@ Edit an entry, recompute its hash, rename its file, update `index.json`,
 the manifest's `root` and `files`. The registry build tool does all of it:
 copy `types/*.json` and `normalizers/vectors.json` into a directory, edit,
 and run `python -m buldoz_registry build --ns fake --version <v> --out <dir>
-curated:<that directory> curated:docs/specs/m0/fake-functions` (the build
+curated:<that directory> curated:docs/specs/m0/fake-functions
+--tfmap buldoz/fake=docs/specs/m0/fake-tfmap` (the build
 checks every rule of [registry-entry.schema.json](../registry-entry.schema.json)
 and [function-entry.schema.json](../function-entry.schema.json); rebuilding
 the unchanged fixture from both layers gives its current root, a
-conformance test). Keep the
+conformance test; with the map, its `tfmap.json` too: RG-16). Keep the
 hand-written `provenance.json` and manifest `layers` wording, or take the
 tool's.

@@ -1,0 +1,16 @@
+# fake_tagged_late → fake:TaggedLate: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:TaggedLate'}
+  attrs:
+    Description:
+      path: [Description]
+    Tags:
+      path: [Tags]
+  ignore: [Id]
+  refs:
+    Description: [Description]
+    Id: [Id]
+    Tags: [Tags]
+  import:
+    id: $Id
+    identifier: {Id: $Id}

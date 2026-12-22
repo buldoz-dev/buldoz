@@ -1,0 +1,574 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/tfmap/1.json",
+  "title": "Buldoz Terraform map 1 (compiled tfmap.json)",
+  "description": "What a provider knows about the Terraform types its native types replace (11-registry-format.md § Terraform map, docs/plan/tf-convert.md § The tfmap artifact): one entry per Terraform resource type (types) and data source (data_sources) of ONE Terraform provider, compiled by the registry build from per-type files (generated:/curated: parts) into the bundle's tfmap.json (JCS bytes), listed in manifest.files and NOT covered by the root hash. Read by bdz convert and bdz import terraform; never by synth, plan or apply. Licence: Terraform names, types and nesting only, never a description or code. A Terraform attribute an entry does not name (attrs, ignore, drop, state_only) is unmapped. Paths: a Terraform attribute path is a dotted string of attribute and block names (Terraform names cannot hold dots); a segment after a list or set block, or a list or set of objects, stands for every element. A native path is an array of property names, \"*\" for every list element, relative to the node's type (to the parent's property for a property target). Templates (template): text with references, `$name` or `${name}`, `$$` for a literal `$`: `$<tf path>` (or `$tf.<tf path>`) is the Terraform resource's attribute value; `$self.<Attr>` an attribute of the node the entry gives (the parent's for a property target), a reference in the program; `$item` (and `$item.<tf path>`) the element (or whole value) a split or an item handles. Versioning: tfmap_version is the version of the transform vocabulary. A reader MUST read a file of a version it knows; for a higher version it MUST validate entry by entry against the version it knows and treat an entry that fails as unusable (the converter falls back to the plain path), never guess. Semantic rules a schema cannot check, enforced by the registry build (bdz-registry build fails; a generated-only entry is skipped with --skip-invalid): (1) every type ref is a type of the bundle; (2) every native path names a property or attribute of the node's type schema; (3) parent and split.tf name a types entry of this map, a parent's own target being a type; (4) a Terraform attribute path appears in at most one of attrs, ignore, drop, state_only; (5) autoname_prefix only on a target type with an autonamed property; (6) method is a front-end method (`methods`, 11 § Front-end methods) of the parent type for the property path; (7) every `$self.<Attr>` names a top-level property or attribute of the node's type; (8) unit converts within one dimension (time, size); (9) item only on a property target whose property is a list; (10) the Terraform half of classic_aliases is generated from this map: each top-level rename (an attrs key with a one-segment path whose property is neither spelled like it nor named like it in `names`) is an alias of that property of the target type, and a hand-written alias naming another property of that type fails the build (registry.build.alias_conflict).",
+  "type": "object",
+  "required": ["tfmap_version", "provider", "types"],
+  "additionalProperties": false,
+  "properties": {
+    "tfmap_version": {
+      "const": 1
+    },
+    "provider": {
+      "description": "The Terraform provider the map is for: registry namespace/type, host-independent (hashicorp/aws; the fake's plain twin: buldoz/fake).",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$"
+    },
+    "types": {
+      "description": "Terraform resource type → entry.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/tf_type"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/type_entry"
+      }
+    },
+    "data_sources": {
+      "description": "Terraform data source → entry (a separate key space: a data source may share its name with a resource type).",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/tf_type"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/data_entry"
+      }
+    }
+  },
+  "$defs": {
+    "tf_type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    },
+    "tf_attr": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*$"
+    },
+    "tf_path": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)*$"
+    },
+    "type_ref": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?$"
+    },
+    "prop_name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "path": {
+      "description": "Native path: property names, \"*\" for every list element.",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "template": {
+      "description": "Text with references (see the description): `$name`, `${name}`, `$$`.",
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^(?:[^$]|\\$\\$|\\$\\{[A-Za-z_*][A-Za-z0-9_*-]*(?:\\.[A-Za-z_*][A-Za-z0-9_*-]*)*\\}|\\$[A-Za-z_][A-Za-z0-9_-]*(?:\\.[A-Za-z_*][A-Za-z0-9_*-]*)*)*$"
+    },
+    "props": {
+      "description": "Native property → template: values a node is given that no Terraform attribute carries.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/prop_name"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/template"
+      },
+      "minProperties": 1
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1
+    },
+    "attrs": {
+      "description": "Terraform attribute path → how it maps.",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/tf_path"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/attr"
+      }
+    },
+    "attr": {
+      "oneOf": [
+        {
+          "description": "To a native path, its value transformed by at most one codec, value remap or unit.",
+          "type": "object",
+          "required": ["path"],
+          "additionalProperties": false,
+          "properties": {
+            "path": {
+              "$ref": "#/$defs/path"
+            },
+            "codec": {
+              "$ref": "#/$defs/codec"
+            },
+            "value": {
+              "$ref": "#/$defs/value"
+            },
+            "unit": {
+              "$ref": "#/$defs/unit"
+            }
+          },
+          "not": {
+            "anyOf": [
+              {"required": ["codec", "value"]},
+              {"required": ["codec", "unit"]},
+              {"required": ["value", "unit"]}
+            ]
+          }
+        },
+        {
+          "description": "Terraform's map of tags → the target's tag property, written in map form (12 § B6). path defaults to the ownership tag property.",
+          "type": "object",
+          "required": ["tags"],
+          "additionalProperties": false,
+          "properties": {
+            "tags": {
+              "const": true
+            },
+            "path": {
+              "$ref": "#/$defs/path"
+            }
+          }
+        },
+        {
+          "description": "name_prefix: the name is omitted and autonamed with this prefix (12 § A5).",
+          "type": "object",
+          "required": ["autoname_prefix"],
+          "additionalProperties": false,
+          "properties": {
+            "autoname_prefix": {
+              "const": true
+            }
+          }
+        },
+        {
+          "description": "An inline attribute or block managed as its own node(s): one per element of a list or set, else one.",
+          "type": "object",
+          "required": ["split"],
+          "additionalProperties": false,
+          "properties": {
+            "split": {
+              "$ref": "#/$defs/split"
+            }
+          }
+        }
+      ]
+    },
+    "codec": {
+      "description": "json_string: Terraform holds a JSON-encoded string (jsonencode), the native property the object. number_string: one side holds a number, the other its decimal string.",
+      "enum": ["json_string", "number_string"]
+    },
+    "value": {
+      "description": "Value remap: map = [terraform value, native value] pairs (a value not listed is unmapped); case = the native spelling's case.",
+      "type": "object",
+      "oneOf": [
+        {
+          "required": ["map"],
+          "additionalProperties": false,
+          "properties": {
+            "map": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "type": ["string", "number", "boolean", "null"]
+                }
+              }
+            }
+          }
+        },
+        {
+          "required": ["case"],
+          "additionalProperties": false,
+          "properties": {
+            "case": {
+              "enum": ["upper", "lower"]
+            }
+          }
+        }
+      ]
+    },
+    "unit": {
+      "description": "The unit each side counts in (rule 8: one dimension).",
+      "type": "object",
+      "required": ["tf", "native"],
+      "additionalProperties": false,
+      "properties": {
+        "tf": {
+          "$ref": "#/$defs/unit_name"
+        },
+        "native": {
+          "$ref": "#/$defs/unit_name"
+        }
+      }
+    },
+    "unit_name": {
+      "enum": ["ms", "s", "min", "h", "d", "B", "KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB"]
+    },
+    "split": {
+      "oneOf": [
+        {
+          "description": "Each element becomes a resource of another Terraform type of this map (its entry maps it), with these arguments.",
+          "type": "object",
+          "required": ["tf", "args"],
+          "additionalProperties": false,
+          "properties": {
+            "tf": {
+              "$ref": "#/$defs/tf_type"
+            },
+            "args": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/tf_attr"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/template"
+              },
+              "minProperties": 1
+            }
+          }
+        },
+        {
+          "description": "Each element becomes a node of a native type: props from templates, the element's attributes through attrs (relative to the element); exclusive = the parent owns the whole collection (12 § A9).",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "$ref": "#/$defs/type_ref"
+            },
+            "props": {
+              "$ref": "#/$defs/props"
+            },
+            "attrs": {
+              "$ref": "#/$defs/attrs"
+            },
+            "exclusive": {
+              "type": "boolean"
+            }
+          }
+        }
+      ]
+    },
+    "target": {
+      "oneOf": [
+        {
+          "description": "A native type (rungs 1–2), and extra nodes the same Terraform resource gives.",
+          "type": "object",
+          "required": ["type"],
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "$ref": "#/$defs/type_ref"
+            },
+            "extra": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/extra"
+              }
+            }
+          }
+        },
+        {
+          "description": "Relation property (rung 3): folded into a property of the node a parent Terraform resource gives. parent_by: this resource's attribute → the parent's attribute it references (how the parent is found). item: the element contributed to a list property; exclusive: folding makes the list exclusive; method: the front-end method to emit (12 § A9).",
+          "type": "object",
+          "required": ["property", "parent", "parent_by"],
+          "additionalProperties": false,
+          "properties": {
+            "property": {
+              "$ref": "#/$defs/path"
+            },
+            "parent": {
+              "$ref": "#/$defs/tf_type"
+            },
+            "parent_by": {
+              "type": "object",
+              "propertyNames": {
+                "$ref": "#/$defs/tf_attr"
+              },
+              "additionalProperties": {
+                "$ref": "#/$defs/tf_attr"
+              },
+              "minProperties": 1
+            },
+            "item": {
+              "$ref": "#/$defs/template"
+            },
+            "exclusive": {
+              "type": "boolean"
+            },
+            "method": {
+              "type": "string",
+              "pattern": "^(set|add)_[a-z][a-z0-9_]*$"
+            }
+          }
+        },
+        {
+          "description": "Group 3 (rung 4): a Buldoz mechanism, not a resource. settle: `of` names the attribute holding what dependents wait for; adopt_default: the type adopted, never deleted.",
+          "type": "object",
+          "required": ["mechanism"],
+          "additionalProperties": false,
+          "properties": {
+            "mechanism": {
+              "enum": ["asset", "settle", "adopt_default", "command"]
+            },
+            "type": {
+              "$ref": "#/$defs/type_ref"
+            },
+            "of": {
+              "$ref": "#/$defs/tf_attr"
+            }
+          },
+          "allOf": [
+            {
+              "if": {"properties": {"mechanism": {"const": "settle"}}},
+              "then": {"required": ["of"]}
+            },
+            {
+              "if": {"properties": {"mechanism": {"const": "adopt_default"}}},
+              "then": {"required": ["type"]}
+            }
+          ]
+        },
+        {
+          "description": "Decided to stay on the plain path (rung 5), with the reason (partial ownership, no native equivalent…).",
+          "type": "object",
+          "required": ["plain"],
+          "additionalProperties": false,
+          "properties": {
+            "plain": {
+              "$ref": "#/$defs/reason"
+            }
+          }
+        }
+      ]
+    },
+    "extra": {
+      "description": "One more node: address <name>-<suffix>; when: only if this Terraform attribute is set (not null).",
+      "type": "object",
+      "required": ["suffix", "type", "props"],
+      "additionalProperties": false,
+      "properties": {
+        "suffix": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+        },
+        "type": {
+          "$ref": "#/$defs/type_ref"
+        },
+        "when": {
+          "$ref": "#/$defs/tf_path"
+        },
+        "props": {
+          "$ref": "#/$defs/props"
+        },
+        "import": {
+          "$ref": "#/$defs/import"
+        }
+      }
+    },
+    "import": {
+      "description": "Terraform import → native primary identifier. id: the import-ID format, a template whose references are parsed back into attributes (literal text separating them), or json (a JSON object of these attributes, the plain path's composite import id); absent: \"$id\". identifier: each primary identifier property from the instance's attributes (state, or what id parsed).",
+      "type": "object",
+      "required": ["identifier"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/template"
+            },
+            {
+              "type": "object",
+              "required": ["json"],
+              "additionalProperties": false,
+              "properties": {
+                "json": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "#/$defs/tf_attr"
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "identifier": {
+          "$ref": "#/$defs/props"
+        }
+      }
+    },
+    "refs": {
+      "description": "Terraform attribute → what a reference to it becomes: a native attribute path of the node, or a template over the node's attributes (composite ids).",
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/tf_path"
+      },
+      "additionalProperties": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/path"
+          },
+          {
+            "$ref": "#/$defs/template"
+          }
+        ]
+      }
+    },
+    "verified": {
+      "description": "Environment (floci, aws, …) → the Terraform provider version on which the read oracle passed.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_-]*$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "origin": {
+      "description": "curated when the entry's file has a curated part, else generated.",
+      "enum": ["generated", "curated"]
+    },
+    "type_entry": {
+      "type": "object",
+      "required": ["target", "origin"],
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "$ref": "#/$defs/target"
+        },
+        "attrs": {
+          "$ref": "#/$defs/attrs"
+        },
+        "ignore": {
+          "description": "Computed-only or derived attributes, never inputs (id, arn, tags_all…).",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/tf_path"
+          }
+        },
+        "drop": {
+          "description": "Behaviour-only attributes and why (force_destroy…): dropped, with a note.",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "#/$defs/tf_path"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/reason"
+          }
+        },
+        "state_only": {
+          "description": "Cloud state with no native path yet: set to a non-default value, the resource stays native and the attribute becomes a TODO (tf-convert ◆3).",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/tf_path"
+          }
+        },
+        "refs": {
+          "$ref": "#/$defs/refs"
+        },
+        "import": {
+          "$ref": "#/$defs/import"
+        },
+        "verified": {
+          "$ref": "#/$defs/verified"
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        }
+      }
+    },
+    "data_entry": {
+      "type": "object",
+      "required": ["target", "origin"],
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "oneOf": [
+            {
+              "description": "Facts of the backend (known at plan, part of every pid): Terraform attribute → fact.",
+              "type": "object",
+              "required": ["backend"],
+              "additionalProperties": false,
+              "properties": {
+                "backend": {
+                  "type": "object",
+                  "propertyNames": {
+                    "$ref": "#/$defs/tf_attr"
+                  },
+                  "additionalProperties": {
+                    "enum": ["partition", "account", "region"]
+                  },
+                  "minProperties": 1
+                }
+              }
+            },
+            {
+              "description": "One object of a native type read by its identifier (Type.get, an inventory read): by = primary identifier property → template over the data source's arguments.",
+              "type": "object",
+              "required": ["type", "by"],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "$ref": "#/$defs/type_ref"
+                },
+                "by": {
+                  "$ref": "#/$defs/props"
+                }
+              }
+            },
+            {
+              "description": "A converter mechanism: policy_document = rendered at convert time into a literal.",
+              "type": "object",
+              "required": ["mechanism"],
+              "additionalProperties": false,
+              "properties": {
+                "mechanism": {
+                  "enum": ["policy_document"]
+                }
+              }
+            },
+            {
+              "type": "object",
+              "required": ["plain"],
+              "additionalProperties": false,
+              "properties": {
+                "plain": {
+                  "$ref": "#/$defs/reason"
+                }
+              }
+            }
+          ]
+        },
+        "refs": {
+          "$ref": "#/$defs/refs"
+        },
+        "verified": {
+          "$ref": "#/$defs/verified"
+        },
+        "origin": {
+          "$ref": "#/$defs/origin"
+        }
+      }
+    }
+  }
+}

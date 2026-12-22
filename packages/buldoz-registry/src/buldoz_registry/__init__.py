@@ -22,6 +22,7 @@ from .build import (
 )
 from .cfn import cfn_overlay, load_cfn_dir, load_cfn_sources, provisionable
 from .paths import schema_paths, snake_case
+from .tfmap import TfmapSource, compile_tfmap, load_tfmap, tfmap_from_docs
 from .tfplugin import implied_type, plain_overlay, tf_overlays
 
 __all__ = [
@@ -30,20 +31,24 @@ __all__ = [
     "BuildResult",
     "Layer",
     "Overlay",
+    "TfmapSource",
     "base_of",
     "build",
     "cfn_layer",
     "cfn_overlay",
+    "compile_tfmap",
     "implied_type",
     "layer_from_docs",
     "load_cfn_dir",
     "load_cfn_sources",
     "load_layer",
+    "load_tfmap",
     "merge",
     "plain_overlay",
     "provisionable",
     "schema_paths",
     "snake_case",
     "tf_overlays",
+    "tfmap_from_docs",
     "tfplugin_layer",
 ]

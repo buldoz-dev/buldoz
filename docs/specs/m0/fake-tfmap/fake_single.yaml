@@ -1,0 +1,17 @@
+# fake_single → fake:Single: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Single'}
+  attrs:
+    Name:
+      path: [Name]
+    Tags:
+      path: [Tags]
+    Value:
+      path: [Value]
+  refs:
+    Name: [Name]
+    Tags: [Tags]
+    Value: [Value]
+  import:
+    id: $Name
+    identifier: {Name: $Name}

@@ -1,0 +1,928 @@
+{
+ "GetFunctions": {
+  "functions": {
+   "coalesce": {
+    "parameters": [
+     {
+      "allow_null_value": true,
+      "name": "value",
+      "type": "string"
+     },
+     {
+      "name": "fallback",
+      "type": "string"
+     }
+    ],
+    "return": {
+     "type": "string"
+    },
+    "summary": "The value, or the fallback when the value is null."
+   },
+   "concat": {
+    "description": "The parts joined by the separator, in order; no part gives the empty string.",
+    "parameters": [
+     {
+      "name": "separator",
+      "type": "string"
+     }
+    ],
+    "return": {
+     "type": "string"
+    },
+    "summary": "Joins strings with a separator.",
+    "variadic_parameter": {
+     "description": "The strings to join.",
+     "name": "parts",
+     "type": "string"
+    }
+   },
+   "echo": {
+    "description": "Any value: a string, a number, a list, an object.",
+    "parameters": [
+     {
+      "allow_null_value": true,
+      "name": "value",
+      "type": "dynamic"
+     }
+    ],
+    "return": {
+     "type": "dynamic"
+    },
+    "summary": "Returns its argument unchanged."
+   },
+   "parse_port": {
+    "description": "The decimal number the text spells, from 1 to 65535; anything else is a deterministic error naming the argument.",
+    "parameters": [
+     {
+      "name": "text",
+      "type": "string"
+     }
+    ],
+    "return": {
+     "type": "number"
+    },
+    "summary": "Parses a TCP or UDP port number."
+   },
+   "split": {
+    "parameters": [
+     {
+      "name": "separator",
+      "type": "string"
+     },
+     {
+      "name": "text",
+      "type": "string"
+     }
+    ],
+    "return": {
+     "type": [
+      "list",
+      "string"
+     ]
+    },
+    "summary": "Splits a string at each separator."
+   }
+  }
+ },
+ "GetMetadata": {
+  "data_sources": [
+   {
+    "type_name": "fake_caller_identity"
+   }
+  ],
+  "functions": [
+   {
+    "name": "coalesce"
+   },
+   {
+    "name": "concat"
+   },
+   {
+    "name": "echo"
+   },
+   {
+    "name": "parse_port"
+   },
+   {
+    "name": "split"
+   }
+  ],
+  "list_resources": [
+   {
+    "type_name": "fake_additive"
+   },
+   {
+    "type_name": "fake_composite"
+   },
+   {
+    "type_name": "fake_named"
+   },
+   {
+    "type_name": "fake_parent"
+   },
+   {
+    "type_name": "fake_secretive"
+   },
+   {
+    "type_name": "fake_slow"
+   },
+   {
+    "type_name": "fake_tagged"
+   },
+   {
+    "type_name": "fake_tagged_late"
+   }
+  ],
+  "resources": [
+   {
+    "type_name": "fake_additive"
+   },
+   {
+    "type_name": "fake_composite"
+   },
+   {
+    "type_name": "fake_member"
+   },
+   {
+    "type_name": "fake_named"
+   },
+   {
+    "type_name": "fake_opaque"
+   },
+   {
+    "type_name": "fake_parent"
+   },
+   {
+    "type_name": "fake_rule"
+   },
+   {
+    "type_name": "fake_secretive"
+   },
+   {
+    "type_name": "fake_single"
+   },
+   {
+    "type_name": "fake_slow"
+   },
+   {
+    "type_name": "fake_tagged"
+   },
+   {
+    "type_name": "fake_tagged_late"
+   }
+  ],
+  "server_capabilities": {
+   "get_provider_schema_optional": true
+  }
+ },
+ "GetProviderSchema": {
+  "data_source_schemas": {
+   "fake_caller_identity": {
+    "block": {
+     "attributes": [
+      {
+       "computed": true,
+       "name": "account",
+       "type": "string"
+      },
+      {
+       "computed": true,
+       "name": "partition",
+       "type": "string"
+      },
+      {
+       "computed": true,
+       "name": "principal",
+       "type": "string"
+      }
+     ]
+    },
+    "version": "1"
+   }
+  },
+  "functions": {
+   "coalesce": {
+    "parameters": [
+     {
+      "allow_null_value": true,
+      "name": "value",
+      "type": "string"
+     },
+     {
+      "name": "fallback",
+      "type": "string"
+     }
+    ],
+    "return": {
+     "type": "string"
+    },
+    "summary": "The value, or the fallback when the value is null."
+   },
+   "concat": {
+    "description": "The parts joined by the separator, in order; no part gives the empty string.",
+    "parameters": [
+     {
+      "name": "separator",
+      "type": "string"
+     }
+    ],
+    "return": {
+     "type": "string"
+    },
+    "summary": "Joins strings with a separator.",
+    "variadic_parameter": {
+     "description": "The strings to join.",
+     "name": "parts",
+     "type": "string"
+    }
+   },
+   "echo": {
+    "description": "Any value: a string, a number, a list, an object.",
+    "parameters": [
+     {
+      "allow_null_value": true,
+      "name": "value",
+      "type": "dynamic"
+     }
+    ],
+    "return": {
+     "type": "dynamic"
+    },
+    "summary": "Returns its argument unchanged."
+   },
+   "parse_port": {
+    "description": "The decimal number the text spells, from 1 to 65535; anything else is a deterministic error naming the argument.",
+    "parameters": [
+     {
+      "name": "text",
+      "type": "string"
+     }
+    ],
+    "return": {
+     "type": "number"
+    },
+    "summary": "Parses a TCP or UDP port number."
+   },
+   "split": {
+    "parameters": [
+     {
+      "name": "separator",
+      "type": "string"
+     },
+     {
+      "name": "text",
+      "type": "string"
+     }
+    ],
+    "return": {
+     "type": [
+      "list",
+      "string"
+     ]
+    },
+    "summary": "Splits a string at each separator."
+   }
+  },
+  "list_resource_schemas": {
+   "fake_additive": {
+    "block": {
+     "attributes": [
+      {
+       "name": "tags",
+       "optional": true,
+       "type": [
+        "map",
+        "string"
+       ]
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_composite": {
+    "block": {
+     "attributes": [
+      {
+       "name": "tags",
+       "optional": true,
+       "type": [
+        "map",
+        "string"
+       ]
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_named": {
+    "block": {
+     "attributes": [
+      {
+       "name": "tags",
+       "optional": true,
+       "type": [
+        "map",
+        "string"
+       ]
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_parent": {
+    "block": {
+     "attributes": [
+      {
+       "name": "tags",
+       "optional": true,
+       "type": [
+        "map",
+        "string"
+       ]
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_secretive": {
+    "block": {
+     "attributes": [
+      {
+       "name": "tags",
+       "optional": true,
+       "type": [
+        "map",
+        "string"
+       ]
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_slow": {
+    "block": {
+     "attributes": [
+      {
+       "name": "tags",
+       "optional": true,
+       "type": [
+        "map",
+        "string"
+       ]
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_tagged": {
+    "block": {
+     "attributes": [
+      {
+       "name": "tags",
+       "optional": true,
+       "type": [
+        "map",
+        "string"
+       ]
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_tagged_late": {
+    "block": {
+     "attributes": [
+      {
+       "name": "tags",
+       "optional": true,
+       "type": [
+        "map",
+        "string"
+       ]
+      }
+     ]
+    },
+    "version": "1"
+   }
+  },
+  "provider": {
+   "block": {
+    "attributes": [
+     {
+      "name": "partition",
+      "optional": true,
+      "type": "string"
+     },
+     {
+      "name": "account",
+      "required": true,
+      "type": "string"
+     },
+     {
+      "name": "region",
+      "required": true,
+      "type": "string"
+     },
+     {
+      "name": "credentials",
+      "optional": true,
+      "sensitive": true,
+      "type": "dynamic"
+     }
+    ]
+   },
+   "version": "1"
+  },
+  "resource_schemas": {
+   "fake_additive": {
+    "block": {
+     "attributes": [
+      {
+       "computed": true,
+       "name": "Id",
+       "type": "string"
+      },
+      {
+       "name": "Name",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_composite": {
+    "block": {
+     "attributes": [
+      {
+       "computed": true,
+       "name": "Arn",
+       "type": "string"
+      },
+      {
+       "name": "CorsRules",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "name": "Encryption",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "name": "LifecycleConfiguration",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "computed": true,
+       "name": "Locked",
+       "optional": true,
+       "type": "bool"
+      },
+      {
+       "name": "Name",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "name": "PublicAccessBlockConfiguration",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "computed": true,
+       "name": "Versioning",
+       "optional": true,
+       "type": "string"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_member": {
+    "block": {
+     "attributes": [
+      {
+       "name": "GroupId",
+       "required": true,
+       "type": "string"
+      },
+      {
+       "name": "MemberName",
+       "required": true,
+       "type": "string"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_named": {
+    "block": {
+     "attributes": [
+      {
+       "computed": true,
+       "name": "Arn",
+       "type": "string"
+      },
+      {
+       "name": "Name",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "name": "Policy",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "name": "Target",
+       "optional": true,
+       "type": "string"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_opaque": {
+    "block": {
+     "attributes": [
+      {
+       "computed": true,
+       "name": "Id",
+       "type": "string"
+      },
+      {
+       "name": "Payload",
+       "optional": true,
+       "type": "string"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_parent": {
+    "block": {
+     "attributes": [
+      {
+       "name": "Description",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "computed": true,
+       "name": "Id",
+       "type": "string"
+      },
+      {
+       "name": "Name",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_rule": {
+    "block": {
+     "attributes": [
+      {
+       "name": "Cidr",
+       "required": true,
+       "type": "string"
+      },
+      {
+       "name": "ParentId",
+       "required": true,
+       "type": "string"
+      },
+      {
+       "name": "Port",
+       "required": true,
+       "type": "number"
+      },
+      {
+       "computed": true,
+       "name": "RuleId",
+       "type": "string"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_secretive": {
+    "block": {
+     "attributes": [
+      {
+       "computed": true,
+       "name": "Id",
+       "type": "string"
+      },
+      {
+       "name": "Owner",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "name": "Password",
+       "optional": true,
+       "sensitive": true,
+       "type": "string",
+       "write_only": true
+      },
+      {
+       "computed": true,
+       "name": "Secret",
+       "sensitive": true,
+       "type": "string"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_single": {
+    "block": {
+     "attributes": [
+      {
+       "name": "Name",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "name": "Value",
+       "optional": true,
+       "type": "string"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_slow": {
+    "block": {
+     "attributes": [
+      {
+       "computed": true,
+       "name": "Capacity",
+       "optional": true,
+       "type": "number"
+      },
+      {
+       "computed": true,
+       "name": "Id",
+       "type": "string"
+      },
+      {
+       "name": "Name",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_tagged": {
+    "block": {
+     "attributes": [
+      {
+       "computed": true,
+       "name": "Arn",
+       "type": "string"
+      },
+      {
+       "computed": true,
+       "name": "Endpoint",
+       "type": "string"
+      },
+      {
+       "computed": true,
+       "name": "Id",
+       "type": "string"
+      },
+      {
+       "name": "Labels",
+       "optional": true,
+       "type": "dynamic"
+      },
+      {
+       "computed": true,
+       "name": "Mode",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "name": "Name",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "computed": true,
+       "name": "Size",
+       "optional": true,
+       "type": "number"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      }
+     ]
+    },
+    "version": "1"
+   },
+   "fake_tagged_late": {
+    "block": {
+     "attributes": [
+      {
+       "name": "Description",
+       "optional": true,
+       "type": "string"
+      },
+      {
+       "computed": true,
+       "name": "Id",
+       "type": "string"
+      },
+      {
+       "name": "Tags",
+       "optional": true,
+       "type": "dynamic"
+      }
+     ]
+    },
+    "version": "1"
+   }
+  },
+  "server_capabilities": {
+   "get_provider_schema_optional": true
+  }
+ },
+ "GetResourceIdentitySchemas": {
+  "identity_schemas": {
+   "fake_additive": {
+    "identity_attributes": [
+     {
+      "name": "Id",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_composite": {
+    "identity_attributes": [
+     {
+      "name": "Name",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_member": {
+    "identity_attributes": [
+     {
+      "name": "GroupId",
+      "required_for_import": true,
+      "type": "string"
+     },
+     {
+      "name": "MemberName",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_named": {
+    "identity_attributes": [
+     {
+      "name": "Name",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_opaque": {
+    "identity_attributes": [
+     {
+      "name": "Id",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_parent": {
+    "identity_attributes": [
+     {
+      "name": "Id",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_rule": {
+    "identity_attributes": [
+     {
+      "name": "RuleId",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_secretive": {
+    "identity_attributes": [
+     {
+      "name": "Id",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_single": {
+    "identity_attributes": [
+     {
+      "name": "Name",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_slow": {
+    "identity_attributes": [
+     {
+      "name": "Id",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_tagged": {
+    "identity_attributes": [
+     {
+      "name": "Id",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   },
+   "fake_tagged_late": {
+    "identity_attributes": [
+     {
+      "name": "Id",
+      "required_for_import": true,
+      "type": "string"
+     }
+    ],
+    "version": "1"
+   }
+  }
+ },
+ "licence": "Apache-2.0",
+ "protocol": 6,
+ "provider": "buldoz/fake",
+ "recording": 1,
+ "version": "2026.12.0"
+}

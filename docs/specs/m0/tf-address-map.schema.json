@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/tf-address-map/1.json",
+  "title": "Buldoz Terraform address map 1 (tf-address-map.json)",
+  "description": "Written by bdz convert next to the program it writes, read by bdz import terraform: the whole contract between them (docs/plan/tf-convert.md § Addresses and the address map). For every Terraform address (or instance pattern) of the converted configuration: the Buldoz node(s) it became, the parent property it was folded into, the address it moved to, or why the importer leaves it alone. The importer finds each state instance's entry, computes each node's identifier from the instance's attributes by the tfmap's import rules (tfmap.schema.json), adopts it under the node's address, checks a folded item is in the parent object it adopted, and reports every state instance no entry covers. JSON with sorted keys, entries sorted by tf; the same input gives byte-identical maps. Patterns: `<name>` in a Terraform index (`[<i>]`, `[<k>]`) stands for the instance key in the state; each placeholder of `tf` appears in every node address (as a key, or part of one) and nowhere else; `<i…>` placeholders are count indexes (decimal), `<k…>` for_each keys, written into the address verbatim or, with key: slug, slugged (01's key charset [A-Za-z0-9_.@+=-]; other characters become -, plus -<8 hex of sha256 of the key> when slugs collide). An explicit entry wins over a pattern matching the same instance. Semantic rules a schema cannot check, enforced by the converter when writing and the importer when reading: (1) tf is unique among entries; (2) placeholders match between tf and the node addresses, as above; (3) moved_to names an address that has an entry of its own, of the same kind (resource or module), and moves form no cycle; (4) every node type is a type of the bundle pinned for its namespace, and every backend a backend of the program.",
+  "type": "object",
+  "required": ["address_map_version", "source", "stack", "entries"],
+  "additionalProperties": false,
+  "properties": {
+    "address_map_version": {
+      "const": 1
+    },
+    "source": {
+      "type": "object",
+      "required": ["root", "sources_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "root": {
+          "description": "The converted root module, relative to the map's directory.",
+          "type": "string",
+          "minLength": 1
+        },
+        "sources_hash": {
+          "description": "sha256 of the JCS of {path relative to root: sha256 of the file's bytes} for every file the converter read (.tf, .tfvars, .terraform.lock.hcl, fetched modules).",
+          "$ref": "#/$defs/hash"
+        }
+      }
+    },
+    "stack": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+    },
+    "tfmaps": {
+      "description": "Namespace → hash of the bundle's tfmap.json the conversion used (manifest.files): the import rules the identifiers come from. tfmap.json is outside the root hash, so the lock's registry pin alone does not fix it; an importer reading another one warns.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9]{0,15}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/hash"
+      }
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/entry"
+      }
+    }
+  },
+  "$defs": {
+    "hash": {
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "type_ref": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?$"
+    },
+    "tf_resource": {
+      "description": "A Terraform resource or data source address, instance index or pattern included: module.vpc[0].aws_subnet.private[\"a\"], aws_subnet.private[<i>].",
+      "type": "string",
+      "pattern": "^(module\\.[A-Za-z_][A-Za-z0-9_-]*(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\"|<[a-z][a-z0-9_]*>)\\])?\\.)*(?!module\\.)(data\\.)?[A-Za-z_][A-Za-z0-9_-]*\\.[A-Za-z_][A-Za-z0-9_-]*(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\"|<[a-z][a-z0-9_]*>)\\])?$"
+    },
+    "tf_module": {
+      "description": "A module call address (moved blocks may move whole modules).",
+      "type": "string",
+      "pattern": "^module\\.[A-Za-z_][A-Za-z0-9_-]*(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\"|<[a-z][a-z0-9_]*>)\\])?(\\.module\\.[A-Za-z_][A-Za-z0-9_-]*(\\[([0-9]+|\"([^\"\\\\]|\\\\.)*\"|<[a-z][a-z0-9_]*>)\\])?)*$"
+    },
+    "address": {
+      "description": "01's address grammar, where a key may hold <name> placeholders.",
+      "type": "string",
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*(:([A-Za-z0-9_.@+=-]|<[a-z][a-z0-9_]*>)+)?(/[A-Za-z0-9][A-Za-z0-9_.-]*(:([A-Za-z0-9_.@+=-]|<[a-z][a-z0-9_]*>)+)?)*$"
+    },
+    "path": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "node": {
+      "type": "object",
+      "required": ["address", "type", "backend"],
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "$ref": "#/$defs/address"
+        },
+        "type": {
+          "$ref": "#/$defs/type_ref"
+        },
+        "backend": {
+          "description": "The IR backend instance (`<ns>.<name>`, 01 § Backend instance).",
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+        },
+        "part": {
+          "description": "Which of the Terraform resource's nodes this is, hence which tfmap import rule gives its identifier: absent = the main node (target.type), extra:<suffix> = a target.extra node, split:<attribute> = a node split out of an inline attribute.",
+          "type": "string",
+          "pattern": "^(extra|split):[A-Za-z0-9_][A-Za-z0-9_.-]*$"
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "required": ["tf"],
+      "properties": {
+        "tf": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/tf_resource"
+            },
+            {
+              "$ref": "#/$defs/tf_module"
+            }
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "description": "Became these nodes (one, or several: target.extra, splits).",
+          "required": ["tf", "nodes"],
+          "additionalProperties": false,
+          "properties": {
+            "tf": {
+              "$ref": "#/$defs/tf_resource"
+            },
+            "key": {
+              "description": "How <k…> placeholders become address keys (default verbatim).",
+              "enum": ["verbatim", "slug"]
+            },
+            "nodes": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/node"
+              }
+            }
+          }
+        },
+        {
+          "description": "Folded into a parent's property (relation property): the importer checks the item is in what it adopted for the parent.",
+          "required": ["tf", "property_of"],
+          "additionalProperties": false,
+          "properties": {
+            "tf": {
+              "$ref": "#/$defs/tf_resource"
+            },
+            "key": {
+              "enum": ["verbatim", "slug"]
+            },
+            "property_of": {
+              "type": "object",
+              "required": ["address", "path"],
+              "additionalProperties": false,
+              "properties": {
+                "address": {
+                  "$ref": "#/$defs/address"
+                },
+                "path": {
+                  "$ref": "#/$defs/path"
+                },
+                "item": {
+                  "description": "The element contributed to a list property (tfmap template over the instance's attributes).",
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            }
+          }
+        },
+        {
+          "description": "A moved block's old address: state may still hold it; handled as the address it moved to.",
+          "required": ["tf", "moved_to"],
+          "additionalProperties": false,
+          "properties": {
+            "tf": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/tf_resource"
+                },
+                {
+                  "$ref": "#/$defs/tf_module"
+                }
+              ]
+            },
+            "moved_to": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/tf_resource"
+                },
+                {
+                  "$ref": "#/$defs/tf_module"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "description": "Left alone by the importer, with the reason (removed block, data source…).",
+          "required": ["tf", "skip"],
+          "additionalProperties": false,
+          "properties": {
+            "tf": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/tf_resource"
+                },
+                {
+                  "$ref": "#/$defs/tf_module"
+                }
+              ]
+            },
+            "skip": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    }
+  }
+}

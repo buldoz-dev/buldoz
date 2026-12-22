@@ -1,0 +1,34 @@
+# fake_composite → fake:Composite: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Composite'}
+  attrs:
+    CorsRules:
+      path: [CorsRules]
+    Encryption:
+      path: [Encryption]
+    LifecycleConfiguration:
+      path: [LifecycleConfiguration]
+    Locked:
+      path: [Locked]
+    Name:
+      path: [Name]
+    PublicAccessBlockConfiguration:
+      path: [PublicAccessBlockConfiguration]
+    Tags:
+      path: [Tags]
+    Versioning:
+      path: [Versioning]
+  ignore: [Arn]
+  refs:
+    Arn: [Arn]
+    CorsRules: [CorsRules]
+    Encryption: [Encryption]
+    LifecycleConfiguration: [LifecycleConfiguration]
+    Locked: [Locked]
+    Name: [Name]
+    PublicAccessBlockConfiguration: [PublicAccessBlockConfiguration]
+    Tags: [Tags]
+    Versioning: [Versioning]
+  import:
+    id: $Name
+    identifier: {Name: $Name}

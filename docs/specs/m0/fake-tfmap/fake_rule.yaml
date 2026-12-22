@@ -1,0 +1,19 @@
+# fake_rule → fake:Rule: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Rule'}
+  attrs:
+    Cidr:
+      path: [Cidr]
+    ParentId:
+      path: [ParentId]
+    Port:
+      path: [Port]
+  ignore: [RuleId]
+  refs:
+    Cidr: [Cidr]
+    ParentId: [ParentId]
+    Port: [Port]
+    RuleId: [RuleId]
+  import:
+    id: $RuleId
+    identifier: {RuleId: $RuleId}

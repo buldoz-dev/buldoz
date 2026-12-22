@@ -293,7 +293,8 @@ keyed by JSON Pointer, the stem in the Python spelling of `names`:
                            defaults? {"ns:Name": "ns:Name@v"} when several versions of a type exist (01 § Type ref)
                            backend_defaults? {config key: value}: backend config front-ends set on the
                            namespace's providers (12 § B6), e.g. {"partition": "aws"} (see below)
-                           compatibility, files: {path → hash} for vectors.json and provenance.json
+                           compatibility, files: {path → hash} for vectors.json, provenance.json and
+                           tfmap.json
   index.json               type or function ref → entry hash, sorted (stored as its JCS bytes)
   types/<hex>.json         one merged entry per type, stored as its JCS bytes; <hex> = entry hash
                            without the "sha256:" prefix
@@ -301,6 +302,7 @@ keyed by JSON Pointer, the stem in the Python spelling of `names`:
   normalizers/vectors.json {vectors_version, normalizers: {ref: [{args?, ctx?, input, output}]}}
   provenance.json          {provenance_version, entries: {type or function ref: {pointer: {layer, source}}}},
                            "/" = whole entry
+  tfmap.json               the Terraform map (below), stored as its JCS bytes (absent without one)
   NOTICE.md                licence notices of upstream content (tfplugin recordings); not hashed, not loaded
 ```
 
@@ -328,8 +330,9 @@ lazy per-type loading); `write_bundle` writes compiled entries
 deterministically.
 
 - **Root hash** = hash of `index.json` (which lists every entry hash, of
-  types and functions): a Merkle root. `vectors.json` and `provenance.json` are not covered by it; the
-  manifest's `files` hashes cover them. That is the value pinned in the IR's `registries`.
+  types and functions): a Merkle root. `vectors.json`, `provenance.json` and `tfmap.json` are not
+  covered by it; the manifest's `files` hashes cover them. That is the value pinned in the IR's
+  `registries`.
 - **(proposal, #40)** `backend_defaults`: what a front-end puts in the
   config of a provider of this namespace (12 § B6) for every key the
   program does not set — the provider identity facts a program should not
@@ -348,6 +351,88 @@ deterministically.
 - The engine loads `manifest` + `index` at startup (tens of KB) and each type
   entry on first use. The Rust engine may repack the bundle (mmap); only the
   canonical content and the root hash are the contract.
+
+## Terraform map
+
+**(proposal, [tf-convert](../../plan/tf-convert.md#the-tfmap-artifact) step
+C1)** A provider whose native types replace Terraform types publishes what
+it knows about them in its own bundle: `tfmap.json`, one entry per Terraform
+resource type (`types`) and data source (`data_sources`) of **one**
+Terraform provider (`provider`: `hashicorp/aws`, host-independent). It is
+convert-time knowledge, read by `bdz convert` and `bdz import terraform`
+through the bundle loader (`buldoz_core.registry.Bundle.tfmap`), never by
+synth, plan or apply.
+
+- **Outside the root.** `tfmap.json` is listed in the manifest's `files`
+  with its hash, like `vectors.json`; the root does not cover it, so editing
+  the map moves no program's registry pin and raises no plan banner. The one
+  exception is what it generates in the entries (`classic_aliases`, below).
+- **Format**: [tfmap.schema.json](tfmap.schema.json) (version 1), example
+  [examples/tfmap.example.json](examples/tfmap.example.json). Per entry:
+  `target` (a type, with `extra` nodes; a `property` of a parent Terraform
+  resource, found through `parent_by`, with `item`, `exclusive` and the
+  front-end `method` of [12 § A9](12-frontend.md#a9-compound-properties); a
+  group-3 `mechanism`; or `plain` with its reason), `attrs` (Terraform
+  attribute path → native path, with one of the closed transforms `codec`
+  `json_string`/`number_string`, `value` remaps, `unit`; or `tags`,
+  `autoname_prefix`, `split`), `ignore`, `drop` (with reasons),
+  `state_only`, `refs`, `import` (the import-ID format and the primary
+  identifier from the instance's attributes), `verified`, `origin`. Data
+  source entries target backend facts, a native type read by identifier, a
+  converter mechanism, or `plain`. Names, types and nesting only: no
+  Terraform description or code is ever copied (aws-coverage ◆10).
+- **Versioning.** `tfmap_version` versions the transform vocabulary, which
+  is closed. A reader reads a version it knows; for a higher one it
+  validates entry by entry against the version it knows, and an entry that
+  fails is unusable (the converter falls back to the plain path), never
+  guessed. This refines the M0 rule ("refuse an unknown major") for this
+  file only: a provider adding a transform must not make a whole map
+  unreadable to an older converter.
+- **Authoring.** One file per Terraform type (YAML or JSON) named after it,
+  data sources under `data/`: for AWS `registry/aws/terraform/<tf_type>.yaml`
+  in buldoz-aws. Each file has a `generated:` part, rewritten by the
+  generator, and a `curated:` part, written by hand, which wins per
+  top-level key, and per Terraform attribute inside `attrs`, `refs` and
+  `drop` (`null` removes the generated key); `origin` is `curated` when the
+  file has a curated part. Unlike registry layers no `override.base` is
+  asked: a regeneration never erases the curated part, and the read oracle
+  ([tf-convert § The tfmap artifact](../../plan/tf-convert.md#the-tfmap-artifact))
+  checks the result.
+- **Build.** `bdz-registry build … --tfmap <provider>=<dir>` merges the
+  files, validates each entry against the schema and checks the schema's
+  semantic rules against the bundle's merged entries: type refs in the
+  bundle (`registry.build.tfmap_unknown_type`), native paths and
+  `$self.<Attr>` in the node's schema (`tfmap_unknown_path`),
+  `autoname_prefix` on an autonamed type (`tfmap_autoname`), `method` the
+  parent's front-end method there (`tfmap_method`), and the structural rules
+  (`tfmap_invalid`). With `--skip-invalid` an entry whose file has no
+  curated part is left out with its diagnostics (`tfmap:<tf type>`,
+  `tfmap:data.<tf type>`); a curated one fails the build. A bundle built
+  without a map is byte-identical to one built before maps existed.
+- **`classic_aliases`, Terraform half.** Generated from the map at build
+  ([Per-property metadata](#per-property-metadata-additions-to-02)): every
+  top-level rename of a `type` target (an `attrs` key with a one-segment
+  path whose property is neither spelled like it nor named like it in
+  `names`) becomes an alias of that property, after the hand-written ones
+  (provenance `{layer: tfmap, source: <file>}`). A hand alias naming another
+  property of the type, or one Terraform attribute renamed to two properties
+  of one type, fails the build (`registry.build.alias_conflict`). Hand
+  aliases keep only the names no map produces (Pulumi-classic spellings).
+  These aliases are in the entries, so a rename edit moves the root; every
+  other map edit does not.
+- **The fake.** The fake bundle carries a map for the fake's **plain twin**
+  (the fake provider over tfplugin6, types `fake_<type>`,
+  [07 § Plain-provider mode](07-conformance.md#plain-provider-mode)), so the
+  converter is tested on the fake alone: sources in
+  [fake-tfmap/](fake-tfmap/README.md), the twin's recorded schema in
+  [fake-plain/](fake-plain/README.md). The twin serves the registry's names
+  and shapes, so its map is the identity on names: it exercises targets,
+  refs, ignore, import ids (single and composite) and backend facts; the
+  other transforms are covered by the build's own cases (07 RG-15).
+
+The converter's other contract is the address map it writes for the
+importer, [tf-address-map.schema.json](tf-address-map.schema.json)
+([tf-convert § Addresses and the address map](../../plan/tf-convert.md#addresses-and-the-address-map)).
 
 ## Pinning and distribution
 
@@ -379,7 +464,7 @@ deterministically.
 | `normalize_args` | Extra arguments for this property's normalizers, e.g. `{"template": <CEL>}` for `arn_or_name@1` (the ARN built from `name`, `partition`, `account`, `region`). `set_key` reaches `set@1` without being repeated here. |
 | `sensitive` | Treated like a secret in display and HMAC storage even when given as a literal. |
 | `autoname` | On the naming property: `{charset, case, max_len, suffix_len, ending?: {text, when: cel}}`; lets programs omit the name ([12 § A5](12-frontend.md#a5-autonaming)). `ending` covers fixed suffixes such as SQS FIFO's `.fifo`, counted in `max_len`. |
-| `classic_aliases` | Names other tools use for this property (Pulumi classic / Terraform: `bucket` for `bucket_name`), for "did you mean" errors only. |
+| `classic_aliases` | Names other tools use for this property (Pulumi classic / Terraform: `bucket` for `bucket_name`), for "did you mean" errors only. The Terraform half is generated at build from the bundle's [Terraform map](#terraform-map) (every top-level rename); hand-written aliases keep the names no map produces, and one the map contradicts fails the build. |
 | `provider_computed` | Value may be set or changed by the provider on create/update → unknown with `certain: false` in plans ([08](08-plan.md#unknowns)). |
 | `consistency` | `{after: <type>, retry: Invalid|NotFound, for: PT2M}` — eventual-consistency pairs (IAM role just created → Lambda create fails), by this run or an earlier one ([05](05-backend.md#error-taxonomy)). Drives EN-32, EN-56. |
 

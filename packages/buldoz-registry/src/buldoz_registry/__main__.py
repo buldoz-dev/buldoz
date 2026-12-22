@@ -2,7 +2,7 @@
 
 ::
 
-    build   --ns aws --version 2026.12.1 --out <dir> [--skip-invalid] LAYER...
+    build   --ns aws --version 2026.12.1 --out <dir> [--skip-invalid] [--tfmap <provider>=<dir>] LAYER...
     base    --type aws:AWS::SQS::Queue --point identity LAYER...
     show    --type aws:AWS::SQS::Queue LAYER...
     record  --source <registry address> --version <v> --licence <SPDX> --out <file.json[.gz]> -- COMMAND...
@@ -18,6 +18,9 @@ function overlays (``function:`` instead of ``type:``); ``base`` and
 ``show`` take a function ref as ``--type``. Exit 1 with one diagnostic per line when the build
 fails. ``--skip-invalid`` leaves generated-only types with diagnostics out of
 the bundle (printed as ``skipped:`` lines) instead of failing.
+``--tfmap hashicorp/aws=registry/aws/terraform`` compiles that directory's
+per-type files (``<tf type>.yaml``, data sources in ``data/``) into the
+bundle's ``tfmap.json`` (11 § Terraform map).
 
 ``record`` launches a plain provider (``COMMAND``, e.g. the installed
 ``terraform-provider-aws``), asks its ``GetProviderSchema``,
@@ -36,6 +39,7 @@ import sys
 from buldoz_engine.function_entries import type_refs
 
 from .build import BuildError, Layer, base_of, build, cfn_layer, load_layer, merge, tfplugin_layer
+from .tfmap import load_tfmap
 
 
 def _layer(spec: str, ns: str) -> Layer:
@@ -97,6 +101,9 @@ def main(argv: list[str] | None = None) -> int:
     p_build.add_argument("--backend-default", action="append", default=[], metavar="KEY=VALUE",
                          help="a backend config default front-ends apply (manifest backend_defaults), "
                               "e.g. partition=aws; repeatable")
+    p_build.add_argument("--tfmap", metavar="PROVIDER=DIR",
+                         help="the Terraform map: a provider (namespace/type, e.g. hashicorp/aws) and the "
+                              "directory of its per-type files")
     p_build.add_argument("layers", nargs="+")
     p_base = sub.add_parser("base", help="print override.base for a merge point")
     p_base.add_argument("--ns", default="aws")
@@ -131,9 +138,15 @@ def main(argv: list[str] | None = None) -> int:
             if not eq or not key:
                 raise SystemExit(f"--backend-default {item!r}: expected KEY=VALUE")
             defaults[key] = value
+        tfmap = None
+        if args.tfmap:
+            provider, eq, directory = args.tfmap.partition("=")
+            if not eq or not provider or not directory:
+                raise SystemExit(f"--tfmap {args.tfmap!r}: expected PROVIDER=DIR")
+            tfmap = load_tfmap(provider, directory)
         try:
             result = build(layers, ns=args.ns, version=args.version, out_dir=args.out,
-                           skip_invalid=args.skip_invalid, backend_defaults=defaults or None)
+                           skip_invalid=args.skip_invalid, backend_defaults=defaults or None, tfmap=tfmap)
         except BuildError as exc:
             for diag in exc.diagnostics:
                 print(diag, file=sys.stderr)

@@ -7,7 +7,9 @@ its own design), converted code plus imported state gives a **zero-diff
 migration**: the first plan adopts every object and changes nothing.
 
 Branch `plan/tf-convert`. Status: **design, decided** (Antoine, 12-22). No
-converter code exists. The choices are gathered in
+converter code exists; C1's contracts are in (12-22: `tfmap.schema.json`,
+`tf-address-map.schema.json`, [11 § Terraform map](../specs/m0/11-registry-format.md#terraform-map),
+the fake bundle's tfmap). The choices are gathered in
 [§ Decisions](#decisions-antoine-12-22).
 
 Context: [01](../specs/m0/01-ir.md) (addresses, adopt, aliases),
@@ -429,7 +431,8 @@ Compiled form, one entry per Terraform type:
         "visibility_timeout_seconds": { "path": ["VisibilityTimeout"] },
         "redrive_policy":             { "path": ["RedrivePolicy"], "codec": "json_string" },
         "tags":                       { "tags": true },                    // map form (12 § B6)
-        "policy":                     { "split": "aws_sqs_queue_policy" }  // inline attr → its own node
+        "policy":                     { "split": { "tf": "aws_sqs_queue_policy",              // inline attr → its own node
+                                        "args": { "queue_url": "$self.QueueUrl", "policy": "$item" } } }
       },
       "ignore": ["id", "arn", "url", "tags_all"],
       "refs":   { "id": ["QueueUrl"], "url": ["QueueUrl"], "arn": ["Arn"], "name": ["QueueName"] },
@@ -448,7 +451,8 @@ Compiled form, one entry per Terraform type:
     },
     "aws_security_group": {
       "target": { "type": "aws:AWS::EC2::SecurityGroup" },
-      "attrs": { "ingress": { "split": "aws:AWS::EC2::SecurityGroupIngress", "parent_prop": "GroupId", "exclusive": true } }
+      "attrs": { "ingress": { "split": { "type": "aws:AWS::EC2::SecurityGroupIngress", "props": { "GroupId": "$self.GroupId" },
+                                         "attrs": { "from_port": { "path": ["FromPort"] } }, "exclusive": true } } }
     },
     "aws_internet_gateway": {
       "target": { "type": "aws:AWS::EC2::InternetGateway",
@@ -464,7 +468,54 @@ Compiled form, one entry per Terraform type:
 
 The transform vocabulary is closed and versioned with `tfmap_version`; a
 transform the converter does not know makes that entry unusable (falling
-back to `tfaws`), never guessed. An attribute missing from an entry counts
+back to `tfaws`), never guessed.
+
+**C1 made the format precise** ([tfmap.schema.json](../specs/m0/tfmap.schema.json),
+[11 § Terraform map](../specs/m0/11-registry-format.md#terraform-map), the
+full example [examples/tfmap.example.json](../specs/m0/examples/tfmap.example.json);
+`origin` is in every entry, the example above elides it). What the table
+above left open, and the choice made:
+
+- **Templates.** `$<attr>` (or `$tf.<attr>`) is the Terraform resource's
+  attribute, `$self.<Attr>` an attribute of the node (the parent's for a
+  `property` target), `$item` the element a split or an item handles;
+  `${…}` and `$$` as usual.
+- **`split` has two forms**: `{tf, args}` turns each element into a
+  resource of another mapped Terraform type (`policy` → `aws_sqs_queue_policy`,
+  whose entry then maps it); `{type, props, attrs, exclusive}` into a node of
+  a native type, `attrs` mapping the element's own attributes (the table's
+  flat form had no place for them).
+- **`import`**: `id` is the import-ID format as a template parsed back into
+  attributes (`"$role:$name"`), or `{json: [...]}` (the plain path's
+  composite ids, the fake's `fake_member`); `identifier` builds the primary
+  identifier from the instance's attributes. `extra` nodes carry their own
+  `import`.
+- **Data sources** have their own key space (`data_sources`, a data source
+  may share its name with a resource type): backend facts
+  (`aws_caller_identity`), a native type read by identifier (`Type.get`), the
+  `policy_document` mechanism, or `plain`.
+- **`plain` target**: a type decided to stay on the plain path, with its
+  reason (`aws_ec2_tag`: partial ownership), so coverage tells "decided"
+  from "not looked at".
+- **`value`** is `{map: [[tf, native], …]}` or `{case}`; **`unit`** names
+  both units (`{tf: s, native: min}`), one dimension; `drop` holds reasons.
+- **Versioning**: a reader validates a map of a higher `tfmap_version`
+  entry by entry; a failing entry is unusable, the rest is read.
+- **The curated part needs no `override.base`** (registry layers do): it
+  wins per key, per attribute in `attrs`, `refs` and `drop`.
+- **Aliases move the root.** The generated `classic_aliases` are in the
+  entries (the front-end reads them there), so a rename edit in the map
+  moves the root; every other map edit does not.
+- **The fake's twin is the identity on names** (it serves the registry's
+  names), so the fake's map covers targets, refs, ignore, import ids and
+  backend facts; the build's cases (07 RG-15) cover the rest. Construct
+  cases needing a rename, a transform, a split or a fold (C4) need a
+  Terraform-shaped twin type: a quirk of the fake's plain surface, added
+  with C4.
+- **The address map** records `part` (`extra:<suffix>`, `split:<attr>`) on
+  nodes, so the importer knows which import rule applies, and `tfmaps`
+  (namespace → `tfmap.json` hash): the map is outside the root, so the lock
+  alone does not fix which import rules the converter used. An attribute missing from an entry counts
 as unmapped. An entry whose `verified` versions do not cover the
 configuration's provider version is used with a warning.
 
@@ -743,7 +794,8 @@ contract shared with the importer.
       "nodes": [{ "address": "inline:<k>", "type": "aws:AWS::IAM::RolePolicy", "backend": "aws.default" }] },
     { "tf": "aws_internet_gateway.main",
       "nodes": [{ "address": "main", "type": "aws:AWS::EC2::InternetGateway", "backend": "aws.default" },
-                { "address": "main-attachment", "type": "aws:AWS::EC2::VPCGatewayAttachment", "backend": "aws.default" }] },
+                { "address": "main-attachment", "type": "aws:AWS::EC2::VPCGatewayAttachment", "backend": "aws.default",
+                  "part": "extra:attachment" }] },
     { "tf": "aws_iam_role_policy_attachment.worker[<k>]",
       "property_of": { "address": "worker", "path": ["ManagedPolicyArns"], "item": "$policy_arn" } },
     { "tf": "aws_iam_role.legacy_name", "moved_to": "aws_iam_role.worker" },
@@ -995,7 +1047,7 @@ C1's contracts stay in the engine repo (canonical specs).
 | # | Step | Repos | Done when |
 |---|---|---|---|
 | C0 | This plan | buldoz | merged with ◆ decided |
-| C1 | **Contracts**: `tfmap.schema.json`, the 11 delta (`tfmap.json` in bundles, listed in `files`, outside the root; `classic_aliases`' Terraform half generated from it), `tf-address-map.schema.json`; the fake bundle's tfmap and a recorded schema of the fake's plain twin | buldoz (copies in buldoz-python where its loader reads bundles) | CF-01 validates both schemas; the fake bundle builds with its tfmap |
+| C1 ✅ | **Contracts** (done 12-22, branch `convert/c1-contracts`: 07 CF-01, RG-15, RG-16; buldoz-python's loader reads it, `Bundle.tfmap`): `tfmap.schema.json`, the 11 delta (`tfmap.json` in bundles, listed in `files`, outside the root; `classic_aliases`' Terraform half generated from it), `tf-address-map.schema.json`; the fake bundle's tfmap and a recorded schema of the fake's plain twin | buldoz (copies in buldoz-python where its loader reads bundles) | CF-01 validates both schemas; the fake bundle builds with its tfmap |
 | C2 | **Parse, load, evaluate**: tree-sitter-hcl front, configuration model (root + local modules), partial evaluator with the Terraform function subset and its `tofu console` vectors, classification through the tfmap, `bdz convert --dry-run` (report only) | buldoz-convert | parser corpus + oracle job; evaluator vectors; report snapshot on the fake |
 | C3 | **Python printer, plain targets**: every resource on its plain `tf<name>:` type (identity mapping), expressions, meta-arguments, variables/tfvars → config, outputs → exports, providers → backends and `buldoz.toml`, address map | buldoz-convert | construct cases (Python half) synth to the expected IR; any provider converts end to end on the plain path |
 | C4 | **Native targeting** from the tfmap: rungs 1–3 (types, attribute transforms, `split`/`extra`, folding into parents, exclusivity flags), `TODO`s for attributes not served yet, the report's tiers | buldoz-convert | construct cases on the fake's tfmap |
