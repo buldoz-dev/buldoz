@@ -171,7 +171,7 @@ What replaces hashicorp/random, null, time, local, external, template, tls, arch
 Providers written in the project's own code (utilities D3 / D3 amended), run
 by the engine as providers over the one wire protocol, pinned by a code
 fingerprint in the lock; `bdz.Command` as the first built-in. Design, spec
-deltas and its own build order (PP1–PP5):
+deltas and its own build order (PP1–PP5, all done):
 [19-project-providers.md](../specs/m0/19-project-providers.md#build-order).
 
 ### Provider functions (proposal, design; FN1–FN5 done)

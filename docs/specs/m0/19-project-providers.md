@@ -11,7 +11,7 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 "dynamic"). This reverses [12 § B9](12-frontend.md#b9-differences-from-pulumi)'s
 "dynamic providers: not supported".
 
-**(proposal, design)** — except what PP1–PP4 landed
+**(proposal, design)** — except what PP1–PP5 landed
 ([§ Build order](#build-order)). PP1: the authoring surface and worker host
 (buldoz-python `buldoz_provider.project` / `buldoz_provider.host`), the
 declaration, fingerprint, bundle-at-resolve, lock entries and front-end
@@ -27,9 +27,14 @@ worker environment and identity, secrets in the worker's output (the
 "(PP3, as implemented)" notes below). PP4: the SDK built-ins
 (`project = "buldoz:<name>"`) and `bdz.Command` — the built-in, the
 front-end wrapper `buldoz.command.Command`, callables from `code` dirs —
-with the 12 § B9 and FE-18 text (the "(PP4, as implemented)" notes). Deno
-is PP5. Open choices for Antoine were marked ◆ and are decided at the end
-(12-21).
+with the 12 § B9 and FE-18 text (the "(PP4, as implemented)" notes). PP5:
+Deno project providers — the TypeScript authoring surface and worker host
+(buldoz-javascript `@buldoz-dev/buldoz/provider` and `/provider-host`: the
+Deno worker is the provider process itself, go-plugin and the provider
+protocol served natively in Deno), the engine's command line and its
+permission flags from `allow`, the Deno fingerprint labels, the TypeScript front-end's default backend for a
+project namespace (the "(PP5, as implemented)" notes). Open choices for
+Antoine were marked ◆ and are decided at the end (12-21).
 
 ## What it is, in one example
 
@@ -107,8 +112,8 @@ cmd   = { project = "buldoz:command", code = ["ops"] }  # SDK built-in + callabl
 
 | Key | Meaning |
 |---|---|
-| `project` | The boundary: a directory under the project root holding a Python package (or a Deno module directory), or `buldoz:<name>` for an SDK built-in. Required; exclusive with `source`. |
-| `runtime` | `python` or `deno`; default `[project] runtime`. |
+| `project` | The boundary: a directory under the project root holding a Python package (or a Deno module directory: its `mod.ts`, PP5), or `buldoz:<name>` for an SDK built-in. Required; exclusive with `source`. |
+| `runtime` | `python` or `deno`; default `[project] runtime` (an SDK built-in: always `python`, PP5). |
 | `code` | Extra directories under the root fingerprinted with the boundary and importable in the worker — for `bdz.Command` callables ([§ bdz.Command](#bdzcommand-the-first-built-in)). Default `[]`. |
 | `allow` | Worker allowances ([§ Allowances](#allowances)): `run` (spawn processes), `net` (hosts, or `true`), `read` / `write` (paths), `env` (names or prefixes). Default: none of them. |
 | `pass_env`, `env` | As for any provider ([13 § Provider environment](13-cli-config.md#provider-environment)). |
@@ -124,13 +129,18 @@ project's part of it. An unknown name is a configuration error listing the
 known ones. A built-in implies allowances (`bdz.Command`: `run = true`):
 the engine writes them into the worker's declaration, and an `allow` key
 contradicting one (`allow = { run = false }`) is a configuration error.
-`runtime` is `python` (a Deno built-in comes with PP5).
+`runtime` is `python`. **(PP5, conservative)** A built-in's code is the
+Python SDK's, so it runs on Python whatever `[project] runtime` says (a
+Deno program declares `cmd = { project = "buldoz:command" }` as is);
+`runtime = "deno"` on a built-in is a configuration error. No Deno
+built-in exists (open question PP5-2).
 
 ## Authoring
 
-The provider SDK (buldoz-python's `buldoz-provider`; the TypeScript
-equivalent later) gives a `project.Resource` base class; the surface below is
-the contract, the exact spelling is settled at implementation (PP1).
+The provider SDK (buldoz-python's `buldoz-provider`; under Deno,
+buldoz-javascript's `@buldoz-dev/buldoz/provider`, PP5) gives a
+`project.Resource` base class; the surface below is the contract, the exact
+spelling is settled at implementation (PP1).
 
 - **Inputs and outputs** are declared fields (type, required, sensitive,
   `identifier=True` on the output(s) forming the primary identifier). The
@@ -201,6 +211,39 @@ the contract, the exact spelling is settled at implementation (PP1).
   ([12 § B6](12-frontend.md#b6-providers)). Fields named in
   `identity_config` become part of pids; default none.
 
+**(PP5, as implemented) The TypeScript surface.** buldoz-javascript
+`@buldoz-dev/buldoz/provider` (`src/provider.ts`): the boundary's `mod.ts`
+(else `mod.js`, `mod.mts`, `mod.mjs`) **exports** its types — the exported
+`project.Resource` subclasses (recognised by a `Symbol.for` brand, so two
+copies of the module agree); the type's name is the class name. TypeScript
+types vanish at runtime, so fields are declared as data:
+
+```ts
+import * as project from "@buldoz-dev/buldoz/provider";
+
+export class Webhook extends project.Resource {
+  static override fields = {
+    url: project.input("string"),
+    token: project.input("string", { sensitive: true, required: false }),
+    hook_id: project.output("string", { identifier: true }),
+  };
+  async create(desired: project.Values, ctx: project.Context) { … }   // the same operations, maybe async
+}
+```
+
+`project.input(type, {required, sensitive, default, createOnly, doc,
+tags})`, `project.output(type, {identifier, sensitive, doc})` with `type`
+one of `string`, `integer`, `number`, `boolean`, `object`, `array`, `any`;
+the settings are statics (`schemaVersion`, `ownership`, `timeouts`,
+`createBeforeDestroy`, `description` — the docstring's first line in
+Python); errors `project.Transient`, `project.NotFound`, … (base
+`project.ProviderError`, `{code, retryAfter}`); `new project.Secret(v)`;
+`ctx` as in Python (`deadline` a `Date`). `compileEntry` produces the entry
+buldoz-python compiles from the same declaration (checked by the suite,
+PP-10 Deno). Field names are not restricted to non-operation names (they
+live in `fields`, not on the class), so `bdz.Command`'s `create` needs no
+`name=`.
+
 ## Types and the registry
 
 - **Namespacing (decided 12-21).** Each project provider is its own namespace: the
@@ -227,7 +270,10 @@ the contract, the exact spelling is settled at implementation (PP1).
   (`buldoz.providers.hooks.Webhook`, `b.providers.hooks` under Deno); when a
   type is used and no provider is declared in the program, the front-end
   emits the backend `{"kind": "<ns>", "config": {}}`. Built-ins may ship a
-  typed wrapper (`buldoz.command.Command`).
+  typed wrapper (`buldoz.command.Command`). **(PP5)** The TypeScript
+  front-end does too (the hello entry's `"project": true`), and adds no
+  implied `partition` to a project namespace's config; it has no
+  `Command` wrapper yet (open question PP5-2).
 - **Strict mode runs only reviewed code.** Under `--locked`, the computed
   fingerprint must equal the pinned one before the worker ever starts: a
   mismatch is a `LockMiss`-class refusal naming the provider and the changed
@@ -257,6 +303,65 @@ unchanged.
   (flags from `allow`, [§ Allowances](#allowances)). Started lazily before
   the first call that needs it (bundle generation, a plan read, an apply
   action), stopped at the end of the run.
+
+  **(PP5, as implemented) Deno: the worker is the provider process
+  (decided 12-22: no Python in a Deno provider's path).** The engine
+  launches
+
+  ```
+  deno run <flags, § Allowances> @buldoz-dev/buldoz/provider-host <declaration.json> <worker dir>
+  ```
+
+  (the bare specifier resolved by the project's `deno.json`, as synth's
+  `--preload @buldoz-dev/buldoz/synth`) and talks to it like to any
+  provider. The host (buldoz-javascript `src/provider_host.ts`, `src/host/`)
+  does the go-plugin handshake itself — the magic cookie, protocol version
+  6 from `PLUGIN_PROTOCOL_VERSIONS`, AutoMTLS: the engine's certificate
+  from `PLUGIN_CLIENT_CERT` is the only client certificate it accepts, its
+  own is a fresh self-signed ECDSA P-256 one (CN/DNS `localhost`, the
+  Python SDK's `generate_cert` shape, built in DER by hand), announced
+  base64-RawStd on the stdout line `1|6|unix|<worker dir>/plugin.sock|grpc|<cert>`
+  — and serves, over HTTP/2 on that Unix socket (`node:http2` from Deno's
+  Node compatibility layer; a hand-written protocol-buffers codec of the
+  contracts' messages; no dependency outside Deno): gRPC health (service
+  `plugin`), `plugin.GRPCController/Shutdown`, `plugin.GRPCStdio` (open,
+  empty, as the Python SDK), `plugin.GRPCBroker` (drained), `buldoz.v1`
+  and tfplugin6 `UpgradeResourceState`, with the Python host's semantics
+  (`Describe` with the compiled entries, static `WhoAmI`, `ObserveBatch`
+  by ids and by owner, `Identify`, `Import`, `Apply`, the RPCs it does not
+  serve answering the same `Invalid`/`NotServed` errors or `UNIMPLEMENTED`).
+  It exits on `Shutdown` (code 0, 10 s watchdog), and stops by itself when
+  its parent process changes (the engine was killed).
+
+  The **worker directory** is fresh per launch (`<socket dir>/w-<random>`,
+  mode 0700, removed with the engine's socket directory): `plugin.sock` and
+  the worker's temp dir `tmp/` (`TMPDIR`, `ctx.tmp`). The engine's command
+  carries a placeholder for it (`{buldoz-worker}`), replaced at each launch
+  and restart — Deno grants a Unix socket only by its exact path, so the
+  path must be known before the process starts. The working directory is
+  the engine's (as a Python worker's).
+
+  **What the host needs beyond the provider's allowances**, and nothing
+  else: `--allow-net=unix:<worker dir>/plugin.sock` and `read`/`write` of
+  that one path (Deno checks both to listen on it); `read` of the
+  declaration file; `env` for `TF_PLUGIN_MAGIC_COOKIE`,
+  `PLUGIN_PROTOCOL_VERSIONS` and `PLUGIN_CLIENT_CERT`. The host reads the
+  three variables first, deletes them from its environment and revokes its
+  permission to read them (`Deno.permissions.revoke`), then imports the
+  provider: provider code never sees them (a child process it spawns with
+  `allow.run` does not inherit them). No `sys`, no `ffi`, no `run`, no other
+  network; key generation and signing (`node:crypto`) need no permission.
+
+  Startup (launch → handshake → `Describe` answered, the hooks sample's
+  TypeScript twin, median of 15, Deno 2.9.9, a laptop): ≈ 110 ms native,
+  against ≈ 175 ms for PP5's first shape (the protocol in a Python worker
+  forwarding to a Deno process) and ≈ 150 ms for the Python host.
+
+  The provider's console writes to stderr (stdout carries the handshake
+  line only), through the redactor ([§ Secrets](#secrets)); `ctx.log`
+  writes `LEVEL buldoz.project.<kind>: message` there too. A rejected
+  promise the provider did not await, or an exception thrown from its timer
+  callback, is logged and the worker goes on (as a Python worker's thread).
 - **Lifecycle.** Crash or unreachable RPC → `Transient` / `Fatal` per
   [05 § Errors in fallback](05-backend.md#errors-in-fallback); the engine
   restarts the worker at most once per action, and the journal and recover
@@ -309,11 +414,11 @@ accident-proofing guard, not a security boundary, as in
 
 | `allow` key | Deno flags | Python guard |
 |---|---|---|
-| *(default)* | `--deny-net --deny-run --deny-ffi --deny-sys`, read: boundary + `code` dirs + temp dir + registry bundle, write: temp dir | same refusals via audit hook (socket, subprocess/fork, writes outside the temp dir) |
+| *(default)* | `--deny-net --deny-run --deny-ffi --deny-sys`, read: boundary + `code` dirs + temp dir (PP5: no registry bundle — the host compiles its own entries), write: temp dir (PP5: plus what the host itself needs — its socket, its declaration, the go-plugin variables — and net is only that socket; env: `TMPDIR` and the variables the engine passes, § Allowances notes below) | same refusals via audit hook (socket, subprocess/fork, writes outside the temp dir) |
 | `run = true` | `--allow-run` | subprocess/exec allowed |
 | `net = ["host", …]` / `true` | `--allow-net=<hosts>` | sockets allowed (hosts not enforced — a documented limitation: the Python hook sees addresses late; Deno does enforce them) |
 | `read` / `write` = paths | added to `--allow-read/-write` | allowed under those paths |
-| `env = ["NAME", "PFX_*"]` | `--allow-env=<names>` | nothing to enforce (the environment is already scrubbed; this widens `pass_env` matching for the guard's report) |
+| `env = ["NAME", "PFX_*"]` | `--allow-env=<names>` (PP5: the variables `pass_env` / `env` pass are readable without it) | nothing to enforce (the environment is already scrubbed; this widens `pass_env` matching for the guard's report) |
 
 **Default allowances (decided)**: the table's first row — read the boundary and the
 temp dir, nothing else — is the proposed default. Alternative: default
@@ -342,6 +447,47 @@ covers import-time code too:
 - `read`/`write` paths are relative to the project root, or absolute; the
   engine writes them absolute into the worker's declaration.
 
+**(PP5, as implemented — the Deno flags)** `buldoz_engine.project_providers.deno_flags`,
+after `deno run` (`<w>` the worker directory):
+
+```
+--quiet --no-prompt --cached-only --no-lock --config=<root>/deno.json
+--deny-ffi --deny-sys
+--allow-net=unix:<w>/plugin.sock[,<allow.net hosts…>]   | --allow-net    # allow.net = true
+--deny-run | --allow-run                                                 # allow.run
+--allow-read=<w>/plugin.sock,<w>/tmp,<declaration>,<boundary>,<code dirs…>[,<allow.read…>]
+--allow-write=<w>/plugin.sock,<w>/tmp[,<allow.write…>]
+--allow-env=TF_PLUGIN_MAGIC_COOKIE,PLUGIN_PROTOCOL_VERSIONS,PLUGIN_CLIENT_CERT,TMPDIR,
+            <the variables the engine passes…>[,<allow.env…>]
+@buldoz-dev/buldoz/provider-host <declaration> <w>
+```
+
+- Deno enforces all of it, `net` hosts and reads included. A refusal
+  inside an operation is that operation's `Fatal` (code
+  `PermissionError`), worded as the Python guard's: `<type>.<op> raised
+  PermissionError: buldoz project provider <kind>: <access> access to
+  <target> refused: <what the allow key permits> on [providers] <kind> in
+  buldoz.toml (19 § Allowances)` — `allow.run`, `allow.net`,
+  `allow.write`, `allow.read` or `allow.env`; `sys` and `ffi` are never
+  allowed.
+- **`env` (decided 12-22): a variable passed is a variable readable.**
+  The worker's environment is [§ The worker](#the-worker)'s (allowlist +
+  `pass_env` + `env`); the provider may read every variable the engine
+  passes it from `pass_env` (the matches, by name) and `env` (the keys) —
+  one declaration, as for a Python worker — plus `TMPDIR`. `allow.env`
+  (names, prefixes `PFX_*`) adds the variables the engine passes anyway
+  but does not mean for the provider: its allowlist (`HOME`, `PATH`,
+  `LANG`, `TZ`, the proxy variables…), readable only when named. Deno
+  refuses the rest (`Deno.env.get` throws, worded as above).
+- The environment also carries `DENO_DIR` (the engine's, as for synth),
+  `DENO_NO_UPDATE_CHECK=1` and `NO_COLOR=1` (read by Deno, not by the
+  provider), and the go-plugin variables, gone before the provider loads.
+- `--cached-only`: remote dependencies (`jsr:`, `npm:`, `https:`) come from
+  `DENO_DIR`, never downloaded by the worker; `--no-lock` as synth (the
+  lockfile is pinned by `deps`, the stated limitation of
+  [§ Import boundary](#import-boundary) holds). A path, host or variable
+  name with a comma cannot be a Deno permission: a configuration error.
+
 ## Import boundary
 
 The fingerprint covers the **declared** boundary, not "whatever the code
@@ -359,6 +505,21 @@ Python enforces it in the host's import hook (checked at import time, before
 the module runs); Deno by walking the module graph before serving (a dynamic
 `import()` outside is refused by the read allowance anyway). The same check
 runs for `bdz.Command` callables (their module must be under a `code` dir).
+
+**(PP5, as implemented — Deno)** The read allowance is the boundary: the
+host imports the boundary's `mod.ts` dynamically, and Deno checks every
+local module of that graph (and of any later `import()`) against
+`--allow-read` before it runs — measured with Deno 2.9: a project file
+outside the boundary and the `code` dirs is refused at load. No separate
+graph walk (`deno info` would need `--allow-run`). The host turns the
+refusal into `ProviderImportOutsideBoundary`, worded as Python's
+(`project provider <kind>: <importer> imports <file>, a project file outside
+its boundary (<boundary>): ProviderImportOutsideBoundary — … Move it into
+<boundary>, or list its directory in code (code = ["<dir>"]) …`), and the
+worker exits at load (code 2, before its handshake: the engine reports the
+worker's stderr). The host's own modules and the SDK are Deno's main
+module graph (no read needed); a provider importing
+`@buldoz-dev/buldoz/provider` gets the instance the host loaded.
 
 **(PP3, as implemented — Python)** A `sys.meta_path` finder placed first
 resolves each import through the other finders and raises
@@ -407,6 +568,15 @@ of `source`/`version`/`hashes`):
   package (its files listed as `buldoz:<name>/<relative path>`, same
   exclusions): editing the SDK's copy changes `code` even when `sdk`
   (the version) does not.
+- **(PP5)** A Deno provider: `runtime` = `deno <version>` (`deno
+  --version` of the engine's Deno, `BULDOZ_DENO` else `PATH` — the runtime
+  binary, not the provider's code: no worker starts); `sdk` =
+  `@buldoz-dev/buldoz <version>` as the project's `deno.json` maps
+  `@buldoz-dev/buldoz/provider-host` (a `jsr:` mapping gives its version
+  requirement; a local checkout the version in its own `deno.json`, never
+  its path); `deps` = `deno.lock` (else `package-lock.json`; `uv.lock` is
+  not a Deno worker's). A Deno provider without the project's `deno.json`
+  mapping the package is a configuration error.
 - `fingerprint` = `sha256(JCS([project, code_dirs, code, deps, runtime, sdk]))`.
   A runtime or SDK upgrade changes it — on purpose: the worker's behaviour
   may change with either, and the diff is one reviewable line.
@@ -738,7 +908,7 @@ observable type, one not-observable one, one with a sensitive output, plus
 | PP-07 | Not observable: the type without `read` is never observed (call log: no observe, no apply-time observation check for it), diffs D vs A, never drifts, passes `--strict`, is skipped by `bdz refresh`; `adopt`/`import` refused (`plan.not_observable`); rebuild keeps its rows; the plan marks its actions `not observable`. |
 | PP-08 | Observable type: out-of-band change through the provider's own store → drift reverted by default, `--strict` exit 3; with declared `tags` ownership, rebuild restores the rows; `state_only` types are reported not recoverable and kept. |
 | PP-09 | Secrets: a `secret` ref input reaches the worker only in the apply call (call log), the row holds the HMAC; a sensitive declared output lands as an `enc` field (sink variant: `put_secret` through the sink's backend, not the worker); SC-05-style grep over store, journal, plan file, lock, logs **and the worker's captured stdout/stderr** finds no plaintext. |
-| PP-10 | Allowances: default — the Deno worker's command line denies net/run/ffi/sys and reads only the boundary + temp dir; the Python guard refuses `subprocess` without `allow.run` and sockets without `allow.net`, each with a message naming the `allow` key; declared allowances appear in the flags / are accepted by the guard. |
+| PP-10 | Allowances: default — the Deno worker's command line denies net/run/ffi/sys and reads only the boundary + temp dir (PP5: + its socket and declaration; net: only its socket); the Python guard refuses `subprocess` without `allow.run` and sockets without `allow.net`, each with a message naming the `allow` key; declared allowances appear in the flags / are accepted by the guard. **(PP5)** Every variable the engine passes is readable by a Deno provider without `allow.env`. With a real Deno: each refusal (run, net, write, read, env) names its `allow` key and the declared allowance passes; the go-plugin variables are not readable; a project file outside the boundary is refused at load; the TypeScript and Python SDKs compile the same declaration to the same entry; the contract kit passes against the Deno worker as against the Python host (PP-02's checks and skips). |
 | PP-11 | Worker environment and identity: the environment is the allowlist (+ declared `pass_env`/`env`), never `BULDOZ_PASSPHRASE` or another provider's credentials; `UpdateCredentials` is never sent; `whoami` answers the static principal and the identity check passes; calls are recorded with their phase. |
 | PP-12 | `bdz.Command`: create runs the argv once (exit 0), second plan empty; a `triggers` change plans a replace naming the trigger; with `update=` an input change runs only the update command; without it, any change replaces; node removed from the program → the delete command from the row runs; string form goes through the shell, argv form does not; a callable outside the `code` dirs is refused. |
 | PP-13 | `bdz.Command` interrupted: worker killed mid-create → recover closes the entry `abandoned`, row `tainted`, **nothing re-run by recover** (call log); the next plan shows `replace (action interrupted)` and the apply runs delete then create; a non-zero exit is `Fatal` with the redacted stderr tail; the deadline kills a hanging command. |
@@ -755,7 +925,34 @@ spec deltas and the FE-18 text land with the step that implements them.
 | PP2 | Engine integration: planner/executor/journal/recover over project types, not-observable semantics, state columns + schema upgrades; sample provider in the suite, contract kit run | buldoz | PP-02, PP-06, PP-07, PP-08 |
 | PP3 | Enforcement: plan pin + apply refusal, `--locked` refusal before spawn, import boundary, Python guard allowances, worker environment, secrets | buldoz, buldoz-python | PP-04, PP-05, PP-09, PP-10 (Python), PP-11 |
 | PP4 | `bdz.Command` (built-in provider, front-end wrapper, callables via `code`), migration notes in the SDK docs; 12 § B9 and FE-18 final text | buldoz-python, buldoz | PP-12, PP-13, PP-14 |
-| PP5 | Deno project providers: host under Deno, allowance flags, buldoz-javascript surface | buldoz-javascript, buldoz | PP-10 (Deno) |
+| PP5 | Deno project providers: host under Deno, allowance flags, buldoz-javascript surface — **done** (the "(PP5, as implemented)" notes) | buldoz-javascript, buldoz | PP-10 (Deno) |
+
+**Open questions (PP5)** (PP5-1, the worker's shape, and PP5-3, `pass_env`
+and `allow.env`, were decided 12-22: the native host, a passed variable is
+readable):
+
+2. *`bdz.Command` from a Deno program.* The built-in runs on Python (its
+   code is the Python SDK's); a Deno program can use its raw class
+   (`b.providers.cmd.Command`) but has no `Command` wrapper (the
+   `replace_on_paths` / `triggers` / callable sugar of
+   `buldoz.command.Command`). A TypeScript wrapper — and whether a Deno
+   built-in (callables from TypeScript `code` dirs) is wanted — is open.
+4. *Remote modules.* A provider importing `jsr:`/`npm:`/`https:` modules
+   loads them from `DENO_DIR` (`--cached-only`, Deno's default import
+   hosts); not measured in the suite (no network). `--no-lock` means Deno
+   does not check them against `deno.lock` (the `deps` hash pins the file,
+   not the cache — the stated limitation).
+
+**Parity with the Python host (PP5)**: the contract kit passes the same
+checks (late tag and LRO skipped by both: no such role for a project
+provider). Known differences: the Python host's `ObserveBatch` crashes the
+stream on a `children_of` selector (an index error) where the Deno host
+answers `Invalid`/`NotSupported` (never sent: no project type has
+collections); error messages name JavaScript types (`an array`, `an
+object`) where Python's name Python's (`list`, `dict`); what the provider
+writes straight to `Deno.stdout`/`Deno.stderr` (not through `console`)
+bypasses the redactor, as `os.write(2, …)` does in Python; `GRPCStdio`
+and the broker are as minimal as the Python SDK's.
 
 ## Decisions (Antoine, 2026-12-21)
 
@@ -766,10 +963,16 @@ spec deltas and the FE-18 text land with the step that implements them.
 2. **Allowances: deny everything by default** — no network, no process
    spawning, reads limited to the declared `code` directories and the
    worker's tmp; every opt-in is declared in `allow = {...}` and visible in
-   review. `bdz.Command` declares `run = true`.
+   review. `bdz.Command` declares `run = true`. **(12-22, PP5)** Under
+   Deno, `pass_env` implies `allow.env`: a variable the engine passes
+   (`pass_env`, `env`) is readable without listing it again.
 3. **Cloud credentials: v1 is `pass_env` only.** No per-phase
    `UpdateCredentials` for project providers; needing real per-phase cloud
    credentials is the sign to become an installed provider. Revisited on
    demand.
 4. **One worker per declared provider.** No pooled host: allowances,
    fingerprints and crash blast radius stay per provider.
+5. **(12-22, PP5) No Python in a Deno provider's path.** The Deno worker
+   is the provider process: the go-plugin handshake, AutoMTLS and the
+   provider protocol are served by `@buldoz-dev/buldoz/provider-host`
+   itself (§ The worker).

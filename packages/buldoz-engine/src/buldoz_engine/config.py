@@ -232,7 +232,12 @@ class Project:
 
         entry = project_providers.lock_entry(kind, spec, self.root)
         declaration = project_providers.write_declaration(kind, spec, self.root)
-        command = [sys.executable, "-P", "-m", "buldoz_provider.host", str(declaration)]
+        # the worker: the Python SDK's host, or (PP5) `deno run <flags> @buldoz-dev/buldoz/provider-host`,
+        # the Deno provider process itself, sandboxed by the flags `allow` gives (19 § The worker)
+        if spec.get("runtime") == "deno":
+            command, env = project_providers.deno_command(kind, spec, self.root, env, declaration)
+        else:
+            command = [sys.executable, "-P", "-m", "buldoz_provider.host", str(declaration)]
         if plan_file:  # only a cached bundle (outputs shown after the apply); never a worker, never the lock
             bundle_dir = project_providers.cached_bundle(kind, entry, lock)
         else:
@@ -548,8 +553,8 @@ def _providers(table: Mapping[str, Any], base: Path, runtime: str) -> dict[str, 
                                   "(05), for a `source` or `command` provider")
             spec = {**spec, "plain_overlay": str((base / overlay).expanduser().resolve())}
         if "project" in spec:
-            _check_project_provider(kind, spec, base, runtime)
-            out[kind] = dict(spec)
+            # the worker's runtime, resolved (19 § Declaration: default `[project] runtime`)
+            out[kind] = {**spec, "runtime": _check_project_provider(kind, spec, base, runtime)}
             continue
         if "command" in spec:
             if not isinstance(spec["command"], list) or not spec["command"]:
@@ -578,11 +583,13 @@ def _providers(table: Mapping[str, Any], base: Path, runtime: str) -> dict[str, 
 _ALLOW_KEYS = ("run", "net", "read", "write", "env")  # 19 § Allowances
 
 
-def _check_project_provider(kind: str, spec: Mapping[str, Any], base: Path, runtime: str) -> None:
+def _check_project_provider(kind: str, spec: Mapping[str, Any], base: Path, runtime: str) -> str:
     """A ``project =`` entry (19 § Declaration): the boundary stays under the
     project root; ``runtime``, ``code`` and ``allow`` are shaped as declared.
     Fingerprinting and the worker are ``Project.providers()``'s
-    (project_providers.py): nothing here hits the disk beyond the path check."""
+    (project_providers.py): nothing here hits the disk beyond the path check.
+    Returns the worker's runtime: ``runtime``, else ``[project] runtime``;
+    always ``python`` for an SDK built-in (its code is the Python SDK's, PP5)."""
     project = spec["project"]
     if not isinstance(project, str) or not project:
         raise ConfigError(f"[providers] {kind}: `project` is a directory under the project root, or "
@@ -608,11 +615,13 @@ def _check_project_provider(kind: str, spec: Mapping[str, Any], base: Path, runt
             raise ConfigError(f"[providers] {kind}: project {project!r} is outside the project root "
                               "(the boundary is a directory under it, 19 § Declaration)")
     worker_runtime = str(spec.get("runtime", runtime))
-    if worker_runtime == "deno":
-        raise ConfigError(f"[providers] {kind}: deno project providers are not implemented yet "
-                          "(PP5, 19 § Build order)")
-    if worker_runtime != "python":
+    if worker_runtime not in ("python", "deno"):
         raise ConfigError(f"[providers] {kind}: runtime {worker_runtime!r}: use python or deno (19)")
+    if project.startswith("buldoz:"):
+        if spec.get("runtime", "python") != "python":
+            raise ConfigError(f"[providers] {kind}: {project} is a built-in of the Python provider SDK: it runs "
+                              "on python whatever the program's runtime; drop `runtime` (19 § Declaration)")
+        worker_runtime = "python"
     code = spec.get("code", [])
     if not isinstance(code, list) or not all(isinstance(c, str) and c for c in code):
         raise ConfigError(f"[providers] {kind}: `code` is a list of directories under the project root (19)")
@@ -629,6 +638,7 @@ def _check_project_provider(kind: str, spec: Mapping[str, Any], base: Path, runt
     for key in ("read", "write", "env"):
         if key in allow and not _string_list(allow[key]):
             raise ConfigError(f"[providers] {kind}: `allow.{key}` is a list of strings (19 § Allowances)")
+    return worker_runtime
 
 
 def _string_list(value: Any) -> bool:

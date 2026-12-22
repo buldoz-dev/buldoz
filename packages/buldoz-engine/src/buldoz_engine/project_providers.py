@@ -25,6 +25,16 @@ provider SDK — fingerprinted like a directory, its paths written
 ``buldoz:<name>/<file>`` in the manifest — and the worker's declaration names
 the built-in (the host imports it) with the allowances it implies.
 
+PP5 adds Deno project providers (``runtime = "deno"``, 19 § The worker):
+the runtime is ``deno <version>`` (``deno --version``, the one binary the
+worker runs on), the SDK ``@buldoz-dev/buldoz <version>`` (the project's
+``deno.json`` maps it), the dependencies ``deno.lock``; the worker is
+``deno run <flags> @buldoz-dev/buldoz/provider-host`` (``deno_command``):
+the provider process itself, speaking the wire protocol natively, inside
+Deno's sandbox whose permission flags come from ``allow`` (``deno_flags``).
+Its socket and temp dir live in a fresh directory per launch
+(``WORKER_DIR`` in the command, ``worker_launch``).
+
 PP2 adds the state side (19 § State): ``upgrade_rows`` brings the rows a
 project type recorded with an older ``schema_version`` to the declared one
 through the worker's ``UpgradeResourceState``, before observe and plan, and
@@ -46,14 +56,25 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-__all__ = ["StateNewerThanCode", "cache_root", "cached_bundle", "ensure_bundle", "lock_entry", "source_manifest",
-           "upgrade_rows", "worker_output", "write_declaration"]
+__all__ = ["DENO_HOST_MODULE", "HOST_VARIABLES", "WORKER_DIR", "StateNewerThanCode", "cache_root", "cached_bundle",
+           "deno_command", "deno_config", "deno_executable", "deno_flags", "ensure_bundle", "lock_entry",
+           "source_manifest", "upgrade_rows", "worker_launch", "worker_output", "write_declaration"]
 
 # 19 § Fingerprint and lock: what the canonical source manifest excludes.
 _EXCLUDED_DIRS = ("__pycache__", "node_modules")
 # 19 § Import boundary: the engine hashes the project lockfile, not the
 # installed environment (the stated limitation).
 _LOCKFILES = ("uv.lock", "deno.lock", "package-lock.json")
+_DENO_LOCKFILES = ("deno.lock", "package-lock.json")
+# 19 § The worker (PP5): the package serving a Deno worker, as the project's deno.json maps it.
+DENO_SDK = "@buldoz-dev/buldoz"
+DENO_HOST_MODULE = f"{DENO_SDK}/provider-host"
+# The go-plugin variables the Deno host reads (then deletes and stops being able to read).
+HOST_VARIABLES = ("TF_PLUGIN_MAGIC_COOKIE", "PLUGIN_PROTOCOL_VERSIONS", "PLUGIN_CLIENT_CERT")
+# Stands, in a Deno worker's command and environment, for the directory of one
+# launch: its socket (``plugin.sock``) and temp dir (``tmp``) — Deno grants
+# exact socket paths only, and each launch needs its own (``worker_launch``).
+WORKER_DIR = "{buldoz-worker}"
 
 
 def _config_error(message: str) -> Exception:
@@ -105,9 +126,10 @@ def builtin_manifest(project: str, directory: Path) -> list[list[Any]]:
     return [[f"{project}/{rel}", bit, sha] for rel, bit, sha in source_manifest(directory, [directory])]
 
 
-def _lockfile_hash(root: Path) -> str | None:
-    """Hash of the project lockfile bytes; None when the project has none."""
-    for name in _LOCKFILES:
+def _lockfile_hash(root: Path, runtime: str = "python") -> str | None:
+    """Hash of the project lockfile bytes; None when the project has none. A
+    Deno worker's dependencies are ``deno.lock``'s (else ``package-lock.json``'s)."""
+    for name in (_DENO_LOCKFILES if runtime == "deno" else _LOCKFILES):
         file = root / name
         if file.is_file():
             return "sha256:" + hashlib.sha256(file.read_bytes()).hexdigest()
@@ -124,6 +146,125 @@ def _sdk_label() -> str:
     from importlib.metadata import version
 
     return f"buldoz-provider {version('buldoz-provider')}"
+
+
+# --------------------------------------------------------------------------- Deno (PP5)
+
+
+def deno_executable(kind: str) -> str:
+    """The ``deno`` a Deno worker runs on: synth's (``BULDOZ_DENO``, else
+    ``PATH``); missing → a configuration error naming the provider."""
+    from .synth import SynthError, _deno_executable
+
+    try:
+        return _deno_executable()
+    except SynthError as exc:
+        raise _config_error(f"[providers] {kind}: {exc}") from None
+
+
+_DENO_VERSIONS: dict[str, str] = {}
+
+
+def _deno_runtime_label(kind: str, executable: str) -> str:
+    """``deno <version>`` (19 § Fingerprint and lock: the runtime that runs
+    the worker), from ``deno --version`` — the runtime binary, not the
+    provider's code: no worker starts. Cached per executable."""
+    import subprocess
+
+    if executable not in _DENO_VERSIONS:
+        try:
+            out = subprocess.run([executable, "--version"], capture_output=True, text=True, timeout=30,
+                                 env={"PATH": os.environ.get("PATH", ""), "NO_COLOR": "1",
+                                      "DENO_NO_UPDATE_CHECK": "1"})
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise _config_error(f"[providers] {kind}: {executable} --version failed: {exc}") from None
+        words = (out.stdout.splitlines() or [""])[0].split()
+        if out.returncode != 0 or len(words) < 2 or words[0] != "deno":
+            raise _config_error(f"[providers] {kind}: {executable} --version did not name a Deno version "
+                                f"({(out.stdout or out.stderr).strip()[:200]!r})")
+        _DENO_VERSIONS[executable] = f"deno {words[1]}"
+    return _DENO_VERSIONS[executable]
+
+
+def _strip_jsonc(text: str) -> str:
+    """``deno.jsonc`` → JSON: comments and trailing commas removed (outside strings)."""
+    out: list[str] = []
+    i, n, in_string = 0, len(text), False
+    while i < n:
+        c = text[i]
+        if in_string:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 1
+            elif c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+            out.append(c)
+        elif text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            i = n if end < 0 else end + 2
+            continue
+        elif c == "," and text[i + 1:].lstrip()[:1] in ("}", "]"):
+            pass  # a trailing comma
+        else:
+            out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def deno_config(kind: str, root: Path) -> tuple[Path, dict[str, Any]]:
+    """The project's ``deno.json`` (or ``deno.jsonc``) and its content: the
+    import map resolves ``@buldoz-dev/buldoz/provider-host`` (19 § The
+    worker), as it resolves the synth runtime for a Deno program."""
+    for name in ("deno.json", "deno.jsonc"):
+        file = root / name
+        if file.is_file():
+            try:
+                text = file.read_text("utf-8")
+                return file, json.loads(_strip_jsonc(text) if name.endswith("c") else text)
+            except (OSError, ValueError) as exc:
+                raise _config_error(f"[providers] {kind}: cannot read {file}: {exc}") from None
+    raise _config_error(f"[providers] {kind}: a Deno project provider needs the project's deno.json, mapping "
+                        f"{DENO_SDK} in its imports (19 § The worker)")
+
+
+def _deno_sdk_label(kind: str, config_file: Path, config: Mapping[str, Any]) -> str:
+    """``@buldoz-dev/buldoz <version>``: the package serving the worker, as
+    the project's import map resolves ``@buldoz-dev/buldoz/provider-host``.
+    A ``jsr:`` mapping gives its version (requirement); a local path the
+    version in the package's own ``deno.json`` (never the path: the
+    fingerprint is the same on another machine)."""
+    imports = config.get("imports") if isinstance(config.get("imports"), Mapping) else {}
+    target = imports.get(DENO_HOST_MODULE) or imports.get(f"{DENO_SDK}/") or imports.get(DENO_SDK)
+    if not isinstance(target, str) or not target:
+        raise _config_error(f"[providers] {kind}: {config_file.name} does not map {DENO_SDK} (or "
+                            f"{DENO_HOST_MODULE}) in its imports: the Deno worker runs {DENO_HOST_MODULE} "
+                            "(19 § The worker)")
+    if target.startswith(f"jsr:{DENO_SDK}@"):
+        version = target[len(f"jsr:{DENO_SDK}@"):].split("/", 1)[0]
+        return f"{DENO_SDK} {version}"
+    if target.startswith(("jsr:", "npm:", "http:", "https:")):
+        return f"{DENO_SDK} {target}"
+    path = Path(target[len("file://"):] if target.startswith("file://") else target)
+    if not path.is_absolute():
+        path = config_file.parent / path
+    for directory in [path, *path.parents]:
+        manifest = directory / "deno.json"
+        if manifest.is_file():
+            try:
+                package = json.loads(manifest.read_text("utf-8"))
+            except (OSError, ValueError):
+                continue
+            if package.get("name") == DENO_SDK:
+                return f"{DENO_SDK} {package.get('version') or '0.0.0'}"
+    raise _config_error(f"[providers] {kind}: {config_file.name} maps {DENO_SDK} to {target}, which is not a "
+                        f"checkout of {DENO_SDK} (no deno.json naming it)")
 
 
 def lock_entry(kind: str, spec: Mapping[str, Any], root: Path) -> dict[str, Any]:
@@ -145,13 +286,20 @@ def lock_entry(kind: str, spec: Mapping[str, Any], root: Path) -> dict[str, Any]
             manifest = sorted([*builtin_manifest(project_rel, found.directory), *manifest])
     except OSError as exc:
         raise _config_error(f"[providers] {kind}: cannot fingerprint {project_rel}: {exc}") from None
+    runtime = str(spec.get("runtime") or "python")
+    if runtime == "deno":
+        config_file, config = deno_config(kind, root)
+        runtime_label = _deno_runtime_label(kind, deno_executable(kind))
+        sdk_label = _deno_sdk_label(kind, config_file, config)
+    else:
+        runtime_label, sdk_label = _runtime_label(), _sdk_label()
     entry: dict[str, Any] = {
         "project": project_rel,
         "code_dirs": code_dirs,
-        "runtime": _runtime_label(),
-        "sdk": _sdk_label(),
+        "runtime": runtime_label,
+        "sdk": sdk_label,
         "code": digest(manifest),
-        "deps": _lockfile_hash(root),
+        "deps": _lockfile_hash(root, runtime),
     }
     entry["fingerprint"] = digest([entry["project"], entry["code_dirs"], entry["code"], entry["deps"],
                                    entry["runtime"], entry["sdk"]])
@@ -169,19 +317,110 @@ def write_declaration(kind: str, spec: Mapping[str, Any], root: Path) -> Path:
     allow = _allow(spec.get("allow") or {}, root)
     if found is not None:
         allow.update(found.allow)  # what the built-in implies (bdz.Command: run = true), shown here
-    declaration = {
+    declaration: dict[str, Any] = {
         "kind": kind,
         "project": project if found is not None else str(root / project),
         "code": [str(root / str(c)) for c in spec.get("code") or []],
         "root": str(root),
-        "allow": allow,  # enforced by the host's guard (19 § Allowances)
+        "allow": allow,  # enforced by the host's guard (19 § Allowances); Deno's flags (PP5)
     }
+    if spec.get("runtime") == "deno":
+        declaration["runtime"] = "deno"
     target = root / ".buldoz" / "providers" / f"{kind}.json"
     target.parent.mkdir(parents=True, exist_ok=True)
     body = json.dumps(declaration, indent=2, sort_keys=True) + "\n"
     if not target.is_file() or target.read_text("utf-8") != body:
         target.write_text(body, "utf-8")
     return target
+
+
+def deno_flags(*, boundary: str, code: Iterable[str], declaration: str, allow: Mapping[str, Any], config: str,
+               passed: Iterable[str]) -> list[str]:
+    """The Deno worker's sandbox (19 § Allowances), after ``deno run``:
+
+    - always: no prompt, cached dependencies only (never a download), no
+      ``deno.lock`` written, the project's ``deno.json`` (its import map
+      resolves the host and the provider's imports), no FFI, no system
+      information;
+    - what the host itself needs, and nothing else: its socket
+      (``net`` for ``unix:<worker>/plugin.sock``, ``read``/``write`` of that
+      one path), the declaration file (``read``) and the go-plugin variables
+      (``HOST_VARIABLES``, deleted and revoked by the host before any
+      provider code runs);
+    - net: only the socket unless ``allow.net`` (hosts added — Deno enforces
+      them — or ``true``: ``--allow-net``); ``--deny-run`` unless
+      ``allow.run = true``;
+    - reads: the worker's temp dir, the boundary and the ``code`` dirs, plus
+      ``allow.read`` (absolute paths); writes: the temp dir, plus
+      ``allow.write``;
+    - environment: ``TMPDIR`` (the temp dir), every variable the engine
+      passes (``passed``: the ``pass_env`` matches and the ``env`` keys — a
+      variable passed is a variable readable, one declaration), plus
+      ``allow.env`` (names or ``PREFIX_*``: variables the engine passes
+      anyway, its allowlist — ``HOME``, ``PATH``, ``LANG``…).
+
+    The host module is Deno's main module (its own imports need no read
+    permission); the provider's modules are imported dynamically, so a
+    project file outside the read list is refused by Deno itself (19 §
+    Import boundary). ``WORKER_DIR`` stands for the launch's directory."""
+    net = allow.get("net")
+    socket = f"{WORKER_DIR}/plugin.sock"
+    tmp = f"{WORKER_DIR}/tmp"
+    hosts = [str(h) for h in net] if isinstance(net, list) else []
+    reads = [socket, tmp, declaration, boundary, *code, *(allow.get("read") or [])]
+    writes = [socket, tmp, *(allow.get("write") or [])]
+    envs = [*HOST_VARIABLES, "TMPDIR", *passed, *(allow.get("env") or [])]
+    for value in [*reads, *writes, *envs, *hosts]:
+        if "," in value:  # Deno's permission lists are comma-separated, with no escape
+            raise ValueError(f"a comma cannot be given to Deno's permission flags: {value}")
+    flags = ["--quiet", "--no-prompt", "--cached-only", "--no-lock", f"--config={config}", "--deny-ffi", "--deny-sys"]
+    flags.append("--allow-net" if net is True else f"--allow-net={','.join([f'unix:{socket}', *hosts])}")
+    flags.append("--allow-run" if allow.get("run") is True else "--deny-run")
+    flags += [f"--allow-read={','.join(_unique(reads))}", f"--allow-write={','.join(_unique(writes))}",
+              f"--allow-env={','.join(_unique(envs))}"]
+    return flags
+
+
+def _unique(values: Iterable[str]) -> list[str]:
+    return list(dict.fromkeys(values))
+
+
+def deno_command(kind: str, spec: Mapping[str, Any], root: Path, env: Mapping[str, str],
+                 declaration: Path) -> tuple[list[str], dict[str, str]]:
+    """The command and environment of a Deno worker (19 § The worker):
+    ``deno run <deno_flags> @buldoz-dev/buldoz/provider-host <declaration>
+    <worker dir>`` — the provider process itself, which the engine launches
+    and talks to like any provider. ``env`` is the provider's (``pass_env``
+    matches, ``env`` values); the worker also gets Deno's cache
+    (``DENO_DIR``), ``NO_COLOR``, ``DENO_NO_UPDATE_CHECK`` and ``TMPDIR``."""
+    from .synth import _deno_dir
+
+    config_file, _ = deno_config(kind, root)
+    allow = _allow(spec.get("allow") or {}, root)
+    try:
+        flags = deno_flags(boundary=str(root / str(spec["project"])),
+                           code=[str(root / str(c)) for c in spec.get("code") or []],
+                           declaration=str(declaration), allow=allow, config=str(config_file), passed=sorted(env))
+    except ValueError as exc:
+        raise _config_error(f"[providers] {kind}: {exc}") from None
+    command = [deno_executable(kind), "run", *flags, DENO_HOST_MODULE, str(declaration), WORKER_DIR]
+    worker_env = {**env, "DENO_DIR": _deno_dir(), "NO_COLOR": "1", "DENO_NO_UPDATE_CHECK": "1",
+                  "TMPDIR": f"{WORKER_DIR}/tmp"}
+    return command, worker_env
+
+
+def worker_launch(command: list[str], env: Mapping[str, str] | None,
+                  socket_dir: str) -> tuple[list[str], dict[str, str] | None]:
+    """The command and environment of one launch: ``WORKER_DIR`` replaced by
+    a fresh directory under ``socket_dir`` (mode 0700, removed with it) with
+    its ``tmp`` subdirectory — the worker's socket and temp dir. A command
+    without ``WORKER_DIR`` (a Python worker) is returned as is."""
+    if not any(WORKER_DIR in part for part in command):
+        return list(command), dict(env) if env is not None else None
+    worker = tempfile.mkdtemp(prefix="w-", dir=socket_dir)
+    os.mkdir(os.path.join(worker, "tmp"), 0o700)
+    expanded = [part.replace(WORKER_DIR, worker) for part in command]
+    return expanded, ({k: v.replace(WORKER_DIR, worker) for k, v in env.items()} if env is not None else None)
 
 
 def _allow(allow: Mapping[str, Any], root: Path) -> dict[str, Any]:
@@ -271,7 +510,8 @@ def _generate(kind: str, command: list[str], env: Mapping[str, str], fingerprint
     try:
         with perf.phase("project_provider.describe"):
             try:
-                client = launch(command, env=provider_env(env), versions=(6,), socket_dir=socket_dir,
+                argv, child_env = worker_launch(command, provider_env(env), socket_dir)
+                client = launch(argv, env=child_env, versions=(6,), socket_dir=socket_dir,
                                 timeout=30.0, on_stderr=worker_output(kind))
             except PluginError as exc:
                 raise _config_error(f"[providers] {kind}: the worker failed to start: {exc}") from None
