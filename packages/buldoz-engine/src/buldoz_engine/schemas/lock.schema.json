@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://buldoz.dev/schemas/lock/1.json",
   "title": "Buldoz lock file (buldoz.lock), version 1",
-  "description": "Pins every external, non-deterministic input of synth (06-synth-rpc.md#lock-file): lookup, inventory and data-source results, provider binaries (13-cli-config.md#providers) and registry bundles (11-registry-format.md#pinning-and-distribution). Committed with the program. ENTRY KEY: key = 'sha256:' + hex(SHA-256(JCS([kind, backend, args, source_hash]))) where backend is the entry's backend identity object or null, args the call arguments, source_hash the data source's source.hash or null; JCS = RFC 8785. IR lock_hash (01-ir.md): 'sha256:' + hex(SHA-256(JCS({key: value}))) over the entries CONSUMED by that synth only, keyed by entry key, values only (resolved_at excluded, so a refresh that returns the same value does not change the IR). Providers and registries are not part of lock_hash (registries are pinned in the IR, provider hashes in the plan). SENSITIVITY: values never contain a secret; a sensitive result is stored only as a secret-ref object {\"$t\":\"secret\",\"ref\":...}. The schema can only check that tagged objects are secret refs; it cannot tell a plaintext password from any other string: sensitivity is enforced by the engine (15-secrets.md#everything-else-that-persists), not by this schema.",
+  "description": "Pins every external, non-deterministic input of synth (06-synth-rpc.md#lock-file): lookup, inventory and data-source results, provider-function results a program inspected at synth (20-provider-functions.md#synth-time-results), provider binaries (13-cli-config.md#providers) and registry bundles (11-registry-format.md#pinning-and-distribution). Committed with the program. ENTRY KEY: key = 'sha256:' + hex(SHA-256(JCS([kind, backend, args, source_hash]))) where backend is the entry's backend identity object or null (always null for fn: entries: functions are instance-independent), args the call arguments, source_hash the data source's source.hash or null; JCS = RFC 8785. IR lock_hash (01-ir.md): 'sha256:' + hex(SHA-256(JCS({key: value}))) over the entries CONSUMED by that synth only, keyed by entry key, values only (resolved_at excluded, so a refresh that returns the same value does not change the IR). Providers and registries are not part of lock_hash (registries are pinned in the IR, provider hashes in the plan). SENSITIVITY: values never contain a secret; a sensitive result is stored only as a secret-ref object {\"$t\":\"secret\",\"ref\":...}. The schema can only check that tagged objects are secret refs; it cannot tell a plaintext password from any other string: sensitivity is enforced by the engine (15-secrets.md#everything-else-that-persists), not by this schema.",
   "type": "object",
   "required": [
     "lock_version",
@@ -67,8 +67,8 @@
       "properties": {
         "kind": {
           "type": "string",
-          "description": "lookup:<ns>.<function path>  (built-in or provider data source, e.g. lookup:aws.ec2.get_ami) | inventory:<pinned type ref>  (e.g. inventory:aws:AWS::EC2::VPC) | data:<module>:<function>  (user data source, 06-synth-rpc.md#user-data-sources)",
-          "pattern": "^(lookup:[a-z][a-z0-9]{0,15}(\\.[a-z_][a-z0-9_]*)+|inventory:[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?|data:[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*)$"
+          "description": "lookup:<ns>.<function path>  (built-in or provider data source, e.g. lookup:aws.ec2.get_ami) | inventory:<pinned type ref>  (e.g. inventory:aws:AWS::EC2::VPC) | data:<module>:<function>  (user data source, 06-synth-rpc.md#user-data-sources) | fn:<pinned function ref>  (a provider-function or built-in result inspected at synth, e.g. fn:fake::split, fn:buldoz::cidrhost@1; 20-provider-functions.md#synth-time-results)",
+          "pattern": "^(lookup:[a-z][a-z0-9]{0,15}(\\.[a-z_][a-z0-9_]*)+|inventory:[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?|data:[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*|fn:[a-z][a-z0-9]{0,15}::[a-z][a-z0-9_]*(@[0-9]+)?)$"
         },
         "backend": {
           "$ref": "#/$defs/backend_identity"
@@ -118,12 +118,53 @@
             ]
           },
           "else": {
-            "required": [
-              "backend"
-            ],
             "not": {
               "required": [
                 "source"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "pattern": "^fn:"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "backend"
+              ]
+            },
+            "properties": {
+              "args": {
+                "required": [
+                  "args"
+                ],
+                "properties": {
+                  "args": {
+                    "type": "array"
+                  }
+                },
+                "additionalProperties": false,
+                "description": "The call's positional arguments, as plain JSON: {\"args\": [ … ]}."
+              }
+            }
+          },
+          "else": {
+            "if": {
+              "properties": {
+                "kind": {
+                  "pattern": "^data:"
+                }
+              }
+            },
+            "else": {
+              "required": [
+                "backend"
               ]
             }
           }

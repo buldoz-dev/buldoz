@@ -22,6 +22,7 @@ import pytest
 
 import adapter
 from conftest import FIXTURES, ROOT, SPECS, load_json
+from frontend.test_cases import hello_registries, semantic
 
 CASES_DIR = FIXTURES / "frontend-cases"
 FAKE_BUNDLE = (SPECS / "fake-registry").resolve()
@@ -251,7 +252,7 @@ def test_javascript_program_through_the_engine_host(name, tmp_path, monkeypatch)
     lock = tmp_path / "buldoz.lock"
     if "lock" in case:
         shutil.copyfile(CASES_DIR / name / case["lock"], lock)
-    hello = {"backends": {}, **case["hello"], "registries": {"fake": {"root": ROOT_HASH, "path": str(FAKE_BUNDLE)}}}
+    hello = {"backends": {}, **case["hello"], "registries": hello_registries(case)}
     expect = case["expect"]
     runs = []
     for _ in range(case.get("repeat", 1)):
@@ -268,8 +269,6 @@ def test_javascript_program_through_the_engine_host(name, tmp_path, monkeypatch)
             return
         assert "ir" in expect, f"expected {expect['error']['code']}, got an IR"
         assert result["ir"]["program"]["runtime"].startswith("deno ")
-        semantic = {k: v for k, v in result["ir"].items() if k not in ("program", "diagnostics")}
-        semantic["resources"] = [{k: v for k, v in n.items() if k != "origin"} for n in semantic["resources"]]
-        assert semantic == load_json(CASES_DIR / name / expect["ir"])
+        assert semantic(result["ir"]) == load_json(CASES_DIR / name / expect["ir"])
         runs.append(adapter.canonicalize(result["ir"]))
     assert len(set(runs)) == 1

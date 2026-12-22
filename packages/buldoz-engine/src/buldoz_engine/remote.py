@@ -112,14 +112,17 @@ class _Producer:
     """Reads one store on behalf of a consumer stack: rows (following moved
     tombstones), attributes, export definitions."""
 
-    def __init__(self, store: Any, bundles: Mapping[str, Any], consumer: str | None):
+    def __init__(self, store: Any, bundles: Mapping[str, Any], consumer: str | None,
+                 functions: Functions | None = None):
         self.store = store
         self.bundles = bundles
         self.consumer = consumer
         self.rows_used: dict[str, dict[str, Any]] = {}  # stack -> address -> Row
         self.exports_versions: dict[str, int | None] = {}
         self.warnings: list[dict[str, Any]] = []
-        self.functions = Functions(bundles)  # 20: calls in export definitions, memoized per read
+        # 20: calls in export definitions, memoized; the run's (with its
+        # providers, FN5) when given, else built-ins only
+        self.functions = functions if functions is not None else Functions(bundles)
 
     def _entry(self, row_data: Mapping[str, Any]) -> Mapping[str, Any]:
         type_ref = row_data.get("type", "")
@@ -188,9 +191,9 @@ class StackReader:
     calls go to ``base``."""
 
     def __init__(self, base: Any, *, store: Any, stack: str, bundles: Mapping[str, Any],
-                 remote: RemoteSecrets | None = None):
+                 remote: RemoteSecrets | None = None, functions: Functions | None = None):
         self._base = base
-        self._producer = _Producer(store, bundles, stack)
+        self._producer = _Producer(store, bundles, stack, functions)
         self.stack = stack
         self._remote = remote  # for nonsensitive() exports (secrets phase); None: refused
 

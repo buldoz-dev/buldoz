@@ -10,12 +10,16 @@
 - exports: `vpc_id` (provider-assigned), `vpc_name` (interp), `size`
   (applied input), `size_label` (cel, prefix `label_prefix`, default `n-`),
   `db_password` (given secret),
-  `db_secret` (generated secret); `drop` (comma list) removes some.
+  `db_secret` (generated secret); `drop` (comma list) removes some;
+  `with_fn=1` adds `joined` (a provider function call, `fake::concat`) and
+  `digest` (a built-in, `buldoz::sha256@1`) over the vpc's name (20, FN5).
 
 `role=app` — the consumer; `reads` (comma list) picks what it reads:
 `vpc_id`, `size`, `name`, `label`, `res` (the `vpc` row's `Id` through
-`resource()`), `pw`, `gen`, `ssm`, `missing` (an export that does not exist),
+`resource()`), `fn` (`joined` and `digest`, as values and inspected at
+synth), `pw`, `gen`, `ssm`, `missing` (an export that does not exist),
 `ghost` (a row that does not exist)."""
+import buldoz
 from buldoz import Config, Output, ResourceOptions, StackReference, cel, export, secret_ref
 from buldoz.providers import fake
 
@@ -36,6 +40,9 @@ if role == "net":
             "size": vpc.size,
             "size_label": cel(f"'{config.get('label_prefix') or 'n-'}' + string(s)", s=vpc.size),
         }
+        if config.get("with_fn") == "1":
+            exports["joined"] = fake.fn.concat("-", "net", vpc.name)
+            exports["digest"] = buldoz.fn.sha256(vpc.name)
     else:
         exports = {}
     exports["db_password"] = pw
@@ -61,6 +68,11 @@ elif role == "app":
         fake.Single("a-label", name="rv-a-label", value=net.get_output("size_label"))
     if "res" in reads:
         fake.Single("a-res", name="rv-a-res", value=net.resource("vpc").id)
+    if "fn" in reads:
+        fake.Single("a-joined", name="rv-a-joined", value=net.get_output("joined"))
+        fake.Single("a-digest", name="rv-a-digest", value=net.get_output("digest"))
+        # read at synth (a `stack_read` RPC): the producer's calls evaluated then
+        fake.Single("a-joined-synth", name="rv-a-joined-synth", value=net.get_output("joined").apply(str.upper))
     if "pw" in reads:
         fake.Secretive("a-pw", owner="owner-a-pw", password=net.get_output("db_password"))
     if "gen" in reads:

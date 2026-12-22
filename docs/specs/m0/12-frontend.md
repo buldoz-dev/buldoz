@@ -191,11 +191,11 @@ expect these codes:
 | `fe.token_in_map_key` | used such a value as a map key |
 | `fe.mangled_token` | altered a token (case change, slicing, encoding) |
 | `fe.not_a_string` | turned a combination of values (`all`) or a structure holding unknowns into text |
-| `fe.unknown_at_synth` | inspected a value known only at apply outside `apply` (truth value, comparison, length, iteration, number) |
+| `fe.unknown_at_synth` | inspected a value known only at apply outside `apply` (truth value, comparison, length, iteration, number), a function result among them when an argument is such a value ([A10](#a10-function-calls)) |
 | `fe.apply_inspected` | inspected such a value inside a traced `apply` ([A4](#a4-deferred-functions-apply)) |
 | `fe.unknown_property` | named a property, attribute or nested key the type does not have |
 | `fe.missing_required` | omitted a required property (or the source of a derived identifier) |
-| `fe.invalid_value` | gave a literal the schema refuses (type, enum, pattern, length, bounds) |
+| `fe.invalid_value` | gave a literal the schema refuses (type, enum, pattern, length, bounds), or called a function with the wrong number of arguments (or, in Python, an unknown keyword) ([A10](#a10-function-calls)) |
 | `fe.read_only` | set a read-only property |
 | `fe.unordered_collection` | gave a set where the IR needs an ordered list |
 | `fe.ownership_tag` | set a `buldoz:` / `buldoz-` tag |
@@ -205,6 +205,7 @@ expect these codes:
 | `fe.duplicate_address`, `fe.duplicate_component` | declared an address or a component twice |
 | `fe.invalid_export` | gave an invalid or duplicate export name |
 | `fe.sensitive_literal` | put a sensitive literal where it would be stored in clear (export, replacement trigger) |
+| `fe.sensitive_function_arg` | passed a sensitive value (a secret ref, a secret config value, a value marked or derived from one) to a function call ([A10](#a10-function-calls), [20 § Sensitivity](20-provider-functions.md#sensitivity)) |
 | `fe.not_referencable` | read an attribute that is recorded but not referencable (`bdz.Command`'s `stdout` / `stderr`, [19](19-project-providers.md#bdzcommand-the-first-built-in)) |
 | `fe.config_missing`, `fe.config_type` | read a missing configuration key, or one of the wrong type |
 | `fe.no_registry`, `fe.invalid_data_source`, `fe.invalid_move`, `fe.not_in_synth` | used a namespace without a bundle, a malformed data source, a malformed `moved_out`, or the API outside synth |
@@ -227,15 +228,18 @@ produce:
 - `case.json`: `summary`, `covers` (07 ids), `program` (what the program
   declares, in prose, step by step: each front-end writes it in its
   language), `hello` (`stack`, `project`, `config`, `previous_stacks`: what
-  the engine sends), `registries` (`["fake"]`: the fake bundle of
-  `docs/specs/m0/fake-registry`), `mode`, `answers` (the engine's answers to
+  the engine sends), `registries` (the bundles hello names: `"fake"`, the
+  fake bundle of `docs/specs/m0/fake-registry`, and `"buldoz"`, the
+  engine's built-in functions bundle, for a case calling built-ins: 20),
+  `mode`, `answers` (the engine's answers to
   `known` and `stack_read`, in `StaticResolver` form), `lock` (a lock file
   answering lookups), `repeat` (runs that must give byte-identical IRs) and
   `expect`: `{"ir": "expected.ir.json"}` or `{"error": {"code", "origin":
   "entry"}}` (an [A7](#a7-errors) or 06 code; the failure's origin is in the
   entry file).
-- `expected.ir.json`: the IR without `program`, `diagnostics` and node
-  `origin` (all language-specific), compared as JSON values.
+- `expected.ir.json`: the IR without `program`, `diagnostics`, node
+  `origin` and function calls' `origin` (the call site of a `fn` value, 20;
+  all language-specific), compared as JSON values.
 - JSON is written with sorted keys, 2-space indent and a trailing newline.
 
 Each front-end repository copies the cases byte for byte (its
@@ -366,6 +370,42 @@ partial-ownership case above.
 is built (only the types a program uses); a resource that calls none pays
 nothing, and a call costs what converting the same constructor argument
 costs.
+
+## A10. Function calls
+
+**(FN5)** Provider functions and the engine's built-ins
+([20](20-provider-functions.md)) are called from the program; every
+front-end offers the same contract:
+
+1. **Surface.** A namespace's functions are its `fn` member (`fake.fn.split`;
+   a namespace with a service named `fn` keeps the service); the engine's
+   built-ins are the package's `fn` (`buldoz.fn.cidrsubnet`, `b.fn.cidrsubnet`).
+   They are built from the bundles `hello.registries` names — the engine
+   names its built-in bundle `buldoz` there — like resource classes: no
+   provider process, no RPC. A name the bundle does not have is an
+   attribute error with a suggestion.
+2. **A call is lazy.** It checks the arguments — the arity against the
+   entry's `params` (a variadic last parameter takes the rest):
+   `fe.invalid_value`; no sensitive value at any depth:
+   `fe.sensitive_function_arg` — and returns an unknown `Output` holding the
+   IR call node `{"$t": "fn", "fn": <pinned ref>, "args": [...], "origin":
+   <call site>}`; the namespace joins the IR's `registries`. Arguments are
+   ordinary values (literals, refs, strings with tokens, other calls). The
+   pinned ref follows [20 § Reference grammar](20-provider-functions.md#reference-grammar).
+3. **Inspecting** a result (the language's inspection points, [A4](#a4-deferred-functions-apply))
+   needs its value at synth: each argument must be a literal (a nested call
+   is inspected first), else `fe.unknown_at_synth` naming the argument;
+   the value is the answer to the `lookup` RPC with kind `fn:<pinned ref>`,
+   `backend: null`, `args: {"args": [...]}`, lock-pinned
+   ([20 § Synth-time results](20-provider-functions.md#synth-time-results));
+   asked once per distinct call, counted in `lock_hash`. A strict-mode miss
+   is `LockMiss` with the call's origin.
+4. **`apply`** over a result: arguments known at plan (literals, `known`
+   answers) → the same lookup, the function runs for real; otherwise traced.
+5. **Stubs.** `bdz sdk stubs` types the functions from the same entries.
+
+The cases `fn-builtin`, `fn-provider`, `fn-inspect` and `err-fn-*`
+([A8](#a8-language-neutral-cases)) state the contract.
 
 
 ---
@@ -554,7 +594,7 @@ bucket = aws.s3.Bucket("logs", opts=ResourceOptions(provider=paris))
 | `StackReference("net").get_output_details("vpc_id").value` / `.secret_value` | literal / sensitive `Output` | same |
 | `StackReference("net").resource("net/vpc")` | Buldoz extension: another stack's resource — one `stack_read {stack, address, path: []}` returning its attribute map; attributes by registry or snake_case name; sensitive attributes are secret handles | same |
 | `buldoz.secret_ref("ssm:/prod/db/password")` | sensitive `Output` | IR `secret` value |
-| `aws.fn.arn_parse(role.arn)`, `buldoz.fn.cidrsubnet(…)` **(design)** | lazy `Output` (an IR `fn` node; inspecting it evaluates through a lock-pinned `fn:` lookup) | [20](20-provider-functions.md): stubs generated from the bundle's function entries, like resource classes |
+| `aws.fn.arn_parse(role.arn)`, `buldoz.fn.cidrsubnet(…)` (FN5) | lazy `Output` (an IR `fn` node; inspecting it — truth value, `==`, `int()`, `float()`, `len()`, iteration, `in`, indexing, a format spec — evaluates through a lock-pinned `fn:` lookup) | [A10](#a10-function-calls), [20](20-provider-functions.md): built from the bundle's function entries, like resource classes; arguments by position or by parameter name (a variadic parameter takes positional values); `bdz sdk stubs` writes `buldoz/fn.pyi` and `providers/<ns>/fn.pyi` |
 
 Lookup function names follow Pulumi's names for the same provider where one
 exists (generated table in the registry bundle).
@@ -609,8 +649,10 @@ shipped with the SDK.
 - `buldoz.testing.synth(entry, config={…}, registries={ns: bundle_dir},
   lock=path, stack="test", project="test", known={"<address>#<dotted path>": value},
   stacks={"net": {"exports": {…}, "resources": {…}}})` runs synth in-process
-  (no sandbox, no engine): lookups from the lock file only (a miss raises
-  `RpcError("LockMiss")`), `known` values and other stacks' values supplied
+  (no sandbox, no engine): lookups and inspected function results (`fn:`)
+  from the lock file only (a miss raises `RpcError("LockMiss")`), the
+  built-in functions bundle from the package's copy unless `registries`
+  names one, `known` values and other stacks' values supplied
   by the test, `autoname` left unresolved; the IR is validated (01) and
   returned for the user's unit tests.
 
@@ -711,6 +753,11 @@ program that declares nothing is `NoEmit`.
   not read. `b.group(name, {key, opts, movedFrom}?, fn)` is the anonymous
   component (`fn` runs synchronously); `ComponentResource` as in Pulumi.
   `lookup(kind, args, {provider})`, `inventory`, `movedOut`, `Stack`.
+- Functions ([A10](#a10-function-calls), FN5): `providers.<ns>.fn.<camelName>(…)`
+  and `b.fn.<camelName>(…)` (`fake.fn.parsePort`, `b.fn.cidrsubnet`),
+  positional arguments only. `BuiltinFunctions`, the type of `b.fn`, is
+  loose by itself and augmented by the `buldoz.d.ts` stub; a namespace's
+  `.d.ts` has a `readonly fn: { … }` member.
 
 ## C3. `Output`
 
@@ -725,7 +772,8 @@ program that declares nothing is `NoEmit`.
   token. These are the two language-neutral cases this front-end skips
   (`err-unknown-bool`, `err-unknown-eq`); `cel()` and `apply()` are the way.
   `Number()`, iteration and `.length` of an unknown `Output` raise
-  `fe.unknown_at_synth`.
+  `fe.unknown_at_synth` — except a function result ([A10](#a10-function-calls)),
+  which they (and indexing) evaluate through the `fn:` lookup.
 - `apply(fn)`: synchronous functions only (a promise is `fe.unsupported`).
 - A known `Output` converts to its value (`Number(output(1)) + 1`).
 
@@ -736,8 +784,10 @@ program that declares nothing is `NoEmit`.
   compared as JCS. A `Set` given as a property is `fe.unordered_collection`.
 - ◆ In-process testing (F2), as Python's `buldoz.testing.synth` (B10):
   `import { synth } from "@buldoz-dev/buldoz/testing"` runs an entry in the
-  test's own Deno process — no engine, no sandbox, no network — lookups and
-  data answered from the given lock only, `known` values and other stacks'
+  test's own Deno process — no engine, no sandbox, no network — lookups,
+  data and inspected function results answered from the given lock only
+  (`b.fn.*` needs the built-in bundle in `registries.buldoz`; Python's
+  ships a copy and names it itself), `known` values and other stacks'
   values from the arguments, `answers` taking the engine's answer lists;
   the IR is returned (shape-checked by the caller's assertions; the full
   01 validation lives in the engine). buldoz-javascript's `tests/host.ts`

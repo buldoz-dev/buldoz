@@ -1,0 +1,1 @@
+{"description":"Any value: a string, a number, a list, an object.","function":"fake::echo","params":[{"name":"value","schema":{}}],"return":{"schema":{}},"summary":"Returns its argument unchanged."}

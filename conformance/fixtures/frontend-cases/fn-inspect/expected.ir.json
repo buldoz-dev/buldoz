@@ -1,0 +1,61 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:95768704aebe4bccd20dc842bfe0ad4e069b61c3c43dad28a2d90e34e00477e4",
+  "registries": {
+    "buldoz": "sha256:2917c043051f6dcd3628fd69399d51ae19c510f32963ef5cb303d8a59d361ae5",
+    "fake": "sha256:2074648bc6e77451d536a2e81519ebf59ea91e0f502251ae63bff4eb8717b934"
+  },
+  "resources": [
+    {
+      "address": "host",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "host-5"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "item-a",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "item-a"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "item-b",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "item-b"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "lazy",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "lazy",
+        "Target": {
+          "$t": "fn",
+          "args": [
+            "10.0.0.0/24",
+            6
+          ],
+          "fn": "buldoz::cidrhost@1"
+        }
+      },
+      "type": "fake:Named"
+    }
+  ],
+  "stack": "demo"
+}

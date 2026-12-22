@@ -174,7 +174,7 @@ fingerprint in the lock; `bdz.Command` as the first built-in. Design, spec
 deltas and its own build order (PP1–PP5):
 [19-project-providers.md](../specs/m0/19-project-providers.md#build-order).
 
-### Provider functions (proposal, design; FN1–FN4 done)
+### Provider functions (proposal, design; FN1–FN5 done)
 
 Pure functions declared by providers (utilities D5), evaluated by the
 engine at plan time as IR `fn` expression nodes; typed stubs from bundle
@@ -192,7 +192,13 @@ fallback over `CallFunction` on v6 and v5, the hash check, the kit's
 function checks, the fake's functions and controls) is done. FN4 (late
 binding: the `fn` plan value and the embedded function entries in
 plan.schema.json, the executor's evaluation at apply, apply-side errors,
-plan files applied with their embedded entries) is done.
+plan files applied with their embedded entries) is done. FN5 (the
+front-ends: `ns.fn.*` and `buldoz.fn.*` / `b.fn.*` from the bundles, the
+call node, `fe.sensitive_function_arg`, inspection through lock-pinned
+`fn:` lookups, `bdz sdk stubs` writing `fn` stubs for Python and Deno; the
+`fn:` lock kind; synth's evaluation of a miss, the built-in bundle in
+`hello.registries.buldoz`; the fake's functions in the fake registry
+bundle; the A8 cases) is done.
 
 ## Notes on order
 

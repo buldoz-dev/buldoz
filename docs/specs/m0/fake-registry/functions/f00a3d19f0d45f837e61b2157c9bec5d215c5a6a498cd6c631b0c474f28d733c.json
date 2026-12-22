@@ -1,0 +1,1 @@
+{"function":"fake::split","params":[{"name":"separator","schema":{"type":"string"}},{"name":"text","schema":{"type":"string"}}],"return":{"schema":{"items":{"type":"string"},"type":"array"}},"summary":"Splits a string at each separator."}

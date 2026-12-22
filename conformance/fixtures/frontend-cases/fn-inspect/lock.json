@@ -1,0 +1,41 @@
+{
+  "entries": {
+    "sha256:423fee2c4aeadc6f51c1ef13c010d749c905f9e0512bccfc08d79709245180d9": {
+      "args": {
+        "args": [
+          "10.0.0.0/24",
+          6
+        ]
+      },
+      "kind": "fn:buldoz::cidrhost@1",
+      "resolved_at": "2026-12-21T10:00:00Z",
+      "value": "10.0.0.6"
+    },
+    "sha256:6d10f24dc5fabd640ee5ac0786c95d28c9c7d929ee09f18bd8116defc60b5be4": {
+      "args": {
+        "args": [
+          ",",
+          "a,b"
+        ]
+      },
+      "kind": "fn:fake::split",
+      "resolved_at": "2026-12-21T10:00:00Z",
+      "value": [
+        "a",
+        "b"
+      ]
+    },
+    "sha256:7696962bc6b2412fc2d5c650bf0f75cadc1d860c98d8bd44151bfd208b0b3876": {
+      "args": {
+        "args": [
+          "10.0.0.0/24",
+          5
+        ]
+      },
+      "kind": "fn:buldoz::cidrhost@1",
+      "resolved_at": "2026-12-21T10:00:00Z",
+      "value": "10.0.0.5"
+    }
+  },
+  "lock_version": 1
+}

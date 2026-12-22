@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FN-01",
+    "FN-02"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Named `pol` with name `pol`, target = buldoz.fn.cidrsubnet(\"10.0.0.0/16\", 8, 3), and policy = {digest: the string \"sha-\" followed by buldoz.fn.sha256(\"abc\") (string interpolation)}.",
+    "fake:Named `enc` with name `enc` and target = buldoz.fn.base64encode(buldoz.fn.jsonencode({a: 1})) (a nested call).",
+    "Nothing is inspected: no lock entry is consumed."
+  ],
+  "registries": [
+    "buldoz",
+    "fake"
+  ],
+  "summary": "Built-in function calls stay lazy IR call nodes: the pinned ref (buldoz::<name>@1), literal and nested arguments, a call inside a string (interp); the IR pins the engine's buldoz registry."
+}

@@ -141,18 +141,20 @@ def test_rg01_built_bundles_are_deterministic(tmp_path):
 
 def test_fake_bundle_rebuilt_from_a_curated_layer_has_the_fixture_root(tmp_path):
     """The hand-written fixture satisfies every build rule: rebuilding it from
-    its own entries as one curated layer gives the same root."""
+    its own entries as one curated layer, and the fake's declared functions
+    as another (20, FN5), gives the same root."""
     index = load_json(FAKE / "index.json")
     overlays = {f"{t.split(':')[1]}.json": load_json(FAKE / "types" / (h.split(":", 1)[1] + ".json"))
-                for t, h in index.items()}
+                for t, h in index.items() if not t.partition(":")[2].startswith(":")}
     layer = tmp_path / "curated"
     for rel, doc in overlays.items():
         (layer / rel).parent.mkdir(parents=True, exist_ok=True)
         (layer / rel).write_text(json.dumps(doc))
     (layer / "normalizers").mkdir()
     shutil.copy(FAKE / "normalizers" / "vectors.json", layer / "normalizers" / "vectors.json")
-    root = adapter.registry_build([("curated", str(layer))], ns="fake", version="2026.12.0",
-                                  out_dir=str(tmp_path / "bundle"))
+    # the fake's declared functions (20, FN5) are the second curated layer
+    root = adapter.registry_build([("curated", str(layer)), ("curated", str(SPECS / "fake-functions"))], ns="fake",
+                                  version="2026.12.0", out_dir=str(tmp_path / "bundle"))
     assert root == load_json(FAKE / "manifest.json")["root"]
 
 

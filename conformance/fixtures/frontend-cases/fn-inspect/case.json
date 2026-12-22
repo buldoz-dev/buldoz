@@ -1,0 +1,29 @@
+{
+  "covers": [
+    "FN-06"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "lock": "lock.json",
+  "mode": "strict",
+  "program": [
+    "Iterate over fake.fn.split(\",\", \"a,b\"): for each part p, a fake:Tagged `item-<p>` with name `item-<p>`.",
+    "host = buldoz.fn.cidrhost(\"10.0.0.0/24\", 5); last = host.apply(h => the last dot-separated part of h) (arguments are literals: the function runs for real on \"10.0.0.5\").",
+    "fake:Tagged `host` with name \"host-\" followed by last (the literal `host-5`).",
+    "fake:Named `lazy` with name `lazy` and target = buldoz.fn.cidrhost(\"10.0.0.0/24\", 6), never inspected: it stays the call node, and the lock entry for it is not consumed."
+  ],
+  "registries": [
+    "buldoz",
+    "fake"
+  ],
+  "summary": "Inspecting function results at synth: each inspected call is one fn: lookup answered from the lock (strict mode), its entry counted in lock_hash; an uninspected call stays the node and consumes nothing."
+}

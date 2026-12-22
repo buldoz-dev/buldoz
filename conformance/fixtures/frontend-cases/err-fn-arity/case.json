@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FN-02"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.invalid_value",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Named `n` with name `n` and target = buldoz.fn.cidrsubnet(\"10.0.0.0/16\", 8)."
+  ],
+  "registries": [
+    "buldoz",
+    "fake"
+  ],
+  "summary": "A call the function's signature refuses (two arguments to cidrsubnet, which takes three) is fe.invalid_value at the call."
+}

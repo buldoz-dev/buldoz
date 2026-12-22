@@ -76,7 +76,8 @@ def test_functions_are_indexed_under_their_refs_and_covered_by_the_root(tmp_path
 def test_types_and_functions_in_one_bundle_and_types_alone_unchanged(tmp_path):
     types = _fake_types()
     alone = build([types], ns="fake", version="0", out_dir=tmp_path / "t")
-    assert alone.root == Bundle.open(FAKE).root  # no functions: byte-identical to before functions
+    # no functions: byte-identical to the fixture before functions (its types layer, FN5)
+    assert alone.root == Bundle.open(FAKE).manifest["layers"][0]["hash"]
     assert not (tmp_path / "t" / "functions").exists()
 
     from buldoz_registry import load_layer

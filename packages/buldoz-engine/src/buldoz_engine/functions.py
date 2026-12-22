@@ -53,8 +53,8 @@ from buldoz_core.schema import Validator
 
 from .function_entries import BUILTIN_NS, FN_REF, function_entry, function_refs
 
-__all__ = ["FunctionFailed", "FunctionPending", "Functions", "builtin_bundle", "calls", "check_call", "has_calls",
-           "pin_function", "provider_function_refs", "semantic_hash"]
+__all__ = ["FunctionFailed", "FunctionPending", "FunctionResolver", "Functions", "builtin_bundle", "builtin_hello",
+           "calls", "check_call", "has_calls", "pin_function", "provider_function_refs", "semantic_hash"]
 
 Path = tuple[str | int, ...]
 
@@ -79,6 +79,13 @@ def builtin_bundle() -> Bundle:
     """The built-in ``buldoz`` functions bundle, shipped in the engine
     (built from docs/specs/m0/builtin-functions/; a test keeps them equal)."""
     return Bundle.open(_builtin_dir())
+
+
+def builtin_hello() -> dict[str, str]:
+    """The built-in bundle as ``hello.registries.buldoz`` names it (06, 20 §
+    The built-in provider): ``{root, path}`` — the front-end builds
+    ``buldoz.fn.*`` from it and pins its root when a program calls one."""
+    return {"root": builtin_bundle().root, "path": str(_builtin_dir())}
 
 
 # --------------------------------------------------------------------------- walking
@@ -289,11 +296,17 @@ class Functions:
     ``CallFunction`` RPCs, per kind and dependency wave). ``deferred``: calls
     an unknown argument kept for apply (``(address, path, ref, origin)``):
     ``fn`` plan values the executor evaluates once their arguments are
-    known (20 § Unknowns, FN4)."""
+    known (20 § Unknowns, FN4). ``verify(refs)``, when given, runs before
+    the first request for each provider function and may raise (the hash
+    check of 20 § Hash check, for calls made outside a plan: synth, FN5):
+    every call of those refs then fails with its message."""
 
-    def __init__(self, registries: Mapping[str, Bundle] | None = None, providers: Any = None):
+    def __init__(self, registries: Mapping[str, Bundle] | None = None, providers: Any = None,
+                 verify: Any = None):
         self.registries = dict(registries or {})
         self.providers = providers
+        self.verify = verify
+        self._verified: set[str] = set()
         self._memo: dict[str, tuple[bool, Any]] = {}
         self.implementations = 0
         self.provider_calls = 0
@@ -406,6 +419,13 @@ class Functions:
             message = (f"no provider of namespace {ns!r} to evaluate its functions here (provider functions are "
                        "evaluated by their provider, 20 § Wire protocol)")
             return [(False, message)] * len(batch)
+        new = sorted({ref for ref, _, _ in batch} - self._verified)
+        if new and self.verify is not None:
+            try:
+                self.verify(new)
+            except Exception as exc:  # noqa: BLE001 - RegistryMismatch: no call is sent for those refs
+                return [(False, str(exc))] * len(batch)
+        self._verified.update(new)
         try:
             answers = provider.call_functions(batch)
         except Exception as exc:  # noqa: BLE001 - the provider failed the request itself: every call fails
@@ -447,3 +467,27 @@ class Functions:
         if problem:
             raise FunctionFailed(f"the result fails the return schema: {problem}")
         return result
+
+
+class FunctionResolver:
+    """A synth ``Resolver`` layer (06) answering ``call_function`` — a
+    function result the program inspects (20 § Synth-time results, FN5) —
+    through ``functions``: built-ins in the engine, provider functions
+    through the run's provider of their namespace (started on first use).
+    Every other method is delegated to ``base``. The synth host consults it
+    only on a lock miss in resolve mode; strict mode never gets here."""
+
+    def __init__(self, base: Any, functions: Functions):
+        self._base = base
+        self.functions = functions
+
+    def call_function(self, ref: str, args: list[Any]) -> Any:
+        from .resolver import Resolved, ResolveFailed
+
+        try:
+            return Resolved(self.functions.call(ref, list(args)))
+        except FunctionFailed as exc:
+            raise ResolveFailed(f"{ref}: {exc}") from None
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._base, name)

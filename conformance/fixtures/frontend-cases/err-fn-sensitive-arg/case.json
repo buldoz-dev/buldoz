@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FN-02"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.sensitive_function_arg",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "fake:Named `n` with name `n` and target = buldoz.fn.sha256(secret_ref(\"ssm:/prod/db/password\"))."
+  ],
+  "registries": [
+    "buldoz",
+    "fake"
+  ],
+  "summary": "A sensitive function argument is refused at the call (fe.sensitive_function_arg): the result would be a plan-visible derivative of a secret."
+}

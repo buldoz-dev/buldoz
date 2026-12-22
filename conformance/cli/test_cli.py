@@ -274,6 +274,12 @@ def test_commands_end_to_end(project):
     assert stubs.code == 0
     stub = (project.root / "typings" / "buldoz" / "providers" / "fake" / "__init__.pyi").read_text()
     assert "class Tagged(_Resource):" in stub and "size: _Output[int]" in stub
+    # spec 20 (FN5): function stubs from the bundles, the built-in one included; no provider runs
+    typings = project.root / "typings" / "buldoz"
+    assert "def split(separator: _Input[str], text: _Input[str]) -> _Output[list[str]]:" in (
+        typings / "providers" / "fake" / "fn.pyi").read_text()
+    assert "from . import fn as fn" in stub
+    assert "def cidrsubnet(" in (typings / "fn.pyi").read_text()
 
     refused = project.bdz("state", "forget", "net/other", "--confirm", "net/othr")
     assert refused.code == 1
@@ -295,8 +301,11 @@ def test_sdk_stubs_deno_writes_dts(project):
     (project.root / "main.ts").write_text("// sdk stubs does not run the program\n")
     stubs = project.bdz("sdk", "stubs", "--json")
     assert stubs.code == 0, stubs.stderr
-    assert stubs.event("stubs")["files"] == [str(project.root / "typings" / "fake.d.ts")]
+    assert stubs.event("stubs")["files"] == [str(project.root / "typings" / f"{ns}.d.ts") for ns in ("buldoz", "fake")]
+    builtin = (project.root / "typings" / "buldoz.d.ts").read_text()
+    assert "interface BuiltinFunctions {" in builtin and "cidrsubnet(prefix: Input<string>" in builtin  # spec 20 FN5
     stub = (project.root / "typings" / "fake.d.ts").read_text()
+    assert "parsePort(text: Input<string>): Output<number>;" in stub
     assert 'declare module "@buldoz-dev/buldoz"' in stub and "readonly fake: FakeProviders;" in stub
     assert "readonly size: Output<number>;" in stub  # camelCase Output attributes
     assert "addLifecycleRule(item?: Input<CompositeLifecycleRuleArgs> | Record<string, unknown>)" in stub
@@ -790,3 +799,46 @@ def test_synth_starts_no_provider_it_does_not_need(project, tmp_path):
     ir = _synth(project)
     assert time.perf_counter() - began < 20
     assert ir["resources"] and not launched.exists()
+
+
+# --------------------------------------------------------------------------- FN-06
+
+
+def test_fn06_function_results_inspected_at_synth_are_locked(project):
+    """20 § Synth-time results (FN5): what the program inspects is a `fn:`
+    lookup, locked like any other (no backend); `--locked` fails on a miss
+    without evaluating anything, so without starting a provider; a hit needs
+    no provider either; `bdz lock refresh --kind fn:<ref>` re-resolves."""
+    marker = project.root / "spawned"
+    project.write_toml(entry="fn.py")
+    toml = (project.root / "buldoz.toml").read_text()
+    wrapped = f'command = ["sh", "-c", "touch {marker} && exec python -m buldoz_fake.provider"]'
+    (project.root / "buldoz.toml").write_text(toml.replace('command = ["python", "-m", "buldoz_fake.provider"]', wrapped))
+
+    assert project.bdz("registry", "upgrade", "fake").code == 0  # the bundle pinned, no entry yet
+    miss = project.bdz("synth", "--locked", "--json")
+    assert miss.code != 0 and "LockMiss" in miss.stderr + miss.stdout
+    assert "fn.py" in miss.stderr + miss.stdout  # the call's origin
+    assert not marker.exists() and json.loads((project.root / "buldoz.lock").read_text())["entries"] == {}
+
+    ir = _synth(project)
+    assert marker.exists()  # fake::split ran in the fake provider
+    entries = json.loads((project.root / "buldoz.lock").read_text())["entries"].values()
+    by_kind = {e["kind"]: e for e in entries}
+    assert set(by_kind) == {"fn:fake::split", "fn:buldoz::cidrhost@1"}
+    assert by_kind["fn:fake::split"]["args"] == {"args": [",", "a,b"]} and by_kind["fn:fake::split"]["value"] == ["a", "b"]
+    assert by_kind["fn:buldoz::cidrhost@1"]["value"] == "10.0.0.5"
+    assert all("backend" not in e for e in entries)
+    addresses = {r["address"]: r for r in ir["resources"]}
+    assert set(addresses) == {"item-a", "item-b", "host", "lazy"}
+    assert addresses["host"]["properties"]["Size"] == len("10.0.0.5")
+    assert addresses["lazy"]["properties"]["Target"]["$t"] == "fn"  # passed on, not inspected: no entry
+
+    marker.unlink()
+    assert _synth(project, "--locked") == ir
+    assert not marker.exists()  # all hits: no provider started
+
+    refreshed = project.bdz("lock", "refresh", "--kind", "fn:fake::split", "--json")
+    assert refreshed.code == 0, refreshed.stderr
+    assert len(refreshed.event("lock_refreshed")["dropped"]) == 1
+    assert marker.exists()
