@@ -12,7 +12,7 @@
   "ir_version": "0.1",
   "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
   "registries": {
-    "buldoz": "sha256:2917c043051f6dcd3628fd69399d51ae19c510f32963ef5cb303d8a59d361ae5",
+    "buldoz": "sha256:23749e5f3e759105b0a3ceb02301a58827f92eaecbec039b375d6f041ffdca61",
     "fake": "sha256:2074648bc6e77451d536a2e81519ebf59ea91e0f502251ae63bff4eb8717b934"
   },
   "resources": [

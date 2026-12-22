@@ -1,0 +1,26 @@
+{
+  "function": "buldoz::templatefile@1",
+  "summary": "Renders a Terraform template over variables.",
+  "description": "Terraform's template language over the text given (the front-end's templatefile reads the file at synth): ${…} interpolation, %{ if } and %{ for } directives, ~ strip markers, $${ and %%{ escapes, HCL expressions, and calls to the built-in catalog by their Terraform names. Every variable the template references must be a key of vars. The behaviour, escaping included, is frozen by the vectors: a change is templatefile@2.",
+  "params": [
+    {
+      "name": "template",
+      "schema": {
+        "type": "string"
+      },
+      "description": "The template text."
+    },
+    {
+      "name": "vars",
+      "schema": {
+        "type": "object"
+      },
+      "description": "The template's variables, by name."
+    }
+  ],
+  "return": {
+    "schema": {
+      "type": "string"
+    }
+  }
+}

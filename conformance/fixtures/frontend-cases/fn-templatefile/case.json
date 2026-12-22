@@ -1,0 +1,28 @@
+{
+  "covers": [
+    "FN-08"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "The program directory holds `templates/web.tftpl`, whose bytes are the UTF-8 text \"port=${port}\\n%{ for n in names ~}\\nhost ${n}\\n%{ endfor ~}\\nbucket=${bucket}\\r\\n\" (the last line ends with CR LF).",
+    "fake:Single `b` with name `b` and value `v`.",
+    "fake:Named `web` with name `web` and target = buldoz.fn.templatefile(\"templates/web.tftpl\", port=8080, names=[\"a\", \"b\"], bucket=b's value) (the path relative to the program root; JavaScript: b.fn.templatefile(\"templates/web.tftpl\", {port: 8080, names: [\"a\", \"b\"], bucket: b.value})).",
+    "Nothing is inspected: no lock entry is consumed."
+  ],
+  "registries": [
+    "buldoz",
+    "fake"
+  ],
+  "summary": "templatefile reads the file at synth and emits the buldoz::templatefile@1 call over its text, byte for byte (CR LF kept), and the vars as one object (a ref among them); the path never reaches the IR (20 § templatefile@1)."
+}
