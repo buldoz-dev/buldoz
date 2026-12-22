@@ -35,9 +35,12 @@ path), [multicloud-probe.md](multicloud-probe.md) (D1: natural identity +
   `TODO` comes last. Non-AWS providers use the generic plain path
   (`tf<name>:` types).
 - **The type and attribute knowledge is a provider artifact.** buldoz-aws
-  generates and curates a **tfmap** (Terraform type and attribute →
-  CloudFormation type, property path, transform, identifier) next to its
-  mappings, and ships it in the `aws` bundle. The converter reads it the
+  generates and curates a **tfmap**, one file per Terraform type
+  (attribute → property path, value transforms, ignored and behaviour-only
+  attributes, structural relations, import-id format), next to its
+  mappings. It ships compiled in the `aws` bundle and is **verified
+  mechanically**: the same object read through tfaws and through the native
+  provider must agree once the map is applied. The converter reads it the
   way synth reads bundles. The engine defines the format and the fake bundle
   carries a small tfmap, so the engine never depends on a provider repository.
 - **Modules.** A local module becomes one component class in its own file.
@@ -353,27 +356,68 @@ the converted program.
 
 ### The tfmap artifact
 
-**Where.** Generated drafts and curated overlays live in buldoz-aws
-`registry/tfmap/`, next to the mappings and curated layers. The build writes
-`tfmap.json` into the `aws` bundle:
+**What exists today, and why it is not enough.** buldoz-aws maps Terraform
+to CloudFormation at the **type level only**: the ranking's `cfn_type`,
+`relation` and `mapped_by` columns. At the property level there are
+`classic_aliases` in curated files: `AWS/EC2/SecurityGroup.yaml` gives
+`/GroupName: [name, name_prefix]` and `/GroupDescription: [description]`.
+Spec 11 § Per-property metadata reserves them for "did you mean" errors,
+though, and only 15 curated files carry any. They name the property a
+Terraform attribute resembles. They do not say how to translate the value,
+where a nested block goes, which attributes to ignore, or how to turn a
+Terraform import id into a CloudFormation identifier. A converter needs a
+full Terraform section per Terraform type.
 
-- it is listed in the manifest's `files` with its hash, like `vectors.json`
-  and `provenance.json`;
-- it is **not** covered by the root hash. It is convert-time knowledge, so
-  editing it must not move every program's registry pin or raise the plan's
-  registry banner.
+**Where.**
 
-The engine owns the format (`docs/specs/m0/tfmap.schema.json`, plus an 11
-delta). The fake bundle carries a tfmap for the fake's plain twin, and the
-converter's engine tests run on it.
+- **Authoring:** one YAML file per Terraform type in buldoz-aws,
+  `registry/aws/terraform/<tf_type>.yaml`. The file is keyed by the
+  Terraform type, not the CloudFormation one, because:
+  - several Terraform types meet on one CloudFormation type (the 92
+    `property` rows: `aws_s3_bucket_versioning` and others on `S3::Bucket`);
+  - some Terraform types have no CloudFormation type at all (group 3);
+  - one Terraform type can give several nodes (`aws_internet_gateway`).
 
-**Format** (one entry per Terraform type):
+  Each file holds a `generated:` part, rewritten by the generator, and a
+  `curated:` part, written by hand and winning per key. That is the same
+  split as the generated and curated registry layers, so a regeneration
+  never loses curation.
+- **Published:** the bundle build compiles every file into one `tfmap.json`
+  in the `aws` bundle. The converter reads that artifact the way synth reads
+  bundles. The engine and the converter never read the buldoz-aws
+  repository.
+  - It is listed in the manifest's `files` with its hash, like
+    `vectors.json` and `provenance.json`.
+  - It is **not** covered by the root hash. It is convert-time knowledge, so
+    editing it must not move every program's registry pin or raise the
+    plan's registry banner.
+- **Contract:** the engine owns the compiled format
+  (`docs/specs/m0/tfmap.schema.json`, plus an 11 delta). The fake bundle
+  carries a tfmap for the fake's plain twin, and the converter's engine
+  tests run on it.
+
+**What a per-type file holds:**
+
+| Part | Content | Example |
+|---|---|---|
+| `target` | the CloudFormation type; or `property` of a parent (path, how the parent is named, item, exclusivity, and which compound method to emit, 12 § A9); or a group-3 `mechanism` | `aws_s3_bucket_versioning` → `S3::Bucket` `/VersioningConfiguration`, emitted as `b.set_versioning(…)` (decided 12-19) |
+| `attrs` | Terraform attribute path → CloudFormation property path: renames, and nesting (blocks become objects or lists of objects) | `visibility_timeout_seconds` → `/VisibilityTimeout`; `versioning { enabled }` → `/VersioningConfiguration/Status` |
+| value transforms | `tags` (map ↔ `[{Key, Value}]`); `json_string` (jsonencode'd policy strings ↔ objects); `value` (enum, bool or case remaps); `number_string` (a number Terraform holds as a string, or the reverse); `unit` (seconds ↔ minutes, MiB ↔ GiB) | `enabled = true` → `Status: "Enabled"` |
+| naming | `name_prefix` → autoname with that prefix (12 § A5) | `aws_sqs_queue.name_prefix` |
+| `ignore` | computed-only or derived attributes, which are never inputs: `id`, `arn`, `tags_all` (`default_tags` folded in), `owner_id`… | |
+| `drop` | behaviour-only attributes, each with its reason: `force_destroy`, `skip_destroy`, `apply_immediately`, `wait_for_*` | |
+| `state_only` | cloud state with no CloudFormation path | § [Unmappable attributes](#unmappable-attributes) |
+| structure | `split`: an inline attribute or block managed as its own node. `extra`: one Terraform resource giving several nodes. `inline_of`: the two Terraform forms of one collection. | `aws_security_group` `ingress {…}` blocks → `aws.ec2.SecurityGroupIngress` nodes: the curated `SecurityGroup` removes the inline lists and manages rules as an exclusive collection. `aws_security_group_rule` → the same type. `aws_internet_gateway.vpc_id` → an extra `VPCGatewayAttachment`. |
+| `refs` | Terraform attribute → CloudFormation attribute, for references; `id` per type | `id` → `QueueUrl`, `arn` → `Arn` |
+| `import` | the Terraform **import-ID format** → the CloudFormation primary identifier, for each node the type gives; used by the address map and `bdz import terraform` | `aws_iam_role_policy` `role:policy` → `{RoleName, PolicyName}` |
+| `verified` | the provider versions and environment (Floci, real AWS) on which the entry passed the read oracle below | |
+
+Compiled form, one entry per Terraform type:
 
 ```jsonc
 {
   "tfmap_version": 1,
   "provider": "hashicorp/aws",                 // registry namespace/name; host-independent
-  "tested_against": ["5.100.0", "6.75.0"],     // schema versions the curated entries were checked on
   "types": {
     "aws_sqs_queue": {
       "target": { "type": "aws:AWS::SQS::Queue" },
@@ -385,9 +429,11 @@ converter's engine tests run on it.
         "tags":                       { "tags": true },                    // map form (12 § B6)
         "policy":                     { "split": "aws_sqs_queue_policy" }  // inline attr → its own node
       },
+      "ignore": ["id", "arn", "url", "tags_all"],
       "refs":   { "id": ["QueueUrl"], "url": ["QueueUrl"], "arn": ["Arn"], "name": ["QueueName"] },
       "import": { "identifier": { "QueueUrl": "$id" } },                   // TF import id → primary identifier
-      "drop":   { }                                                        // behaviour-only attrs, with the reason
+      "verified": { "floci": "6.75.0", "aws": "6.75.0" },
+      "origin": "curated"                                                  // or "generated"
     },
     "aws_iam_role_policy_attachment": {
       "target": { "property": ["ManagedPolicyArns"], "parent": "aws_iam_role",
@@ -395,8 +441,12 @@ converter's engine tests run on it.
     },
     "aws_s3_bucket_versioning": {
       "target": { "property": ["VersioningConfiguration"], "parent": "aws_s3_bucket",
-                  "parent_by": { "bucket": "id" } },
+                  "parent_by": { "bucket": "id" }, "method": "set_versioning" },
       "attrs": { "versioning_configuration.status": { "path": ["Status"] } }
+    },
+    "aws_security_group": {
+      "target": { "type": "aws:AWS::EC2::SecurityGroup" },
+      "attrs": { "ingress": { "split": "aws:AWS::EC2::SecurityGroupIngress", "parent_prop": "GroupId", "exclusive": true } }
     },
     "aws_internet_gateway": {
       "target": { "type": "aws:AWS::EC2::InternetGateway",
@@ -410,56 +460,81 @@ converter's engine tests run on it.
 }
 ```
 
-**Transform vocabulary** (closed, versioned with `tfmap_version`):
-
-- `path`: rename and nesting (`a.b` attribute paths on the Terraform side,
-  JSON Pointer-like arrays on the CloudFormation side).
-- Nested blocks: a single block becomes an object, a list or set of blocks
-  becomes a list of objects.
-- `codec`: `json_string` ↔ object, which is what IAM, SQS and SNS policy
-  documents need.
-- `value`: an enum or bool remap, e.g. `enabled = true` → `Status: "Enabled"`.
-- `tags`: map ↔ `[{Key, Value}]`.
-- `autoname_prefix`.
-- `split`: an inline attribute becomes its own node.
-- `extra`: one Terraform resource becomes several nodes.
-- `drop`: a behaviour-only attribute, with its reason (`force_destroy`,
-  `skip_destroy`, `apply_immediately`, `wait_for_*`).
-- `state_only`: no CloudFormation equivalent, but cloud state (§ [Unmappable attributes](#unmappable-attributes)).
-
-An attribute missing from an entry counts as unmapped. An entry whose
-`tested_against` does not cover the configuration's provider version is used
-with a warning.
+The transform vocabulary is closed and versioned with `tfmap_version`; a
+transform the converter does not know makes that entry unusable (falling
+back to `tfaws`), never guessed. An attribute missing from an entry counts
+as unmapped. An entry whose `verified` versions do not cover the
+configuration's provider version is used with a warning.
 
 **How it is made** (buldoz-aws, like the mapping drafts of aws-coverage):
 
-- **Type level.** The ranking's `tf_type → cfn_type, relation` columns
-  (785 types; `mapped_by` hand 662, heuristic 64) give the type entries.
-  Unranked types get the same service + name heuristic.
-- **Attribute level.** A generator matches the tfaws generated bundle's
-  attribute tree against the CloudFormation schema: snake ↔ Pascal names,
-  the `names` table, units in names, nesting by shape.
-- **Curated overlays** fix what the generator gets wrong. They are reviewed
-  against vectors: a Terraform resource's planned values (recorded with
-  `PlanResourceChange` through the tfaws plain path) must convert to the
-  same cloud object as the native resource. On Floci, the round trip of
-  § [Testing](#testing) checks it end to end.
+- **Drafted automatically.**
+  - The type level comes from the ranking (`tf_type → cfn_type`, `relation`,
+    `mapped_by`: hand 662, heuristic 64, over 785 types).
+  - The attribute level comes from a generator that matches the tfaws
+    generated bundle's attribute tree (names, nesting, list/set/single
+    blocks, computed flags) against the CloudFormation schema:
+    - snake ↔ Pascal names and the `names` table;
+    - the existing `classic_aliases`, read as seeds;
+    - units in names (`_seconds`, `_in_days`);
+    - nesting by shape.
+  - Computed-only attributes go to `ignore` automatically.
+  - What the generator cannot place is left unmapped in the draft, never
+    guessed.
+- **Curated** where the draft is wrong or incomplete, in the file's
+  `curated:` part.
+- **Verified mechanically: the same object observed by both providers is
+  the oracle.** The verifier:
+  1. creates an object from the type's samples (the native matrix's
+     `conformance/aws/samples`);
+  2. reads it through **tfaws** (the plain path's `ReadResource`) and
+     through the **native** provider;
+  3. applies the map to the Terraform read: attributes → properties, values
+     transformed, `ignore` and `drop` removed.
+
+  The result must equal the native read after the registry's normalizers.
+  A second pass creates the object through tfaws from a Terraform-shaped
+  sample and checks the native read again, which covers directions a read
+  alone misses (defaults, `name_prefix`). The `import` rule is checked by
+  importing the object through both providers. Floci per push for the types
+  a PR touches, real AWS in the nightly. A curated entry becomes
+  `verified` only through this check.
+- **Coverage is a column of the ranking.** `tfmap` takes one of `-`,
+  `generated`, `curated` or `verified`; plus the share of attributes mapped,
+  usage-weighted where Terraform usage per attribute is known. The weekly
+  input refresh (aws-coverage step 3) flags entries a new provider version
+  invalidated (an attribute added, renamed or removed).
 - **Order**: by usage, like the native batches. Ranks 1–50 first, the
   `property` rows with them (attachments, the S3 splits, which add up to
-  more uses than `aws_s3_bucket` itself), then by batch. A type without a
-  curated entry still converts through its generated one, flagged
-  `generated` in the report.
+  more uses than `aws_s3_bucket` itself), then by batch. A type with only a
+  generated entry still converts, flagged `generated` in the report.
 
-**Licence (◆2).** The tfmap holds Terraform type and attribute names and
-their structure, and none of the schema's descriptions. Two options:
+**`classic_aliases` are subsumed.** Their Terraform half becomes
+**generated from the tfmap** at bundle build: every top-level `attrs`
+rename gives the target property a Terraform alias. The hand-written
+`classic_aliases` keep only names no tfmap entry produces (Pulumi-classic
+spellings that differ from Terraform's). A build check fails when a hand
+alias contradicts the tfmap, and the 15 existing curated entries move into
+the per-type files as seeds. Spec 11's row changes to say so; the "did you
+mean" behaviour is unchanged.
 
-- **Apache-2.0 inside the `aws` bundle** (proposed): names and shapes are
-  interface facts;
-- **beside the tfaws generated bundle in its MPL package**, matching how the
-  schema itself ships.
+**Place, format and licence (◆2).** The tfmap holds Terraform type and
+attribute names and their structure, and none of the schema's
+descriptions. Proposed:
 
-This ties to aws-coverage ◆10 (Terraform's provider as documentation or not
-at all).
+- one YAML file per Terraform type under `registry/aws/terraform/`;
+- compiled into the Apache-2.0 `aws` bundle, outside the root hash.
+
+Alternatives:
+
+- a `terraform:` section inside each CloudFormation type's curated file.
+  This is awkward for the 92 `property` rows and group 3, which have no
+  file of their own.
+- shipping the compiled map in the MPL package beside the tfaws generated
+  bundle, matching how the schema itself ships.
+
+The licence half ties to aws-coverage ◆10 (Terraform's provider as
+documentation or not at all).
 
 ### Relation `property`: folding into the parent
 
@@ -889,8 +964,13 @@ The plan must hold only adopts, and no `adopt_differs` finding
 checks the tfmap's paths, transforms and import rules together, which is
 how curated entries are accepted.
 
-**5. Real AWS**: one round-trip stack in the nightly, on cheap types, once
-import exists.
+**5. The tfmap read oracle** (buldoz-aws; [§ The tfmap artifact](#the-tfmap-artifact)):
+per type, one object read through tfaws and through the native provider;
+the mapped Terraform read must equal the native read. It needs neither the
+converter nor the importer, so tfmap curation can start before either.
+
+**6. Real AWS**: the read oracle in the nightly for verified types, and one
+round-trip stack on cheap types once import exists.
 
 ## Dependencies on other work
 
@@ -913,11 +993,11 @@ AWS content and Floci round trips are in buldoz-aws.
 | # | Step | Repos | Done when |
 |---|---|---|---|
 | C0 | This plan | buldoz | merged with ◆ decided |
-| C1 | **Contracts**: `tfmap.schema.json`, the 11 delta (`tfmap.json` in bundles, listed in `files`, outside the root), `tf-address-map.schema.json`; the fake bundle's tfmap and a recorded schema of the fake's plain twin | buldoz (copies in buldoz-python where its loader reads bundles) | CF-01 validates both schemas; the fake bundle builds with its tfmap |
+| C1 | **Contracts**: `tfmap.schema.json`, the 11 delta (`tfmap.json` in bundles, listed in `files`, outside the root; `classic_aliases`' Terraform half generated from it), `tf-address-map.schema.json`; the fake bundle's tfmap and a recorded schema of the fake's plain twin | buldoz (copies in buldoz-python where its loader reads bundles) | CF-01 validates both schemas; the fake bundle builds with its tfmap |
 | C2 | **Parse, load, evaluate**: tree-sitter-hcl front, configuration model (root + local modules), partial evaluator with the Terraform function subset and its `tofu console` vectors, classification through the tfmap, `bdz convert --dry-run` (report only) | buldoz (`packages/buldoz-convert`) | parser corpus + oracle job; evaluator vectors; report snapshot on the fake |
 | C3 | **Python printer, plain targets**: every resource on its plain `tf<name>:` type (identity mapping), expressions, meta-arguments, variables/tfvars → config, outputs → exports, providers → backends and `buldoz.toml`, address map | buldoz | construct cases (Python half) synth to the expected IR; any provider converts end to end on the plain path |
 | C4 | **Native targeting** from the tfmap: rungs 1–3 (types, attribute transforms, `split`/`extra`, folding into parents, exclusivity flags), `--prefer-native`, the report's tiers | buldoz | construct cases on the fake's tfmap |
-| C5 | **AWS tfmap**: generator from the tfaws bundle + CloudFormation schemas + the ranking, curated overlays for ranks 1–50 and their `property` rows, `aws_iam_policy_document` vectors, built into the `aws` bundle | buldoz-aws | public example corpus converts and synths; tfmap coverage table in its plan |
+| C5 | **AWS tfmap**: per-type files `registry/aws/terraform/`, generator (tfaws bundle × CloudFormation schemas × ranking × `classic_aliases` seeds), the read oracle (tfaws read vs native read, Floci per push, real AWS nightly), curated and verified entries for ranks 1–50 and their `property` rows, `aws_iam_policy_document` vectors, `tfmap.json` in the `aws` bundle, `classic_aliases` generated from it, the ranking's `tfmap` column | buldoz-aws | public example corpus converts and synths; ranks 1–50 `verified` |
 | C6 | **Local modules** → components; nested modules, loops of modules, provider passing, references through outputs to resources | buldoz | construct cases |
 | C7 | **TypeScript printer** | buldoz (Deno in CI, as the front-end cases) | every construct case: Python and TS synth to the same IR |
 | C8 | **Registry and git modules**: pinning, fetch cache, binding-time specialization, dedupe, stubs on failure | buldoz | specialization cases; terraform-aws-modules/vpc and /iam examples convert in buldoz-aws |
@@ -937,9 +1017,13 @@ targeting is then a classification change, not a rewrite.
    bindings later). Alternatives: python-hcl2 (pure Python, comments lost),
    or a shipped Go helper over hashicorp/hcl (reference fidelity, a Go
    binary per platform).
-2. **tfmap licence and place**: Apache-2.0 in the `aws` bundle (proposed:
-   names and shapes, no descriptions), or in the MPL package beside the
-   tfaws generated bundle. Related to aws-coverage ◆10.
+2. **tfmap place, format and licence**: one YAML file per Terraform type
+   in buldoz-aws `registry/aws/terraform/`, compiled into the Apache-2.0
+   `aws` bundle outside the root hash (proposed: names and shapes, no
+   descriptions). Alternatives: a `terraform:` section in each
+   CloudFormation type's curated file (awkward for `property` rows and
+   group 3), or the compiled map in the MPL package beside the tfaws
+   generated bundle. The licence half relates to aws-coverage ◆10.
 3. **A resource setting a `state_only` attribute** (cloud state with no
    CloudFormation path): fall back to `tfaws:` (proposed: nothing lost
    silently; `--prefer-native` opts out per run), or stay native and leave
