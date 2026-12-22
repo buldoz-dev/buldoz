@@ -195,7 +195,7 @@ expect these codes:
 | `fe.apply_inspected` | inspected such a value inside a traced `apply` ([A4](#a4-deferred-functions-apply)) |
 | `fe.unknown_property` | named a property, attribute or nested key the type does not have |
 | `fe.missing_required` | omitted a required property (or the source of a derived identifier) |
-| `fe.invalid_value` | gave a literal the schema refuses (type, enum, pattern, length, bounds), or called a function with the wrong number of arguments (or, in Python, an unknown keyword) ([A10](#a10-function-calls)) |
+| `fe.invalid_value` | gave a literal the schema refuses (type, enum, pattern, length, bounds), or called a function with the wrong number of arguments (or, in Python, an unknown keyword), or gave `templatefile` a file synth cannot read as UTF-8 ([A10](#a10-function-calls)) |
 | `fe.read_only` | set a read-only property |
 | `fe.unordered_collection` | gave a set where the IR needs an ordered list |
 | `fe.ownership_tag` | set a `buldoz:` / `buldoz-` tag |
@@ -404,9 +404,17 @@ front-end offers the same contract:
 4. **`apply`** over a result: arguments known at plan (literals, `known`
    answers) → the same lookup, the function runs for real; otherwise traced.
 5. **Stubs.** `bdz sdk stubs` types the functions from the same entries.
+6. **(FN6) `templatefile`** is the one built-in whose binding is not its
+   entry's signature ([20 § templatefile@1](20-provider-functions.md#templatefile1)):
+   `templatefile(path, vars)` reads the file at synth — a relative path
+   from the program root, its bytes decoded as UTF-8 with their line ends
+   and byte order mark kept, else `fe.invalid_value` — and makes the call
+   `buldoz::templatefile@1(<text>, <vars object>)`; the path never reaches
+   the IR. The path must be known at synth; the vars are ordinary values.
+   The stubs type that signature.
 
-The cases `fn-builtin`, `fn-provider`, `fn-inspect` and `err-fn-*`
-([A8](#a8-language-neutral-cases)) state the contract.
+The cases `fn-builtin`, `fn-provider`, `fn-inspect`, `fn-templatefile` and
+`err-fn-*` ([A8](#a8-language-neutral-cases)) state the contract.
 
 
 ---
@@ -595,7 +603,7 @@ bucket = aws.s3.Bucket("logs", opts=ResourceOptions(provider=paris))
 | `StackReference("net").get_output_details("vpc_id").value` / `.secret_value` | literal / sensitive `Output` | same |
 | `StackReference("net").resource("net/vpc")` | Buldoz extension: another stack's resource — one `stack_read {stack, address, path: []}` returning its attribute map; attributes by registry or snake_case name; sensitive attributes are secret handles | same |
 | `buldoz.secret_ref("ssm:/prod/db/password")` | sensitive `Output` | IR `secret` value |
-| `aws.fn.arn_parse(role.arn)`, `buldoz.fn.cidrsubnet(…)` (FN5) | lazy `Output` (an IR `fn` node; inspecting it — truth value, `==`, `int()`, `float()`, `len()`, iteration, `in`, indexing, a format spec — evaluates through a lock-pinned `fn:` lookup) | [A10](#a10-function-calls), [20](20-provider-functions.md): built from the bundle's function entries, like resource classes; arguments by position or by parameter name (a variadic parameter takes positional values); `bdz sdk stubs` writes `buldoz/fn.pyi` and `providers/<ns>/fn.pyi` |
+| `aws.fn.arn_parse(role.arn)`, `buldoz.fn.cidrsubnet(…)` (FN5) | lazy `Output` (an IR `fn` node; inspecting it — truth value, `==`, `int()`, `float()`, `len()`, iteration, `in`, indexing, a format spec — evaluates through a lock-pinned `fn:` lookup) | [A10](#a10-function-calls), [20](20-provider-functions.md): built from the bundle's function entries, like resource classes; arguments by position or by parameter name (a variadic parameter takes positional values); `bdz sdk stubs` writes `buldoz/fn.pyi` and `providers/<ns>/fn.pyi`; **(FN6)** `buldoz.fn.templatefile(path, vars=None, /, **vars)` reads the file (a `str` or `os.PathLike`) |
 
 Lookup function names follow Pulumi's names for the same provider where one
 exists (generated table in the registry bundle).
@@ -756,7 +764,9 @@ program that declares nothing is `NoEmit`.
   `lookup(kind, args, {provider})`, `inventory`, `movedOut`, `Stack`.
 - Functions ([A10](#a10-function-calls), FN5): `providers.<ns>.fn.<camelName>(…)`
   and `b.fn.<camelName>(…)` (`fake.fn.parsePort`, `b.fn.cidrsubnet`),
-  positional arguments only. `BuiltinFunctions`, the type of `b.fn`, is
+  positional arguments only; **(FN6)** `b.fn.templatefile(path, vars?)`,
+  `path` a string or a `URL` (`new URL("./web.tftpl", import.meta.url)`
+  for a module-relative file). `BuiltinFunctions`, the type of `b.fn`, is
   loose by itself and augmented by the `buldoz.d.ts` stub; a namespace's
   `.d.ts` has a `readonly fn: { … }` member.
 

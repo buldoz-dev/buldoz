@@ -14,7 +14,7 @@ Decision record: [utilities.md § Decided](../../plan/utilities.md#decided-antoi
 functions come free: tfplugin carries `GetFunctions` / `CallFunction` since
 Terraform 1.8 (protocols 5.5 and 6.5; both vendored protos have them).
 
-**(proposal, design)** — except what FN1–FN5 landed ([§ Build order](#build-order)).
+**(proposal, design)** — except what FN1–FN6 landed ([§ Build order](#build-order)).
 FN1: [function-entry.schema.json](function-entry.schema.json), function
 entries in bundles (index, build, layer merge, provenance; the loader
 `buldoz_engine.function_entries`), recordings carrying `GetFunctions` and
@@ -44,8 +44,12 @@ inspection through the `fn:` lookup, `bdz sdk stubs` writing `fn` stubs
 synth's evaluation of a miss, the built-in bundle in
 `hello.registries.buldoz`, the fake's functions in the fake registry bundle,
 the A8 cases ([§ Synth-time results](#synth-time-results), 12's and 06's
-real text). The other deltas this design implies are pointer-level until
-FN6–FN8 land them. Open choices were marked ◆ and are
+real text). FN6: `templatefile@1` — the renderer (`buldoz_engine.templates`),
+its entry in the built-in bundle, its Terraform-rendered vectors, the
+planner's rendering around unknowns (an `interp`), and the front-ends' file
+sugar (`buldoz.fn.templatefile(path, **vars)`, `b.fn.templatefile(path,
+vars)`) ([§ templatefile@1](#templatefile1), 12's real text). The other
+deltas this design implies are pointer-level until FN7–FN8 land them. Open choices were marked ◆ and are
 decided at the end (12-21).
 
 ## What it is, in one example
@@ -736,6 +740,64 @@ Scope, normative:
   frozen by the vectors; a change is `@2` (the template provider's 2.0
   escaping break, solved by versioning).
 
+**(FN6)** What the implementation settled (`buldoz_engine.templates`; the
+vectors are `buldoz::templatefile@1`'s cases of
+`conformance/fixtures/functions/vectors.json`, rendered by Terraform 1.17.3's
+`templatefile` and matched byte for byte, refusals included):
+
+- **Terraform's renderer, reproduced** where a `.tftpl` file can see it:
+  HCL's scanner (literal tokens up to a newline; `~` trims the adjacent
+  token only; one leading byte order mark skipped; from a carriage return
+  not followed by a newline the rest of the template is literal text, an
+  invalid character inside an expression or a heredoc), cty's values
+  (512-bit binary floats rounded to nearest even, written in positional
+  notation — `${1/3}` has Terraform's 154 digits, a computed `-0` is
+  `-0`; strings NFC-normalized; unsafe conversions: `"5" + 1` is 6,
+  `"true"` is a bool where one is needed, `1 == "1"` is false; objects
+  iterate in key order), HCL's evaluation (a conditional's two results
+  unified as cty does — `c ? 1 : "s"` is `"1"`, `c ? [1] : ["a", 2]` is
+  `["1"]`, a number and a bool refused; `&&`/`||` decided by a controlling
+  operand whatever the other's errors; a splat of null is `[]`), and
+  `templatefile`'s checks before rendering (every `vars` key an
+  identifier, every variable the template references — in any branch — a
+  key of `vars`).
+- **The result is a string.** Terraform's `templatefile` passes a template
+  that is a lone `${x}` through unconverted (a list stays a list); `@1`
+  converts it as `templatestring` does: a number or a bool gives its text,
+  a null or a collection is an error.
+- **Where buldoz differs on purpose** (each a vector with a `note` or a
+  refusal's `reason`): catalog calls are the catalog's (`jsonencode` is JCS,
+  `yamlencode` its own style, `cidrsubnet` wants the canonical prefix);
+  other Terraform functions (`upper`, `join`, `length`…) are refused naming
+  the rule; `vars` are I-JSON (no integer beyond ±(2^53−1), no `-0`: JCS
+  writes it `0`); a division by zero is refused (Terraform's `+Inf` has no
+  I-JSON spelling). As in Terraform, `core::md5(…)` names the same function.
+- **Errors** name the argument and the position:
+  `template:<line>:<column>: …` (syntax, evaluation, a catalog refusal
+  wrapped with the call) or `vars: …` (a name, a missing key).
+- **Unknowns at plan** (the planner, `knowledge`): the call's `vars` are
+  rendered as plan values. An interpolation whose value is exactly a value
+  known only at apply (an `unknown`, an `interp` — its parts spliced —, a
+  late-bound `fn` or `cel`) becomes a part of the result's `interp`; any
+  other use (a directive, an operator, a call, a traversal into it, a
+  nested string, a conditional's result) makes the call late-bound, its
+  entry embedded. A template that uses no such value is text. A refusal
+  found at plan (syntax, a missing variable, an error over known values)
+  is `plan.function` then: the values known at apply cannot change it.
+  The `interp` part is written at apply by the interp rules (01 § Values),
+  so a value that turns out not to be a string is spelled as an `interp`
+  spells it (a number with an exponent, `null`, a list as JSON) where
+  Terraform would write positional digits or refuse.
+- **The front-end sugar** (12 § A10): `buldoz.fn.templatefile(path,
+  vars=None, /, **vars)` (Python) and `b.fn.templatefile(path, vars?)`
+  (Deno; `path` a string or a `URL`) read the file at synth — a relative
+  path from the program root, the bytes as UTF-8 with their line ends,
+  `fe.invalid_value` when it cannot be read or is not UTF-8 — and emit the
+  call over its text; the stubs (`fn.pyi`, `buldoz.d.ts`) type that
+  signature, not the entry's. Synth reads only what it is given: no
+  template directory is scanned, and the IR holds no path (the A8 case
+  `fn-templatefile`).
+
 ## Purity contract and kit checks
 
 The contract, normative for every declared function (providers, project
@@ -836,7 +898,7 @@ declares one. Catalog vectors run on both engines and every front-end.
 | FN-05 | Errors: a failing call at plan → `plan.function` naming the fn ref, the address, the property path and the call-site origin, no artifact; late-bound at apply → the action `failed` (`Invalid`, no retry, one call), dependents blocked, independent branches done. |
 | FN-06 | Synth inspection: branching on a provider-function result sends one `fn:` lookup; resolve mode writes the lock entry (kind `fn:<ns>::<name>`, no backend) and a second synth makes no call; strict mode miss → `LockMiss` with the call's origin and **no provider process spawned**; `bdz lock refresh --kind fn:…` re-resolves; built-in calls are locked the same way (decided 12-21). **(FN5)** `conformance/functions/test_fn06_synth.py` (the synth host, raw RPCs: entries, key, strict, `InvalidArgs`), `conformance/cli/test_cli.py` (`bdz` with a spawn-marker provider), the A8 cases `fn-inspect` and `err-fn-lock-miss` in every front-end. |
 | FN-07 | Catalog vectors: every `buldoz::*@1` function passes `conformance/fixtures/functions/vectors.json` (results and errors, byte-compared) on the Python engine, the Rust engine and each front-end's eager path; `jsonencode` output is JCS; `base64decode` of non-UTF-8 and `cidrsubnet` of a non-canonical prefix are the vectors' errors. |
-| FN-08 | `templatefile@1`: the syntax vectors (directives, strips, escapes, catalog calls by Terraform names) render byte-identically; an unknown interpolated whole → `interp` with the text around it in the plan; an unknown under a directive → the result late-bound, applied correctly; an unknown function name → error naming it; a path never reaches the IR (grep). |
+| FN-08 | `templatefile@1`: the syntax vectors (directives, strips, escapes, catalog calls by Terraform names) render byte-identically; an unknown interpolated whole → `interp` with the text around it in the plan; an unknown under a directive → the result late-bound, applied correctly; an unknown function name → error naming it; a path never reaches the IR (grep). **(FN6)** `conformance/functions/test_fn08_templatefile.py` (vector coverage, plan values, the apply through `fixtures/engine/functions.py` case `template`), the vectors through FN-07, the A8 cases `fn-templatefile` and `err-fn-template-file`, the engine host's IR grep in `conformance/frontend/test_cases.py`. |
 | FN-09 | Purity kit (CF-02): the fake's functions pass the checks of [§ Purity contract](#purity-contract-and-kit-checks); with the `impure` control on a function the kit fails naming it; calls are served before any `ConfigureProvider` (call log). |
 | FN-10 | Plain mode (`extension(off)`): the same program evaluates through per-call `CallFunction` (msgpack `DynamicValue`s typed by the signature), same plan values; the recording carries `GetFunctions` and the generated layer builds the same entries (RG-12 extension); a tfplugin5 provider's functions work through the v5 channel. |
 | FN-11 | Hash check: the fake serving another `registry_entry_hash` for a function the run evaluates → plan and apply refused before any call, naming both hashes (the EN-54 rule for functions); a function the run does not use may differ. |
@@ -850,12 +912,12 @@ schema changes land with the step that implements them.
 
 | # | Step | Repos | Closes |
 |---|---|---|---|
-| FN1 | Registry: `function-entry.schema.json`, entries in bundles (index, build, layers, provenance), recordings gain `GetFunctions`, generated layer for plain providers | buldoz | FN-01 (bundle half), FN-10 (layer half) |
-| FN2 | IR `fn` tag (ir.schema.json), resolve validation, pinning; built-in `buldoz` provider in-engine with the catalog (minus templatefile) + vectors; plan-time evaluation and memoization | buldoz | FN-02, FN-03 (built-ins), FN-07 (minus templatefile) |
-| FN3 | Wire: `CallFunctions` in extension.proto, fake functions + controls, provider SDK serves both services' function RPCs, plain fallback (v6 and v5), hash check, kit checks | buldoz, buldoz-python | FN-03, FN-05 (plan half), FN-09, FN-10, FN-11 |
-| FN4 | Unknowns and late binding: `fn` plan values (plan.schema.json), embedded function entries, executor evaluation, apply-side errors | buldoz | FN-04, FN-05 |
-| FN5 | Front-ends: `ns.fn.*` stubs from the bundle, `bdz sdk stubs`, the `fn:` lookup path and lock kind (lock.schema.json), `fe.sensitive_function_arg`, A8 cases | buldoz-python, buldoz, buldoz-javascript | FN-06, FN-01 (stub half), FN-02 (front-end half) |
-| FN6 | `templatefile@1`: renderer, vectors, front-end file sugar | buldoz, buldoz-python, buldoz-javascript | FN-08, FN-07 (rest) |
+| FN1 | Registry: `function-entry.schema.json`, entries in bundles (index, build, layers, provenance), recordings gain `GetFunctions`, generated layer for plain providers **(done)** | buldoz | FN-01 (bundle half), FN-10 (layer half) |
+| FN2 | IR `fn` tag (ir.schema.json), resolve validation, pinning; built-in `buldoz` provider in-engine with the catalog (minus templatefile) + vectors; plan-time evaluation and memoization **(done)** | buldoz | FN-02, FN-03 (built-ins), FN-07 (minus templatefile) |
+| FN3 | Wire: `CallFunctions` in extension.proto, fake functions + controls, provider SDK serves both services' function RPCs, plain fallback (v6 and v5), hash check, kit checks **(done)** | buldoz, buldoz-python | FN-03, FN-05 (plan half), FN-09, FN-10, FN-11 |
+| FN4 | Unknowns and late binding: `fn` plan values (plan.schema.json), embedded function entries, executor evaluation, apply-side errors **(done)** | buldoz | FN-04, FN-05 |
+| FN5 | Front-ends: `ns.fn.*` stubs from the bundle, `bdz sdk stubs`, the `fn:` lookup path and lock kind (lock.schema.json), `fe.sensitive_function_arg`, A8 cases **(done)** | buldoz-python, buldoz, buldoz-javascript | FN-06, FN-01 (stub half), FN-02 (front-end half) |
+| FN6 | `templatefile@1`: renderer, vectors, front-end file sugar **(done)** | buldoz, buldoz-python, buldoz-javascript | FN-08, FN-07 (rest) |
 | FN7 | Project-provider functions: SDK declaration, generated-bundle entries, worker evaluation | buldoz-python, buldoz | FN-12 |
 | FN8 | Real-provider check (hashicorp/time recording + plain call) | buldoz | FN-13 |
 
