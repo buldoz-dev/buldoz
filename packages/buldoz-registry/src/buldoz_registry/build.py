@@ -50,12 +50,22 @@ Function entries are written to ``functions/<hex>.json`` and indexed in
 ``index.json`` under their ref, so the root hash covers them; a bundle
 without functions is byte-identical to one built before functions existed.
 
+A Terraform map (``tfmap=``, ``tfmap.py``; 11 § Terraform map) is compiled
+from its per-type files, validated against tfmap.schema.json and checked
+against the merged entries; it generates the Terraform half of
+``classic_aliases`` (a hand alias it contradicts fails the build:
+``alias_conflict``) and is written to ``tfmap.json``, listed in the
+manifest's ``files``, outside the root. A bundle without one is
+byte-identical to one built before tfmaps existed.
+
 ``skip_invalid=True`` (generated layers of thousands of types): a type whose
 every diagnostic is its own and which only the ``generated`` layer defines
 is left out of the bundle and listed in ``BuildResult.skipped`` with its
 diagnostics, instead of failing the build; a type a curated (or later) layer
 touches still fails it. Types the importer skipped (``Layer.skipped``) are
-listed there too. Functions follow the same rule.
+listed there too. Functions follow the same rule, and so do tfmap entries
+(``tfmap:<tf type>``, ``tfmap:data.<tf type>``): an entry from a file with
+no curated part is left out with its diagnostics.
 """
 
 from __future__ import annotations
@@ -79,6 +89,7 @@ from .cfn import load_cfn_sources
 from .checks import check_entries
 from .methods import derive_methods, method_kind
 from .paths import parse_pointer, pointer, schema_paths, snake_case
+from .tfmap import TfmapSource, compile_tfmap, drop_entries, generate_aliases, write_tfmap
 
 __all__ = [
     "LAYER_ORDER",
@@ -131,6 +142,14 @@ class BuildError(ValidationFailed):
     registry.build.function_signature   a variadic parameter that is not the last, or two parameters with
                                         one name (function-entry.schema.json rules 1–2)
     registry.build.function_version     ``@<v>`` on a provider function, or a built-in without one (rule 4)
+    registry.build.tfmap_invalid        a tfmap file that is not {generated?, curated?}, an entry failing
+                                        tfmap.schema.json, or its rules 3, 4, 7 (no node), 8, 9
+    registry.build.tfmap_unknown_type   a tfmap type ref that is not a type of the bundle (rule 1)
+    registry.build.tfmap_unknown_path   a tfmap native path, or $self.<Attr>, not in the node's schema (rules 2, 7)
+    registry.build.tfmap_autoname       autoname_prefix on a type without an autonamed property (rule 5)
+    registry.build.tfmap_method         a method that is not the parent's front-end method there (rule 6)
+    registry.build.alias_conflict       a Terraform attribute renamed to two properties of one type, or a
+                                        hand-written classic alias the tfmap contradicts (rule 10)
     registry.entry_invalid              merged entry fails registry-entry.schema.json (a type) or
                                         function-entry.schema.json (a function)
     """
@@ -178,6 +197,7 @@ class BuildResult:
     skipped: dict[str, list[str]] = field(default_factory=dict)  # {type: reasons}, left out of the bundle
     functions: dict[str, dict[str, Any]] = field(default_factory=dict)  # {function ref: entry}
     backend_defaults: dict[str, Any] = field(default_factory=dict)  # manifest.backend_defaults
+    tfmap: dict[str, Any] | None = None  # the compiled tfmap.json (11 § Terraform map)
 
 
 # --------------------------------------------------------------------------- loading layers
@@ -574,8 +594,12 @@ def _add_functions(out_dir: FsPath, functions: Mapping[str, Mapping[str, Any]]) 
 
 def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPath | None = None,
           check_vectors: bool = True, skip_invalid: bool = False,
-          backend_defaults: Mapping[str, Any] | None = None) -> BuildResult:
+          backend_defaults: Mapping[str, Any] | None = None, tfmap: TfmapSource | None = None) -> BuildResult:
     """Merge ``layers``, check, and (with ``out_dir``) write the bundle.
+
+    ``tfmap``: the Terraform map's per-type files (``load_tfmap``), compiled
+    into ``tfmap.json`` (11 § Terraform map): outside the root, except for
+    the ``classic_aliases`` it generates in the entries.
 
     ``backend_defaults`` (11 § Build output, #40): the manifest's backend
     config defaults, over those the layers carry (a later layer wins per
@@ -627,6 +651,25 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
             functions.pop(type_name, None)
             provenance["entries"].pop(type_name, None)
         diagnostics = [d for d in diagnostics if not (d.path and d.path[0] in dropped)]
+    tfmap_doc: dict[str, Any] | None = None
+    if tfmap is not None:
+        tfmap_doc, per_entry, whole = compile_tfmap(tfmap, {t: e for t, e in entries.items() if t in valid})
+        diagnostics += whole
+        origins = {(f.kind, f.name): f for f in tfmap.files}
+        dropped_maps = set()
+        for key, diags in per_entry.items():
+            file = origins.get(key)
+            curated = isinstance(file.doc, Mapping) and file.doc.get("curated") if file else True
+            if skip_invalid and not curated:
+                dropped_maps.add(key)
+                skipped[f"tfmap:{'data.' if key[0] == 'data_sources' else ''}{key[1]}"] = [
+                    f"{d.code}: {d.message}" for d in diags]
+            else:
+                diagnostics += diags
+        drop_entries(tfmap_doc, dropped_maps)
+        if not per_entry.keys() - dropped_maps and not whole:
+            sources = {f.name: f.source for f in tfmap.files if f.kind == "types"}
+            diagnostics += generate_aliases(tfmap_doc, entries, provenance, sources)
     if diagnostics:
         raise BuildError(diagnostics)
     skipped = dict(sorted(skipped.items()))
@@ -651,10 +694,12 @@ def build(layers: Sequence[Layer], *, ns: str, version: str, out_dir: str | FsPa
             root = _add_functions(FsPath(out_dir), functions)
         if defaults is not None:
             _set_backend_defaults(FsPath(out_dir), defaults)
+        if tfmap_doc is not None:  # 11 § Terraform map: listed in files, outside the root
+            write_tfmap(FsPath(out_dir), tfmap_doc)
         notices = [layer.notice for layer in layers if layer.notice]
         if notices:  # not part of the root: the licence of upstream content travels with the files
             (FsPath(out_dir) / "NOTICE.md").write_text("\n".join(notices), "utf-8")
     else:
         root = digest({**{t: digest(e) for t, e in entries.items()}, **{f: digest(e) for f, e in functions.items()}})
     return BuildResult(root, entries, provenance, vectors_doc, layer_meta, notes, skipped,
-                       dict(sorted(functions.items())), dict(sorted((defaults or {}).items())))
+                       dict(sorted(functions.items())), dict(sorted((defaults or {}).items())), tfmap_doc)

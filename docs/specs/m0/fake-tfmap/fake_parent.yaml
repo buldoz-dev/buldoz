@@ -1,0 +1,19 @@
+# fake_parent → fake:Parent: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Parent'}
+  attrs:
+    Description:
+      path: [Description]
+    Name:
+      path: [Name]
+    Tags:
+      path: [Tags]
+  ignore: [Id]
+  refs:
+    Description: [Description]
+    Id: [Id]
+    Name: [Name]
+    Tags: [Tags]
+  import:
+    id: $Id
+    identifier: {Id: $Id}

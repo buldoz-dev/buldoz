@@ -1,0 +1,27 @@
+# fake_tagged → fake:Tagged: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Tagged'}
+  attrs:
+    Labels:
+      path: [Labels]
+    Mode:
+      path: [Mode]
+    Name:
+      path: [Name]
+    Size:
+      path: [Size]
+    Tags:
+      path: [Tags]
+  ignore: [Arn, Endpoint, Id]
+  refs:
+    Arn: [Arn]
+    Endpoint: [Endpoint]
+    Id: [Id]
+    Labels: [Labels]
+    Mode: [Mode]
+    Name: [Name]
+    Size: [Size]
+    Tags: [Tags]
+  import:
+    id: $Id
+    identifier: {Id: $Id}

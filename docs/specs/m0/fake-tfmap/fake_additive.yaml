@@ -1,0 +1,16 @@
+# fake_additive → fake:Additive: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Additive'}
+  attrs:
+    Name:
+      path: [Name]
+    Tags:
+      path: [Tags]
+  ignore: [Id]
+  refs:
+    Id: [Id]
+    Name: [Name]
+    Tags: [Tags]
+  import:
+    id: $Id
+    identifier: {Id: $Id}

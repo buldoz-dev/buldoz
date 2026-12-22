@@ -1,0 +1,15 @@
+# fake_member → fake:Member: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Member'}
+  attrs:
+    GroupId:
+      path: [GroupId]
+    MemberName:
+      path: [MemberName]
+  refs:
+    GroupId: [GroupId]
+    MemberName: [MemberName]
+  import:
+    id:
+      json: [GroupId, MemberName]
+    identifier: {GroupId: $GroupId, MemberName: $MemberName}

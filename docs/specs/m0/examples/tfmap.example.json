@@ -1,0 +1,133 @@
+{
+  "tfmap_version": 1,
+  "provider": "hashicorp/aws",
+  "types": {
+    "aws_sqs_queue": {
+      "target": { "type": "aws:AWS::SQS::Queue" },
+      "attrs": {
+        "name": { "path": ["QueueName"] },
+        "name_prefix": { "autoname_prefix": true },
+        "visibility_timeout_seconds": { "path": ["VisibilityTimeout"] },
+        "redrive_policy": { "path": ["RedrivePolicy"], "codec": "json_string" },
+        "tags": { "tags": true },
+        "policy": { "split": { "tf": "aws_sqs_queue_policy", "args": { "queue_url": "$self.QueueUrl", "policy": "$item" } } }
+      },
+      "ignore": ["id", "arn", "url", "tags_all"],
+      "refs": { "id": ["QueueUrl"], "url": ["QueueUrl"], "arn": ["Arn"], "name": ["QueueName"] },
+      "import": { "identifier": { "QueueUrl": "$id" } },
+      "verified": { "floci": "6.75.0", "aws": "6.75.0" },
+      "origin": "curated"
+    },
+    "aws_sqs_queue_policy": {
+      "target": { "type": "aws:AWS::SQS::QueuePolicy" },
+      "attrs": {
+        "queue_url": { "path": ["Queues", "*"] },
+        "policy": { "path": ["PolicyDocument"], "codec": "json_string" }
+      },
+      "ignore": ["id"],
+      "refs": { "id": ["Id"] },
+      "import": { "identifier": { "Id": "$id" } },
+      "origin": "generated"
+    },
+    "aws_iam_role_policy": {
+      "target": { "type": "aws:AWS::IAM::RolePolicy" },
+      "attrs": {
+        "role": { "path": ["RoleName"] },
+        "name": { "path": ["PolicyName"] },
+        "policy": { "path": ["PolicyDocument"], "codec": "json_string" }
+      },
+      "ignore": ["id"],
+      "refs": { "id": "$self.RoleName:$self.PolicyName" },
+      "import": { "id": "$role:$name", "identifier": { "RoleName": "$role", "PolicyName": "$name" } },
+      "origin": "curated"
+    },
+    "aws_iam_role_policy_attachment": {
+      "target": { "property": ["ManagedPolicyArns"], "parent": "aws_iam_role", "parent_by": { "role": "name" },
+                  "item": "$policy_arn", "exclusive": true, "method": "add_managed_policy_arn" },
+      "attrs": {},
+      "ignore": ["id"],
+      "import": { "id": "$role/$policy_arn", "identifier": { "RoleName": "$role" } },
+      "origin": "curated"
+    },
+    "aws_s3_bucket": {
+      "target": { "type": "aws:AWS::S3::Bucket" },
+      "attrs": { "bucket": { "path": ["BucketName"] }, "bucket_prefix": { "autoname_prefix": true }, "tags": { "tags": true } },
+      "ignore": ["id", "arn", "bucket_domain_name", "region", "tags_all"],
+      "drop": { "force_destroy": "behaviour only: the engine empties the bucket on delete (a note)" },
+      "refs": { "id": ["BucketName"], "arn": ["Arn"], "bucket": ["BucketName"] },
+      "import": { "identifier": { "BucketName": "$id" } },
+      "origin": "curated"
+    },
+    "aws_s3_bucket_versioning": {
+      "target": { "property": ["VersioningConfiguration"], "parent": "aws_s3_bucket", "parent_by": { "bucket": "id" },
+                  "method": "set_versioning" },
+      "attrs": {
+        "versioning_configuration.status": { "path": ["Status"] },
+        "versioning_configuration.mfa_delete": { "path": ["MfaDelete"], "value": { "map": [["Enabled", "Enabled"], ["Disabled", "Disabled"]] } }
+      },
+      "ignore": ["id"],
+      "drop": { "mfa": "the MFA device's serial and code: an API call argument, never state" },
+      "origin": "curated"
+    },
+    "aws_security_group": {
+      "target": { "type": "aws:AWS::EC2::SecurityGroup" },
+      "attrs": {
+        "name": { "path": ["GroupName"] },
+        "name_prefix": { "autoname_prefix": true },
+        "description": { "path": ["GroupDescription"] },
+        "vpc_id": { "path": ["VpcId"] },
+        "ingress": { "split": { "type": "aws:AWS::EC2::SecurityGroupIngress", "props": { "GroupId": "$self.GroupId" },
+                                "attrs": { "from_port": { "path": ["FromPort"] }, "to_port": { "path": ["ToPort"] },
+                                           "protocol": { "path": ["IpProtocol"], "value": { "case": "lower" } } },
+                                "exclusive": true } }
+      },
+      "ignore": ["id", "arn", "owner_id", "tags_all"],
+      "drop": { "revoke_rules_on_delete": "behaviour only" },
+      "refs": { "id": ["GroupId"], "arn": ["Arn"] },
+      "import": { "identifier": { "GroupId": "$id" } },
+      "origin": "curated"
+    },
+    "aws_internet_gateway": {
+      "target": { "type": "aws:AWS::EC2::InternetGateway",
+                  "extra": [{ "suffix": "attachment", "type": "aws:AWS::EC2::VPCGatewayAttachment", "when": "vpc_id",
+                              "props": { "VpcId": "$vpc_id", "InternetGatewayId": "$self.InternetGatewayId" },
+                              "import": { "identifier": { "AttachmentType": "IGW", "VpcId": "$vpc_id" } } }] },
+      "attrs": { "tags": { "tags": true } },
+      "ignore": ["id", "arn", "owner_id", "tags_all", "vpc_id"],
+      "refs": { "id": ["InternetGatewayId"] },
+      "import": { "identifier": { "InternetGatewayId": "$id" } },
+      "origin": "curated"
+    },
+    "aws_db_instance": {
+      "target": { "type": "aws:AWS::RDS::DBInstance" },
+      "attrs": { "allocated_storage": { "path": ["AllocatedStorage"], "codec": "number_string" } },
+      "origin": "generated"
+    },
+    "aws_instance": {
+      "target": { "type": "aws:AWS::EC2::Instance" },
+      "attrs": { "ami": { "path": ["ImageId"] } },
+      "state_only": ["instance_market_options"],
+      "origin": "generated"
+    },
+    "aws_s3_object": { "target": { "mechanism": "asset" }, "origin": "curated" },
+    "aws_acm_certificate_validation": { "target": { "mechanism": "settle", "of": "certificate_arn" }, "origin": "curated" },
+    "aws_default_vpc": { "target": { "mechanism": "adopt_default", "type": "aws:AWS::EC2::VPC" }, "origin": "curated" },
+    "aws_ec2_tag": { "target": { "plain": "partial ownership of a foreign object's tag: not designed (12 § A9)" }, "origin": "curated" }
+  },
+  "data_sources": {
+    "aws_caller_identity": {
+      "target": { "backend": { "account_id": "account" } },
+      "origin": "curated"
+    },
+    "aws_partition": {
+      "target": { "backend": { "partition": "partition" } },
+      "origin": "curated"
+    },
+    "aws_vpc": {
+      "target": { "type": "aws:AWS::EC2::VPC", "by": { "VpcId": "$id" } },
+      "refs": { "id": ["VpcId"], "cidr_block": ["CidrBlock"] },
+      "origin": "curated"
+    },
+    "aws_iam_policy_document": { "target": { "mechanism": "policy_document" }, "origin": "curated" }
+  }
+}

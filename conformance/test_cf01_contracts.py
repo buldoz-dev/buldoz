@@ -16,7 +16,8 @@ from conftest import FIXTURES, ROOT, SPECS, load_json
 SCHEMAS = {
     name: load_json(SPECS / name)
     for name in ["ir.schema.json", "registry-entry.schema.json", "lock.schema.json", "plan.schema.json",
-                 "permissions.schema.json", "function-entry.schema.json"]
+                 "permissions.schema.json", "function-entry.schema.json", "tfmap.schema.json",
+                 "tf-address-map.schema.json"]
 }
 REGISTRY = Registry().with_resources(
     [(schema["$id"], Resource.from_contents(schema)) for schema in SCHEMAS.values()]
@@ -123,6 +124,86 @@ def test_builtin_function_entries(path):
     entry = load_json(path)
     assert errors("function-entry.schema.json", entry) == []
     assert entry["function"] == f"buldoz::{path.stem}@1"
+
+
+def _patched(doc, path: list, value):
+    """A deep copy of ``doc`` with ``value`` at ``path`` (``...``: removed)."""
+    out = json.loads(json.dumps(doc))
+    node = out
+    for key in path[:-1]:
+        node = node[key]
+    if value is ...:
+        del node[path[-1]]
+    else:
+        node[path[-1]] = value
+    return out
+
+
+TFMAP_EXAMPLE = load_json(SPECS / "examples" / "tfmap.example.json")
+ADDRESS_MAP_EXAMPLE = load_json(SPECS / "examples" / "tf-address-map.example.json")
+
+
+def test_tfmap_example_and_the_fake_bundles_tfmap_are_valid():
+    """11 § Terraform map: the example (every target kind, transform and
+    structure) and the fake bundle's compiled tfmap.json validate."""
+    assert errors("tfmap.schema.json", TFMAP_EXAMPLE) == []
+    assert errors("tfmap.schema.json", load_json(SPECS / "fake-registry" / "tfmap.json")) == []
+
+
+@pytest.mark.parametrize(("path", "value"), [
+    (["tfmap_version"], 2),
+    (["provider"], "registry.opentofu.org/hashicorp/aws"),
+    (["types", "aws_sqs_queue", "attrs", "redrive_policy", "codec"], "gzip"),
+    (["types", "aws_sqs_queue", "attrs", "visibility_timeout_seconds"],
+     {"path": ["VisibilityTimeout"], "codec": "number_string", "unit": {"tf": "s", "native": "min"}}),
+    (["types", "aws_sqs_queue", "attrs", "name"], {"path": ["QueueName"], "split": {"tf": "x", "args": {"a": "b"}}}),
+    (["types", "aws_sqs_queue", "attrs", "name"], {"path": []}),
+    (["types", "aws_sqs_queue", "attrs", "name.prefix-ok.x y"], {"path": ["QueueName"]}),
+    (["types", "aws_sqs_queue", "import", "identifier", "QueueUrl"], "costs $5"),
+    (["types", "aws_sqs_queue", "origin"], ...),
+    (["types", "aws_sqs_queue", "description"], "a description: never in a tfmap"),
+    (["types", "AWS_Queue"], {"target": {"type": "aws:AWS::SQS::Queue"}, "origin": "generated"}),
+    (["types", "aws_acm_certificate_validation", "target"], {"mechanism": "settle"}),
+    (["types", "aws_default_vpc", "target"], {"mechanism": "adopt_default"}),
+    (["types", "aws_s3_bucket_versioning", "target", "parent_by"], ...),
+    (["types", "aws_s3_bucket_versioning", "target", "method"], "versioning"),
+    (["types", "aws_s3_bucket_versioning", "attrs", "versioning_configuration.mfa_delete", "value"], {"map": [["x"]]}),
+    (["types", "aws_internet_gateway", "target", "extra", 0, "props"], ...),
+    (["data_sources", "aws_caller_identity", "target", "backend", "account_id"], "zone"),
+    (["data_sources", "aws_vpc", "target", "by"], {}),
+])
+def test_tfmap_schema_refuses(path, value):
+    assert errors("tfmap.schema.json", _patched(TFMAP_EXAMPLE, path, value)) != []
+
+
+def test_tf_address_map_example_is_valid():
+    """tf-convert.md § Format: every entry kind (nodes, patterns, slugged
+    keys, extra parts, folded property, moved resource and module, skips)."""
+    assert errors("tf-address-map.schema.json", ADDRESS_MAP_EXAMPLE) == []
+
+
+@pytest.mark.parametrize(("path", "value"), [
+    (["address_map_version"], 2),
+    (["stack"], ...),
+    (["stack"], "a/b"),
+    (["source", "sources_hash"], "md5:0"),
+    (["tfmaps", "AWS"], "sha256:" + "0" * 64),
+    (["entries", 1, "skip"], "and nodes"),
+    (["entries", 1, "nodes"], []),
+    (["entries", 1, "tf"], "aws_iam_role"),
+    (["entries", 1, "tf"], "aws_iam_role.worker[a]"),
+    (["entries", 1, "tf"], "module.worker"),
+    (["entries", 1, "nodes", 0, "address"], "worker[0]"),
+    (["entries", 1, "nodes", 0, "address"], "worker:<K>"),
+    (["entries", 1, "nodes", 0, "backend"], "AWS.default"),
+    (["entries", 1, "nodes", 0, "part"], "main"),
+    (["entries", 1, "nodes", 0, "region"], "eu-west-3"),
+    (["entries", 2, "key"], "hash"),
+    (["entries", 3, "property_of", "path"], []),
+    (["entries", 5, "skip"], ""),
+])
+def test_tf_address_map_schema_refuses(path, value):
+    assert errors("tf-address-map.schema.json", _patched(ADDRESS_MAP_EXAMPLE, path, value)) != []
 
 
 def test_lock_example_and_key_derivation():

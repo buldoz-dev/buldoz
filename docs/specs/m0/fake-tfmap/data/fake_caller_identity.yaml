@@ -1,0 +1,4 @@
+# The twin's identity data source: two of its attributes are backend facts; principal has no equivalent.
+curated:
+  target:
+    backend: {account: account, partition: partition}

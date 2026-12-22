@@ -1,0 +1,19 @@
+# fake_slow → fake:Slow: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Slow'}
+  attrs:
+    Capacity:
+      path: [Capacity]
+    Name:
+      path: [Name]
+    Tags:
+      path: [Tags]
+  ignore: [Id]
+  refs:
+    Capacity: [Capacity]
+    Id: [Id]
+    Name: [Name]
+    Tags: [Tags]
+  import:
+    id: $Id
+    identifier: {Id: $Id}

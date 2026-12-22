@@ -1,0 +1,22 @@
+# fake_named → fake:Named: the identity draft (the twin's names are the native names).
+generated:
+  target: {type: 'fake:Named'}
+  attrs:
+    Name:
+      path: [Name]
+    Policy:
+      path: [Policy]
+    Tags:
+      path: [Tags]
+    Target:
+      path: [Target]
+  ignore: [Arn]
+  refs:
+    Arn: [Arn]
+    Name: [Name]
+    Policy: [Policy]
+    Tags: [Tags]
+    Target: [Target]
+  import:
+    id: $Name
+    identifier: {Name: $Name}
