@@ -1035,7 +1035,7 @@ round-trip stack on cheap types once import exists.
 | lookups served by providers (06 `lookup`: native AWS lookups, plain `ReadDataSource`) | not built (`ProviderResolver` serves `inventory` only) | data sources other than inventory reads become `TODO`s |
 | `depends_on` a component (front-end delta, both languages) | not built | `depends_on=[*m.resources]` |
 | U2 `unique`, U3 generators, U5 timestamp, U7 `bdz.*` lookups, U8 assets, D7 `Settle` | not built | the plain utility providers and `tfaws:` (utilities' interim answer) |
-| `templatefile@1` (FN6) | being built | `TODO` on templates over unknowns |
+| `templatefile@1` (FN6) | done | none: an unknown interpolated whole is an `interp` part, one under a directive late-binds the call |
 | tfmap in the `aws` bundle (buldoz-aws) | this plan | every AWS resource converts to `tfaws:` (rung 5) |
 
 ## Build order

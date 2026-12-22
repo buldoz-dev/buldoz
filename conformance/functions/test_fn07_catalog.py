@@ -1,7 +1,7 @@
-"""FN-07 (minus templatefile, build-order step FN6): the built-in buldoz::
-functions catalog passes the shared vectors, results byte-compared as JCS
-(20 § Catalog). The same file is run by every engine and every front-end's
-eager path."""
+"""FN-07: the built-in buldoz:: functions catalog passes the shared vectors,
+results byte-compared as JCS (20 § Catalog) — templatefile@1's among them
+(FN6; its other FN-08 checks: test_fn08_templatefile.py). The same file is
+run by every engine and every front-end's eager path."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from conftest import FIXTURES, SPECS, load_json
 
 VECTORS = load_json(FIXTURES / "functions" / "vectors.json")
 CASES = [(ref, i, case) for ref, cases in sorted(VECTORS["functions"].items()) for i, case in enumerate(cases)]
-LATER = {"buldoz::templatefile@1"}  # FN6
 
 
 @pytest.mark.parametrize(("ref", "i", "case"), CASES, ids=[f"{ref.split('::')[1]}-{i}" for ref, i, _ in CASES])
@@ -32,11 +31,15 @@ def test_fn07_vector(ref, i, case):
 
 def test_fn07_every_builtin_has_vectors():
     """Every function of the built-in bundle's source layer has vectors, both
-    a result and a refusal (templatefile: FN6)."""
+    a result and a refusal; a case is {args, result | error} (a templatefile
+    case where buldoz differs from Terraform on purpose adds a note)."""
     declared = {load_json(p)["function"] for p in (SPECS / "builtin-functions").glob("*.json")}
-    assert declared - LATER == set(VECTORS["functions"])
+    assert declared == set(VECTORS["functions"])
     for ref, cases in VECTORS["functions"].items():
         assert any("result" in c for c in cases) and any("error" in c for c in cases), ref
+        for case in cases:
+            assert set(case) in ({"args", "result"}, {"args", "error"}, {"args", "result", "note"}), case
+            assert "error" not in case or set(case["error"]) == {"argument", "reason"}, case
 
 
 def test_fn07_jsonencode_is_jcs():

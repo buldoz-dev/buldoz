@@ -29,7 +29,9 @@ A value is known when it is:
   unknown stays ``{"$t": "fn", "fn": …, "args": [plan values], "origin"?}``
   (like a ``cel``), which holds that unknown: the executor evaluates it at
   apply (late binding, FN4). A failing call raises ``FunctionCallError``
-  (the planner's ``plan.function``).
+  (the planner's ``plan.function``). ``templatefile@1`` over such values
+  renders now when they are interpolated whole: an ``interp`` of the text
+  and those values (20 § templatefile@1, FN6).
 
 Anything else is unknown. ``certain(address, path)`` says whether an unknown
 value will certainly differ from the current one (a new object always gets a
@@ -94,6 +96,9 @@ class FunctionCallError(UnresolvableRef):
         where = f" at {origin.get('file')}:{origin.get('line')}" if isinstance(origin, Mapping) else ""
         shown = " ".join(str(p) for p in path)
         super().__init__(f"{ref}{where} ({address}{' ' + shown if shown else ''}): {message}")
+
+
+TEMPLATEFILE = "buldoz::templatefile@1"  # rendered around its unknowns at plan (20 § templatefile@1)
 
 
 def unknown(address: str, path: Path | list) -> dict[str, Any]:
@@ -418,6 +423,10 @@ class Knowledge:
                                         f"argument {i + 1} is sensitive: a function result would be a plan-visible "
                                         "derivative of a secret")
         if first_unknown(args):
+            if ref == TEMPLATEFILE:
+                rendered = self._template_parts(args, address, path, value.get("origin"))
+                if rendered is not None:
+                    return rendered
             # 20 § Unknowns: the plan value stays the expression, its args as far
             # as the plan could resolve them; the executor evaluates it at apply
             # (late binding), its call site kept for the error it may give there
@@ -435,6 +444,32 @@ class Knowledge:
             raise FunctionCallError(ref, address, path, value.get("origin"), str(exc)) from None
         # a result holding "$t" keys (jsondecode of such a text) is data, not a tag
         return {"$t": "lit", "v": result} if _has_tag(result) else result
+
+    def _template_parts(self, args: list[Any], address: str, path: Path, origin: Any) -> Any:
+        """20 § templatefile@1, Unknowns: a template over vars some of which
+        are known only at apply renders now when those are interpolated
+        whole — the result is an ``interp`` of the rendered text and those
+        values (or the text, when the template uses none of them). None when
+        one is needed otherwise (a directive, an operator, a call): the call
+        is then late-bound like any other. A refusal now (syntax, a missing
+        variable, an error over known values) is the call's error: the
+        values known at apply cannot change it."""
+        from .templates import NeedsApply, TemplateError, render_partial
+
+        if len(args) != 2 or not isinstance(args[0], str) or not isinstance(args[1], Mapping) or "$t" in args[1]:
+            return None
+        try:
+            parts = render_partial(args[0], dict(args[1]))
+        except NeedsApply:
+            return None
+        except TemplateError as exc:
+            raise FunctionCallError(TEMPLATEFILE, address, path, origin, str(exc)) from None
+        except RecursionError:
+            raise FunctionCallError(TEMPLATEFILE, address, path, origin,
+                                    "template: nested too deeply to render") from None
+        if all(isinstance(p, str) for p in parts):
+            return "".join(parts)
+        return {"$t": "interp", "parts": parts}
 
     def prefetch_calls(self, addresses: Iterable[str]) -> None:
         """20 § Evaluation, step 2: the provider function calls of these nodes

@@ -174,7 +174,7 @@ fingerprint in the lock; `bdz.Command` as the first built-in. Design, spec
 deltas and its own build order (PP1–PP5, all done):
 [19-project-providers.md](../specs/m0/19-project-providers.md#build-order).
 
-### Provider functions (proposal, design; FN1–FN5 done)
+### Provider functions (proposal, design; FN1–FN6 done)
 
 Pure functions declared by providers (utilities D5), evaluated by the
 engine at plan time as IR `fn` expression nodes; typed stubs from bundle
@@ -198,7 +198,10 @@ call node, `fe.sensitive_function_arg`, inspection through lock-pinned
 `fn:` lookups, `bdz sdk stubs` writing `fn` stubs for Python and Deno; the
 `fn:` lock kind; synth's evaluation of a miss, the built-in bundle in
 `hello.registries.buldoz`; the fake's functions in the fake registry
-bundle; the A8 cases) is done.
+bundle; the A8 cases) is done. FN6 (`templatefile@1`: Terraform's template
+language reproduced and checked byte for byte against Terraform's
+`templatefile`, the planner rendering around unknowns as an `interp`, the
+front-ends' `templatefile(path, …)` file sugar) is done.
 
 ### Terraform conversion (design, decided)
 

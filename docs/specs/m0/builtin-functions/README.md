@@ -37,5 +37,4 @@ every front-end's eager path runs.
 | `buldoz::cidrnetmask@1` | `(prefix: string) → string` |
 | `buldoz::timeadd@1` | `(timestamp: string, duration: string) → string` |
 | `buldoz::formatdate@1` | `(spec: string, timestamp: string) → string` |
-
-`templatefile@1` joins the layer with build-order step FN6.
+| `buldoz::templatefile@1` | `(template: string, vars: object) → string` (the front-ends' `templatefile(path, …)` reads the file and passes its text, [20 § templatefile@1](../20-provider-functions.md#templatefile1)) |
