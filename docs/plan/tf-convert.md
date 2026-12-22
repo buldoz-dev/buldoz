@@ -532,8 +532,9 @@ The map is versioned with the types it targets: when a native type gains a
 property, the same buldoz-aws PR updates the map, and the read oracle runs
 in buldoz-aws CI. GCP and Azure follow the same pattern in their repos.
 
-The licence half ties to aws-coverage ◆10 (Terraform's provider as
-documentation or not at all).
+Licence (aws-coverage ◆10, decided 12-22): Terraform's attribute names,
+types and nesting are schema facts and may ship in the Apache-2.0 bundle; no
+MPL text (descriptions) or code is ever copied.
 
 ### Relation `property`: folding into the parent
 
@@ -1018,8 +1019,9 @@ targeting is then a classification change, not a rewrite.
 2. **tfmap**: each provider publishes its own in its repo and bundle; for
    AWS, one YAML file per Terraform type in buldoz-aws
    `registry/aws/terraform/`, compiled into the `aws` bundle outside the root
-   hash (names and shapes, no descriptions; licence half per aws-coverage
-   ◆10). The converter reads bundles only.
+   hash (names and shapes only, no descriptions or code: allowed under
+   Apache-2.0, aws-coverage ◆10 decided 12-22). The converter reads
+   bundles only.
 3. **An attribute the native type does not serve yet**: the resource stays
    native, the attribute becomes a `TODO` listed in the report and fed to
    the property track (no `tfaws` fallback, no `--prefer-native` flag).
