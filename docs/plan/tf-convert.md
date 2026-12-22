@@ -1,4 +1,4 @@
-# Terraform conversion: `bdz convert` (design, proposal)
+# Terraform conversion: `bdz convert` (design, decided)
 
 `bdz convert` reads a Terraform configuration once and writes a Buldoz
 program in Python or TypeScript that the user then owns, as `pulumi convert`
