@@ -140,10 +140,11 @@ def test_pp12_triggers_replace_naming_the_trigger(cmd):
     plan = p.plan()
     kinds = {a["kind"]: a for a in plan["actions"]}
     assert set(kinds) == {"replace.delete", "replace.create"}
-    assert kinds["replace.create"]["reason"] == "replace_on value changed"  # the trigger, not an input
+    assert kinds["replace.create"]["reason"] == 'trigger 1 ("v2") changed'  # the trigger, named (19 PP4-3)
     p.ok("apply", "--yes")
     assert cmd.argvs() == [["delete"], ["create"]]  # not observable: delete first, then create
     assert p.plan()["actions"] == []
+    assert len(p.row("seed")["replace_on_hashes"]) == 1  # one digest per trigger (03)
 
 
 def test_pp12_update_command_runs_alone_on_an_input_change(cmd):
@@ -312,6 +313,72 @@ def test_pp14_outputs_are_digests_shown_with_v_and_a_secret_env_leaks_nowhere(cm
         assert leaked not in stored  # never the text, never the secret
     assert SECRET not in shown + json.dumps(second)
     assert SECRET.encode() not in (p.root / "buldoz.lock").read_bytes()
+
+
+def test_pp14_the_apply_output_folds_each_commands_output_under_its_action(cmd):
+    """19 § bdz.Command (PP4 open question 2, decided 12-23): the default
+    apply output shows the last lines of a command's output under its action
+    (an engine-side capture of the worker's lines per action), `-v` all of
+    them; a stream marked sensitive stays `<redacted> (N bytes, sensitive)`;
+    `--json` gives them as `log` events naming the action."""
+    p = cmd.p
+    loop = "for i in 1 2 3 4 5 6 7 8; do echo line-$i; done"
+    cmd.program(f'''
+        Command("many", create={loop!r})
+        Command("quiet", create="echo hidden-$((40+2))",
+                opts=ResourceOptions(additional_secret_outputs=["stdout"]))
+    ''')
+    applied = p.ok("apply", "--yes")
+    lines = applied.stdout.splitlines()
+    many = next(i for i, line in enumerate(lines) if line.split()[:3] == ["done", "create", "many"])
+    folded = lines[many + 1:many + 7]
+    assert folded[0].strip() == "… 3 earlier lines (-v shows them all)"
+    assert [line.strip().rsplit(" ", 1)[-1] for line in folded[1:]] == [f"line-{i}" for i in range(4, 9)]
+    assert all(" stdout: line-" in line for line in folded[1:])
+    quiet = next(i for i, line in enumerate(lines) if line.split()[:3] == ["done", "create", "quiet"])
+    assert lines[quiet + 1].strip().endswith("stdout: <redacted> (10 bytes, sensitive)")
+    assert "hidden-42" not in applied.stdout + applied.stderr
+
+    cmd.program(f'Command("many", create={(loop + " # v2")!r})\n')
+    verbose = p.ok("apply", "--yes", "-v")
+    assert all(f"stdout: line-{i}" in verbose.stderr for i in range(1, 9))  # -v: every line, as it came
+    assert "earlier line" not in verbose.stdout
+
+    cmd.program(f'Command("many", create={(loop + " # v3")!r})\n')
+    events = [json.loads(line) for line in p.ok("apply", "--yes", "--json").stdout.splitlines()]
+    logs = [e for e in events if e["event"] == "log" and e.get("address") == "many"]
+    assert [e["message"].rsplit(" ", 1)[-1] for e in logs if "stdout:" in e["message"]] == \
+        [f"line-{i}" for i in range(1, 9)]
+    apply_event = next(e for e in events if e["event"] == "apply")
+    assert {e["action"] for e in logs} <= set(apply_event["outcomes"])
+
+
+def test_pp14_a_delete_command_gets_its_secret_refs_back(cmd):
+    """19 § Secrets (decided 12-23): the row keeps the HMAC (with its ref);
+    the delete of a project provider resolves the ref again at delete time —
+    the delete command sees the secret, nothing stores it. A ref that cannot
+    be resolved then fails the delete before it runs, the row kept."""
+    p = cmd.p
+    p.ok("state", "init", "--kek", "passphrase", env=ENV)
+    body = ('Command("seed", create=rec("create"), delete=rec("delete"), '
+            'environment={"RUNLOG": RUNLOG, "PP4_SECRET": secret_ref("env:PP4_SECRET")})\n')
+    cmd.program(body)
+    p.ok("apply", "--yes", env=ENV)
+    assert [r["secret"] for r in cmd.runs()] == [SECRET]
+    cmd.program('export("nothing", "left")\n')
+    # the secret gone from the environment: the delete is refused before any command runs
+    refused = p.bdz("apply", "--yes", env={"BULDOZ_PASSPHRASE": PASSPHRASE})
+    text = refused.stdout + refused.stderr
+    assert refused.code != 0 and "secret env:PP4_SECRET" in text and "cannot be resolved for its delete" in text
+    assert cmd.runs() == []
+    assert _raw_row(p, "seed")["status"] == "live"
+    deleted = p.bdz("apply", "--yes", "-v", env=ENV)
+    assert deleted.code == 0, deleted.stdout + deleted.stderr
+    [run] = cmd.runs()
+    assert (run["argv"], run["secret"]) == (["delete"], SECRET)  # resolved again, at delete time
+    assert SECRET not in deleted.stdout + deleted.stderr
+    db = p.root / ".buldoz" / "state.db"
+    assert SECRET.encode() not in b"".join(f.read_bytes() for f in sorted(db.parent.glob(db.name + "*")))
 
 
 def test_pp14_a_ref_to_stdout_is_refused_at_synth(cmd):

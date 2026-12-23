@@ -1,0 +1,70 @@
+{
+  "backends": {
+    "cmd.default": {
+      "config": {},
+      "kind": "cmd"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "cmd": "sha256:e2fc9b05d9f73eae6a2e04ea4525230d618152fb7afb06b8ea6eae5f45d8ee01"
+  },
+  "resources": [
+    {
+      "address": "psql",
+      "backend": "cmd.default",
+      "lifecycle": {
+        "ignore_changes": [
+          [
+            "secret_outputs"
+          ]
+        ],
+        "replace_on_paths": [
+          [
+            "create"
+          ],
+          [
+            "delete"
+          ],
+          [
+            "dir"
+          ],
+          [
+            "environment"
+          ],
+          [
+            "interpreter"
+          ],
+          [
+            "update"
+          ]
+        ]
+      },
+      "properties": {
+        "create": "psql -f schema.sql",
+        "environment": {
+          "PGHOST": "db",
+          "PGPASSWORD": {
+            "$t": "secret",
+            "ref": "env:PGPASSWORD"
+          }
+        },
+        "secret_outputs": [
+          "stdout"
+        ]
+      },
+      "sensitive_paths": [
+        [
+          "environment",
+          "PGPASSWORD"
+        ],
+        [
+          "stdout"
+        ]
+      ],
+      "type": "cmd:Command"
+    }
+  ],
+  "stack": "demo"
+}

@@ -1,0 +1,25 @@
+{
+  "covers": [
+    "PP-14"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.not_referencable",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "buldoz.command.Command `c`: create = the string \"date\".",
+    "Export `out` = c's stdout."
+  ],
+  "registries": [
+    "cmd"
+  ],
+  "summary": "A Command's stdout/stderr are recorded (digests), not referencable: reading one is refused at synth with the data-source / project-provider way out."
+}

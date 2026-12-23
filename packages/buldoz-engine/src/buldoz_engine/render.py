@@ -317,9 +317,41 @@ def _marked(value: Any) -> bool:
     return False
 
 
-def render_outcome(outcome: Mapping[str, Any]) -> str:
+# 19 § bdz.Command / § The worker (PP4 open question 2, decided 12-23): the
+# last lines of what a project worker printed for an action, under it
+OUTPUT_TAIL = 5
+_WORKER_LINE = re.compile(r"^(DEBUG|INFO|WARNING|ERROR|CRITICAL) buldoz\.project\.[^:\s]+: (.*)$", re.S)
+
+
+def output_line(line: str) -> str:
+    """A project worker's line as the apply output shows it: its logger
+    prefix dropped (``INFO buldoz.project.cmd: …`` → ``…``), a level other
+    than info kept (``warning: …``)."""
+    found = _WORKER_LINE.match(line)
+    if found is None:
+        return line
+    level, text = found.groups()
+    return text if level == "INFO" else f"{level.lower()}: {text}"
+
+
+def output_tail(lines: list[str], tail: int = OUTPUT_TAIL) -> list[str]:
+    """The folded output of an action: its last ``tail`` lines, indented
+    under it, after a count of the earlier ones (``-v`` shows them all)."""
+    shown = [output_line(line) for line in lines if line.strip()]
+    if not shown:
+        return []
+    out = []
+    if len(shown) > tail:
+        earlier = len(shown) - tail
+        out.append(f"              … {earlier} earlier line{'s' if earlier != 1 else ''} (-v shows them all)")
+        shown = shown[-tail:]
+    return out + [f"              {line}" for line in shown]
+
+
+def render_outcome(outcome: Mapping[str, Any], output: list[str] | None = None) -> str:
     """One action's result: ``  done      create worker (5.1 s)`` (◆ DX audit
-    E5: the duration of an action that ran)."""
+    E5: the duration of an action that ran), then ``output``'s folded tail
+    (a project worker's lines for the action, 19 § bdz.Command)."""
     line = f"  {outcome.get('status', '?'):<9} {outcome.get('kind', '')} {outcome.get('address', '')}"
     seconds = outcome.get("seconds")
     if seconds is not None:
@@ -329,7 +361,7 @@ def render_outcome(outcome: Mapping[str, Any]) -> str:
         line += f": {error.get('message', error) if isinstance(error, Mapping) else error}"
     elif outcome.get("message"):
         line += f": {outcome['message']}"
-    return line
+    return "\n".join([line, *output_tail(output or [])])
 
 
 def render_outcomes(outcomes: Mapping[str, Mapping[str, Any]], status: str,

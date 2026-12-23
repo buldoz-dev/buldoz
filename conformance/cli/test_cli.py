@@ -820,6 +820,11 @@ def test_fn06_function_results_inspected_at_synth_are_locked(project):
     assert miss.code != 0 and "LockMiss" in miss.stderr + miss.stdout
     assert "fn.py" in miss.stderr + miss.stdout  # the call's origin
     assert not marker.exists() and json.loads((project.root / "buldoz.lock").read_text())["entries"] == {}
+    # `bdz plan --locked` starts the configured providers only once synth passed the
+    # lock check (decided 12-23): a miss spawns nothing either
+    planned = project.bdz("plan", "--locked", "--json")
+    assert planned.code != 0 and "LockMiss" in planned.stderr + planned.stdout
+    assert not marker.exists()
 
     ir = _synth(project)
     assert marker.exists()  # fake::split ran in the fake provider

@@ -211,6 +211,15 @@ a `readonly fn: { … }` member in each namespace's `.d.ts`; one typed
 function per entry, its summary and ref as the doc line, a variadic last
 parameter as a rest parameter. No provider is started (FN-01).
 
+**(decided 12-23, FN4)** buldoz-core validates the function entries it
+reads like the engine: it vendors `function-entry.schema.json` (its
+`vendor/SOURCES.json`, next to the IR, plan and registry-entry schemas)
+and `Bundle.function_entry(ref)` checks the entry's hash, the schema, that
+its `function` is its index key (`registry.entry_type_mismatch`) and the
+schema's semantic rules (`registry.entry_invalid`), once per entry. So a
+broken bundle fails the same way in `buldoz.testing`, the stubs and the
+engine.
+
 ## IR: the call node
 
 New value tag ([01 § Values](01-ir.md#values)):
@@ -462,10 +471,15 @@ existing synchronous lookup channel, pinned in the lock:
 - **strict mode** (`--locked`): miss → `LockMiss` with the call's origin,
   **nothing evaluated, no provider started** — the synth-cost and
   reviewed-code properties hold: a pull request cannot make `bdz synth
-  --locked` start anything new, and the lock diff is the review. (`bdz plan`
-  still starts the project's configured providers in parallel with synth,
-  as it does for inventories; what strict mode guarantees is that no
-  function is called for synth.)
+  --locked` start anything new, and the lock diff is the review.
+  **(decided 12-23, FN5)** Under `--locked`, `bdz plan` (and every command
+  that runs synth: `apply` without a plan file, `destroy`, `refresh` with
+  the program) starts the project's configured providers only **after**
+  synth has passed the lock check: a lock miss starts no provider process
+  at all. Without `--locked`, providers still start in parallel with synth
+  (as for inventories: the start overlaps the program's run). One
+  exception: a store whose KEK is a KMS key starts its provider for the
+  keys before synth, `--locked` or not.
 - `bdz lock refresh --kind fn:…` re-resolves — the escape hatch after a
   provider upgrade that changed a function's behaviour (the diff is the
   review; the pure contract makes it rare).
@@ -928,3 +942,10 @@ schema changes land with the step that implements them.
    have no version slot.
 2. **Built-ins write lock entries like any `fn:`.** One rule for every
    synth-time call: a catalog change shows up as a reviewable lock diff.
+3. **(12-23) FN4: buldoz-core validates function entries** against its
+   vendored `function-entry.schema.json` and the schema's rules when it
+   reads a bundle ([§ Function references and signatures](#function-references-and-signatures)).
+4. **(12-23) FN5: `--locked` starts providers after synth.** A strict
+   plan starts the project's providers only once synth has passed the lock
+   check; a normal plan keeps the parallel start
+   ([§ Synth-time results](#synth-time-results)).

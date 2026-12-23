@@ -115,3 +115,39 @@ def test_full_mode_hmac_references_inside_sealed_rows_count(store):
     with pytest.raises(EncryptionError, match="s/a") as info:
         keys.delete(hk, now=LATER)
     assert info.value.code == "key_in_use"
+
+
+@pytest.mark.parametrize("which", ["data", "hmac"])
+def test_a_key_made_while_another_writer_made_it_too_is_the_winners(store, which):
+    """15 § Keys: two runs creating a stack's first key at once (the CAS loop
+    on meta loses once) both use the key meta keeps — never the one the loser
+    made and could not store (found by SC-02's two concurrent first
+    encryptions: a field sealed under a key no one could unwrap)."""
+    from buldoz_store.api import Conflict
+
+    kek = new_passphrase_kek()
+    winner, loser = _keys(store, kek, mode="fields"), _keys(store, kek, mode="fields")
+
+    class Racing:
+        """The loser's store: its first meta write finds the winner's key stored."""
+
+        lost = False
+
+        def __getattr__(self, name):
+            return getattr(store, name)
+
+        def put_meta(self, meta, version):
+            if not Racing.lost:
+                Racing.lost = True
+                (winner.active_data_key("s") if which == "data" else winner.hmac_key())
+                raise Conflict("meta changed")
+            return store.put_meta(meta, version)
+
+    loser.store = Racing()
+    if which == "data":
+        assert loser.active_data_key("s") == winner.active_data_key("s")
+        field = loser.encrypt("s", ["aad"], "value")
+        assert winner.decrypt("s", ["aad"], field) == "value"
+    else:
+        assert loser.hmac_key() == winner.hmac_key()
+    assert Racing.lost

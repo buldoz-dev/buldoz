@@ -34,7 +34,9 @@ Deno worker is the provider process itself, go-plugin and the provider
 protocol served natively in Deno), the engine's command line and its
 permission flags from `allow`, the Deno fingerprint labels, the TypeScript front-end's default backend for a
 project namespace (the "(PP5, as implemented)" notes). Open choices for
-Antoine were marked ◆ and are decided at the end (12-21).
+Antoine were marked ◆ and are decided at the end (12-21). The open questions
+of PP4 and PP5 that were still open were decided 12-23 (the "(decided
+12-23)" notes; [§ Decisions](#decisions-antoine-2026-12-21) item 6).
 
 ## What it is, in one example
 
@@ -133,7 +135,9 @@ contradicting one (`allow = { run = false }`) is a configuration error.
 Python SDK's, so it runs on Python whatever `[project] runtime` says (a
 Deno program declares `cmd = { project = "buldoz:command" }` as is);
 `runtime = "deno"` on a built-in is a configuration error. No Deno
-built-in exists (open question PP5-2).
+built-in exists: TypeScript programs get `bdz.Command` through a typed
+wrapper over the same Python built-in, without callables (PP5-2, decided
+12-23, [§ `bdz.Command`](#bdzcommand-the-first-built-in)).
 
 ## Authoring
 
@@ -167,7 +171,8 @@ spelling is settled at implementation (PP1).
   identifier outputs included); `read` the object's values (inputs and
   outputs) or `None`; `update` the outputs that changed (`None`: none);
   `delete` nothing. `prior` is the row's last state: the inputs as last
-  applied (a sensitive one as its HMAC marker, never plaintext) over the
+  applied (a sensitive one as its HMAC marker, never plaintext — except a
+  secret ref in a delete, re-resolved: [§ Secrets](#secrets)) over the
   last observed values; `identifier` may be `None` in a delete (an
   interrupted create of a not-observable type, below). The error classes
   are `project.Transient`, `project.Throttled`, `project.NotFound`, … (one
@@ -272,8 +277,10 @@ live in `fields`, not on the class), so `bdz.Command`'s `create` needs no
   emits the backend `{"kind": "<ns>", "config": {}}`. Built-ins may ship a
   typed wrapper (`buldoz.command.Command`). **(PP5)** The TypeScript
   front-end does too (the hello entry's `"project": true`), and adds no
-  implied `partition` to a project namespace's config; it has no
-  `Command` wrapper yet (open question PP5-2).
+  implied `partition` to a project namespace's config. **(decided 12-23,
+  PP5-2)** It ships the `Command` wrapper too (buldoz-javascript
+  `@buldoz-dev/buldoz/command`), without callables
+  ([§ `bdz.Command`](#bdzcommand-the-first-built-in)).
 - **Strict mode runs only reviewed code.** Under `--locked`, the computed
   fingerprint must equal the pinned one before the worker ever starts: a
   mismatch is a `LockMiss`-class refusal naming the provider and the changed
@@ -389,6 +396,24 @@ unchanged.
   (shown with `-v`, `log` events with `--json`), through the run's
   redactor; the host redacts first every sensitive value it received or
   returned ([§ Secrets](#secrets)).
+- **Output per action (decided 12-23, PP4-2).** The engine captures the
+  worker's stderr lines per apply action, engine side, with no protocol
+  change: what a call printed is shown folded under its action in the
+  default apply output (13 § Output) and as `log` events with `--json`.
+  Concurrent actions on one worker would mix their lines, so the engine
+  asks the host to **tag** them: the worker's declaration carries
+  `"action_tags": true`, and a host that knows the convention prefixes each
+  line printed while it serves an `Apply` with `[bdz:<tag>] ` (`<tag>`: the
+  first 16 characters of `ApplyRequest.client_token`, hex as the engine
+  makes it; a token whose prefix is not all `[0-9A-Za-z_-]` gets no tag) and writes `[bdz:<tag>]` alone when the call ends,
+  before answering; the engine strips the prefix (the log line is the same
+  as untagged) and waits for that end line (2 s at most) before it closes
+  the action's capture, so no line is lost to the pipe racing the gRPC
+  answer. A host that does not tag (an older SDK) still works: its lines
+  go to the one action in flight on that worker, or to the log only when
+  several are; after one missing end line the engine stops waiting for
+  that worker. Both SDK hosts tag (buldoz-python `buldoz_provider.host`,
+  buldoz-javascript's Deno host).
 - **Phases and credentials.** Calls carry their phase as usual (reads
   `observe`, mutations `apply`), but the worker holds **no cloud identity**:
   `UpdateCredentials` is never sent, and `whoami` (SDK-provided) answers a
@@ -451,8 +476,8 @@ covers import-time code too:
 after `deno run` (`<w>` the worker directory):
 
 ```
---quiet --no-prompt --cached-only --no-lock --config=<root>/deno.json
---deny-ffi --deny-sys
+--quiet --no-prompt --cached-only --lock=<root>/deno.lock --frozen
+--config=<root>/deno.json --deny-ffi --deny-sys
 --allow-net=unix:<w>/plugin.sock[,<allow.net hosts…>]   | --allow-net    # allow.net = true
 --deny-run | --allow-run                                                 # allow.run
 --allow-read=<w>/plugin.sock,<w>/tmp,<declaration>,<boundary>,<code dirs…>[,<allow.read…>]
@@ -483,10 +508,23 @@ after `deno run` (`<w>` the worker directory):
   `DENO_NO_UPDATE_CHECK=1` and `NO_COLOR=1` (read by Deno, not by the
   provider), and the go-plugin variables, gone before the provider loads.
 - `--cached-only`: remote dependencies (`jsr:`, `npm:`, `https:`) come from
-  `DENO_DIR`, never downloaded by the worker; `--no-lock` as synth (the
-  lockfile is pinned by `deps`, the stated limitation of
-  [§ Import boundary](#import-boundary) holds). A path, host or variable
+  `DENO_DIR`, never downloaded by the worker. A path, host or variable
   name with a comma cannot be a Deno permission: a configuration error.
+- **`--lock=<root>/deno.lock --frozen` (decided 12-23, PP5-4).** Deno
+  checks every remote module the worker loads against the project's
+  `deno.lock` (the file `deps` hashes) and never writes it: a cached module
+  whose bytes differ from the lock's integrity hash is refused
+  (`Integrity check failed`), and so is a remote module the lock does not
+  list (`The lockfile is out of date`). Without a `deno.lock`, remote
+  imports are refused the same way and a provider importing only local
+  modules (its boundary, `code` dirs, a local SDK checkout mapped in
+  `deno.json`) runs as before. The engine adds the way out to the worker's
+  start failure: pin the module with `deno install --entrypoint <the
+  provider's mod.ts>` and commit `deno.lock`, or re-fetch the cache with
+  `deno install --reload --entrypoint …` when the integrity check fails.
+  Synth keeps `--no-lock` ([06 § Deno](06-synth-rpc.md): it never writes
+  `deno.lock`); checking the program's own remote modules is out of
+  this decision's scope.
 
 ## Import boundary
 
@@ -538,6 +576,10 @@ inside an operation (a lazy import) is that operation's `Fatal`.
 Limitation, stated in the docs: the engine hashes the project **lockfile**
 (`uv.lock`, `deno.lock`, `package-lock.json`), not the installed
 environment; an environment drifted from its lockfile is not detected.
+**(decided 12-23, PP5-4)** Except a Deno provider's remote modules: Deno
+checks them against `deno.lock` at load
+([§ Allowances](#allowances), `--frozen`), so a cache drifted from the lock
+is refused.
 
 ## Fingerprint and lock
 
@@ -709,6 +751,9 @@ unchanged:
 - a **sensitive declared output** is the *generated* class: an `enc` field,
   or a **sink** when the node declares one (`sinks=` — the sink write goes
   through the backend owning the URI, never through the project provider);
+  an output the **program** marks (the node's `sensitive_paths`,
+  `additional_secret_outputs`) is sealed the same way, whatever the
+  provider says (15 § Sensitivity; decided 12-23, PP4-4);
 - a lookup-style result that is sensitive is refused unless it is a
   `secret` ref, as everywhere (SC-06).
 
@@ -718,6 +763,23 @@ inputs of each apply (before the provider runs) and the sensitive outputs
 it returned (from then on) — replaced by `<redacted>` (values shorter than
 4 characters are left alone); the engine's redactor then applies to the
 captured lines ([§ The worker](#the-worker)).
+
+**Secrets for a delete (decided 12-23, PP4-1).** A project provider's
+delete gets the row's secret refs back: when the engine sends `prior` to a
+project provider's delete, it re-resolves every HMAC marker of
+`prior.applied` that keeps its `ref` (a `secret` ref input) through the
+run's secret store, at delete time, and sends the plaintext in memory, as
+for a create — never stored, added to the run's redactor. This is the one
+exception to [05 § apply](05-backend.md#applyrequest--done--pending--error)'s "`Prior.applied`: sensitive values
+are HMACs, never plaintext", for project providers only (a packaged
+provider's delete keeps the HMACs: its delete needs the identifier, not
+the secrets). The current value of the ref is sent (a rotated secret gives
+its new value: the row's HMAC is not compared). A ref the store cannot
+resolve fails the delete (`Fatal`, `SecretUnavailable`, naming the ref and
+the input); a marker without `ref` (a sensitive literal or a value derived
+from secrets) is sent as plaintext when the program still has it this run,
+else stays a marker, which the provider receives as such
+(`bdz.Command` refuses to run a delete with one, below).
 
 ## Permissions and credentials
 
@@ -841,48 +903,73 @@ migration notes are buldoz-python `docs/command.md`.
   recorded as its stdout. An update without an update command (a node not
   built by the wrapper) records the inputs and runs nothing.
 - **Delete** runs `prior["delete"]` with `prior`'s `environment`,
-  `dir` and `interpreter`. **Conservative choice:** a secret in
-  `environment` is in the row only as its HMAC (15), so it is **left out**
-  of a delete command's environment (with a warning in the log); see open
-  question 1.
+  `dir` and `interpreter`. **(decided 12-23, PP4-1)** A secret ref in
+  `environment` comes back resolved ([§ Secrets](#secrets)), so the delete
+  command gets the value the create had (its current value). A value the
+  engine could not give back (still an HMAC marker in `prior`) is refused:
+  the delete fails `Fatal` (`SecretUnavailable`) naming the variable,
+  instead of running without it.
 - **`additional_secret_outputs=["stdout"]`**: the wrapper adds the node's
   `sensitive_paths` as usual and sets the input `secret_outputs:
   ["stdout"]` (under `lifecycle.ignore_changes`: changing it never runs
   anything). The worker then logs only `<redacted> (N bytes,
   sensitive)`, redacts the error's stderr tail when `stderr` is listed,
   and returns the digest as `project.Secret`: the row keeps it as an
-  `enc` field. (The engine does not yet seal a read-only output named
-  only by a node's `sensitive_paths`: open question 4.)
-- **Display**: the text is shown with `-v` (and as `log` events with
-  `--json`), never folded into the default apply output yet (open
-  question 2). The replace reason of a trigger change is the engine's
-  `replace_on value changed` — the trigger, not an input (open question
-  3).
+  `enc` field. **(decided 12-23, PP4-4)** The executor seals the outputs
+  the node's `sensitive_paths` names anyway, for every provider; the
+  worker's `project.Secret` stays (its redaction of the display is the
+  provider's) and the value is sealed once: an output already an `enc`
+  field is kept as it is.
+- **Display (decided 12-23, PP4-2)**: under each `Command` action the
+  default apply output shows the last 5 lines of what the command printed
+  (`… N earlier lines (-v shows them all)` above them when there are
+  more); `-v` shows every line as it comes; `--json` gives them as `log`
+  events carrying the action's `action` id and `address`. A sensitive
+  stdout/stderr stays `<redacted> (N bytes, sensitive)` everywhere.
+- **Replace reasons (decided 12-23, PP4-3)**: a trigger change plans
+  `replace: trigger <n> (<label>) changed` — `<n>` the 1-based entry of
+  `triggers` (of `lifecycle.replace_on` for any node), `<label>` the
+  trigger's ref (`db.endpoint`), secret ref, `sensitive`, or its value
+  shortened; an entry added or removed is named as such. The row keeps
+  one hash per entry (03 `replace_on_hashes`).
 
-**Open questions (PP4)**:
+- **The TypeScript wrapper (decided 12-23, PP5-2).** buldoz-javascript
+  `@buldoz-dev/buldoz/command`: `new Command(name, {create, update,
+  delete, environment, dir, interpreter, triggers}, opts?)` emits the same
+  node as the Python wrapper for the same program (the shared front-end
+  cases `command-*` check the IR): argv (`string[]`) and shell (`string`)
+  forms, `triggers` as `lifecycle.replace_on`, every input in
+  `lifecycle.replace_on_paths` without `update` (merged with
+  `opts.replaceOnChanges`), `opts.additionalSecretOutputs: ["stdout"]` as
+  Python's `additional_secret_outputs`, `stdout`/`stderr` refs refused
+  (`fe.not_referencable`), the same `fe.no_provider` / ambiguity errors.
+  **No callables**: a function given as a command is refused at synth
+  (`fe.invalid_value`) — the built-in is Python's, and there is no Deno
+  built-in host running TypeScript `code` dirs.
 
-1. *Secrets for a delete command.* Re-resolving a row's secret refs (its
-   HMAC markers keep `ref`) when sending `prior` to a project provider's
-   delete would give the delete command its secrets back; it changes 05's
-   "`Prior.applied`: sensitive values are HMACs, never plaintext" for
-   project providers. Not done.
-2. *Folded output in the default apply display.* `OperationResult.Done`
-   has no message field; showing a folded tail per action needs one (or an
-   engine-side capture of the worker's lines per action).
-3. *Naming which trigger changed.* `replace_on_hash` hashes the whole
-   list; naming the trigger needs per-entry hashes in the row.
-4. *`additional_secret_outputs` on outputs in general.* The executor seals
-   the provider's marks, the registry's and the paths it sent as HMACs, not
-   the node's `sensitive_paths` for an output it did not send (15 §
-   Sensitivity says it should). `bdz.Command` works around it with
-   `project.Secret`; the general fix is an executor change for every
-   provider.
+**Open questions (PP4)**, all decided 12-23 (the notes above):
+
+1. *Secrets for a delete command.* **Decided:** a project provider's
+   delete gets the row's secret refs re-resolved at delete time
+   ([§ Secrets](#secrets)); 05 § Prior says so for project providers.
+2. *Folded output in the default apply display.* **Decided:** engine-side
+   capture of the worker's lines per action, no protocol change; a folded
+   tail of 5 lines under the action, all of it with `-v`, `log` events
+   with `--json` ([§ The worker](#the-worker), 13 § Output).
+3. *Naming which trigger changed.* **Decided:** one hash per entry in the
+   row (03 `replace_on_hashes`); a row with the old single hash compares
+   as "some trigger changed" once and is rewritten per entry by the next
+   apply. Holds for every `replace_on`, not only `bdz.Command`'s.
+4. *`additional_secret_outputs` on outputs in general.* **Decided:** the
+   executor seals every output named by the node's `sensitive_paths`, sent
+   or not, for every provider (15 § Sensitivity); `bdz.Command` keeps its
+   `project.Secret` without double sealing.
 
 ## Migration
 
 | From | To | Notes |
 |---|---|---|
-| `null_resource` / `terraform_data` + `triggers` only | no node: consumers' `replace_on` | already decided ([utilities § 2](../../plan/utilities.md#2-null-and-terraform_data)); the importer seeds `replace_on_hash`. |
+| `null_resource` / `terraform_data` + `triggers` only | no node: consumers' `replace_on` | already decided ([utilities § 2](../../plan/utilities.md#2-null-and-terraform_data)); the importer seeds `replace_on_hashes`. |
 | `null_resource` + `local-exec` provisioner | `bdz.Command` | `command` → `create` (string form keeps shell semantics; `interpreter` maps), `when = destroy` → `delete`, `environment` → `environment` (secrets become refs), `working_dir` → `dir`, `triggers` → `triggers`. On-destroy provisioners now run after the node leaves the program (the row keeps the delete command) — terraform#13549 solved by design. `when = update` → `update`. |
 | Pulumi dynamic providers (`pulumi.dynamic.ResourceProvider`) | a project provider | `create`/`read`/`update`/`delete` map one to one; `check` → `check` + the declared schema; `diff` disappears (the engine diffs with the entry: `create_only`, normalizers). The serialized-closure model disappears too: code is pinned by fingerprint in the lock, not captured into state — nothing secret or stale ever lives in a state file. |
 | scottwinkler/shell (`shell_script`) | a project provider (or `bdz.Command` when there is no state) | `lifecycle_commands` create/read/update/delete map one to one; its JSON-on-stdout state becomes declared outputs; `read` makes the type observable, so drift works where the shell provider only re-read on refresh. |
@@ -908,11 +995,11 @@ observable type, one not-observable one, one with a sensitive output, plus
 | PP-07 | Not observable: the type without `read` is never observed (call log: no observe, no apply-time observation check for it), diffs D vs A, never drifts, passes `--strict`, is skipped by `bdz refresh`; `adopt`/`import` refused (`plan.not_observable`); rebuild keeps its rows; the plan marks its actions `not observable`. |
 | PP-08 | Observable type: out-of-band change through the provider's own store → drift reverted by default, `--strict` exit 3; with declared `tags` ownership, rebuild restores the rows; `state_only` types are reported not recoverable and kept. |
 | PP-09 | Secrets: a `secret` ref input reaches the worker only in the apply call (call log), the row holds the HMAC; a sensitive declared output lands as an `enc` field (sink variant: `put_secret` through the sink's backend, not the worker); SC-05-style grep over store, journal, plan file, lock, logs **and the worker's captured stdout/stderr** finds no plaintext. |
-| PP-10 | Allowances: default — the Deno worker's command line denies net/run/ffi/sys and reads only the boundary + temp dir (PP5: + its socket and declaration; net: only its socket); the Python guard refuses `subprocess` without `allow.run` and sockets without `allow.net`, each with a message naming the `allow` key; declared allowances appear in the flags / are accepted by the guard. **(PP5)** Every variable the engine passes is readable by a Deno provider without `allow.env`. With a real Deno: each refusal (run, net, write, read, env) names its `allow` key and the declared allowance passes; the go-plugin variables are not readable; a project file outside the boundary is refused at load; the TypeScript and Python SDKs compile the same declaration to the same entry; the contract kit passes against the Deno worker as against the Python host (PP-02's checks and skips). |
+| PP-10 | Allowances: default — the Deno worker's command line denies net/run/ffi/sys, reads only the boundary + temp dir (PP5: + its socket and declaration; net: only its socket) and checks remote modules against `deno.lock` (`--lock --frozen`, decided 12-23); with a real Deno, a cached remote module that differs from the lock (or one the lock lacks) is refused with the way out; the Python guard refuses `subprocess` without `allow.run` and sockets without `allow.net`, each with a message naming the `allow` key; declared allowances appear in the flags / are accepted by the guard. **(PP5)** Every variable the engine passes is readable by a Deno provider without `allow.env`. With a real Deno: each refusal (run, net, write, read, env) names its `allow` key and the declared allowance passes; the go-plugin variables are not readable; a project file outside the boundary is refused at load; the TypeScript and Python SDKs compile the same declaration to the same entry; the contract kit passes against the Deno worker as against the Python host (PP-02's checks and skips). |
 | PP-11 | Worker environment and identity: the environment is the allowlist (+ declared `pass_env`/`env`), never `BULDOZ_PASSPHRASE` or another provider's credentials; `UpdateCredentials` is never sent; `whoami` answers the static principal and the identity check passes; calls are recorded with their phase. |
-| PP-12 | `bdz.Command`: create runs the argv once (exit 0), second plan empty; a `triggers` change plans a replace naming the trigger; with `update=` an input change runs only the update command; without it, any change replaces; node removed from the program → the delete command from the row runs; string form goes through the shell, argv form does not; a callable outside the `code` dirs is refused. |
+| PP-12 | `bdz.Command`: create runs the argv once (exit 0), second plan empty; a `triggers` change plans a replace naming the trigger (`trigger <n> (<label>) changed`, one hash per trigger in the row; an old single-hash row: "some trigger changed" once); with `update=` an input change runs only the update command; without it, any change replaces; node removed from the program → the delete command from the row runs, with its `environment`'s secret refs resolved again; string form goes through the shell, argv form does not; a callable outside the `code` dirs is refused. The TypeScript wrapper gives the Python wrapper's IR (front-end cases `command-*`). |
 | PP-13 | `bdz.Command` interrupted: worker killed mid-create → recover closes the entry `abandoned`, row `tainted`, **nothing re-run by recover** (call log); the next plan shows `replace (action interrupted)` and the apply runs delete then create; a non-zero exit is `Fatal` with the redacted stderr tail; the deadline kills a hanging command. |
-| PP-14 | `bdz.Command` outputs: `stdout`/`stderr` stored as digests only (never the text), shown with `-v`, `(sensitive)` when marked; a ref to them is refused at synth with the data-source / real-provider nudge; a secret in `environment` is HMAC in `applied_inputs` and absent from logs. |
+| PP-14 | `bdz.Command` outputs: `stdout`/`stderr` stored as digests only (never the text), shown folded under the action (last 5 lines) and whole with `-v`, `(sensitive)` when marked; a ref to them is refused at synth with the data-source / real-provider nudge; a secret in `environment` is HMAC in `applied_inputs` and absent from logs. |
 
 ## Build order
 
@@ -926,22 +1013,24 @@ spec deltas and the FE-18 text land with the step that implements them.
 | PP3 | Enforcement: plan pin + apply refusal, `--locked` refusal before spawn, import boundary, Python guard allowances, worker environment, secrets | buldoz, buldoz-python | PP-04, PP-05, PP-09, PP-10 (Python), PP-11 |
 | PP4 | `bdz.Command` (built-in provider, front-end wrapper, callables via `code`), migration notes in the SDK docs; 12 § B9 and FE-18 final text | buldoz-python, buldoz | PP-12, PP-13, PP-14 |
 | PP5 | Deno project providers: host under Deno, allowance flags, buldoz-javascript surface — **done** (the "(PP5, as implemented)" notes) | buldoz-javascript, buldoz | PP-10 (Deno) |
+| 12-23 | The PP4/PP5 open questions decided 12-23: delete secrets, folded output and action tags, per-trigger hashes, sealing `sensitive_paths` outputs, the TypeScript `Command` wrapper, Deno's `deno.lock` check | buldoz, buldoz-python, buldoz-javascript | PP-10, PP-12, PP-14, SC-02 |
 
 **Open questions (PP5)** (PP5-1, the worker's shape, and PP5-3, `pass_env`
 and `allow.env`, were decided 12-22: the native host, a passed variable is
-readable):
+readable; PP5-2 and PP5-4 were decided 12-23):
 
-2. *`bdz.Command` from a Deno program.* The built-in runs on Python (its
-   code is the Python SDK's); a Deno program can use its raw class
-   (`b.providers.cmd.Command`) but has no `Command` wrapper (the
-   `replace_on_paths` / `triggers` / callable sugar of
-   `buldoz.command.Command`). A TypeScript wrapper — and whether a Deno
-   built-in (callables from TypeScript `code` dirs) is wanted — is open.
-4. *Remote modules.* A provider importing `jsr:`/`npm:`/`https:` modules
-   loads them from `DENO_DIR` (`--cached-only`, Deno's default import
-   hosts); not measured in the suite (no network). `--no-lock` means Deno
-   does not check them against `deno.lock` (the `deps` hash pins the file,
-   not the cache — the stated limitation).
+2. *`bdz.Command` from a Deno program.* **Decided:** a TypeScript
+   `Command` wrapper with the Python wrapper's sugar (argv and shell
+   forms, `triggers`, `replace_on_paths`, update/delete commands,
+   `environment`, `dir`, `additionalSecretOutputs`) and **no TypeScript
+   callables** — no Deno built-in host
+   ([§ `bdz.Command`](#bdzcommand-the-first-built-in)).
+4. *Remote modules.* **Decided:** the Deno worker runs with
+   `--lock=<root>/deno.lock --frozen` instead of `--no-lock`: a cached
+   module that does not match the lock is refused; without a `deno.lock`
+   remote imports are refused and local-only providers run
+   ([§ Allowances](#allowances)). Measured in the suite with a crafted
+   cache entry (no network).
 
 **Parity with the Python host (PP5)**: the contract kit passes the same
 checks (late tag and LRO skipped by both: no such role for a project
@@ -976,3 +1065,11 @@ and the broker are as minimal as the Python SDK's.
    is the provider process: the go-plugin handshake, AutoMTLS and the
    provider protocol are served by `@buldoz-dev/buldoz/provider-host`
    itself (§ The worker).
+6. **(12-23) The PP4 and PP5 open questions.** A project provider's
+   delete gets the row's secret refs re-resolved (PP4-1); each command's
+   output is folded under its action, captured engine side (PP4-2); the
+   row keeps one hash per trigger and the reason names it (PP4-3); the
+   executor seals every output named by `sensitive_paths`, for every
+   provider (PP4-4); a TypeScript `Command` wrapper without callables
+   (PP5-2); the Deno worker checks remote modules against `deno.lock`
+   (PP5-4).

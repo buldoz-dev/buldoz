@@ -286,7 +286,36 @@ def test_en04_replace_on_value_change_replaces():
     from buldoz_core import digest
 
     rows[0]["data"]["replace_on_hash"] = digest(["image-0"])
-    assert [k for k, _ in kinds(plan(the_ir, rows))] == ["replace.create", "replace.delete"]
+    p = plan(the_ir, rows)
+    assert [k for k, _ in kinds(p)] == ["replace.create", "replace.delete"]
+    # a row written before per-trigger hashes (03 replace_on_hash): one change, unnamed
+    assert by_address(p, "s", "replace.create")[0]["reason"].startswith("some trigger changed")
+    rows[0]["data"]["replace_on_hash"] = digest(["image-1"])
+    assert plan(the_ir, rows)["actions"] == []
+
+
+def test_en04_replace_on_reason_names_the_trigger_that_changed():
+    """19 PP4 open question 3 (decided 12-23): one digest per entry
+    (``replace_on_hashes``): the reason names the trigger by its position and
+    what it is (a ref by its address and path, a literal by its JSON)."""
+    from buldoz_core import digest
+
+    lifecycle = {"replace_on": ["image-1", {"$t": "ref", "address": "t", "path": ["Endpoint"]}]}
+    the_ir = ir(node("t", "Tagged", {"Name": "t1"}), node("s", "Single", {"Name": "s1", "Value": "v"},
+                                                         lifecycle=lifecycle))
+    rows = baseline(the_ir)
+    s = next(r for r in rows if r["address"] == "s")
+    endpoint = next(r for r in rows if r["address"] == "t")["data"]["observed"]["Endpoint"]
+    s["data"]["replace_on_hashes"] = [digest("image-1"), digest(endpoint)]
+    assert plan(the_ir, rows)["actions"] == []
+    s["data"]["replace_on_hashes"] = [digest("image-0"), digest(endpoint)]
+    assert by_address(plan(the_ir, rows), "s", "replace.create")[0]["reason"] == 'trigger 1 ("image-1") changed'
+    s["data"]["replace_on_hashes"] = [digest("image-1"), digest("old-endpoint")]
+    assert by_address(plan(the_ir, rows), "s", "replace.create")[0]["reason"] == "trigger 2 (t.Endpoint) changed"
+    s["data"]["replace_on_hashes"] = [digest("image-1")]
+    assert by_address(plan(the_ir, rows), "s", "replace.create")[0]["reason"] == "trigger 2 (t.Endpoint) added"
+    s["data"]["replace_on_hashes"] = [digest("image-1"), digest(endpoint), digest("x")]
+    assert by_address(plan(the_ir, rows), "s", "replace.create")[0]["reason"] == "trigger 3 removed"
 
 
 def test_en04_literal_natural_key_replaces_delete_first():

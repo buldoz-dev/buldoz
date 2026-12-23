@@ -43,7 +43,7 @@ phase). A `--no-secrets` plan cannot seal them and is refused as a file
 | `inputs` | `ir_hash` (semantic), `lock_hash`, `registries`, `providers` (binary hash per backend kind, from the lock file, [13](13-cli-config.md#providers): for a plain Terraform provider installed from a registry, **◆ proposal** (tf-aws step 2), this platform's archive hash in `buldoz.lock` — the installer checked the cached executable against it, so neither plan nor apply hashes the executable; for a provider given as a command, the hash of its binary), engine version, `strict`, `refresh` mode, `no_secrets` (planned with `--no-secrets`: empty secret preconditions are intended). Apply refuses to start a provider binary whose hash differs. |
 | `registry` | The registry entries this plan uses (types of its actions and of the rows it read, their normalizers), each with its entry hash; apply checks each entry against its hash (and the entry schema), only namespaces pinned in `inputs.registries`, and never needs the bundle or overlays on disk ([11](11-registry-format.md#build-output-bundle)). **(FN4)** Also, keyed by function ref, the function entries of the `fn` values left for apply (§ Unknowns), checked against their hash, function-entry.schema.json and its semantic rules ([20 § Unknowns](20-provider-functions.md#unknowns)). |
 | `backends` | The backend instances of the actions and state rows, `{id: {kind, config}}` as in the IR: apply has no program to read them from. |
-| `nodes` | Per acted IR node, what the executor needs **without property values**: `type`, `lifecycle` (without `replace_on`), `replace_on` resolved to plan values (its hash is the row's `replace_on_hash`), `deps`, `refs` (addresses referenced per property, for registry consistency pairs), `sinks`, `adopt`. |
+| `nodes` | Per acted IR node, what the executor needs **without property values**: `type`, `lifecycle` (without `replace_on`), `replace_on` resolved to plan values (each entry's hash is the row's `replace_on_hashes` at its index), `deps`, `refs` (addresses referenced per property, for registry consistency pairs), `sinks`, `adopt`, **(decided 12-23)** `sensitive_paths` (the node's program marks, sealed by the executor in what it records, [15 § Sensitivity](15-secrets.md#sensitivity)). |
 | `created_at`, `expires_at?` | `expires_at` optional (org policy); staleness does not depend on it. |
 | `preconditions` | See below. |
 | `actions` | The DAG. |
@@ -208,6 +208,20 @@ implementation settled:
   over the values its last apply returned), so the diff is desired vs
   applied, two-way, with no drift and no `--strict` finding; adopting one
   is `plan.not_observable`; its actions carry `not_observable`.
+- **Replacement triggers (decided 12-23, 19 PP4-3)**: each resolved
+  `lifecycle.replace_on` entry is compared with the row's
+  `replace_on_hashes` entry at its index (03); every entry that differs,
+  was added or was removed is a replace reason naming it —
+  `trigger <n> (<label>) changed`, `trigger <n> (<label>) added`,
+  `trigger <n> removed`, `<n>` 1-based, `<label>` the entry's ref
+  (`<address>.<path>`), `secret <ref>`, `sensitive` (an HMAC or `enc`
+  marker), or its value as JSON shortened to 40 characters (plan output:
+  `replace: trigger 2 (db.endpoint) changed`). A row written before
+  per-entry hashes (one `replace_on_hash`) gives the single reason `some
+  trigger changed (the row keeps one hash for all of them; written per
+  trigger from this apply)` when the whole list's hash differs; the apply
+  writes `replace_on_hashes` (any action writing the row) and drops the old
+  column. An unknown entry raises the envelope as before.
 - **Tainted rows**: `replace` with reason `tainted`; **(PP2)** a row with
   `taint_reason` (03: `action interrupted`) is replaced with that reason,
   delete first whatever `create_before_destroy` says — the delete is the
@@ -357,7 +371,8 @@ replace visible; the next plan carries it out. "Larger" is judged by
 re-diffing the resource with the concrete values (same `diff_node` as the
 planner) against the row; paths are compared by prefix with the plan's
 `diff`. A `replace_on` value that was unknown is compared with the row's
-`replace_on_hash`. For a plain provider's type **(step 5 of tf-aws)** the
+`replace_on_hashes` entry at its index (a row with the old single
+`replace_on_hash`: the whole list against it, "some trigger changed"). For a plain provider's type **(step 5 of tf-aws)** the
 re-diff is completed by the provider's plan of the concrete values (its
 `requires_replace` is a replace, the paths it plans as they are drop out,
 as at plan time), and every update — unknowns or not — is planned by the

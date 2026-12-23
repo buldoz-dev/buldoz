@@ -28,6 +28,7 @@ __all__ = [
     "MISSING",
     "carry_enc",
     "expand",
+    "keep_sealed",
     "get_at",
     "is_marker",
     "marker_paths",
@@ -243,6 +244,32 @@ def carry_enc(observed: Mapping[str, Any], previous: Mapping[str, Any] | None) -
     out = copy.deepcopy(dict(observed))
     for path, field in missing:
         set_at(out, path, copy.deepcopy(field), create=True)
+    return out
+
+
+def keep_sealed(observed: Mapping[str, Any], previous: Mapping[str, Any] | None,
+                hmac_key: tuple[str, bytes] | None) -> dict[str, Any]:
+    """A value the row holds sealed (an ``enc`` field: a generated secret, or
+    an output the program or the provider marks, 15 § Sensitivity) that a read
+    returns in clear is never stored in clear: the same value (its HMAC equals
+    the field's) keeps the field; another one becomes its HMAC (19 PP4 open
+    question 4, decided 12-23)."""
+    from .crypto import enc_fields
+    from .knowledge import hmac_value
+
+    fields = [(p, f) for p, f in enc_fields(previous or {}) if p]
+    found = [(p, f, v) for p, f in fields
+             if (v := get_at(observed, p)) is not MISSING and v is not None and not is_marker(v)]
+    if not found:
+        return dict(observed)
+    out = copy.deepcopy(dict(observed))
+    for path, field, value in found:
+        if _no_key(hmac_key):
+            set_at(out, path, copy.deepcopy(field))
+            continue
+        masked = hmac_value(*hmac_key, value)
+        same = field.get("hk") == masked["k"] and field.get("h") == masked["v"]
+        set_at(out, path, copy.deepcopy(field) if same else masked)
     return out
 
 

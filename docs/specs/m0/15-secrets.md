@@ -44,6 +44,17 @@ compared with `A`'s HMAC), was cached in clear in `observed` (rows, so
 drift's `observed`). **Migration**: row schema 2
 ([03 § Migrations](03-state.md#migrations)).
 
+**(decided 12-23, [19](19-project-providers.md#secrets) PP4-4)** The
+program's `sensitive_paths` (`additional_secret_outputs`) hold for
+**outputs** too, for every provider: the executor seals an output a node's
+`sensitive_paths` names in what it records — the apply's response, an
+observation (refresh included: a previous `enc` copy is kept while its
+HMAC still matches the observed value), the row — as an encrypted field
+(generated class) whether or not the provider marks it and whether or not
+the engine sent it; the plan artifact's `nodes` carry the paths so a plan
+file applies the same. A value already sealed (an `enc` field the provider
+asked for, `project.Secret`) is not sealed twice.
+
 The mark can only be removed explicitly in the program, with
 `nonsensitive(value)` ([12](12-frontend.md)); the plan lists every
 `nonsensitive` use with its origin, and the journal records it.

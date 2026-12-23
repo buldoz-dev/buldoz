@@ -94,7 +94,16 @@ from .knowledge import mask_echoes
 from .markers import encode
 from .normalize import nested_defaults, normalize_property
 from .progress import OFF
-from .sensitive import is_marker, marker_paths, registry_sensitive, scrub, strip_paths
+from .sensitive import (
+    MISSING,
+    get_at,
+    is_marker,
+    keep_sealed,
+    marker_paths,
+    registry_sensitive,
+    scrub,
+    strip_paths,
+)
 
 __all__ = ["DEFAULT_MAX_AGE", "cached_observation", "not_observable", "not_observable_observation",
            "observation_hash", "observe", "observe_children", "parse_duration"]
@@ -189,6 +198,18 @@ def _scrub(props: Mapping[str, Any], sensitive: list[list[Any]], hmac_key: tuple
     below the top level hashed its whole top-level property's first segment
     only when that was all — the nested value stayed in clear)."""
     return scrub(props, [*sensitive, *registry_sensitive(entry or {})], hmac_key, previous)
+
+
+def _program_marks(node: Mapping[str, Any] | None, applied: Mapping[str, Any] | None) -> list[list[Any]]:
+    """15 § Sensitivity: the node's ``sensitive_paths`` over what the engine
+    did not send (outputs: PP4 open question 4, decided 12-23) — a read never
+    stores in clear what the executor sealed. A sent value is the echo rule's
+    (``mask_echoes``, with its ref)."""
+    out = []
+    for path in (node or {}).get("sensitive_paths") or []:
+        if path and get_at(applied or {}, tuple(path)) in (MISSING, None):
+            out.append(list(path))
+    return out
 
 
 def observe(
@@ -300,7 +321,12 @@ def observe(
 
         def record(address: str, obs: Mapping[str, Any]) -> None:
             item = {
-                "properties": mask_echoes(_scrub(obs["properties"], obs.get("sensitive_paths", []), hmac_key,
+                "properties": mask_echoes(_scrub(keep_sealed(obs["properties"],
+                                                             (rows.get(address) or {}).get("observed"), hmac_key),
+                                                 [*obs.get("sensitive_paths", []),
+                                                  *_program_marks(nodes.get(address),
+                                                                  (rows.get(address) or {}).get("applied_inputs"))],
+                                                 hmac_key,
                                                  (rows.get(address) or {}).get("observed"), entry),
                                           (rows.get(address) or {}).get("applied_inputs"), hmac_key,
                                           previous=(rows.get(address) or {}).get("observed")),

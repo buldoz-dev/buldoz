@@ -293,9 +293,16 @@ deadline: …                    # from lifecycle.timeouts
   absent: the row of a not-observable type whose create was interrupted
   has none, and its cleanup delete still runs (19 § Not observable
   resources). A plain provider gets no `prior` on delete (its layer reads
-  the object). A provider that ignores it loses nothing.
+  the object). A provider that ignores it loses nothing. **(decided 12-23,
+  19 PP4-1)** `prior.applied` keeps sensitive values as HMAC markers —
+  except in a **project provider's** delete: the engine re-resolves each
+  marker that keeps its `ref` through the run's secret store at delete
+  time and sends the plaintext, in memory only (a delete command gets its
+  secrets back; [19 § Secrets](19-project-providers.md#secrets)). A ref
+  that cannot be resolved fails the delete (`Fatal`, `SecretUnavailable`).
 - **Nested members ◆** (O-20 of buldoz-aws, 12-18). `prior.applied` is the
-  row's `applied_inputs` (sensitive values as their HMAC markers; empty after
+  row's `applied_inputs` (sensitive values as their HMAC markers, but see
+  the delete of a project provider above; empty after
   a rebuild or an import: `applied_unknown`). A provider whose change
   detection keeps the observed members of an object the program does not
   name (03 § three-way diff: `D=· A=·` is another's) tells them from the

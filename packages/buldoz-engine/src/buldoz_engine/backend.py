@@ -134,6 +134,8 @@ class ProviderError(Exception):
         # create-then-tag type, a plain provider's read-back after the create):
         # the object's identifier, whatever the type's tagging (05 § apply, F5).
         self.identifier = identifier
+        # a project worker's lines while it served the call (19 § The worker)
+        self.output: list[str] = []
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"class": self.error_class, "message": self.message,
@@ -187,6 +189,8 @@ class Done:
     # plain providers: the planned state the provider applied (unknowns as
     # {"$t": "unknown"}); the post-apply check takes its spelling as intended
     planned: dict[str, Any] | None = None
+    # a project worker's lines while it served the call (19 § The worker)
+    output: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -194,6 +198,7 @@ class Pending:
     lro_token: str
     identifier: Any
     retry_after: float
+    output: list[str] = field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -463,6 +468,8 @@ class BackendClient:
         self.read_retry = ReadRetry()
         # 13 § Status line: the run's reporter (a re-read's pause shows as a warning)
         self.progress: Any = OFF
+        # 19 § The worker: a project worker's lines per Apply (project_providers.ActionLines)
+        self._action_lines: Any = None
 
     @property
     def binary_hash(self) -> str:
@@ -534,6 +541,12 @@ class BackendClient:
                 if self._overlay is None and "could not connect" in str(exc):
                     # the AutoMTLS handshake a plain Terraform provider cannot complete
                     raise PlainProviderUnsupported(f"{exc}: {self._no_overlay()}") from None
+                if self.project:
+                    from .project_providers import deno_lock_hint
+
+                    hint = deno_lock_hint(str(exc))  # a Deno worker's lock check (19 § Import boundary)
+                    if hint:
+                        raise PluginError(f"{exc}{hint}") from None
                 raise
         self._stub = perf.wrap_stub(pb_grpc.ExtensionStub(self._client.channel))
         with perf.phase("provider.describe"):
@@ -556,9 +569,11 @@ class BackendClient:
         """19 § The worker: a project worker's output becomes log lines."""
         if not self.project:
             return {}
-        from .project_providers import worker_output
+        from .project_providers import ActionLines, worker_output
 
-        return {"on_stderr": worker_output(self.kind)}
+        if self._action_lines is None:
+            self._action_lines = ActionLines()
+        return {"on_stderr": worker_output(self.kind, self._action_lines)}
 
     def close(self) -> None:
         if self._plain is not None:
@@ -991,11 +1006,25 @@ class BackendClient:
             req.identifier.CopyFrom(_jv(identifier))
         if deadline is not None:
             req.deadline.CopyFrom(_ts(deadline))
+        lines = self._action_lines if self.project else None
+        tag = lines.open(client_token) if lines is not None else None
+        answered = False
         try:
             answer = self.stub.Apply(req, timeout=mutation_timeout(self._timeout, deadline))
+            answered = True
         except grpc.RpcError as exc:
-            raise mutation_rpc_error("Apply", exc) from None
-        return _operation(answer)
+            error = mutation_rpc_error("Apply", exc)
+            error.output = lines.close(tag, answered=False) if lines is not None else []
+            raise error from None
+        output = lines.close(tag, answered=answered) if lines is not None else []
+        try:
+            result = _operation(answer)
+        except ProviderError as exc:
+            exc.output = output  # 19 § The worker: shown under the failed action
+            raise
+        if output:
+            result.output = output  # the apply output folds them under the action (19 PP4-2)
+        return result
 
     def plan_resource(self, backend_id: str, config: Mapping[str, Any], *, type_name: str,
                       desired: Mapping[str, Any], identifier: Any = None, prior: Mapping[str, Any] | None = None,
