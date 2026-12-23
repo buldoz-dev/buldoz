@@ -62,7 +62,9 @@ concurrency:                      # the executor's per-backend limits
 ```
 
 The executor owns rate limiting and concurrency; backends report `Throttled`
-and never sleep-retry internally.
+and never sleep-retry internally — over the extension. A provider's
+tfplugin6 surface does retry inside ([§ Errors in fallback](#errors-in-fallback),
+Retries inside).
 
 **◆ Proposal** (2026-12-18) — `types[t].registry` (`TypeInfo.registry_entry_hash`)
 is the entry hash ([11](11-registry-format.md#build-output-bundle)) of the
@@ -653,6 +655,41 @@ table** (curated overlay: regexes over summary/detail → class); unmatched →
 `Transient` are rarely seen; the executor only limits concurrency for them,
 it cannot drive rates (no AIMD).
 
+**◆ Retries inside** (proposal, real AWS 12-23: IAM answered a plain
+update `Throttling (Rate exceeded)`, which came back as the kit's failed
+lifecycle). tfplugin6 carries no client token, so nobody sends an
+`ApplyResourceChange` again (Terraform does not, nor does the contract kit,
+07 CF-02): a provider's tfplugin6 surface **must** retry inside what its
+cloud clients do not. A Buldoz provider's clients do not retry (over the
+extension the engine does, [§ Executor details](#error-taxonomy)), so the
+SDK's plain surface (buldoz-python `buldoz_provider.plain`) sends a failed
+cloud call again — that call, not the whole RPC —, in every RPC that calls
+the cloud (`ReadResource`, `ApplyResourceChange`, `ImportResourceState`,
+`ListResource`, `ReadDataSource`; `PlanResourceChange` calls none):
+
+- `Throttled`: always, a create included — a throttled request (429,
+  `Throttling*`, `RequestLimitExceeded`, `SlowDown`…, whatever the provider
+  classifies `Throttled`) was refused, not carried out;
+- `Transient` (the request may have been carried out): only where a resend
+  makes no second object, as the kit decides it — reads (`read`, `list`,
+  `poll`, `whoami`), put-style writes (`update`, `tag`, `untag`) and
+  deletes (one answering `NotFound` after a lost answer is a success); never
+  a create (no client token reaches the plain surface, and the lookup before
+  a resend needs the engine's markers), nor an error asking for a credential
+  refresh (only the caller can refresh); at most 3 resends.
+
+Each pause is the error's `retry_after`, else uniform in `[0, min(4 s,
+0.25 s · 2^n)]` (the kit's pauses, the executor's full jitter), within 60 s
+per call (the kit's budget) and never past the RPC's gRPC deadline less
+2 s (the engine's call timeout: its answer must reach the engine); a pause
+that would end past either is not taken. The last error is then the
+diagnostic, its summary unchanged (what the pattern table classifies), its
+detail ending `(gave up after N attempts in S s)`. The engine's own retries
+of what the table classifies (§ Executor details, [§ observe](#observerequests--stream-of-observation)
+read retries) are unchanged: they meet only what outlasted the provider's.
+The extension never retries inside: its engine retries, and drives the rates
+(AIMD).
+
 **◆** (simulation finding F5; plain mode, seeds 23 and 40) A create's
 `ApplyResourceChange` answering error diagnostics **and** a non-null new
 state made the object (Terraform keeps it in state, tainted): the error
@@ -713,8 +750,9 @@ complete), the base's curated per-type keys winning. No new overlay key.
 
 A Buldoz provider implements **both** services completely. Through plain
 tfplugin6 it behaves like any Terraform provider: `ApplyResourceChange` waits
-for LROs internally, composites run all steps in one call, errors become
-diagnostics. So the native AWS provider is usable from OpenTofu/Terraform
+for LROs internally, composites run all steps in one call, throttled cloud
+calls are sent again inside ([§ Errors in fallback](#errors-in-fallback)),
+errors become diagnostics. So the native AWS provider is usable from OpenTofu/Terraform
 unchanged, and the engine never needs a second code path for it.
 
 ### Proto sources

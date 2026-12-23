@@ -68,18 +68,27 @@ def test_cf02_throttled_answers_are_asked_again(check, provider, driver, control
     RequestThrottled`` diagnostic). The kit calls the provider as the engine
     does: a throttled answer is asked again after its ``retry_after`` (the
     error-class checks still see an injected Throttled: test_cf02_*_mode).
-    Answers taken as they come, the same provider fails the check. Plain mode:
-    searches only (the night's case); a create whose read-back is throttled
-    fails its ApplyResourceChange, which the kit never asks again."""
-    ops = ("read", "list")
+    Answers taken as they come, the same provider fails the check. Plain mode
+    (real AWS 12-23, 05 § Errors in fallback: Retries inside): the provider
+    sends a throttled call again itself, so the check passes with the kit
+    asking nothing again — a create whose read-back is throttled included,
+    an ApplyResourceChange the kit never asks again."""
     if check is plain_check_lifecycle:
         control.control("extension", on=False)
-        ops = ("list",)
-    make = PlainKit if check is plain_check_lifecycle else Kit
+        calls = control.control("calls")
+        since = calls[-1]["seq"] if calls else 0
+        _throttle(control, 2, ("read", "list"))
+        kit = PlainKit(provider.channel, driver)
+        kit.retrying = False
+        check(kit)
+        sent = [c["op"] for c in control.control("calls", since=since) if c["type"] == "fake:Tagged"]
+        assert sent.count("read") >= 3 and sent.count("list") >= 3  # both throttled twice, sent again inside
+        return
+    ops = ("read", "list")
     _throttle(control, 2, ops)
-    check(make(provider.channel, driver))
+    check(Kit(provider.channel, driver))
     _throttle(control, 2, ops)
-    kit = make(provider.channel, driver)
+    kit = Kit(provider.channel, driver)
     kit.retrying = False
     with pytest.raises(ContractViolation):
         check(kit)
