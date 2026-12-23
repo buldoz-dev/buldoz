@@ -26,7 +26,7 @@ BACKEND = "fake.default"
 PASSWORD = SECRETS["env:DB_PASSWORD"]
 TOKEN = "literal-token-0123456789"
 CONFIG_KEYS = ("token", "owner", "with_open", "s_name", "with_sink", "with_lit", "with_cel", "region", "mode",
-               "fn_name")
+               "fn_name", "with_marked")
 DERIVED = (f"postgres://app:{PASSWORD}@db", f"x-{PASSWORD}")
 
 

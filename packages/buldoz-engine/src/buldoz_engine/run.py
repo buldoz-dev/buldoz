@@ -396,7 +396,7 @@ def _run(
         hello["previous_stacks"] = previous
 
     # Providers start while synth runs (inventories are read through them,
-    # resolve phase): `clients` waits for them on first use.
+    # resolve phase), after it under --locked: `clients` waits for them on first use.
     starting = _Starting(providers, registries)  # each provider gets the bundle the engine uses
     clients: Mapping[str, BackendClient] = starting
     all_backends: dict[str, Any] = dict(backends or {})
@@ -418,7 +418,11 @@ def _run(
             client.progress = progress
 
     starting.on_ready = ready
-    if not synth_only:  # `bdz synth` starts a provider only if the program needs one (#40)
+    # `bdz synth` starts a provider only if the program needs one (#40). Under
+    # --locked (strict mode) the providers start only once synth has passed the
+    # lock check (20 § Synth-time results, decided 12-23): a pull request that
+    # misses the lock spawns nothing; a normal run overlaps their start with synth.
+    if not synth_only and mode != "strict":
         starting.start()
     settings.setdefault("refresh_credentials", auth.refresh)
     settings.setdefault("fresh_credentials", auth.fresh)

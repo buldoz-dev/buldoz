@@ -150,11 +150,11 @@ def test_pp10_deno_default_flags_deny_everything(project, stand_in):
         worker = argv[-1]
         workers.add(worker)
         assert run["worker_tmp"] and Path(worker).parent.name.startswith("trb-")
-        for flag in ("--quiet", "--no-prompt", "--cached-only", "--no-lock", "--deny-run", "--deny-ffi",
-                     "--deny-sys", f"--config={project.root / 'deno.json'}"):
+        for flag in ("--quiet", "--no-prompt", "--cached-only", f"--lock={project.root / 'deno.lock'}", "--frozen",
+                     "--deny-run", "--deny-ffi", "--deny-sys", f"--config={project.root / 'deno.json'}"):
             assert flag in argv, flag
         assert not any(a.startswith(("--allow-run", "--allow-ffi", "--allow-sys", "--allow-all", "--allow-import"))
-                       or a == "-A" for a in argv), argv
+                       or a in ("-A", "--no-lock") for a in argv), argv
         socket_path, tmp = f"{worker}/plugin.sock", f"{worker}/tmp"
         assert _flag(argv, "--allow-net") == [f"unix:{socket_path}"]  # its own socket only
         assert _flag(argv, "--allow-read") == [socket_path, tmp, declaration, boundary]
@@ -405,6 +405,61 @@ def test_pp10_deno_import_boundary(deno_project):
 
     d.toml(extra=', code = ["shared"]')
     d.ok("plan")
+
+
+REMOTE = "https://deno.land/x/bdz_pp10_fake@1.0.0/mod.ts"
+REMOTE_SOURCE = 'export const COLOR = "green";\n'
+
+
+@needs_deno
+def test_pp10_deno_remote_modules_are_checked_against_deno_lock(deno_project):
+    """19 § Import boundary (PP5 open question 4, decided 12-23): the worker
+    runs with `--lock=<root>/deno.lock --frozen` — a remote module (here a
+    `https://deno.land/x/…` one, put in the run's Deno cache as Deno writes
+    it: no network) loads only as the project's deno.lock pins it: refused
+    without a deno.lock (local modules need none), loaded with the right
+    hash, refused again once the cached copy is tampered with."""
+    import hashlib
+    from urllib.parse import urlparse
+
+    d = deno_project
+    root = d.project.root
+    url = urlparse(REMOTE)
+    cached = d.project.cache / "deno" / "remote" / "https" / url.netloc / hashlib.sha256(url.path.encode()).hexdigest()
+    cached.parent.mkdir(parents=True)
+    footer = json.dumps({"headers": {"content-type": "application/typescript"}, "url": REMOTE, "time": 1798000000})
+
+    def cache(source: str) -> None:
+        cached.write_text(f"{source}\n// denoCacheMetadata={footer}", "utf-8")
+
+    cache(REMOTE_SOURCE)
+    mod = root / "providers" / "notes" / "mod.ts"
+    mod.write_text(f'import {{ COLOR }} from "{REMOTE}";\nconsole.error(`remote ${{COLOR}}`);\n'
+                   + mod.read_text("utf-8"), "utf-8")
+    d.program('notes.Note("a", text="hello")\n')
+    refused = d.bdz("plan")
+    message = refused.stdout + refused.stderr
+    assert refused.code != 0 and "lockfile is out of date" in message, message
+    assert "only as the project's deno.lock pins it" in message and "deno install" in message
+    assert not (root / "deno.lock").exists()  # --frozen: never written by the worker
+
+    # the project pins it the way a user does: Deno writes deno.lock (from the cache: no network)
+    import subprocess
+
+    subprocess.run([DENO, "install", "--quiet", "--cached-only", f"--config={root / 'deno.json'}", "--entrypoint",
+                    str(mod)], cwd=root,
+                   env={**os.environ, "DENO_DIR": str(d.project.cache / "deno")}, check=True, timeout=120)
+    pinned = json.loads((root / "deno.lock").read_text("utf-8"))["remote"]
+    assert pinned == {REMOTE: hashlib.sha256(REMOTE_SOURCE.encode()).hexdigest()}
+    planned = d.ok("plan", "-v")
+    assert "remote green" in planned.stdout + planned.stderr  # loaded, as pinned
+
+    cache(REMOTE_SOURCE.replace("green", "evil"))
+    tampered = d.bdz("plan")
+    message = tampered.stdout + tampered.stderr
+    assert tampered.code != 0 and "Integrity check failed" in message, message
+    assert "does not match the project's deno.lock" in message
+    assert "remote evil" not in message
 
 
 PY_TWIN = '''

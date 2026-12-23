@@ -201,6 +201,9 @@ class ActionOutcome:
     calls: int = 0
     note: str = ""  # narrowed: what the action came down to
     seconds: float | None = None  # wall time of the action, when it ran (◆ DX audit E5)
+    # a project worker's lines while it served the action's calls (19 § The
+    # worker, PP4-2): folded under the action in the apply output, not in to_dict
+    output: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         out = {"id": self.id, "address": self.address, "kind": self.kind, "status": self.status,
@@ -1181,6 +1184,39 @@ class Executor:
             out["private"] = base64.b64decode(row.data["private"])
         return out
 
+    def _project_delete_prior(self, address: str, prior: Mapping[str, Any]) -> dict[str, Any]:
+        """19 § Secrets (PP4 open question 1, decided 12-23): a project
+        provider's delete gets the row's secrets back. Each HMAC marker of
+        ``prior.applied`` that keeps its ``ref`` is resolved now — fetched at
+        delete time, in memory only, redacted, never stored — and one whose
+        plaintext this run holds (a sensitive literal the program still
+        declares) is given it. What cannot be re-resolved (a value derived
+        from secrets, ``refs``; a literal the program no longer declares)
+        stays its marker. A ref that cannot be resolved fails the delete
+        before any call, naming the ref (the row is kept)."""
+        applied = copy.deepcopy(dict(prior.get("applied") or {}))
+        for path in marker_paths(applied, ("hmac",)):
+            item = get_at(applied, path)
+            if not path or not isinstance(item, Mapping):
+                continue
+            ref = item.get("ref")
+            if isinstance(ref, str) and ref:
+                try:
+                    value = self.secrets[ref]
+                except KeyError:
+                    raise ProviderError(
+                        "Fatal", f"{address}: secret {ref} (applied input {'.'.join(map(str, path))}) cannot be "
+                        "resolved for its delete; a project provider's delete gets its secrets back at delete "
+                        "time (19 § Secrets)", code="SecretUnavailable") from None
+                self.redactor.add(value)
+            else:
+                with self._lock:
+                    if item.get("v") not in self._plain:
+                        continue
+                    value = self._plain[item["v"]]
+            set_at(applied, path, value)
+        return {**prior, "applied": applied}
+
     def _prepare(self, action: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
         """(what is sent, what is stored as applied_inputs)."""
         after = action.get("after") or {}
@@ -1238,6 +1274,8 @@ class Executor:
             prior = self._plain_prior(address, prior)  # SC-12 (a delete needs no prior secret)
         elif getattr(client, "plain", False) and op == "delete":
             prior = {}  # the plain layer reads the object it deletes
+        elif getattr(client, "project", False) and op == "delete":
+            prior = self._project_delete_prior(address, prior)  # 19 § Secrets (decided 12-23)
         markers = self._markers(backend_id, address) if ownership else None
         precondition_retried = False
         lost = [False]  # an attempt of this entry may have created the object (its answer was lost)
@@ -1276,10 +1314,13 @@ class Executor:
                                     client_token=self._client_token(address, "update", retag_step),
                                     deadline=self._wall(deadline))
             try:
-                return client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
-                                    identifier=identifier, step=step, prior=prior, ownership_tags=markers,
-                                    client_token=tokens[-1], deadline=self._wall(deadline))
+                result = client.apply(backend_id, config, op=op, type_name=type_name, desired=desired,
+                                      identifier=identifier, step=step, prior=prior, ownership_tags=markers,
+                                      client_token=tokens[-1], deadline=self._wall(deadline))
+                outcome.output.extend(getattr(result, "output", None) or [])
+                return result
             except ProviderError as exc:
+                outcome.output.extend(getattr(exc, "output", None) or [])
                 if op == "create" and exc.identifier is not None:
                     tagging[0] = exc.identifier  # made, its tag call failed: tagged by the next attempt
                     raise
@@ -1793,6 +1834,12 @@ class Executor:
         patterns = [tuple(p) for p in done.sensitive_paths if p]
         if type_name:
             patterns += self._sensitive_nested(type_name)
+        if address is not None:
+            # 15 § Sensitivity, PP4 open question 4 (decided 12-23): the program's
+            # marks too, for every provider — an output named by the node's
+            # sensitive_paths is sealed (generated: an `enc` field) even when the
+            # provider does not mark it; one it marks as well is sealed once
+            patterns += [tuple(p) for p in (self.nodes.get(address) or {}).get("sensitive_paths") or [] if p]
         paths = {p for pattern in patterns for p in expand(pattern, props)}
         paths |= {p for p in marker_paths(applied or {}, ("hmac",)) if get_at(props, p) is not None}
         stored: dict[str, Any] = copy.deepcopy(props) if paths else dict(props)
@@ -1814,6 +1861,10 @@ class Executor:
         return props, mask_echoes(stored, applied, self.hmac_key)
 
     def _set_result(self, address: str, props: Mapping[str, Any], sensitive: set[str]) -> None:
+        # the program's marks (15 § Sensitivity): a value late-bound from them
+        # is stored by its dependents as an HMAC, as one the provider marks
+        sensitive = set(sensitive) | {p[0] for p in (self.nodes.get(address) or {}).get("sensitive_paths") or []
+                                      if p}
         with self._lock:
             self._results[address] = {"props": dict(props), "sensitive": set(sensitive)}
 
@@ -1863,7 +1914,14 @@ class Executor:
             data["private"] = base64.b64encode(done.private).decode()
         replace_on = node.get("replace_on")
         if replace_on:
-            data["replace_on_hash"] = digest(self._fill(replace_on, address, for_send=False))
+            # one digest per entry (03 `replace_on_hashes`): the next plan names the
+            # trigger that changed (19 PP4-3); the whole-list hash of older rows goes
+            data["replace_on_hashes"] = [digest(self._fill(v, address, for_send=False, path=("lifecycle",
+                                                                                          "replace_on", i)))
+                                         for i, v in enumerate(replace_on)]
+        else:
+            data.pop("replace_on_hashes", None)
+        data.pop("replace_on_hash", None)
         if substeps is not None:
             data["substeps"] = dict(substeps)
         for transient in ("replacing", "move", "tombstone", "applied_unknown", "taint_reason"):
@@ -2393,9 +2451,15 @@ class Executor:
             knowledge=_Keyed(self.hmac_key), applied_unknown=bool(row.data.get("applied_unknown")),
         )
         if node.get("replace_on"):
-            previous = row.data.get("replace_on_hash")
-            if previous is not None and previous != digest(self._fill(node["replace_on"], address, for_send=False)):
-                result.replace_reasons.append("replace_on value changed")
+            filled = [self._fill(v, address, for_send=False, path=("lifecycle", "replace_on", i))
+                      for i, v in enumerate(node["replace_on"])]
+            hashes = row.data.get("replace_on_hashes")
+            if isinstance(hashes, list):
+                changed = [i + 1 for i, v in enumerate(filled) if i >= len(hashes) or hashes[i] != digest(v)]
+                changed += list(range(len(filled) + 1, len(hashes) + 1))
+                result.replace_reasons += [f"trigger {i} changed" for i in changed]
+            elif row.data.get("replace_on_hash") not in (None, digest(filled)):
+                result.replace_reasons.append("some trigger changed")
         client, _ = self._backend(action["backend"])
         if getattr(client, "plain", False) and not result.replace and result.entries and send is not None:
             # the plan dropped the paths the provider leaves as they are (tf-aws

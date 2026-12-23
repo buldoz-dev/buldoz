@@ -43,6 +43,7 @@ import datetime as _dt
 import functools
 import hashlib
 import heapq
+import json
 import os
 import re
 from collections.abc import Iterable, Mapping
@@ -644,8 +645,8 @@ def plan(
                 applied_unknown=bool(row.get("applied_unknown")),
             )
             replace_on = _replace_on_changed(node, row, knowledge)
-            if replace_on is True:
-                result.replace_reasons.append("replace_on value changed")
+            if isinstance(replace_on, list):  # the triggers that changed, named (19 PP4-3)
+                result.replace_reasons.extend(replace_on)
             elif replace_on:  # an uncertain unknown: may replace (08 § Unknowns)
                 result.uncertain_replace.append({"path": ["lifecycle", "replace_on"], "from": replace_on})
             diffs[address] = result
@@ -1281,20 +1282,62 @@ def _sendable(after: Mapping[str, Any], entry: Mapping[str, Any], knowledge: Kno
 
 
 def _replace_on_changed(node: Mapping[str, Any], row: Mapping[str, Any], knowledge: Knowledge) -> Any:
-    """True: the replace_on value changed. An unknown's source when it may
-    change (``certain: false``): the envelope is raised to replace. False otherwise."""
+    """The replace reasons of the ``replace_on`` entries that changed (a list,
+    empty when none did), or an unknown's source when one may change
+    (``certain: false``): the envelope is raised to replace.
+
+    The row keeps one digest per entry (03 ``replace_on_hashes``), so each
+    reason names its trigger — ``trigger 2 (db.endpoint) changed`` (19
+    PP4 open question 3, decided 12-23). A row written before keeps one
+    ``replace_on_hash`` over the whole list: it compares as a whole, and a
+    change is ``some trigger changed`` — once: the apply writes the row per
+    entry."""
     values = node.get("lifecycle", {}).get("replace_on")
     if not values:
-        return False
+        return []
     resolved = [knowledge.resolve_value(v, node["address"], ("lifecycle", "replace_on", i))
                 for i, v in enumerate(values)]
     unk, certain = certainty(knowledge, resolved)  # under a function call: may keep its value (20)
-    if unk:
-        if certain:
-            return True
+    if unk and not certain:
         return dict(unk["from"])
+    hashes = row.get("replace_on_hashes")
+    if isinstance(hashes, list):
+        reasons = []
+        for i, value in enumerate(resolved):
+            if i >= len(hashes):
+                reasons.append(f"trigger {i + 1} ({trigger_label(values[i])}) added")
+            elif certainty(knowledge, value)[1] or hashes[i] != digest(value):
+                reasons.append(f"trigger {i + 1} ({trigger_label(values[i])}) changed")
+        reasons += [f"trigger {i + 1} removed" for i in range(len(resolved), len(hashes))]
+        return reasons
     previous = row.get("replace_on_hash")
-    return previous is not None and previous != digest(resolved)
+    if previous is None and not unk:
+        return []  # never applied with replace_on: nothing to compare
+    if unk or previous != digest(resolved):
+        return ["some trigger changed (the row keeps one hash for all of them; written per trigger from this "
+                "apply)"]
+    return []
+
+
+def trigger_label(value: Any) -> str:
+    """A ``replace_on`` entry as a replace reason names it (19 PP4-3): a ref
+    by its address and path, a secret by its ref, a sensitive value as such,
+    a literal by its (short) JSON, an expression by its kind."""
+    if isinstance(value, Mapping):
+        tag = value.get("$t")
+        if tag == "ref":
+            return ".".join([str(value.get("address", "")), *(str(p) for p in value.get("path") or [])])
+        if tag == "secret":
+            return f"secret {value.get('ref', '')}"
+        if tag in ("hmac", "enc") or value.get("sensitive"):
+            return "sensitive"
+        if tag == "lit":
+            return trigger_label(value.get("v"))
+        if tag:
+            return {"interp": "a string expression", "cel": "a cel expression", "fn": f"{value.get('fn', 'fn')}()"
+                    }.get(tag, tag)
+    text = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return text if len(text) <= 40 else text[:39] + "…"
 
 
 def _mark_not_observable(actions: list[dict[str, Any]], entries: Mapping[str, Mapping[str, Any]],
@@ -1642,6 +1685,8 @@ def _apply_nodes(actions, nodes, knowledge, decisions) -> dict[str, Any]:
             item["refs"] = refs
         if node.get("sinks"):
             item["sinks"] = dict(node["sinks"])
+        if node.get("sensitive_paths"):  # sealed by the executor (15 § Sensitivity)
+            item["sensitive_paths"] = copy.deepcopy(node["sensitive_paths"])
         if node.get("adopt"):
             item["adopt"] = copy.deepcopy(node["adopt"])
         elif (decisions.get(address) or {}).get("unrecorded"):  # the observed object of a lost create

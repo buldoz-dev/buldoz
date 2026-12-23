@@ -98,6 +98,30 @@ def test_sc02_generated_secret_survives_rewrites(sec):
     assert sec.run(plan_only=True, token="literal-token-rotated-0001")["actions"] == []
 
 
+def test_sc02_an_output_the_program_marks_is_sealed_whatever_the_provider_says(sec):
+    """15 § Sensitivity, 19 PP4 open question 4 (decided 12-23): an output
+    named by the node's `sensitive_paths` (`additional_secret_outputs`) the
+    provider does not mark is sealed by the executor like a generated secret
+    (an `enc` field with its HMAC); a reference to it is stored as that HMAC;
+    a refresh never writes it in clear."""
+    assert sec.run(with_marked="1")["status"] == "finished"
+    rows = sec.state()
+    field = rows["marked"]["data"]["observed"]["Endpoint"]
+    assert _is(field, "enc")
+    (obj,) = [o for o in sec.control.control("objects", type="fake:Tagged")]
+    endpoint = obj["all_properties"]["Endpoint"]
+    with sec.session() as (keys, _view):
+        assert keys.decrypt(STACK, [keys.store_id, STACK, "marked", ["observed", "Endpoint"]], field) == endpoint
+    uses = rows["uses"]["data"]["applied_inputs"]["Value"]
+    assert _is(uses, "hmac") and uses["v"] == field["h"]
+    assert sec.run(refresh_only=True, with_marked="1")["status"] in ("finished", "refreshed")
+    after = sec.state()["marked"]["data"]["observed"]["Endpoint"]
+    assert _is(after, "enc") or (_is(after, "hmac") and after["v"] == field["h"])
+    assert sec.run(plan_only=True, with_marked="1")["actions"] == []
+    raw = b"".join(p.read_bytes() for p in Path(sec.store_path).parent.glob(Path(sec.store_path).name + "*"))
+    assert endpoint.encode() not in raw
+
+
 def test_a_plan_from_the_cache_is_not_stale_for_a_generated_secret_no_read_returns(sec):
     """08 apply step 5 (◆ review of 12-18): a plan served from the cache
     (`--refresh=none`, or `auto` within `max_age`) hashes the row's observation,

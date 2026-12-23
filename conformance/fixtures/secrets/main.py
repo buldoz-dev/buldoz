@@ -11,7 +11,10 @@
 Config keys: `token` (lit), `owner` (s), `with_open` ("0" drops `open`),
 `s_name` (renames `s`, aliased to its old address: a move inside the stack),
 `with_sink` ("1": `sunk`, a Secretive whose generated secret goes to a sink),
-`with_lit` ("0" drops `lit`: no sensitive literal left), `with_cel` ("0" drops `c`)."""
+`with_lit` ("0" drops `lit`: no sensitive literal left), `with_cel` ("0" drops `c`),
+`with_marked` ("1": `marked`, a Tagged whose `Endpoint` output the program marks
+sensitive — `additional_secret_outputs` — and the fake does not; `uses`
+references it)."""
 from buldoz import Config, Output, ResourceOptions, cel, nonsensitive
 from buldoz.providers import fake
 
@@ -30,3 +33,6 @@ if (config.get("with_open") or "1") == "1":
     fake.Single("open", name="sc-open", value=nonsensitive(Output.secret("visible-value-0123")))
 if (config.get("with_sink") or "0") == "1":
     fake.Secretive("sunk", owner="owner-2", password=pw, sinks={"secret": "ssm:fake.default@/sc/sunk"})
+if (config.get("with_marked") or "0") == "1":
+    marked = fake.Tagged("marked", name="sc-marked", opts=ResourceOptions(additional_secret_outputs=["endpoint"]))
+    fake.Single("uses", name="sc-uses", value=marked.endpoint)

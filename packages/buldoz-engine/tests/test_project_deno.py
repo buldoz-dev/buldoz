@@ -37,7 +37,10 @@ def _value(flags: list[str], name: str) -> list[str]:
 
 def test_default_flags_deny_everything_but_the_hosts_own_needs():
     flags = deno_flags(**BASE, allow={})
-    assert flags[:5] == ["--quiet", "--no-prompt", "--cached-only", "--no-lock", "--config=/p/deno.json"]
+    # the project's deno.lock checked, never written (19 § Import boundary, decided 12-23)
+    assert flags[:6] == ["--quiet", "--no-prompt", "--cached-only", "--lock=/p/deno.lock", "--frozen",
+                         "--config=/p/deno.json"]
+    assert "--no-lock" not in flags
     for flag in ("--deny-run", "--deny-ffi", "--deny-sys"):
         assert flag in flags
     # the host's socket: the only network access, the only path besides the temp dir it may write

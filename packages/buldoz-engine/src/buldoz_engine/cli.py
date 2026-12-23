@@ -315,12 +315,22 @@ def _stream_outcome(out: Output) -> Callable[[Any], None]:
     ends, in completion order, with its duration; the final report lists
     only the rest (blocked before starting, stale)."""
     def show(outcome: Any) -> None:
-        if out.json or outcome.status in ("pending", "stale"):
+        output = list(getattr(outcome, "output", None) or [])
+        if out.json:
+            # 19 § The worker (PP4-2): a project worker's lines are `log` events —
+            # live with -v (the engine's log lines), else here, naming the action
+            if not out.verbose:
+                for line in output:
+                    out.event("log", level="info", logger="buldoz.engine.project", message=line,
+                              action=outcome.id, address=outcome.address)
+            return
+        if outcome.status in ("pending", "stale"):
             return
         from .render import render_outcome
 
         out.streamed.add(outcome.id)
-        out.text(render_outcome(outcome.to_dict()))
+        # the folded tail of a project worker's lines; -v printed them all as they came
+        out.text(render_outcome(outcome.to_dict(), output=None if out.verbose else output))
 
     return show
 

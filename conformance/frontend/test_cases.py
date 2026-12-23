@@ -9,8 +9,12 @@ call sites') or an expected error code, and optionally ``lock.json`` (a lock
 file answering lookups). Each front-end repository holds one program per
 case in its language and a runner comparing its synth to the expectation.
 ``registries`` lists the bundles the case's ``hello`` carries: the fake
-bundle, and the engine's built-in ``buldoz`` functions bundle for cases
-calling ``buldoz.fn.*`` (20).
+bundle, the engine's built-in ``buldoz`` functions bundle for cases
+calling ``buldoz.fn.*`` (20), and ``cmd`` for ``bdz.Command`` cases (19 §
+bdz.Command): ``_registries/cmd``, the bundle of the provider SDK's
+``buldoz:command`` built-in compiled as namespace ``cmd``, which ``hello``
+marks ``{"project": true, "builtin": "command", "code": []}`` (``HELLO_MARKS``:
+every front-end's runner adds the same marks).
 
 Here: every fixture is well formed and its expected IR passes the engine's
 validation (shape + graph); then the pinned buldoz-python checkout's Python
@@ -36,7 +40,10 @@ from conftest import FIXTURES, SPECS, load_json
 CASES_DIR = FIXTURES / "frontend-cases"
 CASES = sorted(p.name for p in CASES_DIR.iterdir() if (p / "case.json").is_file())
 FAKE_BUNDLE = (SPECS / "fake-registry").resolve()
-BUNDLES = {"fake": FAKE_BUNDLE, "buldoz": Path(builtin_hello()["path"])}
+COMMAND_BUNDLE = (CASES_DIR / "_registries" / "cmd").resolve()
+BUNDLES = {"fake": FAKE_BUNDLE, "buldoz": Path(builtin_hello()["path"]), "cmd": COMMAND_BUNDLE}
+# what hello says of a case's registry besides its root and path (06 § Methods, 19)
+HELLO_MARKS = {"cmd": {"project": True, "builtin": "command", "code": []}}
 CASE_KEYS = {"covers", "summary", "program", "hello", "registries", "mode", "answers", "lock", "repeat", "expect"}
 ERROR_CODES = {"LockMiss", "LookupFailed", "InvalidIR", "NoEmit"}  # 06 codes a case may expect besides fe.*
 
@@ -69,7 +76,8 @@ def strip_call_origins(value):
 
 def hello_registries(case: dict) -> dict:
     """``hello.registries`` of a case: the bundles it lists (11, 20)."""
-    return {ns: {"root": load_json(BUNDLES[ns] / "manifest.json")["root"], "path": str(BUNDLES[ns])}
+    return {ns: {"root": load_json(BUNDLES[ns] / "manifest.json")["root"], "path": str(BUNDLES[ns]),
+                 **HELLO_MARKS.get(ns, {})}
             for ns in case["registries"]}
 
 
@@ -83,7 +91,7 @@ def test_case_is_well_formed(name):
     assert set(case) <= CASE_KEYS, set(case) - CASE_KEYS
     assert case["covers"] and case["summary"] and case["program"]
     assert set(case["hello"]) <= {"stack", "project", "config", "previous_stacks"}
-    assert case["registries"] in (["fake"], ["buldoz", "fake"])
+    assert case["registries"] in (["fake"], ["buldoz", "fake"], ["cmd"])
     assert case["mode"] in ("strict", "resolve")
     assert set(case.get("answers", {})) <= {"known", "stack_read", "lookup", "inventory", "secrets"}
     if "lock" in case:
@@ -110,8 +118,8 @@ def test_expected_ir_is_valid(name):
     assert adapter.validate_ir(ir) == []
     case = load_json(CASES_DIR / name / "case.json")
     roots = {ns: spec["root"] for ns, spec in hello_registries(case).items()}
-    assert ir["registries"]["fake"] == roots["fake"]
-    assert set(ir["registries"]) <= set(roots) and all(ir["registries"][ns] == roots[ns] for ns in ir["registries"])
+    assert ir["registries"] and set(ir["registries"]) <= set(roots)
+    assert all(ir["registries"][ns] == roots[ns] for ns in ir["registries"])
 
 
 @pytest.mark.parametrize("name", CASES)
@@ -147,6 +155,22 @@ def test_python_program_through_the_engine_host(name, tmp_path):
         runs.append(adapter.canonicalize(result["ir"]))
         assert semantic(result["ir"]) == load_json(CASES_DIR / name / expect["ir"])
     assert len(set(runs)) == 1  # repeat: byte-identical (SY-01)
+
+
+def test_the_command_bundle_is_the_sdks_builtin():
+    """``_registries/cmd`` is what the pinned provider SDK compiles for
+    ``buldoz:command`` (namespace ``cmd``): regenerate it when that changes
+    (``write_bundle(…, ns="cmd", version="sha256:" + "0" * 64, …)``)."""
+    from buldoz_core.registry import Bundle
+
+    pytest.importorskip("buldoz_provider")
+    from buldoz_provider.builtins import builtin
+    from buldoz_provider.host import collect_types
+    from buldoz_provider.project import compile_entries
+
+    entries = compile_entries(collect_types(builtin("buldoz:command").load()), "cmd")
+    bundle = Bundle.open(COMMAND_BUNDLE)
+    assert {t: dict(bundle.entry(t)) for t in bundle.index if "::" not in t} == entries
 
 
 def test_case_json_is_deterministic_pretty_json():

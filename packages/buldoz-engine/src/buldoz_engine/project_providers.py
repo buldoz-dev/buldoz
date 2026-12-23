@@ -50,8 +50,10 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import tempfile
+import threading
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -323,6 +325,7 @@ def write_declaration(kind: str, spec: Mapping[str, Any], root: Path) -> Path:
         "code": [str(root / str(c)) for c in spec.get("code") or []],
         "root": str(root),
         "allow": allow,  # enforced by the host's guard (19 § Allowances); Deno's flags (PP5)
+        "action_tags": True,  # each Apply's lines tagged, for the apply output (19 § The worker)
     }
     if spec.get("runtime") == "deno":
         declaration["runtime"] = "deno"
@@ -335,13 +338,16 @@ def write_declaration(kind: str, spec: Mapping[str, Any], root: Path) -> Path:
 
 
 def deno_flags(*, boundary: str, code: Iterable[str], declaration: str, allow: Mapping[str, Any], config: str,
-               passed: Iterable[str]) -> list[str]:
+               passed: Iterable[str], lock: str | None = None) -> list[str]:
     """The Deno worker's sandbox (19 § Allowances), after ``deno run``:
 
-    - always: no prompt, cached dependencies only (never a download), no
-      ``deno.lock`` written, the project's ``deno.json`` (its import map
-      resolves the host and the provider's imports), no FFI, no system
-      information;
+    - always: no prompt, cached dependencies only (never a download), the
+      project's ``deno.lock`` checked and never written (``--lock=<root>/
+      deno.lock --frozen``, decided 12-23: a cached remote module that does
+      not match it, or one it does not pin, is refused — without a
+      ``deno.lock`` only local modules load), the project's ``deno.json``
+      (its import map resolves the host and the provider's imports), no FFI,
+      no system information;
     - what the host itself needs, and nothing else: its socket
       (``net`` for ``unix:<worker>/plugin.sock``, ``read``/``write`` of that
       one path), the declaration file (``read``) and the go-plugin variables
@@ -373,7 +379,9 @@ def deno_flags(*, boundary: str, code: Iterable[str], declaration: str, allow: M
     for value in [*reads, *writes, *envs, *hosts]:
         if "," in value:  # Deno's permission lists are comma-separated, with no escape
             raise ValueError(f"a comma cannot be given to Deno's permission flags: {value}")
-    flags = ["--quiet", "--no-prompt", "--cached-only", "--no-lock", f"--config={config}", "--deny-ffi", "--deny-sys"]
+    lock = lock or str(Path(config).parent / "deno.lock")
+    flags = ["--quiet", "--no-prompt", "--cached-only", f"--lock={lock}", "--frozen", f"--config={config}",
+             "--deny-ffi", "--deny-sys"]
     flags.append("--allow-net" if net is True else f"--allow-net={','.join([f'unix:{socket}', *hosts])}")
     flags.append("--allow-run" if allow.get("run") is True else "--deny-run")
     flags += [f"--allow-read={','.join(_unique(reads))}", f"--allow-write={','.join(_unique(writes))}",
@@ -514,7 +522,8 @@ def _generate(kind: str, command: list[str], env: Mapping[str, str], fingerprint
                 client = launch(argv, env=child_env, versions=(6,), socket_dir=socket_dir,
                                 timeout=30.0, on_stderr=worker_output(kind))
             except PluginError as exc:
-                raise _config_error(f"[providers] {kind}: the worker failed to start: {exc}") from None
+                raise _config_error(f"[providers] {kind}: the worker failed to start: {exc}"
+                                    f"{deno_lock_hint(str(exc))}") from None
             try:
                 stub = pb_grpc.ExtensionStub(client.channel)
                 response = stub.Describe(pb.DescribeRequest(), timeout=30.0)
@@ -539,17 +548,99 @@ def _generate(kind: str, command: list[str], env: Mapping[str, str], fingerprint
     return _write_cached(kind, entries, fingerprint)
 
 
-def worker_output(kind: str) -> Any:
+def deno_lock_hint(message: str) -> str:
+    """19 § Import boundary (PP5-4, decided 12-23): what a Deno worker's
+    refusal by its ``--frozen`` lock check means, appended to the error."""
+    if "lockfile is out of date" in message:
+        return ("\n(19 § Import boundary: a Deno project provider loads a remote module — jsr:, npm:, https: — "
+                "only as the project's deno.lock pins it, and only local modules without a deno.lock. Pin it "
+                "with `deno install --entrypoint <the provider's mod.ts>` and commit deno.lock: the lock diff is "
+                "the review)")
+    if "Integrity check failed" in message:
+        return ("\n(19 § Import boundary: the cached copy of a remote module does not match the project's "
+                "deno.lock: refused. `deno install --reload --entrypoint <the provider's mod.ts>` fetches it again; a "
+                "deno.lock edited by hand is checked the same way)")
+    return ""
+
+
+class ActionLines:
+    """19 § The worker, PP4 open question 2 (decided 12-23): the engine's
+    capture of a project worker's lines per action, with no protocol change.
+
+    The engine asks the host for action tags (the declaration's
+    ``action_tags``): while it serves an ``Apply``, every line it writes
+    starts with ``[bdz:<tag>] `` (``<tag>``: the first 16 characters of the
+    request's ``client_token``) and the bare ``[bdz:<tag>]`` line ends it,
+    before the answer. ``open`` before the call, ``close`` after: the lines of
+    that call, once its end line arrived (the stderr pipe and the gRPC answer
+    race; bounded by ``END_WAIT``). A host that never writes the end line (an
+    older one) is waited for once; its untagged lines go to the one action in
+    flight, when there is exactly one."""
+
+    END_WAIT = 2.0
+    TAG_LEN = 16
+    _TAGGED = re.compile(r"^\[bdz:([0-9A-Za-z_-]{1,64})\](?: (.*))?$", re.S)
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._lines: dict[str, list[str]] = {}
+        self._ended: dict[str, threading.Event] = {}
+        self.tags = True  # the host writes end lines (False after one never came)
+
+    def open(self, client_token: str) -> str | None:
+        tag = (client_token or "")[:self.TAG_LEN]
+        if not tag:
+            return None
+        with self._lock:
+            self._lines[tag] = []
+            self._ended[tag] = threading.Event()
+        return tag
+
+    def close(self, tag: str | None, *, answered: bool) -> list[str]:
+        """The lines of the call tagged ``tag`` (none when it was not tagged)."""
+        if tag is None:
+            return []
+        ended = self._ended.get(tag)
+        if answered and self.tags and ended is not None and not ended.wait(self.END_WAIT):
+            self.tags = False  # the host does not tag: never wait again
+        with self._lock:
+            self._ended.pop(tag, None)
+            return self._lines.pop(tag, [])
+
+    def feed(self, line: str) -> str | None:
+        """One worker line: routed to its action; the text to log (the tag
+        removed), or None for an end line."""
+        found = self._TAGGED.match(line)
+        with self._lock:
+            if found is None:
+                if len(self._lines) == 1:
+                    next(iter(self._lines.values())).append(line)
+                return line
+            tag, text = found.group(1), found.group(2)
+            if text is None:
+                ended = self._ended.get(tag)
+                if ended is not None:
+                    ended.set()
+                return None
+            if tag in self._lines:
+                self._lines[tag].append(text)
+            return text
+
+
+def worker_output(kind: str, lines: ActionLines | None = None) -> Any:
     """19 § The worker: a project worker's stdout/stderr are captured as the
     engine's log lines (``-v`` shows them, redacted by the run's redactor,
-    15 § Redaction; the host already redacts the sensitive values it saw)."""
+    15 § Redaction; the host already redacts the sensitive values it saw),
+    and each ``Apply``'s lines kept for its action (``ActionLines``)."""
     import logging
 
     log = logging.getLogger("buldoz.engine.project")
 
     def emit(line: str) -> None:
-        text = line.rstrip("\n")
-        if text.strip():
+        text: str | None = line.rstrip("\n")
+        if lines is not None:
+            text = lines.feed(text)
+        if text is not None and text.strip():
             log.info("project provider %s: %s", kind, text)
 
     return emit
