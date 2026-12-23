@@ -108,6 +108,7 @@ Each table is marked **authoritative** (cannot be rebuilt from the cloud) or
 |---|---|
 | `store_id` | Random 128-bit ID, base32 lowercase (26 chars, fits every codec verbatim). The managed-by marker. |
 | `state_version` | Highest schema version written to this store. |
+| `layout_version` | ◆ **(12-23)** The backend's own storage layout, apart from `state_version` (which follows the row schema only). S3 only: absent or 1 = shard chains of snapshots, 2 = snapshots and deltas ([04 § Delta generations](04-state-store.md#delta-generations)). SQLite has none. Never copied by `bdz state copy` (the target keeps its own). |
 | `created_at` | |
 | `hmac_keys` | List of `{key_id, location, status: active|retired}`. Location is an SSM parameter or a KMS-encrypted blob reference — **never the key**. |
 | `dev_hmac_key` | **◆ Proposal** (security review, 2026-12-17) `{key_id, key}`: the HMAC key of a store **without store keys** (no KEK, [15 § Prototype decisions](15-secrets.md#prototype-decisions-step-14-proposals)), 32 random bytes made by `state init`, stored **in clear** — the one exception to "never the key", and why a KEK is required for real secrets. ◆ **(DX audit E2)** Removed when the store gets its first wrapped HMAC key ([15](15-secrets.md#prototype-decisions-step-14-proposals)): unused from then on, it would only keep the HMACs made under it testable by any reader of the store. |
@@ -600,3 +601,11 @@ After a rebuild, `A` is unknown: rows are `D` vs `O` only, differences shown as
   Rows rebuilt without their program, and registry marks below the top
   level, are not covered by the upgrade: the row's next write from a read
   (`bdz refresh`, an apply of it) rewrites them.
+- ◆ **Layout versions are separate** (decided 12-23): a change of a
+  backend's storage layout that leaves rows as they are never raises
+  `state_version`, so a store of another backend stays readable by the
+  previous engine. It raises that backend's `meta.layout_version` instead,
+  which the backend's `open` checks: a layout newer than the code knows is
+  refused (`VersionTooNew`, "layout_version N > supported M; upgrade
+  Buldoz"). Upgrades are lazy and forward-only too. First one: S3 delta
+  generations, layout 2 ([04](04-state-store.md#delta-generations)).

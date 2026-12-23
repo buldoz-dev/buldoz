@@ -475,6 +475,20 @@ def test_st12_newer_state_version_is_refused(store):
     # Row-level lazy migration (row_schema) is engine logic: MG-01, build-order step 14.
 
 
+def test_st12_s3_newer_layout_version_is_refused(store, store_kind):
+    """ST-12 (S3): a `meta.layout_version` newer than the implementation's S3
+    layout → `open` fails `VersionTooNew`, whatever the `state_version`."""
+    if store_kind != "s3":
+        pytest.skip("S3 layout only")
+    p = store()
+    current = p.call("meta")
+    assert current["meta"]["layout_version"] >= 2  # a new store starts with delta generations
+    meta = dict(current["meta"], layout_version=current["meta"]["layout_version"] + 1)
+    p.call("put_meta", meta=meta, expected_version=current["version"])
+    q = store()
+    assert code_of(q.call, "list_stacks") == "VersionTooNew"
+
+
 def test_put_meta_cas(store):
     p = store()
     current = p.call("meta")
@@ -736,3 +750,45 @@ def test_st22_documents_compare_and_set(store):
     for bad in ("", "/x", "a//b", "a/../b", "a b"):
         assert code_of(p.call, "get_doc", key=bad) == "BadRequest", bad
     assert "app" not in p.call("list_stacks")  # documents are not stacks
+
+
+# --------------------------------------------------------------------------- ST-23
+
+
+def test_st23_rows_fold_across_snapshots_and_concurrent_writers(spawn):
+    """ST-23: on S3 every shard generation is a snapshot or a delta (04 § S3
+    layout); with one shard and a snapshot every 2 deltas, 4 processes write,
+    update and delete rows concurrently: every process — and a fresh one —
+    sees exactly what was written, versions included. SQLite ignores the
+    layout settings and must give the same answers."""
+    init = spawn()
+    init.call("init", options={"settings": {"shards": 1, "snapshot_every": 2, "history_generations": 4}})
+    procs = [spawn() for _ in range(4)]
+    lease = procs[0].call("acquire", stack=STACK, subtree="", mode="exclusive", holder=holder("r"))
+
+    def work(i, p):
+        out = {}
+        for k in range(3):
+            address, version = f"w{i}/k{k}", None
+            for n in range(3):
+                version = p.call("put_resource", stack=STACK, address=address, data=row(n=n),
+                                 expected_version=version, fence=lease["fence"])["row_version"]
+            if k == 1:
+                p.call("delete_resource", stack=STACK, address=address, expected_version=version,
+                       fence=lease["fence"])
+            else:
+                out[address] = version
+        return out
+
+    results = _concurrently(procs, work)
+    expected = {}
+    for status, out in results:
+        assert status == "ok"
+        expected.update(out)
+    for p in [*procs, spawn()]:
+        rows = {r["address"]: r for r in p.call("list_resources", stack=STACK)}
+        assert {a: r["row_version"] for a, r in rows.items()} == expected
+        assert all(r["data"]["n"] == 2 for r in rows.values())
+        one = p.call("get_resource", stack=STACK, address="w3/k2")
+        assert one["row_version"] == 3 and one["data"]["n"] == 2
+        assert code_of(p.call, "get_resource", stack=STACK, address="w0/k1") == "NotFound"

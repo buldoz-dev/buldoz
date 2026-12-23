@@ -79,6 +79,17 @@ def _dump(url: str, stacks=("net", "app")) -> dict:
         store.close()
 
 
+def _layout_version(url: str) -> int | None:
+    """The store's backend layout version (S3 only), never copied."""
+    from buldoz_engine.cli import open_store
+
+    store = open_store(url, create=False)
+    try:
+        return store.meta()[0].get("layout_version")
+    finally:
+        store.close()
+
+
 def _routes(request, project):
     """(source url, target url, store flag for the source) of a route."""
     kind = request.param
@@ -146,6 +157,7 @@ def test_st19_copy_carries_rows_exports_readers_and_keys(project, route, monkeyp
     after = _dump(dst)
     assert after == before  # versions, tombstones, exports (and version), readers, keys
     assert _dump(src) == before  # the source is untouched
+    assert _layout_version(dst) == (2 if dst.startswith("s3://") else None)  # the target's own (04 § S3 layout)
 
     # the copy is the same store: no changes, the generated secret decrypts, a source plan file applies
     target = ["--store", dst]

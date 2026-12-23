@@ -213,7 +213,9 @@ def test_a_write_others_built_on_before_the_check_is_kept(url, monkeypatch):
             return getattr(real, name)
 
         def list_objects_v2(self, **kwargs):
-            if "StartAfter" in kwargs and not calls:  # the check after our PUT
+            # the check after our PUT (a shard read with a folded state lists
+            # StartAfter too, without MaxKeys)
+            if "StartAfter" in kwargs and "MaxKeys" in kwargs and not calls:
                 calls.append(1)
                 other.put_resource("s", "a", {"v": "B"}, 2, fence)
             return real.list_objects_v2(**kwargs)

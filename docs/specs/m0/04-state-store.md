@@ -182,7 +182,7 @@ s3://<bucket>/<prefix>/
   plans/<plan_hash>/<run_id>               plan_hash → run index (empty, create-only)
   stacks/<stack>/                          (a stack is a single name, never contains "/")
     leases/<gen>.json                      the lease record
-    shards/<shard>/<gen>.json              resource rows + fence floors
+    shards/<shard>/<gen>.json              resource rows + fence floors: a snapshot or a delta
     run-index/<run_id>                     runs with entries in this stack (empty, create-only)
     exports/<gen>.json                     export definitions (16)
     readers/<consumer>/<ver>.json          what that consumer read here (16)
@@ -199,7 +199,8 @@ numeric order.
   re-read and retry (the logical checks then decide between retrying and
   `Conflict`/`LeaseLost`). Exactly one writer wins each generation.
 - **Reading** the latest generation is a `LIST` of the object's prefix
-  (strongly consistent on S3) followed by a `GET` of the highest key. Old
+  (strongly consistent on S3) followed by a `GET` of the highest key (a
+  shard: and of what it folds onto, [below](#delta-generations)). Old
   generations are deleted best effort, keeping the last
   `settings.history_generations` (default 16); a reader whose `GET` races
   that deletion re-lists. The retained generations are the history
@@ -240,7 +241,7 @@ numeric order.
   creation (`meta.settings.shards`, default 16). One object per row would
   make `list_resources` cost one GET per resource (the Terraform slowness we
   avoid); one object per stack would make every concurrent write contend.
-- **Fence floors** live in every shard document (`floors: {subtree: fence}`),
+- **Fence floors** live in every shard generation (`floors: {subtree: fence}`),
   so a row write checks them in the same generation it creates. An
   exclusive `acquire` writes the lease record, then raises its subtree's
   floor in **all** `S` shards (a stale writer could otherwise create a new
@@ -261,6 +262,79 @@ numeric order.
   the next export generation; unlike row writes this check is not in the
   same object, which is acceptable because only a whole-stack lease holder
   writes exports.
+
+#### Delta generations
+
+◆ **Decided (2026-12-22; S3 `layout_version` 2, 12-23)**, option 1 of the
+[perf plan](../../plan/perf.md#s3-store-the-quadratic-shard-rewrite-delta-generations-implemented):
+a row write no longer rewrites its whole shard (N/S rows, so a first apply
+cost O(N²/S) bytes). Still within create-only generations:
+
+- **Two kinds of shard generation.** A **snapshot** is the whole document,
+  `{"floors": {subtree: fence}, "rows": {address: row}}` (exactly the layout
+  1 document). A **delta** is
+  `{"delta": {"base": b, "floors": {…}, "rows": {address: row | null}}}`:
+  the rows this write changes (`null`: deleted), the whole floor map in
+  force after it (the floors it checked, plus a raise), and `b`, the
+  generation of the latest snapshot, which every delta after that snapshot
+  names. A row is `{"data", "row_version", "content_version"}` in both. A
+  delta has neither `rows` nor `floors` at the top, so code that predates
+  deltas fails on one instead of taking it for the whole shard.
+- **Writing** `n + 1` is unchanged (read `n`, check, create `n + 1` with
+  `If-None-Match: *`), and so is fencing: the delta is created only after
+  the writer folded `n`, and carries the floors it checked, so the fence
+  check stays atomic with the row write. The first generation of a shard is
+  a snapshot; a writer writes a snapshot instead of a delta (its own change
+  included: compaction is the write itself, one PUT) once the deltas after
+  the latest snapshot number `settings.snapshot_every` (K, default 8) or
+  their bodies plus its own would pass `settings.snapshot_bytes` (B,
+  default 256 KiB). `snapshot_every: 0` writes snapshots only. Nothing
+  sits between a delta and a compaction for a crash to split: a writer that
+  dies leaves at most K deltas, and the next writer compacts.
+- **Compaction at `release`** (◆ decided 12-23): a writer that releases its lease also
+  creates, on each shard of that stack it left deltas in, a snapshot of the
+  newest state with no row change (skipped where the newest is already a
+  snapshot), so the next reader — a plan, usually — needs one GET a shard.
+  Best effort (a failure is ignored: the next writer compacts anyway); it
+  changes no row, so it carries no fence and is harmless whoever does it.
+- **Reading** lists the chain and GETs the newest generation; a delta's
+  base snapshot and the deltas between are then fetched (in parallel) and
+  folded in order: each delta's rows replace or remove rows, the floors are
+  the newest generation's. Every folded generation must be built on the one
+  before it (its `bdz-p` is the previous `bdz-w`) and every delta must name
+  the same base; otherwise one of them was collected and re-created behind
+  meanwhile, and the reader lists again. A process keeps the folded state of
+  each shard it read or wrote (generations are immutable): later reads list
+  only the keys after it (`StartAfter`; none if nothing was written since,
+  as GC never deletes the newest generation), and fetch only newer deltas.
+  The rows a reader returns are copies, never the kept state.
+- **Cost.** A write is one short LIST and one PUT of O(row) bytes, plus a
+  snapshot of O(shard) bytes every K + 1 writes (assembled from the rows'
+  canonical bytes, nothing re-encoded); a cold read is O(shard + K rows),
+  at most K + 1 GETs a shard.
+- **GC** also never deletes the snapshot the newest generation folds onto,
+  nor anything after it: a writer collects only below the base of what it
+  wrote (bases only grow along a chain, so every later generation folds onto
+  that snapshot or a newer one). A shard chain is collected once per
+  snapshot, from a full LIST, its old generations deleted in one
+  `DeleteObjects` call (a key that fails to delete stays: a hole below the
+  snapshot reads nothing). The 10-second rule above is unchanged.
+- **Layout version** (◆ decided 12-23, [03](03-state.md#migrations)):
+  delta generations are S3 layout 2, `meta.layout_version`; `state_version`
+  (the row schema) does not change. `open` refuses a `layout_version` newer
+  than the code's (`VersionTooNew`: "S3 store layout_version N > supported
+  M; upgrade Buldoz"), and so does a writer about to raise it (below). A
+  new store is created at layout 2.
+- **Migration** (lazy): an old shard (layout 1, `layout_version` absent) is
+  a chain of snapshots and reads as it is; nothing is rewritten. Before the
+  first delta it writes, a writer raises `meta.layout_version` to 2
+  (compare-and-set), so an engine that knows only layout 1 refuses the
+  store at `open`. An engine that predates `layout_version` does not check
+  it: it fails on the first delta it meets (no `rows` nor `floors` at the
+  top) rather than misreading it, and before that point it wrote nothing
+  (a write reads the newest generation first). `layout_version`,
+  `snapshot_every` and `snapshot_bytes` are the target's own: `bdz state
+  copy` keeps them.
 
 ## Postgres (later)
 

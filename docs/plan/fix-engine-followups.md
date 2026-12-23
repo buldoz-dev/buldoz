@@ -68,7 +68,8 @@ copied stack, every row (tombstones included) **with its `row_version` and
 `content_version`**, the export set **with its version**, the `readers`
 entries where the stack is the producer; and `meta` — store id, HMAC keys,
 wrapped data keys, settings (except the target's own layout:
-`shards`, `history_generations`), event cursors. Encrypted fields travel as
+`shards`, `history_generations`, ◆ `snapshot_every`, `snapshot_bytes`, and
+`meta.layout_version`), event cursors. Encrypted fields travel as
 they are: their associated data (store id, stack, address, path) is
 unchanged, and so are the keys. Not copied: runs and journal (history;
 open entries are refused anyway), leases (per store).
@@ -151,6 +152,29 @@ EN-39 (`conformance/engine/test_lifecycle_only.py`, fixture
 `fixtures/engine/delete_timeout.py`): timeout set alone → `record`; the
 `fake:Slow` then removed with an LRO that never ends → the delete fails at
 the 2 s deadline (checked to hang to the 90 s guard without the fix).
+
+## 4. Intermittent test failures (observed 2026-12-23, open)
+
+Seen while testing buldoz#56 (S3 delta generations), which touches neither;
+recorded, not retried away:
+
+- **CL-11 `[SIGHUP]`**
+  (`conformance/cli/test_status_line.py::test_cl11_a_signal_erases_the_line_and_shows_the_cursor[SIGHUP]`).
+  Failed in all four local full runs (`-n 8`, twice with the extension on,
+  twice off, laptop load 2–8): `assert code == -signum` got `(0, …)`. The signal was sent
+  after the status line was drawn (`sent` is true), yet `bdz apply` went on
+  and ended with "Apply finished." and status 0, the create's 3 s latency
+  notwithstanding: SIGHUP was lost or ignored, not late. Passed 4 times in 4
+  alone. To find: where the apply ignores or swallows SIGHUP under load
+  (handler not yet installed or replaced, signal delivered to another
+  process of the group).
+- **Perf guard, destroy scaling**
+  (`conformance/perf/test_perf_guard.py::test_engine_phases_scale_linearly[destroy-apply]`,
+  SQLite store). Failed once in CI (`perf` job, `ubuntu-latest`, run
+  51266350509): `destroy/apply: 0.115 s -> 2.297 s (x19.9)`, limit 18; the
+  rerun passed. The ratio rests on a 0.115 s phase at N=100, where runner
+  jitter weighs most: compare totals over repeats, or raise the floor
+  under `small` (now 0.005 s), rather than the limit.
 
 ## Spec changes
 
