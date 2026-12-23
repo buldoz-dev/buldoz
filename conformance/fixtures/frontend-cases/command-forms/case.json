@@ -1,0 +1,22 @@
+{
+  "covers": [
+    "PP-12",
+    "FE-18"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "buldoz.command.Command `seed`: create = the argv [\"./seed.sh\", \"--db\", \"x\", 3], delete = the string \"./unseed.sh || true\" (run with the interpreter), dir = \"ops\", environment = {STAGE: \"dev\", N: 2}; no update command."
+  ],
+  "registries": [
+    "cmd"
+  ],
+  "summary": "bdz.Command's argv and shell forms, dir and environment: the node in the `cmd` namespace (hello's builtin \"command\" mark), its default backend `{kind: cmd, config: {}}`; without an update command every input is in lifecycle.replace_on_paths (any change replaces)."
+}

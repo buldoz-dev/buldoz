@@ -419,7 +419,10 @@ message ApplyRequest {
 }
 
 message Prior {
-  JsonValue applied = 1;   // as sent last time; sensitive values are HMACs, never plaintext
+  // As sent last time; sensitive values are HMACs, never plaintext — except
+  // in a project provider's delete, where secret refs come back resolved
+  // (19 § Secrets, decided 12-23).
+  JsonValue applied = 1;
   JsonValue observed = 2;
   bytes private = 3;       // opaque blob this provider returned earlier
   string etag = 4;         // sent as precondition when the API supports it

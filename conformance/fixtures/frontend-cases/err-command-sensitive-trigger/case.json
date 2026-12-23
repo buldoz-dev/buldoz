@@ -1,0 +1,24 @@
+{
+  "covers": [
+    "PP-12"
+  ],
+  "expect": {
+    "error": {
+      "code": "fe.sensitive_literal",
+      "origin": "entry"
+    }
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "buldoz.command.Command `c`: create = the string \"true\", triggers = [the literal 'hunter2' marked secret]."
+  ],
+  "registries": [
+    "cmd"
+  ],
+  "summary": "A Command trigger holding a sensitive literal is refused (a trigger is a lifecycle value: no sensitive_paths)."
+}

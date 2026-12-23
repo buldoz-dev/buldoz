@@ -1,0 +1,27 @@
+{
+  "answers": {
+    "secrets": [
+      "env:PGPASSWORD"
+    ]
+  },
+  "covers": [
+    "PP-14",
+    "FE-18"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "buldoz.command.Command `psql`: create = the string \"psql -f schema.sql\", environment = {PGPASSWORD: the secret ref env:PGPASSWORD, PGHOST: \"db\"}, option additional_secret_outputs = [\"stdout\"]."
+  ],
+  "registries": [
+    "cmd"
+  ],
+  "summary": "A secret ref in environment (sensitive_paths names it); additional_secret_outputs = [\"stdout\"] sets the secret_outputs input, kept out of the diff (lifecycle.ignore_changes), and marks stdout in sensitive_paths."
+}

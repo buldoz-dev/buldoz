@@ -1,0 +1,23 @@
+{
+  "covers": [
+    "PP-12",
+    "FE-18"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {},
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "buldoz.command.Command `first`: create = the string \"echo one\".",
+    "buldoz.command.Command `second`: create = the argv [\"echo\", first's id], update = [\"echo\", \"again\"], delete = [\"echo\", \"bye\"], interpreter = [\"/bin/bash\", \"-c\"], triggers = [first's id, \"v2\"]."
+  ],
+  "registries": [
+    "cmd"
+  ],
+  "summary": "With an update command no replace_on_paths; triggers become lifecycle.replace_on entries, in order (a ref and a literal); a ref inside an argv."
+}

@@ -1,0 +1,87 @@
+{
+  "backends": {
+    "cmd.default": {
+      "config": {},
+      "kind": "cmd"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "cmd": "sha256:e2fc9b05d9f73eae6a2e04ea4525230d618152fb7afb06b8ea6eae5f45d8ee01"
+  },
+  "resources": [
+    {
+      "address": "first",
+      "backend": "cmd.default",
+      "lifecycle": {
+        "replace_on_paths": [
+          [
+            "create"
+          ],
+          [
+            "delete"
+          ],
+          [
+            "dir"
+          ],
+          [
+            "environment"
+          ],
+          [
+            "interpreter"
+          ],
+          [
+            "update"
+          ]
+        ]
+      },
+      "properties": {
+        "create": "echo one"
+      },
+      "type": "cmd:Command"
+    },
+    {
+      "address": "second",
+      "backend": "cmd.default",
+      "lifecycle": {
+        "replace_on": [
+          {
+            "$t": "ref",
+            "address": "first",
+            "path": [
+              "id"
+            ]
+          },
+          "v2"
+        ]
+      },
+      "properties": {
+        "create": [
+          "echo",
+          {
+            "$t": "ref",
+            "address": "first",
+            "path": [
+              "id"
+            ]
+          }
+        ],
+        "delete": [
+          "echo",
+          "bye"
+        ],
+        "interpreter": [
+          "/bin/bash",
+          "-c"
+        ],
+        "update": [
+          "echo",
+          "again"
+        ]
+      },
+      "type": "cmd:Command"
+    }
+  ],
+  "stack": "demo"
+}

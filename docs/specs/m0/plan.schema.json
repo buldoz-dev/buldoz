@@ -310,7 +310,7 @@
             "items": {
               "$ref": "#/$defs/plan_value"
             },
-            "description": "lifecycle.replace_on resolved to plan values (refs resolved or unknown); its hash is the row's replace_on_hash."
+            "description": "lifecycle.replace_on resolved to plan values (refs resolved or unknown); each entry's hash is the row's replace_on_hashes at its index (03, 08 § Replacement triggers; one hash per trigger since 19 PP4 open question 3, decided 12-23)."
           },
           "deps": {
             "type": "array",
@@ -334,6 +334,13 @@
             "additionalProperties": {
               "$ref": "https://buldoz.dev/schemas/ir/0.1.json#/$defs/secret_ref"
             }
+          },
+          "sensitive_paths": {
+            "type": "array",
+            "items": {
+              "$ref": "https://buldoz.dev/schemas/ir/0.1.json#/$defs/path"
+            },
+            "description": "The node's sensitive_paths (the program's marks, 15 § Sensitivity): the executor seals a value at one of them that the provider returns, as it seals the provider's marks (19 PP4 open question 4, decided 12-23)."
           },
           "adopt": {
             "type": "object",
