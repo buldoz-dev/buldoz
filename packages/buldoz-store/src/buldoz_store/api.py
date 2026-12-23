@@ -63,7 +63,9 @@ __all__ = [
 # 2: cached observations hide sensitive values below the top level (◆ DX
 # audit E1, buldoz_engine.migrate); an engine of version 1 would write them
 # in clear again, so it must not write a store version 2 has touched.
-SUPPORTED_STATE_VERSION = 2
+# 3: S3 shard chains may hold delta generations (◆ 12-22, 04 § S3 layout),
+# which an engine of version 2 would take for whole shards; rows unchanged.
+SUPPORTED_STATE_VERSION = 3
 
 
 # --------------------------------------------------------------------------- errors

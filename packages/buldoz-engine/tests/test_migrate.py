@@ -21,11 +21,10 @@ def test_full_mode_rows_are_migrated_decrypted_and_written_sealed(tmp_path, monk
     keys.init(mode="full", stacks=["s"])
     sealed = SealedStore(store, keys, keys.store_id)
     sealed.put_resource("s", "a", {"pid": "p1", "status": "live", "row_schema": 1, "observed": {"x": 1}}, None, 0)
-    monkeypatch.setattr(migrate, "ROW_SCHEMA", 2)
-    monkeypatch.setattr(migrate, "UPGRADES", {1: lambda d: {**d, "upgraded": True}})
+    monkeypatch.setattr(migrate, "UPGRADES", {**migrate.UPGRADES, 1: lambda d: {**d, "upgraded": True}})
     assert migrate_all(MigratingStore(sealed), "s", 0) == 1
     raw = store.get_resource("s", "a").data
     assert set(raw) == {"pid", "status", "$p"}  # nothing in plaintext but what indexing needs
     data = sealed.get_resource("s", "a").data
-    assert data["upgraded"] is True and data["row_schema"] == 2 and data["observed"] == {"x": 1}
+    assert data["upgraded"] is True and data["row_schema"] == migrate.ROW_SCHEMA and data["observed"] == {"x": 1}
     store.close()

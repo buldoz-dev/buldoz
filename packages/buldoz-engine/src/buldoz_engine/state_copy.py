@@ -49,7 +49,7 @@ from .faults import faults
 __all__ = ["CopyError", "CopyReport", "PartialCopy", "copy_state", "refuse_partial"]
 
 # Settings that describe a store's own layout, not its content: the target keeps its own.
-_LAYOUT_SETTINGS = ("shards", "history_generations")
+_LAYOUT_SETTINGS = ("shards", "history_generations", "snapshot_every", "snapshot_bytes")
 # Rows that need `bdz recover` first (03 § Recover: transitional statuses).
 _TRANSITIONAL = ("creating", "deleting", "moving")
 
@@ -118,11 +118,15 @@ def _init_target(url: str, options: dict[str, Any], test_mode: bool) -> Store:
 
 def _content(src_meta: Mapping[str, Any], dst_meta: Mapping[str, Any] | None) -> dict[str, Any]:
     """The target's meta: the source's (store id, keys, settings, cursors),
-    with the target's own layout settings."""
+    with the target's own layout settings, and the higher of the two state
+    versions (a target's layout may need its own: 03 § Migrations)."""
     settings = {k: v for k, v in (src_meta.get("settings") or {}).items() if k not in _LAYOUT_SETTINGS}
     settings.update({k: v for k, v in ((dst_meta or {}).get("settings") or {}).items() if k in _LAYOUT_SETTINGS})
     out = {k: v for k, v in src_meta.items() if k not in ("copy", "copied")}
     out["settings"] = settings
+    versions = [int(m["state_version"]) for m in (src_meta, dst_meta or {}) if "state_version" in m]
+    if versions:
+        out["state_version"] = max(versions)
     return out
 
 

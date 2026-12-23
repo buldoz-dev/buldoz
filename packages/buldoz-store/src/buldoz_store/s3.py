@@ -7,6 +7,10 @@ preconditions on its content, and creating ``n + 1``. A 412 means another
 writer won ``n + 1``: re-read and retry, so the logical checks decide between
 retrying and ``Conflict``/``LeaseLost``.
 
+A resource shard's generation is a snapshot (the whole shard) or a delta
+(the rows one write changes, on top of the latest snapshot): readers fold,
+writers compact every ``snapshot_every`` deltas (04 § Delta generations).
+
 URL: ``s3://<bucket>/<prefix>?endpoint=<url>&region=<region>``; credentials
 come from the standard AWS environment/profile chain.
 """
@@ -17,11 +21,13 @@ import email.utils
 import hashlib
 import json
 import random
+import re
 import secrets
 import threading
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -42,6 +48,7 @@ from .api import (
     Locked,
     NotFound,
     Row,
+    StoreError,
     Unavailable,
     VersionTooNew,
     check_doc_key,
@@ -66,6 +73,19 @@ _PREV = "bdz-p"
 # the store's front ends.
 _GC_AGE_S = 10.0
 _GC_MARGIN_S = 3.0
+# Delta generations (04 § S3 layout, ◆ 12-22). A shard generation is either a
+# snapshot, the whole document {"floors", "rows"} (the layout of state_version
+# 2, so an old shard is a chain of snapshots), or a delta
+# {"delta": {"base", "floors", "rows"}}: the rows it changes (null: deleted),
+# the floors in force (the whole map, small), and the snapshot it folds onto.
+# A delta has neither "rows" nor "floors" at the top, so code that predates it
+# fails on it instead of taking it for the whole shard. Readers fold the
+# snapshot and the deltas after it; a writer creates a snapshot instead of a
+# delta once the chain holds ``snapshot_every`` deltas or their bodies would
+# pass ``snapshot_bytes``.
+_DELTA_STATE_VERSION = 3  # the first state_version whose shards may hold deltas
+_SNAPSHOT_EVERY = 8
+_SNAPSHOT_BYTES = 256 * 1024
 
 
 class _Exists(Exception):
@@ -74,6 +94,117 @@ class _Exists(Exception):
 
 class _Missing(Exception):
     """GET of a generation that was garbage-collected meanwhile."""
+
+
+class _Broken(Exception):
+    """A fold whose generations do not link up (one was collected and
+    re-created behind meanwhile, or the cached state is not an ancestor):
+    read again from a fresh LIST."""
+
+
+@dataclass(frozen=True)
+class _Shard:
+    """A shard folded up to generation ``gen`` (key ``key``, writer token
+    ``token``), whose latest snapshot is ``base``. Never changed once built
+    (a reader may hold it while a writer builds the next one). ``rows``:
+    address → (row_version, content_version, canonical bytes of the row
+    ``{"content_version", "data", "row_version"}``); bytes, not objects:
+    readers decode their own copy, and the kept state costs the garbage
+    collector nothing. ``delta_bytes``: the size of the delta bodies after
+    ``base``."""
+
+    gen: int = 0
+    key: str = ""
+    token: str = ""
+    base: int = 0
+    floors: dict[str, int] = field(default_factory=dict)
+    rows: dict[str, tuple[int, int, bytes]] = field(default_factory=dict)
+    delta_bytes: int = 0
+
+    @property
+    def deltas(self) -> int:
+        return self.gen - self.base
+
+
+def _row_entry(row: dict[str, Any]) -> tuple[int, int, bytes]:
+    """A row this process writes: its canonical bytes (the delta needs them)."""
+    return row["row_version"], row["content_version"], canonicalize(row)
+
+
+@dataclass(frozen=True)
+class _Gen:
+    """One shard generation as read: ``base`` None for a snapshot; ``rows``:
+    address → (row_version, content_version, the row's bytes) or None (a
+    delta's deletion)."""
+
+    base: int | None
+    floors: dict[str, int]
+    rows: dict[str, tuple[int, int, bytes] | None]
+
+
+_DECODER = json.JSONDecoder()
+_WS = re.compile(r"[ \t\n\r]*")
+
+
+def _members(text: str, i: int, member: Callable[[str, int], int]) -> int:
+    """Walk the JSON object at ``text[i]``: ``member(name, j)`` reads the
+    value that starts at ``j`` and returns where it ends. Returns the index
+    after the object."""
+    i = _WS.match(text, i).end()
+    if text[i:i + 1] != "{":
+        raise ValueError(f"object expected at {i}")
+    i = _WS.match(text, i + 1).end()
+    if text[i:i + 1] == "}":
+        return i + 1
+    while True:
+        name, i = _DECODER.raw_decode(text, i)
+        i = _WS.match(text, i).end()
+        if not isinstance(name, str) or text[i:i + 1] != ":":
+            raise ValueError(f"member expected at {i}")
+        i = _WS.match(text, member(name, _WS.match(text, i + 1).end())).end()
+        if text[i:i + 1] == "}":
+            return i + 1
+        if text[i:i + 1] != ",":
+            raise ValueError(f"',' expected at {i}")
+        i = _WS.match(text, i + 1).end()
+
+
+def _parse_gen(body: bytes) -> _Gen:
+    """A shard generation, each row kept as its own bytes: the exact text of
+    its value in the body (canonical, as every generation is written so), so
+    a cold read neither re-encodes rows nor keeps parsed objects, and a
+    snapshot made later reuses them as they are."""
+    text = body.decode("utf-8")
+    found: dict[str, Any] = {"base": None, "floors": {}}
+    rows: dict[str, tuple[int, int, bytes] | None] = {}
+
+    def row(address: str, j: int) -> int:
+        value, end = _DECODER.raw_decode(text, j)
+        rows[address] = None if value is None else (
+            value["row_version"], value["content_version"], text[j:end].encode("utf-8"))
+        return end
+
+    def member(name: str, j: int) -> int:
+        if name == "rows":
+            return _members(text, j, row)
+        if name == "delta":
+            found["delta"] = True
+            return _members(text, j, member)
+        found[name], end = _DECODER.raw_decode(text, j)
+        return end
+
+    _members(text, 0, member)
+    if found.get("delta") and not isinstance(found["base"], int):
+        raise ValueError("a delta names its base")
+    return _Gen(found["base"] if found.get("delta") else None, dict(found["floors"]), rows)
+
+
+def _jcs_object(members: dict[str, bytes]) -> bytes:
+    """The JCS of an object whose member values are already canonical bytes:
+    members sorted by the UTF-16 code units of their names (RFC 8785 § 3.2.3).
+    A snapshot is assembled from the rows' bytes without re-encoding them."""
+    ordered = sorted(members.items(), key=lambda item: item[0].encode("utf-16-be"))
+    return b"{" + b",".join(canonicalize(name) + b":" + value for name, value in ordered) + b"}"
 
 
 def _num(n: int) -> str:
@@ -141,6 +272,13 @@ class S3Store:
         # so no GET is needed then (the chain's writer is usually this process).
         self._bodies: dict[str, tuple[str, bytes, str]] = {}
         self._bodies_lock = threading.Lock()
+        # Shard chains: the newest folded state this process wrote or read, per
+        # prefix. Generations are immutable, so a reader whose LIST names that
+        # key needs no GET, and one that finds newer deltas fetches only those.
+        self._folded: dict[str, _Shard] = {}
+        self._state_version = 0  # meta.state_version as this handle last read or wrote it
+        self._dirty: set[str] = set()  # shard chains this handle wrote a delta to (compacted at release)
+        self._layout_lock = threading.Lock()
 
     # ------------------------------------------------------------------ s3 plumbing
 
@@ -235,10 +373,13 @@ class S3Store:
             return _gen_of(gens[-1][0]), content, gens, token
         raise Unavailable(f"could not read {prefix}")
 
-    def _list_gens(self, prefix: str) -> list[tuple[str, float]]:
-        """The generations of a chain, oldest first: (key, Last-Modified)."""
+    def _list_gens(self, prefix: str, after: str | None = None) -> list[tuple[str, float]]:
+        """The generations of a chain, oldest first: (key, Last-Modified);
+        only those after the key ``after`` if given."""
         out: list[tuple[str, float]] = []
         kwargs: dict[str, Any] = {"Prefix": self._key(prefix) + "/", "Delimiter": "/"}
+        if after is not None:
+            kwargs["StartAfter"] = after
         while True:
             page = self._call("list_objects_v2", **kwargs)
             out += [(o["Key"], o["LastModified"].timestamp()) for o in page.get("Contents", [])
@@ -255,13 +396,15 @@ class S3Store:
     def _gen_key(self, prefix: str, gen: int) -> str:
         return self._key(prefix, _num(gen) + ".json")
 
-    def _put_gen(self, prefix: str, gen: int, value: Any, prev_token: str, listed_at: float | None) -> bool:
+    def _put_gen(self, prefix: str, gen: int, value: Any, prev_token: str, listed_at: float | None,
+                 body: bytes | None = None) -> str | None:
         """Create generation ``gen`` of the chain ``prefix`` on top of the
         newest one, ``gen - 1`` (writer token ``prev_token``), which a LIST
         sent at ``listed_at`` (``_clock``) named. ``listed_at`` None: a first
-        generation nothing was listed for.
+        generation nothing was listed for. ``body``: ``value`` already
+        canonical (shard generations).
 
-        True: the write is in the chain. False: it lost, to another writer's
+        Its writer token: the write is in the chain. None: it lost, to another writer's
         ``gen`` (412), or because it landed behind newer generations: ``gen``
         had been created by another writer and garbage-collected meanwhile, so
         the If-None-Match create succeeded although the slot was taken
@@ -281,7 +424,8 @@ class S3Store:
         landed behind and is not checked (the usual case: no extra request).
         A slower one is checked (``_landed_behind``)."""
         key = self._gen_key(prefix, gen)
-        body = canonicalize(value)
+        shard = body is not None
+        body = canonicalize(value) if body is None else body
         token = secrets.token_hex(12)
         sent = _clock()
         try:
@@ -289,7 +433,7 @@ class S3Store:
                        Metadata={_TOKEN: token, _PREV: prev_token})
         except _Exists:
             if self._token_of(key, _TOKEN) != token:
-                return False
+                return None
             # ours: an earlier attempt of this same request committed it
         slow = listed_at is None or _clock() - listed_at >= _GC_AGE_S - _GC_MARGIN_S
         if slow and self._landed_behind(prefix, gen, token, sent):
@@ -298,9 +442,10 @@ class S3Store:
                 self._call("delete_object", Key=key)
             except (_Missing, Unavailable):
                 pass  # best effort: never read (not the newest); GC deletes it later
-            return False
-        self._remember(key, body, token)
-        return True
+            return None
+        if not shard:  # shard chains keep their folded state instead (_folded)
+            self._remember(key, body, token)
+        return token
 
     def _landed_behind(self, prefix: str, gen: int, token: str, sent: float) -> bool:
         """After a slow create of ``gen`` (token ``token``, PUT sent at ``sent``):
@@ -363,18 +508,35 @@ class S3Store:
                 lock = self._prefix_locks[prefix] = threading.Lock()
             return lock
 
-    def _collect(self, keys: list[tuple[str, float]], newest: int) -> None:
+    def _collect(self, keys: list[tuple[str, float]], newest: int, snapshot: int | None = None) -> None:
         """Delete old generations, oldest first, best effort: those more than
         ``history_generations`` behind ``newest`` whose next generation is at
-        least ``_GC_AGE_S`` old (store time; ``_put_gen`` relies on it). Stops
-        at the first one kept or not deleted."""
+        least ``_GC_AGE_S`` old (store time; ``_put_gen`` relies on it), and,
+        in a shard chain, older than ``snapshot``, the snapshot ``newest``
+        folds onto (every later generation folds onto it or a newer one).
+        Stops at the first one kept or not deleted. A shard chain, collected
+        once per snapshot, deletes its run of old generations in one
+        DeleteObjects call (a key it fails to delete stays: a hole below the
+        snapshot is harmless, each deleted key passed the age rule)."""
         keep = int(self._settings.get("history_generations", 16))
         horizon = self._last_date - _GC_AGE_S
+        limit = newest - keep if snapshot is None else min(newest - keep, snapshot - 1)
         # the last listed one is followed by the generation just written
         following = [modified for _, modified in keys[1:]] + [float("inf")]
+        doomed: list[str] = []
         for (key, _), next_modified in zip(keys, following, strict=False):
-            if _gen_of(key) > newest - keep or next_modified > horizon:
-                return
+            if _gen_of(key) > limit or next_modified > horizon:
+                break
+            doomed.append(key)
+        if snapshot is not None and len(doomed) > 1:
+            for i in range(0, len(doomed), 1000):  # at most 1,000 keys a call
+                try:
+                    self._call("delete_objects", Delete={"Objects": [{"Key": k} for k in doomed[i:i + 1000]],
+                                                         "Quiet": True})
+                except (_Missing, Unavailable):
+                    return
+            return
+        for key in doomed:
             try:
                 self._call("delete_object", Key=key)
             except (_Missing, Unavailable):
@@ -414,7 +576,7 @@ class S3Store:
             req("state_read", "s3:GetObject", objects, [], "read", "GET and HEAD of the store's objects"),
             req("state_write", "s3:PutObject", objects, [], "write", "PUT If-None-Match of a new generation"),
             req("state_write", "s3:DeleteObject", objects, [], "write",
-                "old generations (GC) and a write that landed behind"),
+                "old generations (GC, also through DeleteObjects) and a write that landed behind"),
         ]
 
     @classmethod
@@ -436,11 +598,13 @@ class S3Store:
             "dev_hmac_key": new_dev_hmac_key(),
             "encryption": options.get("encryption", {"mode": "fields", "keys": []}),
             "settings": {"tombstone_retention_days": 30, "shards": 16, "history_generations": 16,
+                         "snapshot_every": _SNAPSHOT_EVERY, "snapshot_bytes": _SNAPSHOT_BYTES,
                          **options.get("settings", {})},
         }
         if not store._put_gen("meta", 1, meta, "", None):
             raise Conflict(f"store {url} is already initialized")
         store._settings = meta["settings"]
+        store._state_version = meta["state_version"]
         return store
 
     @classmethod
@@ -459,6 +623,7 @@ class S3Store:
                 f"store state_version {meta['state_version']} > supported {SUPPORTED_STATE_VERSION}; upgrade Buldoz"
             )
         store._settings = meta.get("settings", {})
+        store._state_version = int(meta.get("state_version", 1))
         return store
 
     def close(self) -> None:
@@ -485,7 +650,29 @@ class S3Store:
             raise Conflict("meta changed", current_version=self._latest("meta")[0])
         self._collect(keys, gen + 1)
         self._settings = meta.get("settings", self._settings)
+        self._state_version = int(meta.get("state_version", 1))
         return gen + 1
+
+    def _ensure_delta_layout(self) -> None:
+        """Before the first delta this handle writes: ``meta.state_version``
+        at least 3, so that an engine that cannot fold deltas refuses the store
+        at ``open`` (03 § Migrations; lazy: a store of version 2 keeps its
+        snapshots, which read as they are, and is raised by its first delta)."""
+        if self._state_version >= _DELTA_STATE_VERSION:
+            return
+        with self._layout_lock:
+            for _ in range(_MAX_ATTEMPTS):
+                meta, version = self.meta()
+                current = int(meta.get("state_version", 1))
+                if current >= _DELTA_STATE_VERSION:
+                    self._state_version = current
+                    return
+                try:
+                    self.put_meta({**meta, "state_version": _DELTA_STATE_VERSION}, version)
+                    return
+                except Conflict:
+                    continue
+        raise Unavailable("could not raise meta.state_version for delta generations")
 
     def list_stacks(self) -> list[str]:
         _, prefixes = self._list("stacks", delimiter="/")
@@ -496,30 +683,190 @@ class S3Store:
     def _shard_prefix(self, stack: str, address: str) -> str:
         return f"stacks/{stack}/shards/{_shard_of(address, self._shards):02d}"
 
-    def _shards_of(self, stack: str) -> list[dict[str, Any]]:
+    def _shards_of(self, stack: str) -> list[_Shard]:
         prefixes = [f"stacks/{stack}/shards/{i:02d}" for i in range(self._shards)]
         with ThreadPoolExecutor(max_workers=min(16, len(prefixes))) as pool:
-            docs = list(pool.map(lambda p: self._latest(p)[1], prefixes))
-        return [d or {"floors": {}, "rows": {}} for d in docs]
+            return list(pool.map(self._read_shard, prefixes))
+
+    # Shard chains: snapshots and deltas (04 § S3 layout, _DELTA_STATE_VERSION).
+
+    def _read_shard(self, prefix: str) -> _Shard:
+        """The shard folded up to its newest generation; an empty shard if the
+        chain has none. With a folded state from earlier, only the keys after
+        it are listed (a short LIST: none if nothing was written since); every
+        generation number the chain ever had is at most the newest, and GC
+        never deletes the newest, so an empty answer means it is still the
+        newest."""
+        full = False
+        for _ in range(_MAX_ATTEMPTS):
+            with self._bodies_lock:
+                cached = self._folded.get(prefix)
+            tail = cached is not None and not full
+            gens = self._list_gens(prefix, after=cached.key if tail else None)
+            if not gens:
+                return cached if tail else _Shard()
+            if cached is not None and cached.key == gens[-1][0]:
+                return cached
+            try:
+                state = self._fold(gens, cached)
+            except _Missing:
+                full = True  # collected between LIST and GET, or a tail LIST not enough to fold: re-list all
+                continue
+            except _Broken:
+                full = True
+                with self._bodies_lock:
+                    if self._folded.get(prefix) is cached:
+                        self._folded.pop(prefix, None)
+                continue
+            self._keep(prefix, state)
+            return state
+        raise Unavailable(f"could not read {prefix}")
+
+    def _keep(self, prefix: str, state: _Shard) -> None:
+        with self._bodies_lock:
+            known = self._folded.get(prefix)
+            if known is None or known.gen <= state.gen:
+                self._folded[prefix] = state
+
+    def _fetch(self, key: str) -> tuple[_Gen, str, str, int]:
+        """(the generation, its writer token, the token of the generation it
+        was written on, its size) of one shard generation."""
+        response = self._call("get_object", Key=key)
+        body = response["Body"].read()
+        metadata = response.get("Metadata", {})
+        try:
+            gen = _parse_gen(body)
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
+            raise Unavailable(f"s3: {key} is not a shard generation: {exc}") from None
+        return gen, metadata.get(_TOKEN, ""), metadata.get(_PREV, ""), len(body)
+
+    def _fold(self, gens: list[tuple[str, float]], cached: _Shard | None) -> _Shard:
+        """The shard at the newest of ``gens``: that generation if it is a
+        snapshot, else its base snapshot and every delta after it, starting
+        from ``cached`` when it is one of them (only newer deltas are fetched).
+        Every generation must be built on the one before it (``bdz-p`` = the
+        previous ``bdz-w``) and every delta name the same base: a generation
+        collected and re-created behind meanwhile would not (``_Broken``)."""
+        keys = {_gen_of(k): k for k, _ in gens}
+        newest = _gen_of(gens[-1][0])
+        content, token, prev, size = self._fetch(keys[newest])
+        if content.base is None:
+            return _Shard(newest, keys[newest], token, newest, content.floors, content.rows, 0)
+        base = content.base
+        fetched = {newest: (content, token, prev, size)}
+        if cached is not None and cached.base == base and base <= cached.gen < newest:
+            state, start = cached, cached.gen + 1
+        else:
+            if base not in keys:
+                raise _Missing()
+            snap, snap_token, _, _ = self._fetch(keys[base])
+            if snap.base is not None:
+                raise _Broken()
+            state, start = _Shard(base, keys[base], snap_token, base, snap.floors, snap.rows, 0), base + 1
+        missing = [g for g in range(start, newest) if g not in keys]
+        if missing:
+            raise _Missing()
+        todo = list(range(start, newest))
+        if len(todo) > 2:
+            with ThreadPoolExecutor(max_workers=min(8, len(todo))) as pool:
+                fetched.update(zip(todo, pool.map(lambda g: self._fetch(keys[g]), todo), strict=True))
+        else:
+            fetched.update((g, self._fetch(keys[g])) for g in todo)
+        rows = dict(state.rows)
+        delta_bytes = state.delta_bytes
+        for g in range(start, newest + 1):
+            content, token, prev, size = fetched[g]
+            if content.base != base or prev != state.token:
+                raise _Broken()
+            for address, entry in content.rows.items():
+                if entry is None:
+                    rows.pop(address, None)
+                else:
+                    rows[address] = entry
+            delta_bytes += size
+            state = _Shard(g, keys[g], token, base, content.floors, rows, delta_bytes)
+        return state
+
+    def _update_shard(
+        self, prefix: str,
+        change: Callable[[_Shard], tuple[dict[str, dict[str, Any] | None], dict[str, int]]] | None,
+    ) -> _Shard:
+        """Optimistic loop over a shard chain: ``change(state)`` returns (the
+        rows it changes, address → row or None to delete; the floors after it)
+        or raises a StoreError, which aborts. The next generation is a delta on
+        top of the newest, or a snapshot when the chain is empty or the deltas
+        after the latest snapshot reach ``snapshot_every`` generations or would
+        pass ``snapshot_bytes``. ``change`` None: compact, a snapshot of the
+        newest state as it is, unless it already is one. Returns the new state."""
+        every = int(self._settings.get("snapshot_every", _SNAPSHOT_EVERY))
+        limit = int(self._settings.get("snapshot_bytes", _SNAPSHOT_BYTES))
+        with self._prefix_lock(prefix):
+            for attempt in range(_MAX_ATTEMPTS):
+                listed_at = _clock()
+                state = self._read_shard(prefix)
+                if change is None and not state.deltas:
+                    return state
+                changed, floors = change(state) if change is not None else ({}, state.floors)
+                entries = {a: None if r is None else _row_entry(r) for a, r in changed.items()}
+                gen = state.gen + 1
+                body = b""
+                if change is not None and state.gen and state.deltas < every:
+                    body = _jcs_object({"delta": _jcs_object({
+                        "base": str(state.base).encode(),
+                        "floors": canonicalize(floors),
+                        "rows": _jcs_object({a: b"null" if e is None else e[2] for a, e in entries.items()}),
+                    })})
+                    if state.delta_bytes + len(body) > limit:
+                        body = b""
+                rows = dict(state.rows)
+                for address, entry in entries.items():
+                    if entry is None:
+                        rows.pop(address, None)
+                    else:
+                        rows[address] = entry
+                if body:
+                    self._ensure_delta_layout()
+                    with self._bodies_lock:
+                        self._dirty.add(prefix)
+                    new = _Shard(gen, self._gen_key(prefix, gen), "", state.base, floors, rows,
+                                 state.delta_bytes + len(body))
+                else:
+                    body = _jcs_object({"floors": canonicalize(floors),
+                                        "rows": _jcs_object({a: e[2] for a, e in rows.items()})})
+                    new = _Shard(gen, self._gen_key(prefix, gen), "", gen, floors, rows, 0)
+                token = self._put_gen(prefix, gen, None, state.token, listed_at, body=body)
+                if token is None:
+                    time.sleep(random.uniform(0, min(0.002 * (attempt + 1), 0.05)))
+                    continue
+                new = _Shard(new.gen, new.key, token, new.base, new.floors, new.rows, new.delta_bytes)
+                self._keep(prefix, new)
+                if new.base == gen:
+                    # GC after a snapshot only (every snapshot_every writes),
+                    # from a full LIST: the reads in between list only the tail
+                    self._collect(self._list_gens(prefix), gen, snapshot=gen)
+                return new
+        raise Unavailable(f"too much contention on {prefix}")
 
     def list_resources(self, stack: str, subtree: str = "", include_gone: bool = False) -> list[Row]:
         rows = []
-        for doc in self._shards_of(stack):
-            for address, r in doc["rows"].items():
-                if covers(subtree, address) and (include_gone or r["data"].get("status") != "gone"):
-                    rows.append(Row(stack, address, r["data"], r["row_version"], r["content_version"]))
+        for shard in self._shards_of(stack):
+            for address, (rv, cv, raw) in shard.rows.items():
+                if not covers(subtree, address):
+                    continue
+                data = json.loads(raw)["data"]
+                if include_gone or data.get("status") != "gone":
+                    rows.append(Row(stack, address, data, rv, cv))
         return sorted(rows, key=lambda r: r.address)
 
     def get_resource(self, stack: str, address: str) -> Row:
-        _, doc, _ = self._latest(self._shard_prefix(stack, address))
-        r = (doc or {}).get("rows", {}).get(address)
-        if r is None:
+        entry = self._read_shard(self._shard_prefix(stack, address)).rows.get(address)
+        if entry is None:
             raise NotFound(f"no row {stack}/{address}")
-        return Row(stack, address, r["data"], r["row_version"], r["content_version"])
+        return Row(stack, address, json.loads(entry[2])["data"], entry[0], entry[1])
 
     @staticmethod
-    def _check_fence(doc: dict[str, Any], stack: str, address: str, fence: int) -> None:
-        for subtree, floor in doc["floors"].items():
+    def _check_fence(floors: dict[str, int], stack: str, address: str, fence: int) -> None:
+        for subtree, floor in floors.items():
             if floor > fence and covers(subtree, address):
                 raise LeaseLost(
                     f"a newer lease (fence {floor} on {stack}/{subtree or '*'}) covers {address}", floor=floor
@@ -538,43 +885,39 @@ class S3Store:
         result: dict[str, int] = {}
         initial = _initial_versions(expected_version, versions)
 
-        def mutate(doc: Any) -> Any:
-            doc = doc or {"floors": {}, "rows": {}}
-            self._check_fence(doc, stack, address, fence)
-            current = doc["rows"].get(address)
+        def change(shard: _Shard) -> tuple[dict[str, dict[str, Any] | None], dict[str, int]]:
+            self._check_fence(shard.floors, stack, address, fence)
+            current = shard.rows.get(address)
             if expected_version is None:
                 if current is not None:
-                    raise Conflict(f"row {stack}/{address} exists", current_version=current["row_version"])
+                    raise Conflict(f"row {stack}/{address} exists", current_version=current[0])
                 rv, cv = initial
             else:
-                if current is None or current["row_version"] != expected_version:
+                if current is None or current[0] != expected_version:
                     raise Conflict(
                         f"row {stack}/{address} is not at version {expected_version}",
-                        current_version=current["row_version"] if current else None,
+                        current_version=current[0] if current else None,
                     )
-                rv = current["row_version"] + 1
-                cv = current["content_version"] if observation_only else current["content_version"] + 1
-            doc["rows"][address] = {"data": data, "row_version": rv, "content_version": cv}
+                rv = current[0] + 1
+                cv = current[1] if observation_only else current[1] + 1
             result.update(rv=rv, cv=cv)
-            return doc
+            return {address: {"data": data, "row_version": rv, "content_version": cv}}, shard.floors
 
-        self._update(self._shard_prefix(stack, address), mutate)
+        self._update_shard(self._shard_prefix(stack, address), change)
         return Row(stack, address, data, result["rv"], result["cv"])
 
     def delete_resource(self, stack: str, address: str, expected_version: int, fence: int) -> None:
-        def mutate(doc: Any) -> Any:
-            doc = doc or {"floors": {}, "rows": {}}
-            self._check_fence(doc, stack, address, fence)
-            current = doc["rows"].get(address)
-            if current is None or current["row_version"] != expected_version:
+        def change(shard: _Shard) -> tuple[dict[str, dict[str, Any] | None], dict[str, int]]:
+            self._check_fence(shard.floors, stack, address, fence)
+            current = shard.rows.get(address)
+            if current is None or current[0] != expected_version:
                 raise Conflict(
                     f"row {stack}/{address} is not at version {expected_version}",
-                    current_version=current["row_version"] if current else None,
+                    current_version=current[0] if current else None,
                 )
-            del doc["rows"][address]
-            return doc
+            return {address: None}, shard.floors
 
-        self._update(self._shard_prefix(stack, address), mutate)
+        self._update_shard(self._shard_prefix(stack, address), change)
 
     def _all_rows(self) -> list[Row]:
         rows = []
@@ -809,12 +1152,10 @@ class S3Store:
 
     def _raise_floors(self, stack: str, subtree: str, fence: int) -> None:
         def raise_one(i: int) -> None:
-            def mutate(doc: Any) -> Any:
-                doc = doc or {"floors": {}, "rows": {}}
-                doc["floors"][subtree] = max(doc["floors"].get(subtree, 0), fence)
-                return doc
+            def change(shard: _Shard) -> tuple[dict[str, dict[str, Any] | None], dict[str, int]]:
+                return {}, {**shard.floors, subtree: max(shard.floors.get(subtree, 0), fence)}
 
-            self._update(f"stacks/{stack}/shards/{i:02d}", mutate)
+            self._update_shard(f"stacks/{stack}/shards/{i:02d}", change)
 
         with ThreadPoolExecutor(max_workers=16) as pool:
             list(pool.map(raise_one, range(self._shards)))
@@ -844,6 +1185,28 @@ class S3Store:
 
     def release(self, lease: Lease) -> None:
         self._edit_lease(lease, lambda leases, i: leases[:i] + leases[i + 1:])
+        self._compact(lease.stack)
+
+    def _compact(self, stack: str) -> None:
+        """Best effort, when a writer is done (``release``): a snapshot on top
+        of each shard of ``stack`` this handle left deltas in, so the next
+        process to read it (a plan, usually) needs one GET, not K + 1. Changes
+        no row: no fence, harmless whoever does it (04 § Delta generations)."""
+        mine = f"stacks/{stack}/shards/"
+        with self._bodies_lock:
+            prefixes = sorted(p for p in self._dirty if p.startswith(mine))
+            self._dirty.difference_update(prefixes)
+        if not prefixes:
+            return
+
+        def compact(prefix: str) -> None:
+            try:
+                self._update_shard(prefix, None)
+            except StoreError:
+                pass  # an optimisation: the next writer compacts anyway
+
+        with ThreadPoolExecutor(max_workers=min(16, len(prefixes))) as pool:
+            list(pool.map(compact, prefixes))
 
     # ------------------------------------------------------------------ exports / readers
 
@@ -856,7 +1219,7 @@ class S3Store:
         version: int | None = None,
     ) -> int:
         _initial_export_version(expected_version, version)
-        top = max((f for d in self._shards_of(stack) for f in d["floors"].values()), default=None)
+        top = max((f for shard in self._shards_of(stack) for f in shard.floors.values()), default=None)
         if top is not None and top > fence:
             raise LeaseLost(f"a newer lease (fence {top}) exists in stack {stack}")
         prefix = f"stacks/{stack}/exports"
@@ -934,15 +1297,13 @@ class S3Store:
     def raw_put_resource(self, stack: str, address: str, data: dict[str, Any]) -> Row:
         result: dict[str, int] = {}
 
-        def mutate(doc: Any) -> Any:
-            doc = doc or {"floors": {}, "rows": {}}
-            current = doc["rows"].get(address)
-            rv, cv = (current["row_version"] + 1, current["content_version"] + 1) if current else (1, 1)
-            doc["rows"][address] = {"data": data, "row_version": rv, "content_version": cv}
+        def change(shard: _Shard) -> tuple[dict[str, dict[str, Any] | None], dict[str, int]]:
+            current = shard.rows.get(address)
+            rv, cv = (current[0] + 1, current[1] + 1) if current else (1, 1)
             result.update(rv=rv, cv=cv)
-            return doc
+            return {address: {"data": data, "row_version": rv, "content_version": cv}}, shard.floors
 
-        self._update(self._shard_prefix(stack, address), mutate)
+        self._update_shard(self._shard_prefix(stack, address), change)
         return Row(stack, address, data, result["rv"], result["cv"])
 
 
