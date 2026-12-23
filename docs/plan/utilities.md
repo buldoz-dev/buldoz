@@ -157,7 +157,7 @@ resource left the configuration
 
 | Issue | +N | State | Buldoz |
 |---|---|---|---|
-| [null#38](https://github.com/hashicorp/terraform-provider-null/issues/38) sensitive triggers | 23 | closed | solved by design: `replace_on` keeps a digest (`replace_on_hash`, HMAC for sensitive values), never a value |
+| [null#38](https://github.com/hashicorp/terraform-provider-null/issues/38) sensitive triggers | 23 | closed | solved by design: `replace_on` keeps digests (`replace_on_hashes`, one per trigger, HMAC for sensitive values), never a value |
 | [terraform#32789](https://github.com/hashicorp/terraform/issues/32789) `terraform_data` sensitive flag | 36 | closed 2026 (`store` block) | solved by design: same |
 | [null#86](https://github.com/hashicorp/terraform-provider-null/issues/86) `null_data_source` deprecated | 11 | refused (not planned) | not needed: Python variables |
 | [null#50](https://github.com/hashicorp/terraform-provider-null/issues/50) updatable attribute | 6 | refused | out of scope: no anchor resource |
@@ -180,7 +180,7 @@ resource left the configuration
 
 **Migration.** `null_resource`/`terraform_data` with `triggers` only: the
 node is dropped and its triggers become the consumers' `replace_on`. The
-importer sets each consumer's `replace_on_hash` from the current trigger
+importer sets each consumer's `replace_on_hashes` from the current trigger
 values, so the first plan replaces nothing. With provisioners: reported
 (U6, or a manual step). `null_data_source` → variables.
 
@@ -870,7 +870,7 @@ secret read from tfstate.
 |---|---|---|
 | `random_id`/`pet`/`integer`/`shuffle`/`uuid`/`string` (name) | `buldoz.unique.*` | `pinned` = result + keepers |
 | `random_password`/`string` (secret)/`bytes` | `bdz:Password`/`bdz:Bytes` | written to the sink or `enc`; `import_=` ref |
-| `null_resource`/`terraform_data` | consumers' `replace_on` | `replace_on_hash` seeded, so no replace |
+| `null_resource`/`terraform_data` | consumers' `replace_on` | `replace_on_hashes` seeded, so no replace |
 | `time_sleep` | nothing (registry pair or `Settle`) | none |
 | `time_static`/`time_rotating`/`time_offset` | `bdz:Timestamp` / `lifecycle.rotate` / expression | timestamp / `rotated_at` = `rfc3339` |
 | `local_file` | export + `bdz output --raw` | none |

@@ -295,7 +295,10 @@ Left after these fixes:
   (the front-end subprocess), fixed ≈ 0.27 s (start, provider start).
 - **Provider start ≈ 0.19 s** is now hidden behind synth only when synth is
   longer; for small projects it is the largest fixed cost (the provider's
-  own Python imports).
+  own Python imports). **(12-23, 20 FN5)** Not under `--locked`: a strict
+  run starts its providers only after synth passed the lock check, so its
+  provider start is no longer overlapped (a CI plan pays it after synth);
+  normal runs keep item 5's overlap.
 - **S3 writes** stay O(shard) per write (proposal below).
 
 ## CI perf guard

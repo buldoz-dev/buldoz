@@ -146,7 +146,7 @@ Primary key: `(stack, address)`. pid uniqueness: [§ Physical identity](#physica
 | `private` | bytes? | Opaque backend blob, returned to the backend unchanged. |
 | `substeps` | map name → `{status, applied_hash, at}` | Composites only. `status`: `pending` · `done` · `failed`. |
 | `owned_tags` | string[] | Tag keys Buldoz wrote. |
-| `replace_on_hash` | hash? | `digest` of the resolved `lifecycle.replace_on` values at last apply; the planner replaces when the new hash differs ([08](08-plan.md#planner-rules)). |
+| `replace_on_hashes` | hash[]? | One `digest` per resolved `lifecycle.replace_on` entry at last apply, in order (a sensitive entry: the digest of its HMAC marker); the planner replaces when one differs, or when the list's length does, and names the entry ([08](08-plan.md#planner-rules)). **(decided 12-23, 19 PP4-3)** Replaces `replace_on_hash` (one digest of the whole list): a row that still has it compares as "some trigger changed" when the whole hash differs, once — the next apply writes `replace_on_hashes` and drops `replace_on_hash`. |
 | `generation` | int | Starts at 0, incremented on every replace; seeds autonames so a replacement gets a new name ([12 § A5](12-frontend.md#a5-autonaming)). |
 | `deposed` | object[] | Old objects of an unfinished replace: `{pid, identifier, private, applied?, since_run, status: live|deleting}` ([§ Replace](#replace)); **(PP2)** `applied`: the old object's `applied_inputs`, sent as the `prior` of its delete ([05 § apply](05-backend.md#applyrequest--done--pending--error)). |
 | `replacing` | object? | During a replace: `{mode: cbd|dbr, generation, new_pid_expected?, run_id, seq}` ([§ Replace](#replace)). |

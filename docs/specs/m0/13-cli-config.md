@@ -306,6 +306,19 @@ reader needs it (human output; `--json` only gains fields):
   then the stack's export values as `bdz output` prints them (`Outputs:`,
   sensitive ones `(sensitive)`) when the apply did something. `apply`
   event: `outcomes[].seconds`, `outputs: {name: value}`.
+- **What an action's provider printed is folded under it (decided 12-23,
+  [19](19-project-providers.md#the-worker) PP4-2).** For a project
+  provider (a `bdz.Command`'s command output), the lines the worker printed
+  while serving the action are captured engine side and shown under the
+  action's line: the last 5, indented, `… N earlier lines (-v shows them
+  all)` above them when there are more; the worker's `INFO
+  buldoz.project.<kind>:` prefix is dropped, other levels read
+  `warning: …`. Redacted like every log line; a sensitive stream stays
+  `<redacted> (N bytes, sensitive)`. With `-v` the lines are shown whole
+  as they come (the log lines above) and not folded again. With `--json`
+  they are `log` events (`level`, `logger: buldoz.engine.project`,
+  `message`, plus `action` and `address`), emitted when the action ends
+  (as they come with `-v`).
 
 ◆ **(DX audit E9, E10)** What the program says is shown, as Pulumi's
 "Diagnostics": every command that runs synth prints the program's `log`
