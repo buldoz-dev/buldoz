@@ -45,6 +45,8 @@ ENTRY_HASH = ("a plain provider reports no registry entry hash (the engine build
 FUNCTION_HASH = ("a plain provider lists no function entry hash (the engine builds its entries from the "
                  "recording): nothing to compare (20 § Hash check)")
 FUNCTION_EXTENSION = "compares the plain path with the extension's CallFunctions (FN-10)"
+RETRIES_INSIDE = ("a plain provider sends a throttled call again inside (05 § Errors in fallback, WP-16): the "
+                  "engine never sees the injected throttles whose retries the test counts")
 
 SKIPS: dict[str, str] = {
     "conformance/engine/test_adopt.py::test_en10_exclusive_collection_extra_child_is_drift": CHILDREN,
@@ -52,6 +54,9 @@ SKIPS: dict[str, str] = {
     "conformance/engine/test_engine.py::test_en16_one_encoding_per_backend": CODEC,
     "conformance/engine/test_errors.py::test_en30_transient_retried_with_the_same_client_token": TOKEN,
     "conformance/engine/test_errors.py::test_en31_throttled_family_adapts_and_respects_max_inflight": AIMD,
+    "conformance/drift/test_observe_retry.py::test_en55_throttled_past_max_attempts_is_incomplete_and_strict_refuses":
+        RETRIES_INSIDE,
+    "conformance/rebuild/test_rebuild_sweep.py::test_rb12_throttled_listings_are_retried": RETRIES_INSIDE,
     "conformance/engine/test_errors.py::test_en33_changed_during_apply_stops_the_action": ETAG,
     "conformance/engine/test_errors.py::test_en33_foreign_change_only_retries_with_the_new_etag": ETAG,
     "conformance/drift/test_drift.py::test_dr01_drift_rows_are_reverted_or_fail_strict[exclusive_extra_child]":

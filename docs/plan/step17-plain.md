@@ -208,6 +208,7 @@ Source of truth: `conformance/plain_skips.py`.
 | EN-15 `[gcp]`, EN-16, RB-07, RB-08 | one ownership codec per plain provider (the overlay's): no per-instance codec from `WhoAmI` (gcp-profile hashed addresses) |
 | EN-30 same client token, EN-20 `C2/C4-create-opaque` | no client token; a `state_only` object has no markers to be found by |
 | EN-31 | no op families / rates from `Describe`: concurrency cap only |
+| EN-55 throttled past `max_attempts`, RB-12 | a plain provider sends a throttled call again inside (05 § Errors in fallback, WP-16): the engine never sees the injected throttles whose retries the tests count (EN-30's throttled case runs, expecting none) |
 | EN-33 (both) | no etag precondition: a concurrent change is not detected at apply |
 | EN-41 (fresh/stale), EN-42 | `by_ids` is one `ReadResource` per row, not a batched list |
 | EN-41 (events, expired history) | no change events: freshness is `max_age` only |

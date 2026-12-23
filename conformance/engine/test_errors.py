@@ -8,6 +8,7 @@ import time
 import pytest
 
 from buldoz_core import digest
+from conftest import EXTENSION_OFF
 from engine.conftest import INSTANCE, fake_entry, project_registry
 
 PROGRAM = "errors.py"
@@ -56,7 +57,8 @@ def test_en30_throttled_retried_after_retry_after(engine, control):
                     error={"class": "Throttled", "retry_after": 0.2}, times=1)
     result = engine.run(PROGRAM)
     assert_done(result)
-    assert result["stats"]["throttled"] == 1
+    # plain mode: the provider sends the throttled call again inside (WP-16), the engine sees none
+    assert result["stats"]["throttled"] == (0 if EXTENSION_OFF else 1)
     assert len(calls_since(control, 0, "create", "fake:Parent")) == 2
 
 

@@ -1,4 +1,4 @@
-"""WP-02…07, WP-09 (07 § Plain-provider mode, step 17)."""
+"""WP-02…07, WP-09, WP-16 (07 § Plain-provider mode, step 17)."""
 
 from __future__ import annotations
 
@@ -171,8 +171,10 @@ def test_wp05_type_without_list_resource(tmp_path, plain_cloud, control):
 
 @pytest.mark.parametrize("error_class", CLASSES)
 def test_wp06_diagnostics_classified_by_the_overlay_table(client, control, error_class):
-    control.control("fail", op="create", type="fake:Tagged", times=1,
-                    error={"class": error_class, "code": f"Injected{error_class}", "message": "injected"})
+    error = {"class": error_class, "code": f"Injected{error_class}", "message": "injected"}
+    if error_class == "Throttled":  # the provider retries a throttle inside (WP-16): one it may not wait for
+        error["retry_after"] = 3600
+    control.control("fail", op="create", type="fake:Tagged", times=1, error=error)
     with pytest.raises(ProviderError) as info:
         client.apply(BACKEND, INSTANCE, op="create", type_name="fake:Tagged", desired={"Name": "wp06", "Size": 1},
                      ownership_tags=MARKERS)
@@ -301,3 +303,73 @@ def test_wp06_a_not_found_phrase_on_delete_is_success_only_once_the_object_is_go
     assert [o["pid"] for o in control.control("objects", type="fake:Tagged")] == [done.pid]
     client.apply(BACKEND, INSTANCE, op="delete", type_name="fake:Tagged", identifier=done.identifier, prior=prior)
     assert control.control("objects", type="fake:Tagged") == []
+
+
+# --------------------------------------------------------------------------- WP-16
+
+
+def _throttled(control, op: str, times: int = 2, error_class: str = "Throttled") -> None:
+    control.control("fail", op=op, type="fake:Tagged", times=times, error={
+        "class": error_class, "code": f"Injected{error_class}", "message": "injected", "retry_after": 0.05}
+        if error_class == "Throttled" else {"class": error_class, "code": f"Injected{error_class}"})
+
+
+def _rpcs(client, since: int, name: str) -> int:
+    return client.rpc_log[since:].count(name)
+
+
+def test_wp16_the_provider_retries_throttled_calls_inside(client, control):
+    """Real AWS 12-23: IAM throttled a plain update, and nobody sends an
+    ApplyResourceChange again (no client token). The provider sends the
+    throttled call again inside (05 § Errors in fallback, Retries inside):
+    one RPC, three daemon calls, no error for the engine."""
+    since, rpcs = last_seq(control), len(client.rpc_log)
+    _throttled(control, "create")
+    done = client.apply(BACKEND, INSTANCE, op="create", type_name="fake:Tagged",
+                        desired={"Name": "wp16", "Size": 1}, ownership_tags=MARKERS)
+    assert len(calls_since(control, since, "create", "fake:Tagged")) == 3
+    assert len(control.control("objects", type="fake:Tagged")) == 1
+    assert _rpcs(client, rpcs, "ApplyResourceChange") == 1
+
+    _throttled(control, "read")
+    rpcs = len(client.rpc_log)
+    [slot] = client.observe(BACKEND, INSTANCE, [{"type": "fake:Tagged", "by_ids": [done.identifier]}])
+    assert slot["done"] and not slot["partial"] and _rpcs(client, rpcs, "ReadResource") == 1
+    prior = {"observed": slot["observations"][0]["properties"], "applied": {"Name": "wp16", "Size": 1}}
+
+    since, rpcs = last_seq(control), len(client.rpc_log)
+    _throttled(control, "update")
+    client.apply(BACKEND, INSTANCE, op="update", type_name="fake:Tagged", desired={"Name": "wp16", "Size": 2},
+                 identifier=done.identifier, prior=prior, ownership_tags=MARKERS)
+    assert len(calls_since(control, since, "update", "fake:Tagged")) == 3
+    assert _rpcs(client, rpcs, "ApplyResourceChange") == 1
+
+    since, rpcs = last_seq(control), len(client.rpc_log)
+    _throttled(control, "delete")
+    client.apply(BACKEND, INSTANCE, op="delete", type_name="fake:Tagged", identifier=done.identifier, prior=prior)
+    assert len(calls_since(control, since, "delete", "fake:Tagged")) == 3
+    assert _rpcs(client, rpcs, "ApplyResourceChange") == 1
+    assert control.control("objects", type="fake:Tagged") == []
+
+
+def test_wp16_transient_is_sent_again_inside_only_where_safe(client, control):
+    """A Transient request may have been carried out: the provider never sends
+    a create again (the executor's lost-create path decides, WP-09); an update
+    (put-style) it does."""
+    since = last_seq(control)
+    _throttled(control, "create", times=1, error_class="Transient")
+    with pytest.raises(ProviderError) as info:
+        client.apply(BACKEND, INSTANCE, op="create", type_name="fake:Tagged", desired={"Name": "wp16-t", "Size": 1},
+                     ownership_tags=MARKERS)
+    assert info.value.error_class == "Transient"
+    assert len(calls_since(control, since, "create", "fake:Tagged")) == 1
+    done = client.apply(BACKEND, INSTANCE, op="create", type_name="fake:Tagged",
+                        desired={"Name": "wp16-t", "Size": 1}, ownership_tags=MARKERS)
+    [slot] = client.observe(BACKEND, INSTANCE, [{"type": "fake:Tagged", "by_ids": [done.identifier]}])
+    prior = {"observed": slot["observations"][0]["properties"], "applied": {"Name": "wp16-t", "Size": 1}}
+    since = last_seq(control)
+    _throttled(control, "update", error_class="Transient")
+    client.apply(BACKEND, INSTANCE, op="update", type_name="fake:Tagged", desired={"Name": "wp16-t", "Size": 2},
+                 identifier=done.identifier, prior=prior, ownership_tags=MARKERS)
+    assert len(calls_since(control, since, "update", "fake:Tagged")) == 3
+    client.apply(BACKEND, INSTANCE, op="delete", type_name="fake:Tagged", identifier=done.identifier, prior=prior)
