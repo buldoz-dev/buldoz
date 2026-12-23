@@ -2032,7 +2032,42 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
 
     reconcile_commands(commands, add)
 
+    for name, (_, help_text) in PLUGIN_COMMANDS.items():
+        # Everything after the command is the package's to parse: no option
+        # prefix here (prefix_chars), so `--env`, `--json` and `-h` reach it.
+        p = commands.add_parser(name, help=help_text, add_help=False, prefix_chars="\0")
+        p.add_argument("plugin_args", nargs=argparse.REMAINDER)
+        p.set_defaults(plugin=name)
+
     return parser
+
+
+# Commands another package serves, found through the ``buldoz.commands``
+# entry point group when ``bdz <name>`` runs (never for ``--help``: 13 §
+# budget): name → (distribution, help). The entry point is a callable
+# ``(argv, prog) -> exit status`` given the arguments after the command;
+# it prints its own output, ``--json`` events included.
+PLUGIN_COMMANDS = {
+    "convert": ("buldoz-convert", "convert a Terraform configuration into a program you own (tf-convert)"),
+}
+
+
+def run_plugin(name: str, argv: list[str], prog: str, as_json: bool) -> int:
+    """``bdz <name> <argv…>`` through the package that serves it, or the
+    install hint (exit 1) when that package is absent. A ``--json`` given
+    before the command is passed on."""
+    from importlib.metadata import entry_points
+
+    found = list(entry_points(group="buldoz.commands", name=name))
+    if not found:
+        dist = PLUGIN_COMMANDS[name][0]
+        out = Output(as_json)
+        out.error(f"{prog} {name} is served by the {dist} package (github.com/buldoz-dev/{dist}): "
+                  "install it in the engine's environment")
+        out.event("exit", code=EXIT_ERROR)
+        return EXIT_ERROR
+    command = found[0].load()
+    return int(command([*(["--json"] if as_json and "--json" not in argv else []), *argv], f"{prog} {name}"))
 
 
 def main(argv: list[str] | None = None, prog: str | None = None) -> int:
@@ -2048,6 +2083,8 @@ def main(argv: list[str] | None = None, prog: str | None = None) -> int:
         out.error(f"{exc.parser.prog}: {exc}")
         out.event("exit", code=EXIT_ERROR)
         return EXIT_ERROR
+    if getattr(args, "plugin", None):
+        return run_plugin(args.plugin, args.plugin_args, parser.prog, bool(getattr(args, "json", False)))
     from buldoz_store.api import Locked
 
     from .config import ConfigError
