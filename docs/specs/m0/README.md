@@ -105,8 +105,9 @@ These fill gaps the design conversation left open. Each is marked
    same stack name in one account cannot claim each other's resources ([03](03-state.md#ownership-markers)).
 4. S3 store shards resource rows into a fixed number of objects, and every
    object is a chain of immutable generations written with `If-None-Match`
-   only (`If-Match` is not atomic on the S3 emulators measured)
-   ([04](04-state-store.md#s3-layout)).
+   only (`If-Match` is not atomic on the S3 emulators measured); a shard
+   generation is a snapshot or a delta of the rows one write changes
+   ([04](04-state-store.md#s3-layout), [delta generations](04-state-store.md#delta-generations)).
 5. A composite's sub-step is one `apply` call; the engine journals sub-steps,
    the backend never loops over them itself ([05](05-backend.md#composites)).
 6. Leases carry a **fencing token**; every state write presents it ([04](04-state-store.md#leases-and-fencing)).

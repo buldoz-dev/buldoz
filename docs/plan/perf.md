@@ -281,7 +281,7 @@ What each fix did (numbers of the fix list above):
 | — | `83b4c2d` | `_wire_dag`: dep → rows index instead of a rows scan per removed row; executor completions through a queue (`add_done_callback`) instead of `concurrent.futures.wait` | 5k apply 19.4 → 10.0 s, destroy 18.4 → 7.5 s |
 | 8 | `62b3146` | S3: the latest body per chain is remembered; the GET is skipped when the LIST names that key | S3 1k apply 45 → 27.5 s with 7 (below) |
 
-S3 store (VersityGW, 1 run): see [S3 store](#s3-store-the-quadratic-shard-rewrite-proposal).
+S3 store (VersityGW): see [S3 store](#s3-store-the-quadratic-shard-rewrite-delta-generations-implemented).
 
 Left after these fixes:
 
@@ -299,7 +299,7 @@ Left after these fixes:
   run starts its providers only after synth passed the lock check, so its
   provider start is no longer overlapped (a CI plan pays it after synth);
   normal runs keep item 5's overlap.
-- **S3 writes** stay O(shard) per write (proposal below).
+- **S3 writes** were O(shard) per write: delta generations since 12-22 (below).
 
 ## CI perf guard
 
@@ -344,7 +344,7 @@ CI (`ubuntu-latest`, 4 vCPU): `-n 4` for both jobs, so ≈ 4× faster than
 serial (est. ≈ 3–4 min per job instead of ≈ 10–12). The perf guard is its own
 serial job.
 
-## S3 store: the quadratic shard rewrite (proposal)
+## S3 store: the quadratic shard rewrite (delta generations, implemented)
 
 Measured (VersityGW, 1 run each, same day):
 
@@ -352,30 +352,106 @@ Measured (VersityGW, 1 run each, same day):
 |---|---|---|---|---|---|---|
 | `main` `0ca3bbd` | 0.962 | 4.520 | 5.087 | 1.347 | 45.1 | 50.2 |
 | `62b3146` | 0.679 | 3.129 | 3.587 | 1.012 | 27.5 | 30.3 |
+| `main` `695b0b7`, median of 3 (12-23) | 0.844 | 3.875 | 3.998 | 1.185 | 36.4 | 42.1 |
+| delta generations, K=8, median of 3 (12-23, right before) | 0.815 | 3.660 | 3.745 | 1.259 | 24.8 | 23.6 |
 
-The apply is CPU-bound in the engine (31 s of CPU for 27.5 s): parsing and
-canonicalising a shard of N/16 rows per row write.
+The two 12-23 rows ran back to back on a laptop shared with other work
+(load 5–8), so compare them with each other only. A quieter pair, on an
+earlier revision of this branch (without the row slicing below): `main`
+0.878 / 3.319 / 3.402 / 1.031 / 31.1 / 32.5 against 0.956 / 3.504 / 3.449 /
+1.315 / 23.5 / 22.3; interleaved A/B runs gave the same picture (1k apply
+42.9 → 29.1 s, destroy 43.4 → 28.8 s). 5k, one run each: apply 239 s →
+121–145 s, destroy 284 s → 111–140 s, no-op plan 2.8 s → 3.3–3.5 s.
 
-◆ Proposal, not implemented (spec 04 § S3 layout would change). A row write
-is LIST + GET + PUT of a shard holding N/16 rows, so a first apply costs
-O(N²/16) bytes; `62b3146` only removes the GET when this process wrote the
-latest generation. Options, in order of preference:
+The apply was CPU-bound in the engine (31 s of CPU for 27.5 s): parsing and
+canonicalising a shard of N/16 rows per row write. A row write was LIST +
+GET + PUT of a shard holding N/16 rows, so a first apply cost O(N²/16)
+bytes; `62b3146` only removed the GET when this process wrote the latest
+generation. Options that were weighed, in order of preference:
 
-1. **Delta generations**: a generation is either a full snapshot or a delta
+1. **Delta generations** — ◆ **implemented (decided 2026-12-22)**, spec 04
+   [§ Delta generations](../specs/m0/04-state-store.md#delta-generations),
+   `state_version` 3: a generation is either a full snapshot or a delta
    (the rows it changes + the floors it checked), naming its base
-   generation; readers fold the deltas since the last snapshot (bodies of
-   immutable generations are cached), a writer compacts into a snapshot
-   every K deltas or B bytes. Write cost O(row), read O(shard + K rows).
-   Floors stay in the shard (the fence check stays atomic with the row
-   write: a delta is only created at `n + 1` after the writer read `n`).
+   generation; readers fold the deltas since the last snapshot (a process
+   keeps the folded state of each shard), a writer compacts into a snapshot
+   every K deltas or B bytes. Floors stay in the shard (the fence check stays
+   atomic with the row write: a delta is only created at `n + 1` after the
+   writer read `n`).
 2. **Shards that grow with the row count** (split a shard into two when it
    passes R rows, recorded in `meta`): O(R) per write, but a split is a
    multi-object step that needs its own crash protocol.
 3. One object per row + a manifest: the fence check is no longer atomic
    with the row write; rejected.
 
+What the implementation does beyond the proposal, and why (`s3.py`):
+
+- **The compaction is the write itself**: the writer of `n + 1` writes a
+  snapshot (its change included) instead of a delta. One PUT, so no crash
+  point between a delta and its compaction.
+- **Compaction at `release`**: a writer releasing its lease tops each shard
+  it left deltas in with a snapshot (no row change, best effort), so the
+  plan after an apply reads one generation a shard, as before. Without it
+  the no-op plan after a 1k apply cost +0.23 s (K=4) or +0.43 s (K=8) on
+  `main`'s 1.12 s: up to K + 1 GETs a shard.
+- **Snapshots are assembled from bytes**: the folded state keeps each row's
+  canonical (JCS) bytes, so a snapshot is a concatenation in UTF-16 key
+  order, not a re-encoding of the shard. A fetched generation is not
+  re-encoded either: each row is the slice of the body that holds it
+  (generations are written canonical), so a cold read pays one parse, and
+  the kept state is bytes the garbage collector does not walk. Readers
+  decode their own copy.
+- **Short LISTs**: a process that holds the folded state of a shard lists
+  only the keys after it (`StartAfter`), usually none or one. A full LIST,
+  and GC, only happen after a snapshot, and the old generations go in one
+  `DeleteObjects` call. Before, every row write listed the whole chain —
+  with the 10-second GC rule, ≈ 30–100 keys at a busy shard, whose
+  XML/date parsing in botocore was by then the largest cost of a write.
+- **Requests per row write**: ≈ 2.2 (short LIST + PUT, a full LIST +
+  DeleteObjects every K + 1 writes), was ≈ 3 (LIST + PUT + DELETE, plus a
+  GET when another process wrote last).
+
+**Choosing K and B.** Write cost: one O(row) PUT, plus an O(shard) snapshot
+every K + 1 writes. Cold read of a shard left with deltas (a writer that
+died, or one still writing): up to K + 1 GETs instead of 1. Measured with
+`S3Store` alone (one process creating rows of ≈ 1 KB in turn, then a fresh
+process listing them, no release): 1,000 writes 19.6 s (`main`) → K=2
+12.5 s, K=4 10.6 s, K=8 9.3 s, K=16 8.6 s, and a cold `list_resources`
+0.13 s (`main`) → 0.16 / 0.21 / 0.28 / 0.33 s; 4,000 writes 43.7 s (K=4),
+36.5 s (K=8), 33.5 s (K=16), constant per write. With the compaction at
+`release` the bench's plans no longer depend on K (1k no-op plan 1.31 s at
+K=4 and K=8, one run each), its applies a little (1k: 24.5 s at K=4, 23.5 s
+at K=8): **K = 8** (`settings.snapshot_every`). **B = 256 KiB**
+(`settings.snapshot_bytes`) only matters for large rows (a delta is one
+row: 8 rows of 32 KB). Both are per-store layout settings (`bdz state
+copy` keeps the target's); on real S3, where bytes cost more than
+requests, K = 16 may be worth measuring.
+
+What is left (py-spy, BULDOZ_PERF of the 1k apply):
+
+- **The S3 apply is now bound by the number of requests**, ≈ 10,000 for
+  1,000 resources: the row writes ≈ 4,400, the journal ≈ 5,300
+  (`append_journal` = LIST + PUT, `update_journal` = 2 LISTs + PUT, the run
+  checked at each), the rest ≈ 400. Fewer round trips per write is fix 7
+  (batched writes), not the layout.
+- **VersityGW answers `Connection: close`**: every request of the local
+  numbers pays a TCP connect (about half the engine samples of the 1k apply
+  are in `connect`), for `main` as for this branch. Real S3 keeps connections
+  alive, so these numbers overstate the cost per request — and the cold
+  read's extra GETs.
+- **Linear now**: 1k → 5k apply ×5–6 (was ×7.7), destroy ×5–6 (was ×8.7).
+- **The no-op plan pays ≈ +0.03–0.3 s at 1k** (store time of
+  `list_resources` 0.17–0.18 → 0.24 s, the rest is noise between runs). Not
+  the fold — after the compaction at `release` a shard is one GET — but the
+  chain's length: GC keeps every generation younger than 10 s, and a faster
+  apply leaves more of them (≈ 980 keys against ≈ 710 at 1k), all in the
+  cold LIST until the next snapshot on that shard collects them (GC runs
+  on writes only). Spec 04's 10-second rule is the knob, not K.
+
 Not safe: remembering the latest generation number to skip the LIST
-(another writer's generation is invisible without it, and see below).
+(another writer's generation is invisible without it, and see below). The
+short LIST above still lists: it only skips the keys this process already
+folded.
 
 **Finding: a stale writer can lose a write after GC.** `_collect` deletes
 generations older than `newest − history_generations` (16). A writer that
@@ -393,7 +469,7 @@ slower than that checks after its PUT that it did not land behind.
 uv run python -m bench --sizes 10,100,1000 --repeat 3                 # baseline
 uv run python -m bench --sizes 100,1000 --latency on                  # API latency
 uv run python -m bench --sizes 1000 --rates declared                  # provider rate limits
-uv run python -m bench --sizes 100,1000 --store s3                    # VersityGW on 127.0.0.1:19200
+uv run python -m bench --sizes 100,1000 --store s3                    # VersityGW on 127.0.0.1:19200 (BULDOZ_BENCH_S3_ENDPOINT)
 uv run python -m bench --report bench/results/sqlite bench/results/s3 # print/merge tables
 BULDOZ_PERF=/tmp/perf.json bdz plan                                   # one run, any project
 uv run pytest -m perf conformance/perf                                # CI perf guard

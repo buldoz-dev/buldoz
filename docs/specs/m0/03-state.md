@@ -600,3 +600,11 @@ After a rebuild, `A` is unknown: rows are `D` vs `O` only, differences shown as
   Rows rebuilt without their program, and registry marks below the top
   level, are not covered by the upgrade: the row's next write from a read
   (`bdz refresh`, an apply of it) rewrites them.
+- ◆ **State version 3** (12-22, S3 delta generations,
+  [04](04-state-store.md#delta-generations)): rows do not change (the
+  upgrade from 2 is the identity); the store layout does: S3 shard chains
+  may hold deltas, which an engine of version 2 cannot fold. The S3 store
+  raises `meta.state_version` to 3 itself before its first delta (a row
+  write or a floor raise), so engines of version 2 refuse the store from
+  then on; old shards read as they are. On SQLite the version only follows
+  the row schema.

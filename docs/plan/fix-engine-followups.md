@@ -68,7 +68,8 @@ copied stack, every row (tombstones included) **with its `row_version` and
 `content_version`**, the export set **with its version**, the `readers`
 entries where the stack is the producer; and `meta` — store id, HMAC keys,
 wrapped data keys, settings (except the target's own layout:
-`shards`, `history_generations`), event cursors. Encrypted fields travel as
+`shards`, `history_generations`, ◆ `snapshot_every`, `snapshot_bytes`; the
+higher `state_version` of the two), event cursors. Encrypted fields travel as
 they are: their associated data (store id, stack, address, path) is
 unchanged, and so are the keys. Not copied: runs and journal (history;
 open entries are refused anyway), leases (per store).
