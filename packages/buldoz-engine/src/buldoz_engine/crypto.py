@@ -441,6 +441,7 @@ class Keys:
         created: dict[str, Any] = {}
 
         def change(meta: dict[str, Any]) -> tuple[str, bytes]:
+            created.clear()  # a retry after a lost CAS race: the winner's key, if any, is the key
             _fix_mode(meta, self._mode, self._kek, self.store.list_stacks)
             keys = meta.setdefault("hmac_keys", [])
             live = [k for k in keys if k.get("status") == "active"]
@@ -489,6 +490,10 @@ class Keys:
         created: dict[str, bytes] = {}
 
         def change(meta: dict[str, Any]) -> str:
+            # a retry after a lost CAS race forgets the key it made: when the
+            # winner already created this stack's key, that one is the key (else
+            # a field would be sealed under a key no one can unwrap)
+            created.clear()
             _fix_mode(meta, self._mode, self._kek, self.store.list_stacks)
             enc = meta.setdefault("encryption", {"mode": self._mode or "fields", "keys": []})
             keys = enc.setdefault("keys", [])
