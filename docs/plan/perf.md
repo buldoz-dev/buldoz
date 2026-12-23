@@ -371,7 +371,8 @@ generation. Options that were weighed, in order of preference:
 
 1. **Delta generations** — ◆ **implemented (decided 2026-12-22)**, spec 04
    [§ Delta generations](../specs/m0/04-state-store.md#delta-generations),
-   `state_version` 3: a generation is either a full snapshot or a delta
+   S3 `layout_version` 2 (its own version, apart from `state_version`:
+   decided 12-23): a generation is either a full snapshot or a delta
    (the rows it changes + the floors it checked), naming its base
    generation; readers fold the deltas since the last snapshot (a process
    keeps the folded state of each shard), a writer compacts into a snapshot
@@ -389,7 +390,7 @@ What the implementation does beyond the proposal, and why (`s3.py`):
 - **The compaction is the write itself**: the writer of `n + 1` writes a
   snapshot (its change included) instead of a delta. One PUT, so no crash
   point between a delta and its compaction.
-- **Compaction at `release`**: a writer releasing its lease tops each shard
+- **Compaction at `release`** (◆ kept, decided 12-23): a writer releasing its lease tops each shard
   it left deltas in with a snapshot (no row change, best effort), so the
   plan after an apply reads one generation a shard, as before. Without it
   the no-op plan after a 1k apply cost +0.23 s (K=4) or +0.43 s (K=8) on
@@ -433,7 +434,9 @@ What is left (py-spy, BULDOZ_PERF of the 1k apply):
   1,000 resources: the row writes ≈ 4,400, the journal ≈ 5,300
   (`append_journal` = LIST + PUT, `update_journal` = 2 LISTs + PUT, the run
   checked at each), the rest ≈ 400. Fewer round trips per write is fix 7
-  (batched writes), not the layout.
+  (batched writes), not the layout. ◆ **Follow-up (12-23)**: batching the
+  journal writes (journal + row in one request where the store allows, or
+  one journal object per batch) is the next S3 bottleneck; not started.
 - **VersityGW answers `Connection: close`**: every request of the local
   numbers pays a TCP connect (about half the engine samples of the 1k apply
   are in `connect`), for `main` as for this branch. Real S3 keeps connections
@@ -451,7 +454,11 @@ What is left (py-spy, BULDOZ_PERF of the 1k apply):
 Not safe: remembering the latest generation number to skip the LIST
 (another writer's generation is invisible without it, and see below). The
 short LIST above still lists: it only skips the keys this process already
-folded.
+folded. ◆ **Open item (12-23)**: skipping the LIST stays unsafe unless it is
+shown that the 10-second GC rule makes it so (a writer that PUTs `n + 1`
+blind can only land behind if `n + 1` was collected, which that rule
+delays but does not by itself rule out for a writer whose state is older
+than 10 s). Not done until that is argued in spec 04.
 
 **Finding: a stale writer can lose a write after GC.** `_collect` deletes
 generations older than `newest − history_generations` (16). A writer that

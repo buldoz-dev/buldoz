@@ -74,8 +74,8 @@ _PREV = "bdz-p"
 _GC_AGE_S = 10.0
 _GC_MARGIN_S = 3.0
 # Delta generations (04 § S3 layout, ◆ 12-22). A shard generation is either a
-# snapshot, the whole document {"floors", "rows"} (the layout of state_version
-# 2, so an old shard is a chain of snapshots), or a delta
+# snapshot, the whole document {"floors", "rows"} (layout 1, so an old shard is
+# a chain of snapshots), or a delta
 # {"delta": {"base", "floors", "rows"}}: the rows it changes (null: deleted),
 # the floors in force (the whole map, small), and the snapshot it folds onto.
 # A delta has neither "rows" nor "floors" at the top, so code that predates it
@@ -83,9 +83,24 @@ _GC_MARGIN_S = 3.0
 # snapshot and the deltas after it; a writer creates a snapshot instead of a
 # delta once the chain holds ``snapshot_every`` deltas or their bodies would
 # pass ``snapshot_bytes``.
-_DELTA_STATE_VERSION = 3  # the first state_version whose shards may hold deltas
+#
+# ``meta.layout_version`` is the S3 layout, apart from ``state_version`` (the
+# row schema, 03 § Migrations): 1 (or absent) = snapshots only; 2 = snapshots
+# and deltas. ``open`` refuses a layout newer than S3_LAYOUT_VERSION.
+S3_LAYOUT_VERSION = 2
+_DELTA_LAYOUT = 2  # the first layout whose shards may hold deltas
 _SNAPSHOT_EVERY = 8
 _SNAPSHOT_BYTES = 256 * 1024
+
+
+def _check_layout(meta: dict[str, Any]) -> None:
+    """Refuse a store whose S3 layout this code does not know (it could not
+    read the shard chains right)."""
+    layout = int(meta.get("layout_version", 1))
+    if layout > S3_LAYOUT_VERSION:
+        raise VersionTooNew(
+            f"S3 store layout_version {layout} > supported {S3_LAYOUT_VERSION} (04 § S3 layout); upgrade Buldoz"
+        )
 
 
 class _Exists(Exception):
@@ -276,7 +291,7 @@ class S3Store:
         # prefix. Generations are immutable, so a reader whose LIST names that
         # key needs no GET, and one that finds newer deltas fetches only those.
         self._folded: dict[str, _Shard] = {}
-        self._state_version = 0  # meta.state_version as this handle last read or wrote it
+        self._layout_version = 0  # meta.layout_version as this handle last read or wrote it
         self._dirty: set[str] = set()  # shard chains this handle wrote a delta to (compacted at release)
         self._layout_lock = threading.Lock()
 
@@ -593,6 +608,7 @@ class S3Store:
         meta = {
             "store_id": options.get("store_id") or new_store_id(),
             "state_version": SUPPORTED_STATE_VERSION,
+            "layout_version": S3_LAYOUT_VERSION,
             "created_at": store.now(),
             "hmac_keys": [],
             "dev_hmac_key": new_dev_hmac_key(),
@@ -604,7 +620,7 @@ class S3Store:
         if not store._put_gen("meta", 1, meta, "", None):
             raise Conflict(f"store {url} is already initialized")
         store._settings = meta["settings"]
-        store._state_version = meta["state_version"]
+        store._layout_version = S3_LAYOUT_VERSION
         return store
 
     @classmethod
@@ -622,8 +638,9 @@ class S3Store:
             raise VersionTooNew(
                 f"store state_version {meta['state_version']} > supported {SUPPORTED_STATE_VERSION}; upgrade Buldoz"
             )
+        _check_layout(meta)
         store._settings = meta.get("settings", {})
-        store._state_version = int(meta.get("state_version", 1))
+        store._layout_version = int(meta.get("layout_version", 1))
         return store
 
     def close(self) -> None:
@@ -650,29 +667,31 @@ class S3Store:
             raise Conflict("meta changed", current_version=self._latest("meta")[0])
         self._collect(keys, gen + 1)
         self._settings = meta.get("settings", self._settings)
-        self._state_version = int(meta.get("state_version", 1))
+        self._layout_version = int(meta.get("layout_version", 1))
         return gen + 1
 
     def _ensure_delta_layout(self) -> None:
-        """Before the first delta this handle writes: ``meta.state_version``
-        at least 3, so that an engine that cannot fold deltas refuses the store
-        at ``open`` (03 § Migrations; lazy: a store of version 2 keeps its
-        snapshots, which read as they are, and is raised by its first delta)."""
-        if self._state_version >= _DELTA_STATE_VERSION:
+        """Before the first delta this handle writes: ``meta.layout_version``
+        at least 2, so that an engine that cannot fold deltas refuses the store
+        at ``open`` (04 § Delta generations, migration; lazy: a store of layout
+        1 keeps its snapshots, which read as they are, and is raised by its
+        first delta). ``state_version`` is the row schema's, untouched."""
+        if self._layout_version >= _DELTA_LAYOUT:
             return
         with self._layout_lock:
             for _ in range(_MAX_ATTEMPTS):
                 meta, version = self.meta()
-                current = int(meta.get("state_version", 1))
-                if current >= _DELTA_STATE_VERSION:
-                    self._state_version = current
+                _check_layout(meta)
+                current = int(meta.get("layout_version", 1))
+                if current >= _DELTA_LAYOUT:
+                    self._layout_version = current
                     return
                 try:
-                    self.put_meta({**meta, "state_version": _DELTA_STATE_VERSION}, version)
+                    self.put_meta({**meta, "layout_version": _DELTA_LAYOUT}, version)
                     return
                 except Conflict:
                     continue
-        raise Unavailable("could not raise meta.state_version for delta generations")
+        raise Unavailable("could not raise meta.layout_version for delta generations")
 
     def list_stacks(self) -> list[str]:
         _, prefixes = self._list("stacks", delimiter="/")
@@ -688,7 +707,7 @@ class S3Store:
         with ThreadPoolExecutor(max_workers=min(16, len(prefixes))) as pool:
             return list(pool.map(self._read_shard, prefixes))
 
-    # Shard chains: snapshots and deltas (04 § S3 layout, _DELTA_STATE_VERSION).
+    # Shard chains: snapshots and deltas (04 § S3 layout, _DELTA_LAYOUT).
 
     def _read_shard(self, prefix: str) -> _Shard:
         """The shard folded up to its newest generation; an empty shard if the

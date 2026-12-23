@@ -1,8 +1,9 @@
 """S3 store, delta generations (04 § S3 layout, ◆ 12-22): a shard generation
 is a snapshot or a delta on top of the latest snapshot; readers fold, writers
 compact every ``snapshot_every`` deltas or ``snapshot_bytes`` bytes; GC never
-breaks a fold chain; old-layout shards (snapshots only, ``state_version`` 2)
-still read, and the first delta raises ``state_version`` to 3.
+breaks a fold chain; old-layout shards (snapshots only, ``layout_version`` 1)
+still read, and the first delta raises ``layout_version`` to 2;
+``state_version`` (the row schema) is never touched.
 
 Runs when ``BULDOZ_TEST_S3_ENDPOINT`` points at VersityGW (see
 conformance/store/conftest.py), except the pure helpers at the top."""
@@ -19,7 +20,7 @@ import pytest
 
 from buldoz_core import canonicalize
 from buldoz_store import s3
-from buldoz_store.api import Conflict, LeaseLost, NotFound, VersionTooNew
+from buldoz_store.api import SUPPORTED_STATE_VERSION, Conflict, LeaseLost, NotFound, VersionTooNew
 from buldoz_store.s3 import S3Store
 
 ENDPOINT = os.environ.get("BULDOZ_TEST_S3_ENDPOINT")
@@ -477,11 +478,12 @@ def test_concurrent_writers_across_compactions_lose_nothing(url):
 
 
 def _old_layout_store(url) -> S3Store:
-    """A store as an engine of state_version 2 left it: meta at version 2 and
-    shard generations that are whole documents ({floors, rows})."""
+    """A store as an engine before delta generations left it: meta without
+    ``layout_version`` and shard generations that are whole documents
+    ({floors, rows})."""
     st = _init(url)
     meta, version = st.meta()
-    st.put_meta({**meta, "state_version": 2}, version)
+    st.put_meta({k: v for k, v in meta.items() if k != "layout_version"}, version)
     rows = {"a": {"data": {"v": 1}, "row_version": 1, "content_version": 1},
             "b": {"data": {"v": 2}, "row_version": 3, "content_version": 2}}
     for gen, doc in enumerate([{"floors": {"": 1}, "rows": {}}, {"floors": {"": 1}, "rows": rows}], start=1):
@@ -495,25 +497,47 @@ def test_an_old_layout_shard_reads_and_migrates_lazily(url, monkeypatch):
     _old_layout_store(url)
     st = S3Store.open(url)
     assert _rows(st) == {"a": ({"v": 1}, 1, 1), "b": ({"v": 2}, 3, 2)}
-    assert st.meta()[0]["state_version"] == 2  # reading writes nothing
-    # a floor raise or a row write: the first delta raises state_version first
+    state_version = st.meta()[0]["state_version"]
+    assert "layout_version" not in st.meta()[0]  # reading writes nothing
+    # a floor raise or a row write: the first delta raises layout_version first
     st.put_resource("s", "a", {"v": 10}, 1, 1)
-    assert st.meta()[0]["state_version"] == 3
+    meta = st.meta()[0]
+    assert meta["layout_version"] == 2 and meta["state_version"] == state_version
     assert _kinds(st) == "SSd"
     assert _chain(st)[-1][1]["delta"]["base"] == 2  # folds onto the old document
     assert _rows(S3Store.open(url)) == {"a": ({"v": 10}, 2, 2), "b": ({"v": 2}, 3, 2)}
-    # an engine of state_version 2 now refuses the store instead of misreading a delta
-    monkeypatch.setattr(s3, "SUPPORTED_STATE_VERSION", 2)
-    with pytest.raises(VersionTooNew):
+    # an engine that knows layout 1 only now refuses the store instead of misreading a delta
+    monkeypatch.setattr(s3, "S3_LAYOUT_VERSION", 1)
+    with pytest.raises(VersionTooNew, match="layout_version 2 > supported 1"):
         S3Store.open(url)
 
 
 @needs_s3
+def test_a_newer_layout_is_refused(url):
+    """A layout this code does not know is refused with a clear error, at
+    ``open`` and by a handle opened before it was raised (before it writes a
+    delta); a new store starts at the current layout, row schema apart."""
+    st = _init(url)
+    meta, version = st.meta()
+    assert meta["layout_version"] == s3.S3_LAYOUT_VERSION
+    assert meta["state_version"] == SUPPORTED_STATE_VERSION
+    early = S3Store.open(url)
+    early._layout_version = 0  # as if it opened the store before layout 2
+    st.put_meta({**meta, "layout_version": s3.S3_LAYOUT_VERSION + 1}, version)
+    with pytest.raises(VersionTooNew, match=r"S3 store layout_version 3 > supported 2 .*upgrade Buldoz"):
+        S3Store.open(url)
+    fence = early.acquire("s", "", "exclusive", {"run_id": "r1"}).fence  # the shard's first snapshot
+    with pytest.raises(VersionTooNew):
+        early.put_resource("s", "a", {"v": 1}, None, fence)  # a delta: the layout is checked first
+    assert _kinds(early) == "S"
+
+
+@needs_s3
 def test_a_delta_cannot_be_read_as_an_old_document(url):
-    """Belt and braces for an engine of version 2 that opened the store before
-    the bump: a delta has neither `rows` nor `floors` at the top, so every
-    read or write of old code fails (KeyError) instead of taking the delta for
-    the whole shard."""
+    """For an engine that predates ``layout_version`` (it does not check it):
+    a delta has neither `rows` nor `floors` at the top, so every read or write
+    of old code fails (KeyError) instead of taking the delta for the whole
+    shard."""
     st = _init(url)
     fence = st.acquire("s", "", "exclusive", {"run_id": "r1"}).fence
     st.put_resource("s", "a", {"v": 1}, None, fence)

@@ -118,15 +118,14 @@ def _init_target(url: str, options: dict[str, Any], test_mode: bool) -> Store:
 
 def _content(src_meta: Mapping[str, Any], dst_meta: Mapping[str, Any] | None) -> dict[str, Any]:
     """The target's meta: the source's (store id, keys, settings, cursors),
-    with the target's own layout settings, and the higher of the two state
-    versions (a target's layout may need its own: 03 § Migrations)."""
+    with the target's own layout settings and layout version (a backend's
+    own: 04 § S3 layout)."""
     settings = {k: v for k, v in (src_meta.get("settings") or {}).items() if k not in _LAYOUT_SETTINGS}
     settings.update({k: v for k, v in ((dst_meta or {}).get("settings") or {}).items() if k in _LAYOUT_SETTINGS})
-    out = {k: v for k, v in src_meta.items() if k not in ("copy", "copied")}
+    out = {k: v for k, v in src_meta.items() if k not in ("copy", "copied", "layout_version")}
     out["settings"] = settings
-    versions = [int(m["state_version"]) for m in (src_meta, dst_meta or {}) if "state_version" in m]
-    if versions:
-        out["state_version"] = max(versions)
+    if "layout_version" in (dst_meta or {}):
+        out["layout_version"] = dst_meta["layout_version"]
     return out
 
 

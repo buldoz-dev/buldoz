@@ -475,6 +475,20 @@ def test_st12_newer_state_version_is_refused(store):
     # Row-level lazy migration (row_schema) is engine logic: MG-01, build-order step 14.
 
 
+def test_st12_s3_newer_layout_version_is_refused(store, store_kind):
+    """ST-12 (S3): a `meta.layout_version` newer than the implementation's S3
+    layout → `open` fails `VersionTooNew`, whatever the `state_version`."""
+    if store_kind != "s3":
+        pytest.skip("S3 layout only")
+    p = store()
+    current = p.call("meta")
+    assert current["meta"]["layout_version"] >= 2  # a new store starts with delta generations
+    meta = dict(current["meta"], layout_version=current["meta"]["layout_version"] + 1)
+    p.call("put_meta", meta=meta, expected_version=current["version"])
+    q = store()
+    assert code_of(q.call, "list_stacks") == "VersionTooNew"
+
+
 def test_put_meta_cas(store):
     p = store()
     current = p.call("meta")

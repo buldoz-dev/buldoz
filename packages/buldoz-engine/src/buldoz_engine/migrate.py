@@ -24,9 +24,6 @@ Upgrades:
   value itself. A list the provider returned in another order than it was
   sent is replaced by the list as sent, so no plaintext survives at another
   index; the next read refreshes it.
-- **2 → 3** (◆ 12-22): no change to rows. State version 3 is a store layout
-  change: S3 shard chains may hold delta generations (04 § S3 layout), which
-  an engine of version 2 cannot fold, so it must refuse such a store.
 """
 
 from __future__ import annotations
@@ -72,7 +69,7 @@ def hide_nested_echoes(data: dict[str, Any]) -> dict[str, Any]:
 # `open` must then accept.
 ROW_SCHEMA = SUPPORTED_STATE_VERSION
 # from-version -> function upgrading a row's data from that version to the next
-UPGRADES: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: hide_nested_echoes, 2: lambda data: data}
+UPGRADES: dict[int, Callable[[dict[str, Any]], dict[str, Any]]] = {1: hide_nested_echoes}
 
 
 def upgrade(data: dict[str, Any]) -> tuple[dict[str, Any], bool]:

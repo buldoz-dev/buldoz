@@ -265,14 +265,14 @@ numeric order.
 
 #### Delta generations
 
-◆ **Decided (2026-12-22, `state_version` 3)**, option 1 of the
+◆ **Decided (2026-12-22; S3 `layout_version` 2, 12-23)**, option 1 of the
 [perf plan](../../plan/perf.md#s3-store-the-quadratic-shard-rewrite-delta-generations-implemented):
 a row write no longer rewrites its whole shard (N/S rows, so a first apply
 cost O(N²/S) bytes). Still within create-only generations:
 
 - **Two kinds of shard generation.** A **snapshot** is the whole document,
   `{"floors": {subtree: fence}, "rows": {address: row}}` (exactly the layout
-  before version 3). A **delta** is
+  1 document). A **delta** is
   `{"delta": {"base": b, "floors": {…}, "rows": {address: row | null}}}`:
   the rows this write changes (`null`: deleted), the whole floor map in
   force after it (the floors it checked, plus a raise), and `b`, the
@@ -291,7 +291,7 @@ cost O(N²/S) bytes). Still within create-only generations:
   default 256 KiB). `snapshot_every: 0` writes snapshots only. Nothing
   sits between a delta and a compaction for a crash to split: a writer that
   dies leaves at most K deltas, and the next writer compacts.
-- **Compaction at `release`**: a writer that releases its lease also
+- **Compaction at `release`** (◆ decided 12-23): a writer that releases its lease also
   creates, on each shard of that stack it left deltas in, a snapshot of the
   newest state with no row change (skipped where the newest is already a
   snapshot), so the next reader — a plan, usually — needs one GET a shard.
@@ -319,15 +319,22 @@ cost O(N²/S) bytes). Still within create-only generations:
   snapshot, from a full LIST, its old generations deleted in one
   `DeleteObjects` call (a key that fails to delete stays: a hole below the
   snapshot reads nothing). The 10-second rule above is unchanged.
-- **Migration** (lazy, [03](03-state.md#migrations)): an old shard is a
-  chain of snapshots and reads as it is; nothing is rewritten. Before the
-  first delta it writes, a writer raises `meta.state_version` to 3
-  (compare-and-set), so an engine of version 2 refuses the store at `open`
-  (`VersionTooNew`); one that opened it before the raise fails on the first
-  delta it meets (no `rows` at the top) rather than misreading it.
-  `snapshot_every` and `snapshot_bytes` are layout settings: `bdz state
-  copy` keeps the target's, and the target's `state_version` is the higher
-  of the two stores'.
+- **Layout version** (◆ decided 12-23, [03](03-state.md#migrations)):
+  delta generations are S3 layout 2, `meta.layout_version`; `state_version`
+  (the row schema) does not change. `open` refuses a `layout_version` newer
+  than the code's (`VersionTooNew`: "S3 store layout_version N > supported
+  M; upgrade Buldoz"), and so does a writer about to raise it (below). A
+  new store is created at layout 2.
+- **Migration** (lazy): an old shard (layout 1, `layout_version` absent) is
+  a chain of snapshots and reads as it is; nothing is rewritten. Before the
+  first delta it writes, a writer raises `meta.layout_version` to 2
+  (compare-and-set), so an engine that knows only layout 1 refuses the
+  store at `open`. An engine that predates `layout_version` does not check
+  it: it fails on the first delta it meets (no `rows` nor `floors` at the
+  top) rather than misreading it, and before that point it wrote nothing
+  (a write reads the newest generation first). `layout_version`,
+  `snapshot_every` and `snapshot_bytes` are the target's own: `bdz state
+  copy` keeps them.
 
 ## Postgres (later)
 
