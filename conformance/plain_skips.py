@@ -143,6 +143,7 @@ SKIPS: dict[str, str] = {
     "conformance/engine/test_lag.py::test_en57_an_object_missing_right_after_its_create_is_read_again": NEXT_RUN_LAG,
     "conformance/engine/test_lag.py::test_en57_outside_the_window_the_stale_read_is_drift": NEXT_RUN_LAG,
     "conformance/engine/test_lag.py::test_en57_refresh_writes_the_settled_observation": NEXT_RUN_LAG,
+    "conformance/engine/test_lag.py::test_en58_": STEPS,
     "conformance/rebuild/test_rebuild.py::test_rb15_a_lagging_owner_list_and_a_lookup_by_key[True]":
         READ_BY_IDENTITY + " (a lookup by key is a ReadResource, which `list_lag lookups` does not delay)",
     "conformance/rebuild/test_rebuild_sweep.py::test_rb10_": OWNED_TYPES,

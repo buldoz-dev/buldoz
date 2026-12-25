@@ -163,6 +163,8 @@ class FakeCloud:
         self.returns_existing: set[str] = set()
         # (type, property) -> spelling the provider returns (control.respell, RG-07)
         self.respellings: dict[tuple[str, str], str] = {}
+        # replicas without a property: update results, then reads (control.missing)
+        self.missing_rules: list[dict[str, Any]] = []
         # Change feed (05 § events): out-of-band changes only, like a CloudTrail
         # filter excluding the engine's principal. Cursor = last seq seen;
         # cursors below `changes_floor` have lost their history.
@@ -291,6 +293,27 @@ class FakeCloud:
             obj.list_lag_left -= 1
             return False
         return True
+
+    def _missing(self, obj: Obj, view: dict[str, Any] | None, *, step: str | None = None,
+                 result: bool = False) -> dict[str, Any] | None:
+        """``view`` as a replica without a property answers it (control.missing):
+        an update's result (of the rule's step, if any) while the rule has
+        results left; then, once those are spent, that object's reads."""
+        if view is None:
+            return None
+        for rule in self.missing_rules:
+            if rule["type"] != obj.type:
+                continue
+            if result and rule["results"] > 0 and rule["step"] in (None, step):
+                rule["results"] -= 1
+                rule["pid"] = obj.pid
+            elif not result and rule["results"] == 0 and rule["reads"] > 0 and rule.get("pid") == obj.pid:
+                rule["reads"] -= 1
+            else:
+                continue
+            view = {**view, "properties": {k: v for k, v in (view.get("properties") or {}).items()
+                                           if k != rule["property"]}}
+        return view
 
     def _written(self, obj: Obj) -> dict[str, Any]:
         """A mutation's result: the new state, or, with ``lag(results=True)``,
@@ -697,7 +720,7 @@ class FakeCloud:
             if self.enforced:
                 self._authorize("read", spec, inst, obj=obj)
         self._faults("read", type, self._obj_address(obj))
-        view = self._visible(obj)
+        view = self._missing(obj, self._visible(obj))
         if view is None:
             raise FakeError("NotFound", f"{spec.short}.NotFound", f"{type} {identifier} not found")
         return view
@@ -773,7 +796,7 @@ class FakeCloud:
         if "update" in self._lro(spec):
             obj.status = "updating"
             return {"pending": self._operation("update", obj)}
-        result = {"done": self._written(obj)}
+        result = {"done": self._missing(obj, self._written(obj), step=step, result=True)}
         self._lose("update", type, self._obj_address(obj))
         return result
 
@@ -913,7 +936,7 @@ class FakeCloud:
             searched = kind != "by_ids" and (kind != "by_natural_key" or obj.type in self.list_lag_lookups)
             if searched and not self._listed(obj):
                 continue
-            view = self._visible(obj)
+            view = self._missing(obj, self._visible(obj))
             if view is not None:
                 items.append(view)
             elif kind == "by_ids":
@@ -1310,6 +1333,19 @@ class FakeCloud:
         (self.lag_results.add if results else self.lag_results.discard)(type)
         return {}
 
+    def control_missing(self, type: str, property: str, step: str | None = None, results: int = 1,
+                        reads: int = 0) -> dict[str, Any]:
+        """A replica that has not got ``property``: the next ``results`` update
+        results of ``type`` (of the composite step ``step`` when given) lack it,
+        then the next ``reads`` reads of that object — S3 answering
+        NoSuchLifecycleConfiguration to the cors step's read-back after the
+        lifecycle step's put, then to the next run's reads (buldoz-aws nightly
+        of 12-24, engine EN-58)."""
+        self._spec(type)
+        self.missing_rules.append({"type": type, "property": property, "step": step,
+                                   "results": int(results), "reads": int(reads)})
+        return {"rules": len(self.missing_rules)}
+
     def control_propagation(self, type: str, property: str, seconds: float | None,
                             error: str | dict[str, Any] = "Invalid") -> dict[str, Any]:
         """A create of ``type`` whose ``property`` names an object (an
@@ -1463,6 +1499,7 @@ class FakeCloud:
         self.fail_rules, self.lose_rules, self.crash_rules = [], [], []
         self.lag_reads, self.lag_results, self.list_lags, self.list_lag_lookups = {}, set(), {}, set()
         self.throttles, self.lro_polls, self.latency, self.propagations = {}, {}, {}, {}
+        self.missing_rules = []
         return self.control_settle()
 
     def control_calls(self, since: int = 0) -> list[dict[str, Any]]:

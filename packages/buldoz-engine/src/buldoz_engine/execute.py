@@ -2042,12 +2042,11 @@ class Executor:
     def _composite_steps(self, entry: Mapping[str, Any], send: Mapping[str, Any]) -> list[str]:
         """Steps after `create`, in registry order, whose covered properties are set."""
         steps = []
+        covers = _step_covers(entry)
         for step in (entry.get("composite") or {}).get("steps", []):
             if step.get("op") == "create" or step["name"] == "tags":
                 continue  # tags: the provider tags within the create (05 § apply)
-            covered = {c[0] if isinstance(c, list) else str(c).strip("/").split("/")[0]
-                       for c in step.get("covers", [])}
-            if any(send.get(c) is not None for c in covered):
+            if any(send.get(c) is not None for c in covers[step["name"]]):
                 steps.append(step["name"])
         return steps
 
@@ -2291,12 +2290,23 @@ class Executor:
                    send: Mapping[str, Any], applied: Mapping[str, Any], done: Done | None) -> Done | None:
         """Composite steps one by one, each with the full protocol; the row records
         each finished step (``substeps``) and stays ``partial`` until the last.
-        A failed step leaves the row ``partial`` with that step ``failed`` (EN-23)."""
+        A failed step leaves the row ``partial`` with that step ``failed`` (EN-23).
+
+        On a type whose reads lag (registry ``observe.lag``), a step's read-back
+        answers for the properties its step covers (the provider waited for
+        them) and those no step covers; a property another step covers keeps
+        what the action knew of it: that step's read-back when it ran before in
+        this action, else the observation the action started from (EN-58). The
+        read-back of a later step may come from a replica that has not got it
+        (S3 lifecycle rules read none in the cors step's read-back, buldoz-aws
+        nightly of 12-24): stored, it made the next run's stale reads of it look
+        settled (EN-57) and plan a revert."""
         address = action["address"]
         row = self._row(address)
         observed_now, etag = self._now(row)
         props = dict(observed_now)
         stored = dict(observed_now)
+        covers = _step_covers(self._entry(action["type"])) if self._lag(action["type"]) else {}
         # 03 § owned_tags: the tag keys written before (a put-style tags step
         # removes those the program dropped and keeps the others, 05 § apply ◆ F8)
         prior = {"applied": row.data.get("applied_inputs") or {}, "observed": observed_now, "etag": etag,
@@ -2315,8 +2325,19 @@ class Executor:
                 failed["status"] = "partial"
                 self._put(address, failed)
                 raise
+            known = (props, stored)
             props, stored = self._observed(done, props, address=address, applied=applied,
                                            type_name=action["type"])
+            if covers:
+                others = set().union(*(c for name, c in covers.items() if name != step)) - covers.get(step, set())
+                for prop in others:
+                    for was, now in zip(known, (props, stored), strict=True):
+                        if prop in was:
+                            now[prop] = was[prop]
+                        else:
+                            now.pop(prop, None)
+                if done.properties is not None:  # the post-apply check and dependents see the same values
+                    done = dataclasses.replace(done, properties=dict(props))
             prior = {**prior, "observed": stored, "etag": done.etag or prior["etag"]}
             self.faults.hit("C4")
             data = dict(self._row(address).data)
@@ -3132,6 +3153,13 @@ def _maybe_stale(suspect: Mapping[str, Any], applied: Mapping[str, Any], before:
     else:
         sent = applied.get(prop)
     return sent != old_applied and suspect["returned"] == old_observed
+
+
+def _step_covers(entry: Mapping[str, Any]) -> dict[str, set[str]]:
+    """Composite step name → the top-level properties it covers (registry ``composite.steps``)."""
+    return {step["name"]: {c[0] if isinstance(c, list) else str(c).strip("/").split("/")[0]
+                           for c in step.get("covers", [])}
+            for step in (entry.get("composite") or {}).get("steps", [])}
 
 
 def observe_lag(entry: Mapping[str, Any]) -> float:
