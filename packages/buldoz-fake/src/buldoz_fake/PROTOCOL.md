@@ -77,6 +77,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `wait_event` | `timeout?=10` | next held-response event `{id, point, op, type, client_token, pending, done_pid}` or `null` |
 | `release` / `abandon` | `event_id` | deliver the held response / close the caller's connection without answering |
 | `lag` | `type, reads, results?=false` | after each write, the next `reads` reads of that object return its previous state (`NotFound` for a create); `results`: an update's or tag's own result too (counts as one of those reads), as a provider reading back from a stale replica |
+| `missing` | `type, property, step?, results?=1, reads?=0` | a replica that has not got `property`: the next `results` update results of `type` (of composite step `step` when given) lack it, then the next `reads` reads (`read`, `list`) of that object: S3 answering `NoSuchLifecycleConfiguration` to the cors step's read-back right after the lifecycle step's put, and to the next run's reads (buldoz-aws nightly of 12-24, engine EN-58); `calm` clears every rule |
 | `propagation` | `type, property, seconds, error?=Invalid` | a create of `type` whose `property` names an object (an identifier value or its `Arn`) created less than `seconds` ago fails with `error` (a class name or `{class, code?, message?}`; default code `NotYetUsable`), however often sent: an IAM role a Lambda function cannot assume yet (real AWS 12-19, engine EN-56); `seconds: null` clears; `calm` clears every one |
 | `list_lag` | `type, lists` | a created or retagged object is missing from the next `lists` searches that match it (`list` with any selector but `by_ids`, `find_by_token`) while reads see it: a tag index behind the object store (SQS `ListQueues`, M4 night of 12-16) |
 | `throttle` | `family` (`mutate`\|`read`\|`*`), `rate` (per second, `null` clears) | token bucket; over the rate → `Throttled` with `retry_after = 1/rate` |
@@ -102,7 +103,7 @@ Protocol misuse: `Fatal`/`BadRequest`.
 | `objects` | `type?` | every object with hidden fields (`write_only`, `all_properties`) — inspection only |
 | `reset` | — | empty cloud, rules, log; held responses are abandoned |
 | `settle` | — | time passes (between two simulation steps, docs/plan/simulation.md): lagging reads and searches catch up, every operation in flight completes as its last poll would; the rules stay |
-| `calm` | — | the faults stop, the objects stay: `settle`, and the fail/lose/crash rules, `lag`/`list_lag`, throttles, latencies and `lro` lengths cleared (the simulation's final phase) |
+| `calm` | — | the faults stop, the objects stay: `settle`, and the fail/lose/crash rules, `lag`/`list_lag`/`missing`, throttles, latencies and `lro` lengths cleared (the simulation's final phase) |
 | `ping` | — | `{pid}` |
 
 Crash-point protocol (backend-side C2/C3, 07 § Fault hooks): the harness sets

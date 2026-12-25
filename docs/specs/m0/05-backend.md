@@ -464,6 +464,17 @@ once per step, journaling each. The backend never loops over steps on its
 own. Each step call is idempotent (put-style). This keeps crash recovery
 at step granularity without the backend knowing about the journal.
 
+**(proposal, real AWS 12-24)** Each step's `Done` is the object read back
+after that step; the provider waits for the properties the step covers, not
+the others. On a type whose reads lag (`observe.lag`, [02](02-registry.md)),
+the row's observation therefore takes from a step's read-back the
+properties its step covers and those no step covers; a property another
+step covers keeps that step's read-back (when it ran earlier in the action)
+or the observation the action started from. An S3 bucket's cors step read
+its lifecycle rules back from a replica answering none: recorded, that made
+the next run's stale reads of them look settled ([09 § Freshness](09-drift.md#freshness))
+and plan a revert (07 EN-58).
+
 ## Error taxonomy
 
 Every error: `{class, message, path?, raw: {code, message, http_status, body?}, correlation_id, retry_after?, refresh_credentials?, identifier?}`

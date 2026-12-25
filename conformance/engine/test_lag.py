@@ -250,3 +250,55 @@ def test_en57_refresh_writes_the_settled_observation(engine, control, tmp_path):
     assert result["status"] == "refreshed"
     observed = engine.state()["lagging"]["data"]["observed"]
     assert observed["Size"] == 2 and observed["Labels"] == ["a"]
+
+
+# --------------------------------------------------------------------------- EN-58
+
+COMPOSITE_PROGRAM = "lag_composite.py"
+
+
+def composite_read_back_missing(engine, control, reads: int) -> dict:
+    """``lagcomp`` created, then updated in two steps (``encryption``, then
+    ``config``) whose ``config`` result lacks ``Encryption``: the provider read
+    the object back from a replica that has not got it (the S3 bucket of the
+    buldoz-aws nightly of 12-24: its lifecycle rules read none by the cors
+    step's read-back), and so do the next ``reads`` reads."""
+    assert by_address(engine.run(COMPOSITE_PROGRAM))["lagcomp"]["status"] == "done"
+    control.control("missing", type="fake:Composite", property="Encryption", step="config", reads=reads)
+    result = engine.run(COMPOSITE_PROGRAM, v="2")
+    [action] = result["actions"]
+    assert (action["kind"], sorted(action["steps"])) == ("update", ["config", "encryption"])
+    assert by_address(result)["lagcomp"]["status"] == "done"
+    return result
+
+
+def test_en58_a_later_step_read_back_keeps_the_earlier_step_values(engine, control, tmp_path):
+    """On a lagging type the ``config`` step's read-back answers for what its
+    step covers: ``Encryption`` keeps the ``encryption`` step's read-back. No
+    suspect, and the row's observation holds what was sent, so the next run,
+    reading ``Encryption`` absent within the window, reads again (EN-57)
+    instead of taking the absent value as the row's own observation and
+    reverting it (the nightly's revert of the lifecycle step)."""
+    engine.registry = lagging(tmp_path, "fake:Composite")
+    result = composite_read_back_missing(engine, control, reads=2)
+    assert result["suspects"] == []
+    assert engine.state()["lagcomp"]["data"]["observed"]["Encryption"] == {"Algorithm": "KMS"}
+    since = len(control.control("calls"))
+    again = engine.run(COMPOSITE_PROGRAM, v="2")
+    assert again["status"] == "finished" and again["actions"] == []
+    assert updates(control, "fake:Composite", since=since) == []
+    assert rereads(control, "fake:Composite", since=since) >= 1
+    assert engine.plan(COMPOSITE_PROGRAM, v="2")["actions"] == []
+
+
+def test_en58_without_the_declaration_the_later_read_back_stands(engine, control):
+    """Counter-case: a type without ``observe.lag`` reads current by
+    declaration, so the last step's read-back is the row's observation: the
+    missing ``Encryption`` is a perpetual-diff suspect, and the next plan,
+    reading it absent, reverts it."""
+    result = composite_read_back_missing(engine, control, reads=1)
+    [suspect] = result["suspects"]
+    assert suspect["path"] == ["Encryption"] and suspect["returned"] is None
+    assert "Encryption" not in engine.state()["lagcomp"]["data"]["observed"]
+    [action] = engine.plan(COMPOSITE_PROGRAM, v="2")["actions"]
+    assert (action["kind"], action["steps"]) == ("revert", ["encryption"])
