@@ -15,6 +15,8 @@ import pytest
 from backend.conftest import REGISTRY, fake_daemon
 
 import adapter
+from buldoz_engine.backend import BackendClient
+from buldoz_engine.environment import registry_env
 from buldoz_fake.client import FakeCloudClient
 from rebuild.conftest import INSTANCE, STACK, Rebuild, assert_done
 
@@ -205,6 +207,56 @@ def test_rb12_throttled_listings_are_retried(wide):
     assert partial["type"] == _wide(OWNED[0]) and partial["selector"] == "by_owner"
     assert partial["errors"][0]["class"] == "Throttled"
     assert f"wide-{OWNED[0]}" not in {r["address"] for r in report["rows"]}
+
+
+# --------------------------------------------------------------------------- RB-16
+
+CALL_TIMEOUT = 1.0  # the engine's ordinary call timeout in RB-16 (30 s by default)
+
+
+@contextlib.contextmanager
+def _short_calls(wide: Rebuild):
+    """The rebuild talks to the fake provider with a ``CALL_TIMEOUT`` call timeout."""
+    spec = wide.providers["fake"]
+    client = BackendClient("fake", spec["command"], env=registry_env("fake", wide.registry, spec["env"]),
+                           plain_overlay=spec.get("plain_overlay")).start()
+    client._timeout = CALL_TIMEOUT  # after the launch, which needs longer
+    providers, wide.providers = wide.providers, {"fake": client}
+    try:
+        yield client
+    finally:
+        wide.providers = providers
+        client.close()
+
+
+def test_rb16_a_listing_outlasting_the_call_timeout_is_listed_again(wide):
+    """Real AWS, buldoz-aws #53 run of 12-25: a Cloud Control ListResources (a
+    handler slow once) answered after ~38 s; the owner sweep's ObserveBatch
+    stream passed its 30 s deadline and the uncaught DEADLINE_EXCEEDED ended
+    `state rebuild`, the sweep's other listings cancelled. A stream failing
+    before its Done is a Partial of the failed RPC's class (Transient here, 05
+    § observe), listed again like any Transient listing."""
+    lost = _seed(wide)
+    backends = wide.backends(lost)
+    expected = wide.rebuild(None, backends=backends, dry_run=True, settings={"owner_index": False})
+    with _short_calls(wide):
+        wide.control.control("latency", op="list", seconds=2.5 * CALL_TIMEOUT, times=1)
+        report = wide.rebuild(None, backends=backends, dry_run=True, settings={"owner_index": False})
+        assert _outcome(report) == _outcome(expected)
+        assert report["partial"] == []
+        assert report["search"]["retries"] == 1 and report["search"]["throttled"] == 0
+
+        # out of attempts: that listing is reported partial, the sweep still ends
+        wide.control.control("latency", op="list", seconds=2.5 * CALL_TIMEOUT, times=1)
+        report = wide.rebuild(None, backends=backends, dry_run=True,
+                              settings={"owner_index": False, "max_attempts": 1})
+    [partial] = report["partial"]
+    assert partial["selector"] == "by_owner"
+    [error] = partial["errors"]
+    assert (error["class"], error["raw"]["code"]) == ("Transient", "rpc:DEADLINE_EXCEEDED")
+    assert {r["address"] for r in report["rows"]} <= {r["address"] for r in expected["rows"]}
+    [info] = report["search"]["backends"].values()
+    assert report["search"]["requests"] == info["listed"]  # every listing ran
 
 
 # --------------------------------------------------------------------------- RB-13
