@@ -74,7 +74,7 @@ class Daemon:
                 self._enter(name)
                 try:
                     with self.cloud.lock:
-                        delay = self.cloud.latency.get(name, 0.0)
+                        delay = self.cloud.take_latency(name)
                         try:
                             self.cloud.check_auth(name, auth, params)
                             result = getattr(self.cloud, name)(**params)

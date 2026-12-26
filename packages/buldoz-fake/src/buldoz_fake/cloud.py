@@ -186,7 +186,9 @@ class FakeCloud:
         self.owned_incomplete: set[str] = set()
         # op -> seconds every call of that op takes, outside the cloud lock
         # (control.latency): concurrent callers overlap, the daemon counts them.
+        # `latency_left`: op -> calls still slowed (`times`; absent: every call)
         self.latency: dict[str, float] = {}
+        self.latency_left: dict[str, int] = {}
         # Permissions (18, M7.2): principal -> the statements its calls are
         # authorized against (control.enforce_permissions; absent: allow all);
         # the provider's capability (control.permissions) and an answer it
@@ -1387,12 +1389,29 @@ class FakeCloud:
         self.owned_incomplete = set(incomplete or [])
         return {}
 
-    def control_latency(self, op: str, seconds: float | None) -> dict[str, Any]:
+    def control_latency(self, op: str, seconds: float | None, times: int | None = None) -> dict[str, Any]:
+        """Every ``cloud.<op>`` call takes ``seconds`` more; with ``times``, only the
+        next ``times`` calls (a Cloud Control handler slow once, cold: real AWS,
+        12-25, a ListResources answered after ~38 s)."""
+        self.latency_left.pop(op, None)
         if seconds:
             self.latency[op] = float(seconds)
+            if times is not None:
+                self.latency_left[op] = int(times)
         else:
             self.latency.pop(op, None)
         return {}
+
+    def take_latency(self, op: str) -> float:
+        """The extra seconds this ``op`` call takes (control.latency), one of
+        ``times`` used up (the daemon calls it under the cloud lock)."""
+        delay = self.latency.get(op, 0.0)
+        if delay and op in self.latency_left:
+            self.latency_left[op] -= 1
+            if self.latency_left[op] <= 0:
+                del self.latency_left[op]
+                self.latency.pop(op, None)
+        return delay
 
     def control_lro(self, type: str, polls: int, ops: list[str] | None = None) -> dict[str, Any]:
         """``polls`` before an operation of ``type`` completes; ``ops``: which of
@@ -1499,6 +1518,7 @@ class FakeCloud:
         self.fail_rules, self.lose_rules, self.crash_rules = [], [], []
         self.lag_reads, self.lag_results, self.list_lags, self.list_lag_lookups = {}, set(), {}, set()
         self.throttles, self.lro_polls, self.latency, self.propagations = {}, {}, {}, {}
+        self.latency_left = {}
         self.missing_rules = []
         return self.control_settle()
 

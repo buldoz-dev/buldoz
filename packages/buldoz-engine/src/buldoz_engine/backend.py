@@ -178,6 +178,18 @@ def mutation_rpc_error(name: str, exc: grpc.RpcError) -> ProviderError:
                          outcome_unknown=not refused)
 
 
+def observe_rpc_error(exc: grpc.RpcError) -> ProviderError:
+    """A failed ``ObserveBatch`` RPC: ``DEADLINE_EXCEEDED`` / ``UNAVAILABLE`` →
+    ``Transient``, anything else ``Fatal`` (05 § Error taxonomy, as for
+    ``Apply``, ``Poll`` and ``OwnedTypes``). A read changes nothing: no
+    ``outcome_unknown``."""
+    code = exc.code() if hasattr(exc, "code") else None
+    cls = "Transient" if code in (grpc.StatusCode.UNAVAILABLE, grpc.StatusCode.DEADLINE_EXCEEDED) else "Fatal"
+    details = exc.details() if hasattr(exc, "details") else str(exc)
+    return ProviderError(cls, f"ObserveBatch failed: {details or code}",
+                         code=f"rpc:{code.name if code else 'UNKNOWN'}")
+
+
 @dataclass
 class Done:
     pid: str
@@ -919,17 +931,30 @@ class BackendClient:
         out: list[dict[str, Any]] = [{"observations": [], "absent": [], "partial": [], "done": False} for _ in msgs]
         stream = self.stub.ObserveBatch(pb.ObserveBatchRequest(
             phase=_PHASES[phase], backend=_backend(backend_id, config), requests=msgs), timeout=self._timeout)
-        for resp in stream:
-            slot = out[resp.request_id]
-            which = resp.WhichOneof("result")
-            if which == "observation":
-                slot["observations"].append(_observation(resp.observation))
-            elif which == "absent":
-                slot["absent"].append(_from_jv(resp.absent.identifier))
-            elif which == "partial":
-                slot["partial"].append(_error(resp.partial.error).to_dict())
-            elif which == "done":
-                slot["done"] = True
+        try:
+            for resp in stream:
+                slot = out[resp.request_id]
+                which = resp.WhichOneof("result")
+                if which == "observation":
+                    slot["observations"].append(_observation(resp.observation))
+                elif which == "absent":
+                    slot["absent"].append(_from_jv(resp.absent.identifier))
+                elif which == "partial":
+                    slot["partial"].append(_error(resp.partial.error).to_dict())
+                elif which == "done":
+                    slot["done"] = True
+        except grpc.RpcError as exc:
+            # 05 § observe ◆: a stream that fails before a request's Done (the call
+            # timeout passed, the plugin is gone) leaves that request Partial, with
+            # the failed RPC's class (§ Error taxonomy: DEADLINE_EXCEEDED /
+            # UNAVAILABLE → Transient, else Fatal), never an exception out of the
+            # read: the read retries take a Transient one (real AWS, 12-25: a Cloud
+            # Control ListResources answered after ~38 s; the owner sweep's stream
+            # passed its 30 s and the uncaught error ended `state rebuild`)
+            error = observe_rpc_error(exc).to_dict()
+            for slot in out:
+                if not slot["done"]:
+                    slot["partial"].append(dict(error))
         return out
 
     def events(self, backend_id: str, config: Mapping[str, Any], cursor: str = "",

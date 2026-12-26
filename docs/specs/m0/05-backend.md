@@ -149,6 +149,18 @@ Plus `Absent(identifier)` for requested ids that do not exist,
 has been read completely: the engine concludes absence only from selectors
 that reached `Done` without `Partial`.
 
+**◆ A failed stream** (proposal, buldoz-aws real AWS 12-25). An
+`ObserveBatch` RPC that fails before a request's `Done` (the call timeout
+passed, the plugin is gone) leaves that request `Partial`, its error the
+failed RPC's class as for `Apply` and `OwnedTypes` (`DEADLINE_EXCEEDED`,
+`UNAVAILABLE`: `Transient`; another status: `Fatal`; code
+`rpc:<status>`), what the stream had answered kept. It is never an error
+out of the read: the read retries below (and `rebuild`'s owner sweep) take a
+`Transient` one like any other. (A Cloud Control `ListResources` answered
+after ~38 s; the sweep's stream passed its 30 s and the uncaught
+`DEADLINE_EXCEEDED` ended `state rebuild`, the sweep's other listings
+cancelled.)
+
 **◆ Reads from the last provider state** (proposal, step 6 of
 [tf-aws](../../plan/tf-aws.md#build-order), hashicorp/aws on Floci,
 12-19). A plain Terraform provider's `ReadResource` starts from the state it
