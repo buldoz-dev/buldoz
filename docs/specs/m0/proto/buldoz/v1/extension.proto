@@ -233,6 +233,12 @@ message Capabilities {
   // 18 (proposal, M7). Absent: no permissions data from this provider (the
   // engine falls back to the registry's api_calls).
   PermissionsCapability permissions = 8;
+  // 05 § observe, silence timeout (decided, Antoine 12-26): ObserveBatch sends a
+  // Progress at least once per page or listing step of a request, so the engine
+  // ends the stream only after its call timeout passes without any message, not
+  // on total time. False (or an old provider): the whole stream has the call
+  // timeout, as before.
+  bool observe_progress = 9;
 }
 
 message PermissionsCapability {
@@ -349,10 +355,14 @@ message ObserveBatchResponse {
     Absent absent = 3;     // a requested id does not exist
     Partial partial = 4;   // a page failed: no absence may be concluded for this request
     Done done = 5;         // request complete (all pages read)
+    Progress progress = 6; // a page or listing step of the request was read (Capabilities.observe_progress)
   }
   message Absent { JsonValue identifier = 1; }
   message Partial { Error error = 1; }
   message Done {}
+  // Liveness only: the engine counts it as a message (the silence timeout starts
+  // again) and changes nothing else. `steps`: steps of the request read so far.
+  message Progress { uint32 steps = 1; }
 }
 
 message Observation {

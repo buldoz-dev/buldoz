@@ -47,7 +47,7 @@ config_schema: {…}                # validates IR backends[*].config
 identity_config: [partition, account, region]   # config fields that are part of pids; only these form the
                                   # backend "config hash" (03): changing another field never forces a replace
 types: { "aws:AWS::S3::Bucket": { registry: "sha256:…" }, … }
-capabilities: { plan_resource: false, events: false, lro: true, unowned_since: true, sink_schemes: [ssm, secretsmanager], owned_types: true }
+capabilities: { plan_resource: false, events: false, lro: true, unowned_since: true, sink_schemes: [ssm, secretsmanager], owned_types: true, observe_progress: true }
 ownership_codec:                  # see 03 § Ownership codec — provider-wide DEFAULT only; the codec of a
                                   # backend instance is the one WhoAmI returns (it can depend on the account)
   keys: { managed_by: "buldoz:managed-by", stack: "buldoz:stack", address: "buldoz:address" }
@@ -149,17 +149,35 @@ Plus `Absent(identifier)` for requested ids that do not exist,
 has been read completely: the engine concludes absence only from selectors
 that reached `Done` without `Partial`.
 
-**◆ A failed stream** (proposal, buldoz-aws real AWS 12-25). An
+**A failed stream** (decided, Antoine 12-26; buldoz-aws real AWS 12-25). An
 `ObserveBatch` RPC that fails before a request's `Done` (the call timeout
-passed, the plugin is gone) leaves that request `Partial`, its error the
-failed RPC's class as for `Apply` and `OwnedTypes` (`DEADLINE_EXCEEDED`,
-`UNAVAILABLE`: `Transient`; another status: `Fatal`; code
-`rpc:<status>`), what the stream had answered kept. It is never an error
-out of the read: the read retries below (and `rebuild`'s owner sweep) take a
+or the silence timeout below passed, the plugin is gone) leaves that request
+`Partial`, its error the failed RPC's class as for `Apply` and `OwnedTypes`
+(`DEADLINE_EXCEEDED`, `UNAVAILABLE`, the silence timeout: `Transient`;
+another status: `Fatal`; code `rpc:<status>`, `rpc:SILENCE` for the silence
+timeout), what the stream had answered kept. It is never an error out of the
+read: the read retries below (and `rebuild`'s owner sweep) take a
 `Transient` one like any other. (A Cloud Control `ListResources` answered
 after ~38 s; the sweep's stream passed its 30 s and the uncaught
 `DEADLINE_EXCEEDED` ended `state rebuild`, the sweep's other listings
 cancelled.)
+
+**Silence timeout** (decided, Antoine 12-26). A listing's length grows with
+the account (pages, one read per listed object, a cloud's own slow list
+handler), so a deadline on the whole stream fails a listing that is slow but
+moving. A provider declaring `capabilities.observe_progress` sends
+`Progress{steps}` at least once per page or listing step of each request
+(per cloud call: a page, a read of a listed object) besides its answers. Its
+`ObserveBatch` has no deadline on total time: the engine ends the stream
+only once the ordinary call timeout (30 s) passes without any message
+(`Observation`, `Absent`, `Partial`, `Done` or `Progress`), and the requests
+without `Done` are then `Partial`, `Transient`, `rpc:SILENCE` (above). One
+cloud call longer than that still ends the stream (the read retries take it).
+`Progress` changes nothing else: it carries no data. A provider without the
+capability (or an older one) is read as before: the call timeout covers the
+whole stream. An older engine reads neither the capability nor `Progress`
+(an unset `oneof` to it, skipped) and keeps the call timeout on the whole
+stream.
 
 **◆ Reads from the last provider state** (proposal, step 6 of
 [tf-aws](../../plan/tf-aws.md#build-order), hashicorp/aws on Floci,

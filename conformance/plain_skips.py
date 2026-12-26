@@ -47,8 +47,12 @@ FUNCTION_HASH = ("a plain provider lists no function entry hash (the engine buil
 FUNCTION_EXTENSION = "compares the plain path with the extension's CallFunctions (FN-10)"
 RETRIES_INSIDE = ("a plain provider sends a throttled call again inside (05 § Errors in fallback, WP-16): the "
                   "engine never sees the injected throttles whose retries the test counts")
+PROGRESS = ("no Progress from a plain provider (05 § observe, silence timeout): its listing keeps the call "
+            "timeout as a whole")
 
 SKIPS: dict[str, str] = {
+    "conformance/rebuild/test_rebuild_sweep.py::test_rb17_a_listing_that_keeps_progressing_outlasts_the_call_timeout":
+        PROGRESS,
     "conformance/engine/test_adopt.py::test_en10_exclusive_collection_extra_child_is_drift": CHILDREN,
     "conformance/engine/test_engine.py::test_en15_codec_per_profile[gcp]": CODEC,
     "conformance/engine/test_engine.py::test_en16_one_encoding_per_backend": CODEC,
