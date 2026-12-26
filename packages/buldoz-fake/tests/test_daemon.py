@@ -341,6 +341,30 @@ def test_list_lag(c):
     assert c.cloud("list", instance=PARIS, type="fake:Tagged", selector=owner)["items"] == []  # retagged: lags again
 
 
+def test_list_pages(c):
+    """control.list_pages: a listing answers in pages, all but the last empty
+    (``next_token``, sent back); lookups by identifier stay one page; the
+    provider capability follows control.observe_progress (05 § observe)."""
+    a = create(c, "fake:Tagged", {"Name": "a", "Tags": MARKERS})["done"]["identifier"]
+    c.control("list_pages", pages=3, type="fake:Tagged")
+    owner = {"by_owner": {"tags": {"buldoz:stack": "demo"}}}
+    first = c.cloud("list", instance=PARIS, type="fake:Tagged", selector=owner)
+    assert (first["items"], first["next_token"]) == ([], "1")
+    second = c.cloud("list", instance=PARIS, type="fake:Tagged", selector=owner, next_token="1")
+    assert (second["items"], second["next_token"]) == ([], "2")
+    last = c.cloud("list", instance=PARIS, type="fake:Tagged", selector=owner, next_token="2")
+    assert [i["identifier"] for i in last["items"]] == [a] and "next_token" not in last
+    by_ids = c.cloud("list", instance=PARIS, type="fake:Tagged", selector={"by_ids": [a]})
+    assert [i["identifier"] for i in by_ids["items"]] == [a] and "next_token" not in by_ids
+    assert "next_token" not in c.cloud("list", instance=PARIS, type="fake:TaggedLate", selector=owner)
+    c.control("list_pages", pages=None, type="fake:Tagged")
+    assert "next_token" not in c.cloud("list", instance=PARIS, type="fake:Tagged", selector=owner)
+
+    assert c.cloud("config")["observe_progress"] is True
+    c.control("observe_progress", on=False)
+    assert c.cloud("config")["observe_progress"] is False
+
+
 def test_list_lag_of_find_by_token(c):
     """find_by_token is a search too (EC2's client-token filter): it lags like a list."""
     c.control("list_lag", type="fake:Tagged", lists=1)
@@ -441,7 +465,7 @@ def test_whoami_config_secrets_reset(c):
     assert me == {"principal": "fake:role/apply", "identity": {"partition": "fake", "account": "222222222222"}}
     assert error_of(c.cloud, "whoami", credentials={}).error_class == "Forbidden"
     assert c.cloud("config", instance=PARIS) == {"extension": True, "profile": "aws", "owned_types": True,
-                                                 "update_applied": True, "permissions": "on",
+                                                 "observe_progress": True, "update_applied": True, "permissions": "on",
                                                  "permissions_inject": None, "impure_functions": [],
                                                  "function_hashes": {}}
     # 20 § Purity contract (FN3): an impure function, a declared entry hash overridden

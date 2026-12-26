@@ -37,7 +37,7 @@ CLOUD_METHODS = {
 CONTROL_METHODS = {
     "mutate", "delete", "create", "fail", "lose_response", "crash_at", "lag", "list_lag", "throttle", "lro",
     "profile", "extension", "stable_computed", "calls", "objects", "reset", "events_expire", "respell",
-    "deny_credentials", "expire_credentials", "kms_restrict", "owned_types", "latency",
+    "deny_credentials", "expire_credentials", "kms_restrict", "owned_types", "latency", "observe_progress", "list_pages",
     "lose_operation", "calm", "settle", "returns_existing", "enforce_permissions", "permissions", "check_answer",
     "propagation", "functions", "missing",
 }

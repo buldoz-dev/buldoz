@@ -38,6 +38,7 @@ ERROR_CLASSES = (
 )
 MUTATING = {"create", "update", "delete", "tag", "untag", "put_secret"}
 READING = {"read", "list", "poll", "owned_types"}
+LISTINGS = {"by_owner", "children_of", "unowned_since", "inventory"}  # list selectors control.list_pages pages
 DEFAULT_LRO_POLLS = 2
 
 
@@ -189,6 +190,10 @@ class FakeCloud:
         # `latency_left`: op -> calls still slowed (`times`; absent: every call)
         self.latency: dict[str, float] = {}
         self.latency_left: dict[str, int] = {}
+        # 05 § observe, silence timeout: the provider's capability (control.observe_progress);
+        # listings answered in pages (control.list_pages): type (None: every type) -> pages
+        self.observe_progress: bool = True
+        self.list_pages: dict[str | None, int] = {}
         # Permissions (18, M7.2): principal -> the statements its calls are
         # authorized against (control.enforce_permissions; absent: allow all);
         # the provider's capability (control.permissions) and an answer it
@@ -554,6 +559,7 @@ class FakeCloud:
             "extension": self.extension_by_instance.get(inst, self.extension) if inst else self.extension,
             "profile": self.profiles.get(inst, "aws") if inst else "aws",
             "owned_types": self.owned_types_on,
+            "observe_progress": self.observe_progress,  # 05 § observe: control.observe_progress
             "update_applied": True,  # update takes `applied` (PROTOCOL.md)
             "permissions": self.permissions_mode,  # 18: the provider's capability (control.permissions)
             "permissions_inject": self.permissions_inject,
@@ -878,11 +884,15 @@ class FakeCloud:
         self._start_list_lag(obj)
         return {"done": self._written(obj)}
 
-    def list(self, instance: dict[str, Any], type: str, selector: dict[str, Any]) -> dict[str, Any]:
-        """One complete answer (the fake does not paginate): ``items`` plus, for
-        ``by_ids``, the ``absent`` identifiers; ``done`` marks the selector complete."""
+    def list(self, instance: dict[str, Any], type: str, selector: dict[str, Any],
+             next_token: str | None = None) -> dict[str, Any]:
+        """``items`` plus, for ``by_ids``, the ``absent`` identifiers; ``done``
+        marks the selector complete. One page, unless ``control.list_pages``
+        splits a listing selector's answer: its pages but the last answer no
+        item and a ``next_token``, sent back for the next page (an owner
+        listing filtering a large type's pages, Cloud Control's ListResources)."""
         spec, inst = self._spec(type), _instance(instance)
-        self._log("list", {"type": type, "selector": selector})
+        self._log("list", {"type": type, "selector": selector, **({"next_token": next_token} if next_token else {})})
         if self.enforced:
             self._authorize("list", spec, inst, selector=next(iter(selector), None) if selector else None)
         self._faults("list", type, None)
@@ -893,6 +903,10 @@ class FakeCloud:
         (kind, arg), = selector.items()
         if kind not in spec.selectors and kind != "inventory":
             raise FakeError("Invalid", "UnsupportedSelector", f"{type} does not support {kind}")
+        pages = self.list_pages.get(type, self.list_pages.get(None, 1)) if kind in LISTINGS else 1
+        page = int(next_token or 0) + 1
+        if page < pages:
+            return {"items": [], "absent": [], "next_token": str(page)}
         scope = self._scope(spec, inst)
         pool = [o for o in self.objects.values() if o.type == type and o.instance == scope]
         pool += [g for g in self.ghosts.values() if g.type == type and g.instance == scope and g.lag_left > 0]
@@ -1389,6 +1403,25 @@ class FakeCloud:
         self.owned_incomplete = set(incomplete or [])
         return {}
 
+    def control_observe_progress(self, on: bool = True) -> dict[str, Any]:
+        """``on``: the provider declares ``capabilities.observe_progress`` (05 §
+        observe, silence timeout; the default); off: an older provider, whose
+        stream keeps the call timeout as a whole."""
+        self.observe_progress = bool(on)
+        return {}
+
+    def control_list_pages(self, pages: int | None, type: str | None = None) -> dict[str, Any]:
+        """Listings (``by_owner``, ``children_of``, ``unowned_since``,
+        ``inventory``) of ``type`` (every type when omitted) answer in ``pages``
+        pages, every one but the last empty; with ``control.latency(op=list)``
+        each page takes that long: a long listing that keeps progressing
+        (``None`` or 1: one page)."""
+        if pages and int(pages) > 1:
+            self.list_pages[type] = int(pages)
+        else:
+            self.list_pages.pop(type, None)
+        return {}
+
     def control_latency(self, op: str, seconds: float | None, times: int | None = None) -> dict[str, Any]:
         """Every ``cloud.<op>`` call takes ``seconds`` more; with ``times``, only the
         next ``times`` calls (a Cloud Control handler slow once, cold: real AWS,
@@ -1518,7 +1551,7 @@ class FakeCloud:
         self.fail_rules, self.lose_rules, self.crash_rules = [], [], []
         self.lag_reads, self.lag_results, self.list_lags, self.list_lag_lookups = {}, set(), {}, set()
         self.throttles, self.lro_polls, self.latency, self.propagations = {}, {}, {}, {}
-        self.latency_left = {}
+        self.latency_left, self.list_pages = {}, {}
         self.missing_rules = []
         return self.control_settle()
 
