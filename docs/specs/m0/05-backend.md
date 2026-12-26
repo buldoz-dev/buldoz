@@ -168,12 +168,14 @@ handler), so a deadline on the whole stream fails a listing that is slow but
 moving. A provider declaring `capabilities.observe_progress` sends
 `Progress{steps}` at least once per page or listing step of each request
 (per cloud call: a page, a read of a listed object) besides its answers. Its
-`ObserveBatch` has no deadline on total time: the engine ends the stream
-only once the ordinary call timeout (30 s) passes without any message
-(`Observation`, `Absent`, `Partial`, `Done` or `Progress`), and the requests
-without `Done` are then `Partial`, `Transient`, `rpc:SILENCE` (above). One
-cloud call longer than that still ends the stream (the read retries take it).
-`Progress` changes nothing else: it carries no data. A provider without the
+`ObserveBatch` has no deadline on total time, and no cap however long a
+stream keeps progressing: the engine ends the stream only once **60 s**
+pass without any message (`Observation`, `Absent`, `Partial`, `Done` or
+`Progress`), and the requests without `Done` are then `Partial`,
+`Transient`, `rpc:SILENCE` (above). 60 s is botocore's read timeout: one
+slow AWS call (a Cloud Control handler answered after ~38 s) never cuts the
+stream; a call longer than that fails in the provider first. `Progress`
+changes nothing else: it carries no data. A provider without the
 capability (or an older one) is read as before: the call timeout covers the
 whole stream. An older engine reads neither the capability nor `Progress`
 (an unset `oneof` to it, skipped) and keeps the call timeout on the whole

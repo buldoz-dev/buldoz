@@ -212,15 +212,18 @@ def test_rb12_throttled_listings_are_retried(wide):
 # --------------------------------------------------------------------------- RB-16
 
 CALL_TIMEOUT = 1.0  # the engine's ordinary call timeout in RB-16 (30 s by default)
+SILENCE = 2.5 * CALL_TIMEOUT  # its silence timeout in RB-17 (OBSERVE_SILENCE_S, 60 s by default)
 
 
 @contextlib.contextmanager
 def _short_calls(wide: Rebuild):
-    """The rebuild talks to the fake provider with a ``CALL_TIMEOUT`` call timeout."""
+    """The rebuild talks to the fake provider with a ``CALL_TIMEOUT`` call timeout
+    and a ``SILENCE`` silence timeout."""
     spec = wide.providers["fake"]
     client = BackendClient("fake", spec["command"], env=registry_env("fake", wide.registry, spec["env"]),
                            plain_overlay=spec.get("plain_overlay")).start()
     client._timeout = CALL_TIMEOUT  # after the launch, which needs longer
+    client._silence = SILENCE
     providers, wide.providers = wide.providers, {"fake": client}
     try:
         yield client
@@ -264,19 +267,21 @@ def test_rb16_a_listing_outlasting_the_call_timeout_is_listed_again(wide):
 
 # --------------------------------------------------------------------------- RB-17
 
-STEP = 0.25 * CALL_TIMEOUT  # one page of a long listing: well inside the silence timeout
-PAGES = 8  # PAGES * STEP: twice the call timeout
+STEP = 0.25 * CALL_TIMEOUT  # one page of a long listing: well inside both timeouts
+PAGES = 12  # PAGES * STEP: longer than the call timeout and the silence timeout
 
 
 def test_rb17_a_listing_that_keeps_progressing_outlasts_the_call_timeout(wide):
     """05 § observe, silence timeout (decided, Antoine 12-26): a provider
     declaring `capabilities.observe_progress` sends a Progress per page, and the
-    engine ends its stream only once the call timeout passes without any
-    message. A listing of `PAGES` pages of `STEP` seconds each (twice the call
-    timeout) completes at the first attempt; the same listing from a provider
-    without the capability fails its whole-stream deadline; one page silent
-    longer than the call timeout ends the stream `Transient` / `rpc:SILENCE`,
-    listed again like any Transient listing."""
+    engine ends its stream only once the silence timeout (60 s; `SILENCE`
+    here) passes without any message, with no cap on total time. A listing of
+    `PAGES` pages of `STEP` seconds each (longer than both timeouts) completes
+    at the first attempt; one call slower than the call timeout but inside the
+    silence timeout (a slow AWS call) never cuts the stream; one page silent
+    longer than the silence timeout ends it `Transient` / `rpc:SILENCE`, listed
+    again like any Transient listing; the same long listing from a provider
+    without the capability fails its whole-stream deadline."""
     lost = _seed(wide)
     backends = wide.backends(lost)
     expected = wide.rebuild(None, backends=backends, dry_run=True, settings={"owner_index": False})
@@ -292,13 +297,19 @@ def test_rb17_a_listing_that_keeps_progressing_outlasts_the_call_timeout(wide):
         pages = [c for c in wide.control.control("calls", since=seq) if c["op"] == "list" and c["type"] == slow]
         assert len(pages) == PAGES  # one stream, every page
 
-        # one page silent for longer than the call timeout: the silence timeout ends it
+        # one call slower than the call timeout, inside the silence timeout: the stream goes on
         wide.control.control("list_pages", pages=None, type=slow)
-        wide.control.control("latency", op="list", seconds=2.5 * CALL_TIMEOUT, times=1)
+        wide.control.control("latency", op="list", seconds=1.5 * CALL_TIMEOUT, times=1)
+        report = wide.rebuild(None, backends=backends, dry_run=True, settings={"owner_index": False})
+        assert _outcome(report) == _outcome(expected)
+        assert report["partial"] == [] and report["search"]["retries"] == 0
+
+        # one page silent for longer than the silence timeout: it ends the stream
+        wide.control.control("latency", op="list", seconds=SILENCE + 1.5 * CALL_TIMEOUT, times=1)
         report = wide.rebuild(None, backends=backends, dry_run=True, settings={"owner_index": False})
         assert _outcome(report) == _outcome(expected)
         assert report["partial"] == [] and report["search"]["retries"] == 1
-        wide.control.control("latency", op="list", seconds=2.5 * CALL_TIMEOUT, times=1)
+        wide.control.control("latency", op="list", seconds=SILENCE + 1.5 * CALL_TIMEOUT, times=1)
         report = wide.rebuild(None, backends=backends, dry_run=True,
                               settings={"owner_index": False, "max_attempts": 1})
         [partial] = report["partial"]

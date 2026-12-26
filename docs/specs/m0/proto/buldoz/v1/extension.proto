@@ -235,9 +235,9 @@ message Capabilities {
   PermissionsCapability permissions = 8;
   // 05 § observe, silence timeout (decided, Antoine 12-26): ObserveBatch sends a
   // Progress at least once per page or listing step of a request, so the engine
-  // ends the stream only after its call timeout passes without any message, not
-  // on total time. False (or an old provider): the whole stream has the call
-  // timeout, as before.
+  // ends the stream only after 60 s without any message, not on total time (no
+  // cap). False (or an old provider): the whole stream has the call timeout, as
+  // before.
   bool observe_progress = 9;
 }
 
