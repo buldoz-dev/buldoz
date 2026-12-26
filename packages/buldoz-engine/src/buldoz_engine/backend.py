@@ -190,6 +190,44 @@ def observe_rpc_error(exc: grpc.RpcError) -> ProviderError:
                          code=f"rpc:{code.name if code else 'UNKNOWN'}")
 
 
+# 05 § observe, silence timeout (decided, Antoine 12-26): botocore's read timeout,
+# so one slow AWS call never cuts a stream; no cap on a stream that keeps progressing
+OBSERVE_SILENCE_S = 60.0
+
+
+def observe_silence_error(seconds: float) -> ProviderError:
+    """05 § observe, silence timeout: a provider declaring
+    ``capabilities.observe_progress`` sent nothing for ``seconds`` —
+    ``Transient``, as a passed deadline."""
+    return ProviderError("Transient", f"ObserveBatch: no message for {seconds:g} s (silence timeout)",
+                         code="rpc:SILENCE")
+
+
+class _SilenceWatch:
+    """Cancels an ``ObserveBatch`` stream once ``seconds`` pass without a message
+    (05 § observe, silence timeout); ``fired`` tells the caller why it ended."""
+
+    def __init__(self, stream: Any, seconds: float):
+        self._stream, self._seconds = stream, seconds
+        self._last = time.monotonic()
+        self._stopped = threading.Event()
+        self.fired = False
+        threading.Thread(target=self._run, daemon=True, name="observe-silence").start()
+
+    def heard(self) -> None:
+        self._last = time.monotonic()
+
+    def stop(self) -> None:
+        self._stopped.set()
+
+    def _run(self) -> None:
+        while not self._stopped.wait(max(0.0, self._last + self._seconds - time.monotonic())):
+            if time.monotonic() - self._last >= self._seconds:
+                self.fired = True
+                self._stream.cancel()
+                return
+
+
 @dataclass
 class Done:
     pid: str
@@ -462,6 +500,7 @@ class BackendClient:
         self._binary = binary
         self._env = dict(env) if env is not None else None
         self._timeout = timeout
+        self._silence = OBSERVE_SILENCE_S  # 05 § observe: ObserveBatch with observe_progress
         self._client: PluginClient | None = None
         self._socket_dir: str | None = None
         self._stub: pb_grpc.ExtensionStub | None = None
@@ -685,6 +724,7 @@ class BackendClient:
                 "events": resp.capabilities.events, "lro": resp.capabilities.lro,
                 "unowned_since": resp.capabilities.unowned_since, "put_secret": resp.capabilities.put_secret,
                 "owned_types": resp.capabilities.owned_types,
+                "observe_progress": resp.capabilities.observe_progress,  # 05 § observe, silence timeout
                 "permissions": _permissions_capability(resp.capabilities),
             },
             "ownership_codec": _codec(resp.ownership_codec),
@@ -929,10 +969,17 @@ class BackendClient:
     def _observe_batch(self, backend_id: str, config: Mapping[str, Any], msgs: list[Any],
                        phase: str) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = [{"observations": [], "absent": [], "partial": [], "done": False} for _ in msgs]
-        stream = self.stub.ObserveBatch(pb.ObserveBatchRequest(
-            phase=_PHASES[phase], backend=_backend(backend_id, config), requests=msgs), timeout=self._timeout)
+        request = pb.ObserveBatchRequest(phase=_PHASES[phase], backend=_backend(backend_id, config), requests=msgs)
+        # 05 § observe, silence timeout (decided, Antoine 12-26): a provider sending
+        # Progress per page or listing step is cut off only after OBSERVE_SILENCE_S
+        # without any message; any other has the call timeout on the whole stream
+        moving = bool(((self.description or {}).get("capabilities") or {}).get("observe_progress"))
+        stream = self.stub.ObserveBatch(request, timeout=None if moving else self._timeout)
+        watch = _SilenceWatch(stream, self._silence) if moving else None
         try:
             for resp in stream:
+                if watch is not None:
+                    watch.heard()
                 slot = out[resp.request_id]
                 which = resp.WhichOneof("result")
                 if which == "observation":
@@ -943,18 +990,24 @@ class BackendClient:
                     slot["partial"].append(_error(resp.partial.error).to_dict())
                 elif which == "done":
                     slot["done"] = True
+                # "progress": liveness only (the watch heard it); unknown members are skipped
         except grpc.RpcError as exc:
-            # 05 § observe ◆: a stream that fails before a request's Done (the call
-            # timeout passed, the plugin is gone) leaves that request Partial, with
-            # the failed RPC's class (§ Error taxonomy: DEADLINE_EXCEEDED /
-            # UNAVAILABLE → Transient, else Fatal), never an exception out of the
-            # read: the read retries take a Transient one (real AWS, 12-25: a Cloud
-            # Control ListResources answered after ~38 s; the owner sweep's stream
-            # passed its 30 s and the uncaught error ended `state rebuild`)
-            error = observe_rpc_error(exc).to_dict()
+            # 05 § observe: a stream that fails before a request's Done (the call
+            # timeout or the silence timeout passed, the plugin is gone) leaves that
+            # request Partial, with the failed RPC's class (§ Error taxonomy:
+            # DEADLINE_EXCEEDED / UNAVAILABLE / silence → Transient, else Fatal),
+            # never an exception out of the read: the read retries take a Transient
+            # one (real AWS, 12-25: a Cloud Control ListResources answered after
+            # ~38 s; the owner sweep's stream passed its 30 s and the uncaught error
+            # ended `state rebuild`)
+            error = (observe_silence_error(self._silence) if watch is not None and watch.fired
+                     else observe_rpc_error(exc)).to_dict()
             for slot in out:
                 if not slot["done"]:
                     slot["partial"].append(dict(error))
+        finally:
+            if watch is not None:
+                watch.stop()
         return out
 
     def events(self, backend_id: str, config: Mapping[str, Any], cursor: str = "",

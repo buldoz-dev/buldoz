@@ -133,6 +133,8 @@ class Extension(_RegistryExtension):
             capabilities=pb.Capabilities(events=True, lro=True, unowned_since=True, put_secret=True,
                                          sink_schemes=["ssm", "secretsmanager"], kek_schemes=["kms"],
                                          owned_types=owned_types,
+                                         # 05 § observe, silence timeout: the SDK sends Progress per call
+                                         observe_progress=bool(config.get("observe_progress", True)),
                                          permissions=self._capability_of(config)),
             ownership_codec=self._codec(None),  # default; per instance: WhoAmI
             pid_format="fake/<partition>/<account>/<region|->/<type>/<JCS of the primary identifier>",
