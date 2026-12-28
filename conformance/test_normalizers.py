@@ -28,7 +28,7 @@ def test_rg05_vector(ref, vector):
 
 def test_every_catalog_normalizer_has_vectors():
     covered = set(FAKE) | set(CATALOG["normalizers"])
-    expected = {"json_semantic@1", "iam_policy@1", "iam_principal@1", "case_insensitive@1", "set@1", "cidr@1",
+    expected = {"json_semantic@1", "iam_policy@1", "iam_policy@2", "iam_principal@1", "case_insensitive@1", "set@1", "cidr@1",
                 "dns_name@1", "arn_or_name@1", "number_string@1", "duration@1", "trim@1"}
     assert expected <= covered
 
@@ -46,3 +46,14 @@ def test_rg06_binding_a_normalizer_changes_the_diff_without_migration():
     applied = adapter.normalize("cidr@1", applied_raw)
     observed = adapter.normalize("cidr@1", observed_raw)
     assert applied == observed  # after binding cidr@1: equal, nothing in state was rewritten
+
+
+def test_a_new_version_leaves_the_old_one_alone():
+    """11 § Rules: a normalizer's semantics never change under the same version.
+    ``iam_policy@2`` equates an empty Sid with none (hashicorp/aws < 5.0 wrote
+    ``"Sid": ""``, 6.x omits it); ``iam_policy@1`` still tells them apart, so a
+    binding moves to @2 explicitly (its entry hash changes with it)."""
+    old = {"Version": "2012-10-17", "Statement": [{"Sid": "", "Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}
+    new = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}]}
+    assert adapter.normalize("iam_policy@1", old) != adapter.normalize("iam_policy@1", new)
+    assert adapter.normalize("iam_policy@2", old) == adapter.normalize("iam_policy@2", new)

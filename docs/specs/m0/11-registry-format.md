@@ -154,7 +154,7 @@ ownership: { strategy: tags, tag_property: [Tags], tag_format: list_kv, tag_on_c
 composite: { steps: [...] }
 properties:
   BucketPolicy:
-    normalize: [iam_policy@1]
+    normalize: [iam_policy@2]
   VersioningConfiguration/Status:
     default: Suspended
     override:
@@ -489,6 +489,7 @@ exactly, and both run the shared test vectors.
 |---|---|
 | `json_semantic@1` | JSON given as string or object; key order; whitespace. |
 | `iam_policy@1` | `json_semantic` + `Statement`, `Action`/`NotAction`/`Resource`/`NotResource`, each `Principal` and `Condition` value single ↔ list (deduplicated, order irrelevant); missing `Version` = `2008-10-17`. |
+| `iam_policy@2` | **(proposal, Antoine 12-28)** `iam_policy@1` + a statement's empty `Sid` (`"Sid": ""`) = no `Sid`, as IAM treats it: hashicorp/aws < 5.0 wrote it, 6.x and converted programs omit it. A non-empty `Sid` is kept. `@1` is frozen and still tells them apart; bindings move to `@2`. |
 | `iam_principal@1` | Account ID ↔ `arn:<partition>:iam::<id>:root` (needs context). |
 | `case_insensitive@1` | Case folding (enum values, some names). |
 | `set@1` | Unordered list; uses `set_key`. |
