@@ -108,6 +108,20 @@ def _iam_policy(value: Any, args: Args, ctx: Ctx) -> Any:
     return doc
 
 
+def _iam_policy_v2(value: Any, args: Args, ctx: Ctx) -> Any:
+    """iam_policy@1 + a statement's empty ``Sid`` is no Sid, as IAM treats it
+    (hashicorp/aws < 5.0 wrote ``"Sid": ""``; 6.x and converted programs omit
+    it). A non-empty Sid is kept. @1 is frozen: it keeps ``"Sid": ""``."""
+    doc = _iam_policy(value, args, ctx)
+    if not isinstance(doc, dict) or not isinstance(doc.get("Statement"), list):
+        return doc
+    doc["Statement"] = [
+        {k: v for k, v in s.items() if not (k == "Sid" and v == "")} if isinstance(s, dict) else s
+        for s in doc["Statement"]
+    ]
+    return doc
+
+
 _ACCOUNT_ID = re.compile(r"^\d{12}$")
 
 
@@ -221,6 +235,7 @@ def _trim(value: Any, args: Args, ctx: Ctx) -> Any:
 CATALOG: dict[str, Normalizer] = {
     "json_semantic@1": _json_semantic,
     "iam_policy@1": _iam_policy,
+    "iam_policy@2": _iam_policy_v2,
     "iam_principal@1": _iam_principal,
     "case_insensitive@1": _case_insensitive,
     "set@1": _set,
