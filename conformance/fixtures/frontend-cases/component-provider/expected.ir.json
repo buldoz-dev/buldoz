@@ -1,0 +1,68 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    },
+    "fake.second": {
+      "config": {
+        "account": "000000000002",
+        "partition": "fake",
+        "region": "us-east-1"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:2074648bc6e77451d536a2e81519ebf59ea91e0f502251ae63bff4eb8717b934"
+  },
+  "resources": [
+    {
+      "address": "net/a",
+      "backend": "fake.second",
+      "properties": {
+        "Name": "net-a"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "p",
+      "backend": "fake.second",
+      "properties": {
+        "Name": "p"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "plain/a",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "plain-a"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "q",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "q"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "r",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "r"
+      },
+      "type": "fake:Tagged"
+    }
+  ],
+  "stack": "demo"
+}

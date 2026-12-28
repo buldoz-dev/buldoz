@@ -1,0 +1,29 @@
+{
+  "covers": [
+    "FE-19"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Declare provider fake `second`: region us-east-1, account 000000000002.",
+    "Component type 'acme:index:Net'(name): declares fake:Tagged `a` (name `<name>-a`, parent = the component) and a nested component 'acme:index:Inner' `inner` (parent = the component, no resources).",
+    "net = Net('net') with option providers [second]; plain = Net('plain').",
+    "fake:Tagged `p` (name `p`) with option provider = the fake provider net's inner component gives its children.",
+    "fake:Tagged `q` (name `q`) with option provider = the fake provider plain gives its children.",
+    "fake:Tagged `r` (name `r`) with option provider = the program's default fake provider."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A component's provider for a namespace is the one its children get: passed down by providers (also to nested components), else the program's default, which is also asked for on its own."
+}

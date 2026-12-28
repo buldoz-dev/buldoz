@@ -48,8 +48,14 @@ A resource's address ([01](01-ir.md#address)) is built from its **name**,
 optional **key**, and its **parent components**:
 
 ```
-address = parent-component names joined by "/"  "/"  name [":" key]
+address = parent-component segments joined by "/"  "/"  name [":" key]
+segment = component name [":" component key]
 ```
+
+A component's segment has the same form as a resource's: its name, and its
+key when it has one ([B5](#b5-components); a keyed `group()` or
+`ComponentResource`), so `site:eu/bucket` is the bucket of the `eu`
+instance of component `site`.
 
 - Name charset is relaxed to what people (and Pulumi code) actually write:
   `[A-Za-z0-9][A-Za-z0-9_.-]*`. The grammar of [01](01-ir.md#address) is
@@ -160,7 +166,7 @@ Every front-end exposes the same options; Part B gives the Python names.
 | replace on changes (own property paths) | `lifecycle.replace_on_paths` |
 | replacement trigger (any value) | `lifecycle.replace_on` |
 | delete before replace | `lifecycle.create_before_destroy = false` |
-| depends on | `lifecycle.depends_on` |
+| depends on (resources; a component stands for the resources under it, [B5](#b5-components)) | `lifecycle.depends_on` |
 | custom timeouts | `lifecycle.timeouts` |
 | aliases | `aliases` |
 | import (adopt) | `adopt`; `import_=Adopt(identifier, if_missing="create", takeover=True)` (Buldoz extension) sets `if_missing`/`takeover` ([01](01-ir.md#adopt)) |
@@ -201,7 +207,7 @@ expect these codes:
 | `fe.ownership_tag` | set a `buldoz:` / `buldoz-` tag |
 | `fe.no_provider`, `fe.ambiguous_provider`, `fe.wrong_provider`, `fe.duplicate_provider` | left the backend of a resource undecidable or wrong |
 | `fe.unsupported` | used a Pulumi construct Buldoz does not have (option, credentials in the program, remote component, async `apply`) |
-| `fe.invalid_option` | gave an unknown or ill-formed option, or a node-only option to a component |
+| `fe.invalid_option` | gave an unknown or ill-formed option, a node-only option to a component, or a component in the `depends_on` of a resource or component declared inside it ([B5](#b5-components)) |
 | `fe.duplicate_address`, `fe.duplicate_component` | declared an address or a component twice |
 | `fe.invalid_export` | gave an invalid or duplicate export name |
 | `fe.sensitive_literal` | put a sensitive literal where it would be stored in clear (export, replacement trigger) |
@@ -526,7 +532,7 @@ ResourceOptions(
 
 Mapping: [A6](#a6-resource-options--ir). Buldoz-only extras are plain
 keyword arguments on the resource, not options: `key=`, `sinks=`
-([15](15-secrets.md#sinks)).
+([15](15-secrets.md#sinks)); `key=` on a component too ([B5](#b5-components)).
 
 ## B5. Components
 
@@ -545,8 +551,36 @@ net = Network("prod", "10.0.0.0/16")        # address of the VPC: prod/prod-vpc
   it has no IR node of its own. Its type and name are kept in each child's
   `origin.components` (outermost first, [01 § Origin](01-ir.md#origin)) for
   display.
+- ◆ **Key (decided 12-28).** `ComponentResource(t, name, props, opts,
+  key="eu")` gives the segment `name:key`, exactly as `key=` on a resource
+  ([A2](#a2-addresses)): one instance of a repeated component (a loop, a
+  Terraform module call with `count`/`for_each`). A subclass forwards it
+  (`super().__init__("acme:index:Site", name, None, opts, key=key)`). The
+  key is checked like a resource's (charset of 01 → `fe.invalid_name`; a
+  value known only at apply → `fe.unknown_in_name`); the same name with
+  different keys, or with and without one, are distinct components;
+  `Alias(name=…)` on a keyed component keeps its key (as on a resource).
+  `origin.components` keeps the name only (the key is in the address).
 - `ResourceOptions(providers=[…])` (or `provider=`) on a component applies to
   its children and nested components, unless a child names its own provider.
+- ◆ **Default provider (decided 12-28).** `component.provider_for(ns)` is
+  the provider of namespace `ns` the component's children get when they
+  name none: the one `providers`/`provider` passed down (on it or an
+  enclosing component), else the program's default. `buldoz.default_provider(ns)`
+  is the provider a resource declared outside any component gets when it
+  names none ([B6](#b6-providers): `<ns>.default` from the config keys, else
+  the only declared provider of `ns`; `fe.no_provider` /
+  `fe.ambiguous_provider` as for that resource). Both return the `Provider`,
+  usable in `provider=`/`providers=` of another resource or component.
+- ◆ **Components in `depends_on` (decided 12-28).** A component in
+  `ResourceOptions(depends_on=[…])`, of a resource or of a component, stands
+  for every resource declared under it: its children and its nested
+  components' children, recursively, also those declared after the
+  dependent. The front-end expands it into resource addresses when synth
+  ends, so the IR's `lifecycle.depends_on` still names resources only (01
+  unchanged); a component without resources adds no edge. A resource or
+  component cannot depend on a component it is declared in (it would
+  depend on itself): `fe.invalid_option`.
 - `with buldoz.group("network", key=None):` is sugar for an anonymous
   component; resources and components declared inside without an explicit
   `parent` get its prefix. A component declared twice at the same prefix is
@@ -750,8 +784,9 @@ program that declares nothing is `NoEmit`.
   `customTimeouts`, `aliases` (`{name, parent, stack, key}` or address
   strings), `import` (an identifier, or `adopt(id, {ifMissing, takeover})`),
   `parent`, `provider`, `providers`, `additionalSecretOutputs`; and Buldoz's
-  `key` (address `name:key`) and `sinks`, which Python passes as keyword
-  arguments. Paths in options are dotted program paths (`"tags.0.value"`).
+  `key` (address `name:key`, on a component too: `new Site("site", {}, {key:
+  "eu"})`) and `sinks`, which Python passes as keyword arguments.
+  `dependsOn` takes resources and components ([B5](#b5-components)). Paths in options are dotted program paths (`"tags.0.value"`).
 - Provider configuration keys are camelCase or snake_case
   (`allowedAccountIds`, `defaultTags`), written snake_case in the IR.
 - `Config`: `get`, `require`, `getNumber`, `getBoolean`, `getObject`,
@@ -761,6 +796,8 @@ program that declares nothing is `NoEmit`.
 - `b.export(name, value)` (also `exportValue`); module-level `export`s are
   not read. `b.group(name, {key, opts, movedFrom}?, fn)` is the anonymous
   component (`fn` runs synchronously); `ComponentResource` as in Pulumi.
+  `component.providerFor(ns)` and `b.defaultProvider(ns)` are Python's
+  `provider_for` and `default_provider` ([B5](#b5-components)).
   `lookup(kind, args, {provider})`, `inventory`, `movedOut`, `Stack`.
 - Functions ([A10](#a10-function-calls), FN5): `providers.<ns>.fn.<camelName>(…)`
   and `b.fn.<camelName>(…)` (`fake.fn.parsePort`, `b.fn.cidrsubnet`),
