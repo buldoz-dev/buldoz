@@ -1,0 +1,57 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:2074648bc6e77451d536a2e81519ebf59ea91e0f502251ae63bff4eb8717b934"
+  },
+  "resources": [
+    {
+      "address": "site/bucket",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "site"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "site:eu/bucket",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "site-eu"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "site:us/bucket",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "site-us"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "web:b/bucket",
+      "aliases": [
+        {
+          "address": "old:b/bucket"
+        }
+      ],
+      "backend": "fake.default",
+      "properties": {
+        "Name": "web-b"
+      },
+      "type": "fake:Tagged"
+    }
+  ],
+  "stack": "demo"
+}

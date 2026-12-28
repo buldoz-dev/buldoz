@@ -1,0 +1,92 @@
+{
+  "backends": {
+    "fake.default": {
+      "config": {
+        "account": "000000000001",
+        "partition": "fake",
+        "region": "eu-west-3"
+      },
+      "kind": "fake"
+    }
+  },
+  "ir_version": "0.1",
+  "lock_hash": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+  "registries": {
+    "fake": "sha256:2074648bc6e77451d536a2e81519ebf59ea91e0f502251ae63bff4eb8717b934"
+  },
+  "resources": [
+    {
+      "address": "app",
+      "backend": "fake.default",
+      "lifecycle": {
+        "depends_on": [
+          "dep",
+          "net/a",
+          "net/inner/b",
+          "net/inner/late"
+        ]
+      },
+      "properties": {
+        "Name": "app"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "dep",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "dep"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "lone",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "lone"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "net/a",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "net-a"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "net/inner/b",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "net-b"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "net/inner/late",
+      "backend": "fake.default",
+      "properties": {
+        "Name": "late"
+      },
+      "type": "fake:Tagged"
+    },
+    {
+      "address": "svc/s",
+      "backend": "fake.default",
+      "lifecycle": {
+        "depends_on": [
+          "net/a",
+          "net/inner/b",
+          "net/inner/late"
+        ],
+        "protect": true
+      },
+      "properties": {
+        "Name": "s"
+      },
+      "type": "fake:Tagged"
+    }
+  ],
+  "stack": "demo"
+}

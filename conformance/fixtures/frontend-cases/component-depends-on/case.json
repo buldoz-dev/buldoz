@@ -1,0 +1,29 @@
+{
+  "covers": [
+    "FE-19"
+  ],
+  "expect": {
+    "ir": "expected.ir.json"
+  },
+  "hello": {
+    "config": {
+      "fake:account": "000000000001",
+      "fake:region": "eu-west-3"
+    },
+    "project": "shop",
+    "stack": "demo"
+  },
+  "mode": "strict",
+  "program": [
+    "Component type 'acme:index:Net'(name): declares fake:Tagged `a` (name `<name>-a`, parent = the component) and a nested component 'acme:index:Inner' `inner` (parent = the component) holding fake:Tagged `b` (name `<name>-b`, parent = inner).",
+    "net = Net('net'); fake:Tagged `dep` (name `dep`).",
+    "fake:Tagged `app` (name `app`) with option depends on [net, dep].",
+    "Then fake:Tagged `late` (name `late`) with parent = net's inner component (declared after `app`).",
+    "Component 'acme:index:Empty' `empty` with no resources; fake:Tagged `lone` (name `lone`) with option depends on [empty].",
+    "group 'svc' with option depends on [net]: fake:Tagged `s` (name `s`) with option protect."
+  ],
+  "registries": [
+    "fake"
+  ],
+  "summary": "A component in depends on stands for every resource declared under it, nested components' and later ones included; an empty component adds no edge; a component's depends on reaches its children the same way."
+}
