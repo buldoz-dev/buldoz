@@ -216,7 +216,13 @@ flaky read (a connect timeout, a throttled `Describe*`) must not make
 ([§ Executor details](#error-taxonomy)): at most `max_attempts` reads in
 all (default 8), each pause `retry_after` when the provider gives one,
 else a jittered backoff (uniform in `[0, min(retry_cap, retry_base ·
-2^attempt)]`, defaults 0.05 s and 2 s); a read made under a lease (the
+2^attempt)]`, defaults 0.05 s and 2 s; **◆** (real AWS 12-28) when an
+error is `Throttled`, `[0, min(throttle_retry_cap, throttle_retry_base ·
+2^attempt)]`, defaults 0.25 s and 4 s, the plain kit's pauses of
+[§ Retries inside](#errors-in-fallback): ≤ 19.5 s over 8 reads, ~10 s
+expected — the connect-timeout scale, ≤ 7.1 s and ~3.5 s, re-sent IAM
+role listings, each ~20 calls, into an account-wide throttle that
+outlasted it, and four `--strict` runs refused); a read made under a lease (the
 executor's re-reads during an apply) never pauses past the lease's
 deadline minus its margin (04 § Time). Only what failed is sent again: the
 requests of the batch that came back complete are not, and a `by_ids`

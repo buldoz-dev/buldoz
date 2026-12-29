@@ -30,7 +30,6 @@ import datetime as _dt
 import hashlib
 import json
 import os
-import random
 import re
 import socket
 import threading
@@ -413,7 +412,7 @@ class _Rebuild:
                     with lock:
                         stats["retries"] += 1
                     if not throttled or limiter is None:  # a throttled family: the limiter holds it back
-                        time.sleep(client.read_retry.pause(attempt, retry_after))
+                        time.sleep(client.read_retry.pause(attempt, retry_after, bool(throttled)))
             return result
 
         workers = max(1, min(_SWEEP_WORKERS, len(jobs), sum(i.limit for i in inflight.values()) or 1))
@@ -446,7 +445,7 @@ class _Rebuild:
             except ProviderError as exc:
                 if exc.error_class != "Throttled" or attempt >= attempts:
                     return None, "failed", exc.to_dict()
-                time.sleep(exc.retry_after or random.uniform(0.0, min(2.0, 0.05 * 2 ** attempt)))
+                time.sleep(client.read_retry.pause(attempt, exc.retry_after or 0.0, throttled=True))
                 continue
             return index, "unsupported" if index is None else "used", None
 

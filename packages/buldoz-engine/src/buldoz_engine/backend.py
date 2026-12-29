@@ -344,22 +344,34 @@ class ReadRetry:
     ``Partial`` with a retryable class is read again. The executor's settings
     (05 § Executor details): ``max_attempts`` reads at most, pauses of
     ``retry_after`` when the provider gives one, else jittered exponential
-    backoff (``retry_base`` · 2^attempt, capped by ``retry_cap``)."""
+    backoff (``retry_base`` · 2^attempt, capped by ``retry_cap``).
+
+    ◆ (real AWS 12-28) A ``Throttled`` read without ``retry_after`` backs off
+    on the throttle scale (``throttle_base`` · 2^attempt, capped by
+    ``throttle_cap``: the plain kit's pauses, 05 § Retries inside): the
+    connect-timeout scale (≤ 7.1 s over 8 reads, ~3.5 s expected) re-sent
+    IAM role listings into a throttle that outlasted it, each re-read a whole
+    listing of ~20 calls."""
 
     max_attempts: int = 8
     base: float = 0.05
     cap: float = 2.0
+    throttle_base: float = 0.25
+    throttle_cap: float = 4.0
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, Any]) -> ReadRetry:
         return cls(max(1, int(settings.get("max_attempts", 8))), float(settings.get("retry_base", 0.05)),
-                   float(settings.get("retry_cap", 2.0)))
+                   float(settings.get("retry_cap", 2.0)), float(settings.get("throttle_retry_base", 0.25)),
+                   float(settings.get("throttle_retry_cap", 4.0)))
 
-    def pause(self, attempt: int, retry_after: float) -> float:
-        """Seconds to wait after the ``attempt``-th read failed."""
+    def pause(self, attempt: int, retry_after: float, throttled: bool = False) -> float:
+        """Seconds to wait after the ``attempt``-th read failed (``throttled``:
+        one of its errors is ``Throttled``)."""
         if retry_after > 0:
             return retry_after
-        return random.uniform(0.0, min(self.cap, self.base * (2 ** attempt)))
+        base, cap = (self.throttle_base, self.throttle_cap) if throttled else (self.base, self.cap)
+        return random.uniform(0.0, min(cap, base * (2 ** attempt)))
 
 
 def _key(value: Any) -> str:
@@ -857,7 +869,7 @@ class BackendClient:
             except ProviderError as exc:
                 if exc.error_class not in _READ_RETRIED or attempt + 1 >= policy.max_attempts:
                     raise
-                time.sleep(policy.pause(attempt, exc.retry_after or 0.0))
+                time.sleep(policy.pause(attempt, exc.retry_after or 0.0, exc.error_class == "Throttled"))
         raise AssertionError("unreachable")
 
     def _refreshing(self, backend_id: str, phase: str, call: Any) -> Any:
@@ -897,7 +909,8 @@ class BackendClient:
             if not again:
                 break
             errors = [e for i in again for e in out[i]["partial"]]
-            pause = policy.pause(attempt, max(float(e.get("retry_after") or 0.0) for e in errors))
+            throttled = any(e.get("class") == "Throttled" for e in errors)
+            pause = policy.pause(attempt, max(float(e.get("retry_after") or 0.0) for e in errors), throttled)
             if deadline is not None and time.monotonic() + pause > deadline:
                 log.info("observe %s on %s: %s; not read again (deadline)", backend_id, self.kind,
                          describe_errors(errors))
@@ -906,7 +919,6 @@ class BackendClient:
                 log.info("observe %s %s: %s; read again in %.2f s (attempt %d of %d)", backend_id,
                          _describe_read(req, requests[i]), describe_errors(out[i]["partial"]), pause,
                          attempt + 1, limit)
-            throttled = any(e.get("class") == "Throttled" for e in errors)
             with self.progress.waiting(("observe", threading.get_ident()),
                                        "throttled, retrying" if throttled else "read incomplete, retrying",
                                        seconds=pause, warning=True):

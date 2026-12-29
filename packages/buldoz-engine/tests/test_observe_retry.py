@@ -130,6 +130,30 @@ def test_retry_after_wins_over_the_backoff():
         ReadRetry(1, 0.1, 1.0)
 
 
+def test_a_throttled_read_backs_off_on_the_throttle_scale(monkeypatch):
+    """◆ (real AWS 12-28): Throttled without retry_after pauses as the plain kit
+    does (0.25 s · 2^attempt, capped at 4 s), not on the connect-timeout scale;
+    retry_after still wins."""
+    policy = ReadRetry()
+    monkeypatch.setattr("buldoz_engine.backend.random.uniform", lambda low, high: high)  # the longest pause
+    assert [policy.pause(a, 0.0, throttled=True) for a in range(1, 8)] == [0.5, 1.0, 2.0, 4.0, 4.0, 4.0, 4.0]
+    assert [policy.pause(a, 0.0) for a in range(1, 8)] == [0.1, 0.2, 0.4, 0.8, 1.6, 2.0, 2.0]
+    assert policy.pause(2, 0.3, throttled=True) == 0.3
+    assert ReadRetry.from_settings({"throttle_retry_base": 0.0, "throttle_retry_cap": 0}).pause(5, 0.0, True) == 0.0
+
+
+def test_observe_pauses_a_throttled_listing_on_the_throttle_scale(monkeypatch):
+    pauses: list[float] = []
+    monkeypatch.setattr("buldoz_engine.backend.time.sleep", pauses.append)
+    monkeypatch.setattr("buldoz_engine.backend.random.uniform", lambda low, high: high)
+    owner = {"type": "fake:Tagged", "by_owner": {"store": "s", "stack": "k"}}
+    client = Scripted([slot(partial=[err("Throttled")])], [slot(partial=[err("Transient")])],
+                      [slot(partial=[err("Throttled")])], [slot([obs("t")])], retry=ReadRetry(max_attempts=4))
+    [out] = client.observe("b1", {}, [owner])
+    assert out["observations"] == [obs("t")] and not out["partial"]
+    assert pauses == [0.5, 0.2, 2.0]  # throttled: 0.25 · 2^1; transient: 0.05 · 2^2; throttled: 0.25 · 2^3
+
+
 def test_cli_verbose_shows_the_engine_log_lines(capsys):
     from buldoz_engine.cli import Output, _LogLines
 
