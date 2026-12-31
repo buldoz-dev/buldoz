@@ -214,6 +214,15 @@ Converter in its own repo `buldoz-convert`. Design, decisions (12-22)
 and its own build order (C0–C11):
 [tf-convert.md](tf-convert.md).
 
+### Terraform state migration (design, decided 12-31)
+
+`bdz import terraform`: reads the Terraform state (local file or the S3
+backend, read only) and the converter's address map, and writes an
+adoption file (address → primary identifier) the engine adds to the IR as
+`adopt`s, plus the account keys the converter left empty; `bdz plan
+--strict` is the zero-diff check. Design, ◆ points and build order
+(I0–I6): [tf-import.md](tf-import.md).
+
 ## Notes on order
 
 - Step 1 established the test conventions every later step follows:

@@ -3,7 +3,7 @@
 `bdz convert` reads a Terraform configuration once and writes a Buldoz
 program in Python or TypeScript that the user then owns, as `pulumi convert`
 and `cdktf convert` do. Paired with `bdz import terraform` (state migration,
-its own design), converted code plus imported state gives a **zero-diff
+its own design: [tf-import.md](tf-import.md)), converted code plus imported state gives a **zero-diff
 migration**: the first plan adopts every object and changes nothing.
 
 Branch `plan/tf-convert`. Status: **design, decided** (Antoine, 12-22). No
@@ -1031,7 +1031,7 @@ round-trip stack on cheap types once import exists.
 
 | Needed by conversion | State | Without it |
 |---|---|---|
-| `bdz import terraform` (own design, D13) | not designed | the program is written; adoption is by hand (`import_=` per resource), as in the first port |
+| `bdz import terraform` (own design, D13) | designed, decided 12-31: [tf-import.md](tf-import.md) | the program is written; adoption is by hand (`import_=` per resource), as in the first port |
 | `assume_role` / `profile` credential sources (#40) | not built | a wrapper script hands sessions through `source = "file"` (#40's workaround) |
 | adopt diff in the plan, `adopt_differs` (#40, 01 ◆) | proposal | zero diff is checked by script against the state |
 | lookups served by providers (06 `lookup`: native AWS lookups, plain `ReadDataSource`) | not built (`ProviderResolver` serves `inventory` only) | data sources other than inventory reads become `TODO`s |

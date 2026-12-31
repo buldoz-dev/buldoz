@@ -924,7 +924,7 @@ Each step is usable on its own; none blocks the M6/M7 work.
 | 6 | U7: `bdz.http.get`, `bdz.tls.certificate` (◆ `bdz.command.run`) | buldoz, buldoz-python | UT-11, UT-12, UT-18 |
 | 7 | U8 + U9: assets (manifest, archive, plan `assets`, `put_asset`), `bdz output --raw` | buldoz, buldoz-python, buldoz-aws | UT-16 |
 | 8 | ◆ U6 `bdz:Command`, if accepted | buldoz | (its own tests) |
-| 9 | ◆ `bdz import terraform`, utility slice per the migration table | buldoz | (its own design) |
+| 9 | ◆ `bdz import terraform`, utility slice per the migration table | buldoz | (its own design: [tf-import.md](tf-import.md)) |
 
 ## Decided (Antoine, 2026-12-19)
 
