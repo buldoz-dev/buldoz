@@ -109,6 +109,8 @@ class Project:
     locked: bool
     raw: dict[str, Any] = field(default_factory=dict)  # merged document
     permissions: dict[str, Any] = field(default_factory=dict)  # [permissions] (18 § CLI, M7.3)
+    # [project] adopt (01 § Adopt, tf-import): this stack's adoption file, templated
+    adopt_file: Path | None = None
 
     @property
     def lock_path(self) -> Path:
@@ -137,6 +139,8 @@ class Project:
             out["previous_stacks"] = list(self.previous_stacks)
         if self.permissions:
             out["permissions"] = copy.deepcopy(self.permissions)
+        if self.adopt_file is not None:
+            out["adopt_file"] = str(self.adopt_file)
         return out
 
     def secret_refs(self) -> list[str]:
@@ -391,6 +395,12 @@ def load_project(
         raise ConfigError("no stack: set project.stack in buldoz.toml, BULDOZ_STACK or -s")
     previous = [valid_stack(template(str(p), "project.previous_stacks"), "project.previous_stacks")
                 for p in proj.get("previous_stacks") or []]
+    # [project] adopt: "{stack}" is the stack's name, other {key}s config values
+    adopt_file = None
+    if proj.get("adopt") is not None:
+        if not isinstance(proj["adopt"], str) or not proj["adopt"]:
+            raise ConfigError("project.adopt: a path, e.g. \"tf-import/{stack}.json\" (01 § Adopt)")
+        adopt_file = base / template(str(proj["adopt"]).replace("{stack}", stack_name), "project.adopt")
 
     # ---- store
     keks = (merged.get("store") or {}).get("keks", [])
@@ -432,7 +442,7 @@ def load_project(
         stack=stack_name, previous_stacks=previous, config=values, store_url=store_url,
         registries=registries, registry_versions=versions, provider_specs=providers, refresh=refresh,
         synth_timeout=synth_timeout, credentials=dict(merged.get("credentials") or {}), locked=bool(locked),
-        raw=merged, permissions=_permissions(merged.get("permissions") or {}),
+        raw=merged, permissions=_permissions(merged.get("permissions") or {}), adopt_file=adopt_file,
     )
 
 
