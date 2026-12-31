@@ -1,0 +1,5 @@
+# Provider-level knowledge of the fake's plain twin (tfmap.schema.json, top level):
+# every fake object's Arn is arn:<partition>:fake:<region>:<account>:<type>/<id>.
+account_from:
+  attr: Arn
+  format: arn:$partition:$service:$region:$account:$resource

@@ -2,7 +2,8 @@
 
 Authoring: one file per Terraform type (YAML or JSON), the file name being
 the type (``aws_sqs_queue.yaml``); data sources under ``data/``
-(``data/aws_vpc.yaml``). Each file holds a ``generated:`` part, rewritten
+(``data/aws_vpc.yaml``); provider-level keys (``account_from``) in
+``_provider.yaml`` at the top, a plain mapping written by hand. Each file holds a ``generated:`` part, rewritten
 by a generator, and a ``curated:`` part, written by hand, which wins:
 
 - per top-level key (``target``, ``ignore``, ``state_only``, ``import``,
@@ -48,6 +49,8 @@ TFMAP_FILE = "tfmap.json"
 KINDS = ("types", "data_sources")
 _PARTS = ("generated", "curated")
 _PER_ATTR = ("attrs", "refs", "drop")  # merged per Terraform attribute
+_PROVIDER_FILE = "_provider"  # provider-level keys
+_HEADER_KEYS = ("account_from",)
 _REF = re.compile(r"\$\$|\$\{([^}]*)\}|\$([A-Za-z_][A-Za-z0-9_-]*(?:\.[A-Za-z_*][A-Za-z0-9_*-]*)*)")
 _DIMENSION = {**dict.fromkeys(("ms", "s", "min", "h", "d"), "time"),
               **dict.fromkeys(("B", "KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB"), "size")}
@@ -77,32 +80,38 @@ class TfmapSource:
     provider: str  # Terraform registry namespace/type, e.g. hashicorp/aws
     files: list[TfmapFile] = field(default_factory=list)
     source: str = ""
+    header: Any = None  # _provider.yaml: provider-level keys (account_from)
 
 
 def load_tfmap(provider: str, directory: str | FsPath) -> TfmapSource:
     """The per-type files of ``directory`` (README and SOURCES files aside)."""
     root = FsPath(directory)
     files: list[TfmapFile] = []
+    header: Any = None
     for file in sorted(root.rglob("*")):
         if not file.is_file() or file.suffix not in (".yaml", ".yml", ".json"):
             continue
         rel = file.relative_to(root).as_posix()
         if file.stem.upper().startswith(("README", "SOURCES")):
             continue
-        kind = "data_sources" if rel.startswith("data/") else "types"
         text = file.read_text("utf-8")
         try:
             doc = json.loads(text) if file.suffix == ".json" else yaml.safe_load(text)
         except (ValueError, yaml.YAMLError) as exc:
             doc = {"__error__": str(exc)}
+        if rel == f"{_PROVIDER_FILE}{file.suffix}":
+            header = doc
+            continue
+        kind = "data_sources" if rel.startswith("data/") else "types"
         files.append(TfmapFile(kind, file.stem, doc, rel))
-    return TfmapSource(provider, files, str(root))
+    return TfmapSource(provider, files, str(root), header)
 
 
-def tfmap_from_docs(provider: str, docs: Iterable[tuple[str, str, Any]]) -> TfmapSource:
-    """``docs`` = [(kind, Terraform type, {generated?, curated?})] (tests, generators)."""
+def tfmap_from_docs(provider: str, docs: Iterable[tuple[str, str, Any]], header: Any = None) -> TfmapSource:
+    """``docs`` = [(kind, Terraform type, {generated?, curated?})] (tests,
+    generators); ``header``: the provider-level keys (``_provider.yaml``)."""
     return TfmapSource(provider, [TfmapFile(kind, name, copy.deepcopy(doc), f"{name}.yaml")
-                                  for kind, name, doc in docs])
+                                  for kind, name, doc in docs], "", copy.deepcopy(header))
 
 
 def merge_parts(generated: Mapping[str, Any] | None, curated: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -275,6 +284,20 @@ def compile_tfmap(source: TfmapSource, entries: Mapping[str, Mapping[str, Any]])
     whole: list[Diagnostic] = []
     per: dict[tuple[str, str], list[Diagnostic]] = {}
     doc: dict[str, Any] = {"tfmap_version": TFMAP_VERSION, "provider": source.provider, "types": {}}
+    header_at = ("tfmap", f"{_PROVIDER_FILE}.yaml")
+    if source.header is not None:
+        if not isinstance(source.header, Mapping) or set(source.header) - set(_HEADER_KEYS):
+            whole.append(Diagnostic("registry.build.tfmap_invalid", f"{_PROVIDER_FILE}.yaml: expected a mapping of "
+                                    f"{', '.join(_HEADER_KEYS)}", header_at))
+        else:
+            doc.update(copy.deepcopy(dict(source.header)))
+            account_from = source.header.get("account_from")
+            fmt = account_from.get("format") if isinstance(account_from, Mapping) else None
+            if isinstance(fmt, str):  # rule 11
+                refs = [m.group(1) or m.group(2) for m in _REF.finditer(fmt) if m.group(0) != "$$"]
+                if refs.count("account") != 1:
+                    whole.append(Diagnostic("registry.build.tfmap_invalid", f"{_PROVIDER_FILE}.yaml: "
+                                            "account_from.format must reference $account exactly once", header_at))
     data: dict[str, Any] = {}
     seen: dict[tuple[str, str], str] = {}
     for file in source.files:

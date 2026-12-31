@@ -349,6 +349,24 @@ def test_rg15_authoring_files_from_a_directory(tmp_path):
     assert _codes(exc) == ["registry.build.tfmap_invalid"]
 
 
+def test_rg15_provider_level_keys(tmp_path):
+    """account_from (tf-import ◆6), authored in _provider.yaml: compiled at the
+    map's top level; its format references $account exactly once (rule 11)."""
+    directory = tmp_path / "terraform"
+    directory.mkdir()
+    (directory / "fake_tagged.yaml").write_text(yaml.safe_dump({"generated": TAGGED}))
+    rule = {"attr": "Arn", "format": "arn:$partition:$service:$region:$account:$resource"}
+    (directory / "_provider.yaml").write_text(yaml.safe_dump({"account_from": rule}))
+    result = build([_fake_layer()], ns="fake", version="0", tfmap=load_tfmap("buldoz/fake", directory))
+    assert result.tfmap["account_from"] == rule and sorted(result.tfmap["types"]) == ["fake_tagged"]
+    for bad in ({"account_from": {**rule, "format": "arn:$a:$b"}}, {"account_from": {"attr": "Arn"}},
+                {"accounts": rule}, ["not", "a", "mapping"]):
+        with pytest.raises(BuildError) as exc:
+            build([_fake_layer()], ns="fake", version="0",
+                  tfmap=tfmap_from_docs("buldoz/fake", [("types", "fake_tagged", {"generated": TAGGED})], bad))
+        assert _codes(exc) == ["registry.build.tfmap_invalid"], bad
+
+
 def test_rg15_packaged_schema_is_the_spec():
     from importlib import resources
 

@@ -1,0 +1,13 @@
+{
+  "adopt": {
+    "jobs": { "backend": "aws.default", "identifier": { "QueueUrl": "https://sqs.eu-west-3.amazonaws.com/000000000000/jobs-prod" },
+              "tf": "aws_sqs_queue.jobs", "type": "aws:AWS::SQS::Queue" },
+    "private:0": { "backend": "aws.default", "identifier": { "SubnetId": "subnet-0a1b2c3d" },
+                   "tf": "aws_subnet.private[0]", "type": "aws:AWS::EC2::Subnet" }
+  },
+  "adopt_file_version": 1,
+  "source": { "address_map": "sha256:4f0c4c6d3b0e7e5b8f8a2b1c9d6e3f7a0b5c8d2e1f4a7b0c3d6e9f2a5b8c1d4e", "kind": "terraform",
+              "lineage": "8c1f0e2a-0000-4000-8000-000000000000", "serial": 412,
+              "state": "s3://example-state/env:/prod/app?region=eu-west-3", "terraform_version": "1.9.8" },
+  "stack": "demo-prod"
+}

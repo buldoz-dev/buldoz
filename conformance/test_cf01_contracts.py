@@ -17,7 +17,7 @@ SCHEMAS = {
     name: load_json(SPECS / name)
     for name in ["ir.schema.json", "registry-entry.schema.json", "lock.schema.json", "plan.schema.json",
                  "permissions.schema.json", "function-entry.schema.json", "tfmap.schema.json",
-                 "tf-address-map.schema.json"]
+                 "tf-address-map.schema.json", "adopt-file.schema.json"]
 }
 REGISTRY = Registry().with_resources(
     [(schema["$id"], Resource.from_contents(schema)) for schema in SCHEMAS.values()]
@@ -171,6 +171,8 @@ def test_tfmap_example_and_the_fake_bundles_tfmap_are_valid():
     (["types", "aws_internet_gateway", "target", "extra", 0, "props"], ...),
     (["data_sources", "aws_caller_identity", "target", "backend", "account_id"], "zone"),
     (["data_sources", "aws_vpc", "target", "by"], {}),
+    (["account_from"], {"attr": "arn"}),
+    (["account_from", "attr"], "arn.inner"),
 ])
 def test_tfmap_schema_refuses(path, value):
     assert errors("tfmap.schema.json", _patched(TFMAP_EXAMPLE, path, value)) != []
@@ -201,9 +203,34 @@ def test_tf_address_map_example_is_valid():
     (["entries", 2, "key"], "hash"),
     (["entries", 3, "property_of", "path"], []),
     (["entries", 5, "skip"], ""),
+    (["state", "backend"], "gcs"),
+    (["state"], {"backend": "s3", "bucket": "b"}),
+    (["state"], {"backend": "local", "bucket": "b"}),
+    (["accounts", "AWS.x"], "x_account"),
+    (["accounts", "aws.audit"], "audit account"),
 ])
 def test_tf_address_map_schema_refuses(path, value):
     assert errors("tf-address-map.schema.json", _patched(ADDRESS_MAP_EXAMPLE, path, value)) != []
+
+
+ADOPT_FILE_EXAMPLE = load_json(SPECS / "examples" / "adopt-file.example.json")
+
+
+def test_adopt_file_example_is_valid():
+    """tf-import.md § The adoption file."""
+    assert errors("adopt-file.schema.json", ADOPT_FILE_EXAMPLE) == []
+
+
+@pytest.mark.parametrize(("path", "value"), [
+    (["adopt_file_version"], 2),
+    (["source", "kind"], "pulumi"),
+    (["adopt", "jobs", "identifier"], {}),
+    (["adopt", "jobs", "backend"], ...),
+    (["adopt", "jobs", "properties"], {"QueueName": "jobs"}),
+    (["adopt", "jobs[0]"], {"type": "aws:AWS::SQS::Queue", "backend": "aws.default", "identifier": {"a": 1}}),
+])
+def test_adopt_file_schema_refuses(path, value):
+    assert errors("adopt-file.schema.json", _patched(ADOPT_FILE_EXAMPLE, path, value)) != []
 
 
 def test_lock_example_and_key_derivation():

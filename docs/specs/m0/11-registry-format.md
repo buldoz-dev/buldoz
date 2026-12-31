@@ -398,6 +398,12 @@ synth, plan or apply.
   asked: a regeneration never erases the curated part, and the read oracle
   ([tf-convert § The tfmap artifact](../../plan/tf-convert.md#the-tfmap-artifact))
   checks the result.
+- **Provider-level keys (decided 12-31, [tf-import](../../plan/tf-import.md) ◆6).**
+  `account_from` (`{attr, format}`): the attribute of a resource that
+  names the account its object lives in (`arn`) and its format parsed
+  back (`arn:$partition:$service:$region:$account:$resource`), for `bdz
+  import terraform`'s account keys. Authored in the directory's
+  `_provider.yaml`, a plain mapping (no generated/curated parts).
 - **Build.** `bdz-registry build … --tfmap <provider>=<dir>` merges the
   files, validates each entry against the schema and checks the schema's
   semantic rules against the bundle's merged entries: type refs in the
