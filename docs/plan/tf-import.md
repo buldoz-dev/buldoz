@@ -248,7 +248,9 @@ state: the provider configuration a backend came from is the `provider`
 of the state resources matched to that backend's nodes; its account comes
 from the backend-fact data sources of that provider in the state
 (`aws_caller_identity.account_id`, the tfmap's `data_sources` backend
-facts), else from the account field of the resources' own ARNs (◆6). All
+facts), else from the account field of the resources' own ARNs (◆6;
+the rule's `exclude` lists the types whose attribute names another
+account's object, proposal 12-31). All
 sources must agree. The key is written where the stack reads it: in
 `[env.<e>] config` when the command runs with `-e <e>`, else in `[config]`,
 by a text edit that keeps comments (as `bdz registry upgrade` does); a key

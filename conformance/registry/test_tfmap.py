@@ -359,8 +359,14 @@ def test_rg15_provider_level_keys(tmp_path):
     (directory / "_provider.yaml").write_text(yaml.safe_dump({"account_from": rule}))
     result = build([_fake_layer()], ns="fake", version="0", tfmap=load_tfmap("buldoz/fake", directory))
     assert result.tfmap["account_from"] == rule and sorted(result.tfmap["types"]) == ["fake_tagged"]
+    excluding = {**rule, "exclude": ["fake_target"]}  # proposal (C5): types that are no answer
+    result = build([_fake_layer()], ns="fake", version="0",
+                   tfmap=tfmap_from_docs("buldoz/fake", [("types", "fake_tagged", {"generated": TAGGED})],
+                                         {"account_from": excluding}))
+    assert result.tfmap["account_from"] == excluding
     for bad in ({"account_from": {**rule, "format": "arn:$a:$b"}}, {"account_from": {"attr": "Arn"}},
-                {"accounts": rule}, ["not", "a", "mapping"]):
+                {"accounts": rule}, ["not", "a", "mapping"], {"account_from": {**rule, "exclude": "fake_target"}},
+                {"account_from": {**rule, "exclude": ["not a type"]}}):
         with pytest.raises(BuildError) as exc:
             build([_fake_layer()], ns="fake", version="0",
                   tfmap=tfmap_from_docs("buldoz/fake", [("types", "fake_tagged", {"generated": TAGGED})], bad))

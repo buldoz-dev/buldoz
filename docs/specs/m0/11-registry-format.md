@@ -402,7 +402,12 @@ synth, plan or apply.
   `account_from` (`{attr, format}`): the attribute of a resource that
   names the account its object lives in (`arn`) and its format parsed
   back (`arn:$partition:$service:$region:$account:$resource`), for `bdz
-  import terraform`'s account keys. Authored in the directory's
+  import terraform`'s account keys. Optional `exclude` (proposal, 12-31):
+  the Terraform resource types whose `attr` does not name the account
+  their object lives in (an argument naming another object, as
+  `aws_cloudwatch_event_target.arn`; an ARN under the account that owns
+  the parent, as a subscription to another account's SNS topic); their
+  instances are no answer. Authored in the directory's
   `_provider.yaml`, a plain mapping (no generated/curated parts).
 - **Build.** `bdz-registry build … --tfmap <provider>=<dir>` merges the
   files, validates each entry against the schema and checks the schema's

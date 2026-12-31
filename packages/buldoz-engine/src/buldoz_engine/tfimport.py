@@ -886,7 +886,8 @@ def accounts(result: ImportResult, address_map: Mapping[str, Any],
     """Each key of the map's ``accounts`` (backend → config key) answered
     from the state: the tfmap's backend-fact data sources (``account``)
     read under the backend's Terraform provider(s), else the tfmap's
-    ``account_from`` rule over those providers' managed instances. All
+    ``account_from`` rule over those providers' managed instances (but
+    the types it excludes). All
     answers must agree. ``tfmaps``: Terraform provider source
     (``hashicorp/aws``) → ``TfMap``. Account values are never in messages."""
     by_backend = {}
@@ -916,7 +917,7 @@ def accounts(result: ImportResult, address_map: Mapping[str, Any],
                     continue
                 tfmap = tfmaps.get(provider_source(inst.provider) or "")
                 rule = getattr(tfmap, "account_from", None) if tfmap is not None else None
-                if rule:
+                if rule and inst.type not in (rule.get("exclude") or ()):  # exclude: attr names no own account
                     account = parse_account(rule, inst.attributes.get(rule["attr"]))
                     if account:
                         found.setdefault(account, set()).add(inst.tf)

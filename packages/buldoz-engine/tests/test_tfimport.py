@@ -528,6 +528,36 @@ def test_accounts_shared_key_must_agree(bundles):
     assert answer.account == "000000000005" and answer.backends == ("fake.default", "fake.use1")
 
 
+def test_accounts_rule_excludes_types(bundles):
+    """account_from.exclude (proposal, C5): a type whose attr names another
+    account's object (an event target's target, a subscription to another
+    account's topic) is no answer; the provider's other resources still are."""
+    from types import SimpleNamespace
+
+    from buldoz_engine.tfimport import accounts
+
+    fake = bundles["fake"].tfmap()
+    rule = {**fake.account_from, "exclude": ["fake_target"]}
+    tfmap = SimpleNamespace(data_sources=fake.data_sources, account_from=rule)
+    mp = amap({"tf": "fake_tagged.a", "nodes": [node("a", "fake:Tagged", "fake.default")]},
+              {"tf": "fake_tagged.b", "nodes": [node("b", "fake:Tagged", "fake.ops")]})
+    mp["accounts"] = {"fake.default": "default_account", "fake.ops": "ops_account"}
+    arn = "arn:fake:fake:eu-west-3:{}:tagged/t"
+    st = state(resource("fake_tagged", "a", [{"attributes": {"Id": "t-a", "Arn": arn.format("000000000001")}}]),
+               resource("fake_target", "x", [{"attributes": {"Arn": arn.format("000000000007")}}]),
+               resource("fake_tagged", "b", [{"attributes": {"Id": "t-b", "Arn": arn.format("000000000002")}}],
+                        provider=FAKE + ".ops"),
+               resource("fake_target", "y", [{"attributes": {"Arn": arn.format("000000000007")}}],
+                        provider=FAKE + ".ops"))
+    got = {a.key: a for a in accounts(run(st, mp, bundles), mp, {"buldoz/fake": tfmap})}
+    assert (got["default_account"].account, got["default_account"].sources) == ("000000000001", ("fake_tagged.a",))
+    assert (got["ops_account"].account, got["ops_account"].sources) == ("000000000002", ("fake_tagged.b",))
+    # without the exclusion the targets' ARNs disagree with the resources'
+    tfmap.account_from = fake.account_from
+    got = {a.key: a for a in accounts(run(st, mp, bundles), mp, {"buldoz/fake": tfmap})}
+    assert got["default_account"].account is None and "2 different accounts" in got["default_account"].problem
+
+
 # --------------------------------------------------------------------------- where the state is
 
 def test_state_sources(tmp_path):

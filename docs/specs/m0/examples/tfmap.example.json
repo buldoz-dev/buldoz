@@ -1,7 +1,8 @@
 {
   "tfmap_version": 1,
   "provider": "hashicorp/aws",
-  "account_from": { "attr": "arn", "format": "arn:$partition:$service:$region:$account:$resource" },
+  "account_from": { "attr": "arn", "format": "arn:$partition:$service:$region:$account:$resource",
+                    "exclude": ["aws_cloudwatch_event_target"] },
   "types": {
     "aws_sqs_queue": {
       "target": { "type": "aws:AWS::SQS::Queue" },
