@@ -474,3 +474,142 @@ def test_two_instances_on_one_address(bundles):
     result = run(st, mp, bundles)
     assert result.adoptions["same"].tf == "fake_tagged.a"
     assert [f.kind for f in result.needs_human] == ["duplicate_address"]
+
+
+# --------------------------------------------------------------------------- accounts
+
+def test_accounts_from_caller_identity_then_arns(bundles):
+    from buldoz_engine.tfimport import accounts, parse_account, provider_source
+
+    assert provider_source('module.x.provider["registry.terraform.io/hashicorp/aws"].ops') == "hashicorp/aws"
+    rule = bundles["fake"].tfmap().account_from
+    assert parse_account(rule, "arn:fake:fake:eu-west-3:000000000002:tagged/t-1") == "000000000002"
+    assert parse_account(rule, "arn:aws:s3:::bucket") is None  # no account in a bucket's ARN
+    assert parse_account(rule, "not an arn") is None
+    ops = FAKE + ".ops"
+    mp = amap({"tf": "fake_tagged.a", "nodes": [node("a", "fake:Tagged", "fake.default")]},
+              {"tf": "fake_tagged.b", "nodes": [node("b", "fake:Tagged", "fake.ops")]},
+              {"tf": "fake_tagged.c", "nodes": [node("c", "fake:Tagged", "fake.third")]},
+              {"tf": "data.fake_caller_identity.me", "skip": "data source"})
+    mp["accounts"] = {"fake.default": "default_account", "fake.ops": "ops_account", "fake.third": "third_account",
+                      "fake.none": "none_account"}
+    arn = "arn:fake:fake:eu-west-3:{}:tagged/t"
+    st = state(resource("fake_caller_identity", "me", [{"attributes": {"account": "000000000001"}}], mode="data"),
+               resource("fake_tagged", "a", [{"attributes": {"Id": "t-a", "Arn": arn.format("000000000009")}}]),
+               resource("fake_tagged", "b", [{"attributes": {"Id": "t-b", "Arn": arn.format("000000000002")}}],
+                        provider=ops),
+               resource("fake_tagged", "c", [{"attributes": {"Id": "t-c", "Arn": arn.format("000000000003")}}],
+                        provider=FAKE + ".third"),
+               resource("fake_tagged", "c2", [{"attributes": {"Id": "t-d", "Arn": arn.format("000000000004")}}],
+                        provider=FAKE + ".third"))
+    mp["entries"].append({"tf": "fake_tagged.c2", "nodes": [node("c2", "fake:Tagged", "fake.third")]})
+    result = run(st, mp, bundles)
+    got = {a.key: a for a in accounts(result, mp, {"buldoz/fake": bundles["fake"].tfmap()})}
+    # the data source wins over the resources' ARNs
+    assert (got["default_account"].account, got["default_account"].sources) == \
+        ("000000000001", ("data.fake_caller_identity.me",))
+    assert (got["ops_account"].account, got["ops_account"].sources) == ("000000000002", ("fake_tagged.b",))
+    assert got["third_account"].account is None and "2 different accounts" in got["third_account"].problem
+    assert "000000000003" not in got["third_account"].problem
+    assert got["none_account"].account is None and "no resource" in got["none_account"].problem
+
+
+def test_accounts_shared_key_must_agree(bundles):
+    from buldoz_engine.tfimport import accounts
+
+    mp = amap({"tf": "fake_tagged.a", "nodes": [node("a", "fake:Tagged", "fake.default")]},
+              {"tf": "fake_tagged.b", "nodes": [node("b", "fake:Tagged", "fake.use1")]})
+    mp["accounts"] = {"fake.default": "default_account", "fake.use1": "default_account"}
+    arn = "arn:fake:fake:{}:000000000005:tagged/t"
+    st = state(resource("fake_tagged", "a", [{"attributes": {"Id": "t-a", "Arn": arn.format("eu-west-3")}}]),
+               resource("fake_tagged", "b", [{"attributes": {"Id": "t-b", "Arn": arn.format("us-east-1")}}],
+                        provider=FAKE + ".use1"))
+    [answer] = accounts(run(st, mp, bundles), mp, {"buldoz/fake": bundles["fake"].tfmap()})
+    assert answer.account == "000000000005" and answer.backends == ("fake.default", "fake.use1")
+
+
+# --------------------------------------------------------------------------- where the state is
+
+def test_state_sources(tmp_path):
+    from buldoz_engine.tfimport import state_source
+
+    mp = amap()
+    with pytest.raises(TfImportError):
+        state_source(None, mp, tmp_path)
+    mp["state"] = {"backend": "s3", "bucket": "example-state", "key": "app/prod", "region": "eu-west-1"}
+    src = state_source(None, mp, tmp_path)
+    assert (src.bucket, src.key, src.region, src.shown) == ("example-state", "app/prod", "eu-west-1",
+                                                            "s3://example-state/app/prod?region=eu-west-1")
+    assert state_source(None, mp, tmp_path, workspace="blue").key == "env:/blue/app/prod"
+    mp["state"]["workspace_key_prefix"] = "ws"
+    assert state_source(None, mp, tmp_path, workspace="blue").key == "ws/blue/app/prod"
+    mp["state"] = {"backend": "local"}
+    mp["source"]["root"] = "tf"
+    assert state_source(None, mp, tmp_path).path == (tmp_path / "tf" / "terraform.tfstate").resolve()
+    assert state_source(None, mp, tmp_path, workspace="blue").path == \
+        (tmp_path / "tf" / "terraform.tfstate.d" / "blue" / "terraform.tfstate").resolve()
+    src = state_source("s3://b/env:/x/k?region=eu-west-3&endpoint=http://127.0.0.1:9000", mp, tmp_path)
+    assert (src.bucket, src.key, src.region, src.endpoint) == ("b", "env:/x/k", "eu-west-3", "http://127.0.0.1:9000")
+    assert state_source("state.json", mp, tmp_path, cwd=tmp_path).path == tmp_path / "state.json"
+    with pytest.raises(TfImportError):
+        state_source("state.json", mp, tmp_path, workspace="blue")
+
+
+class StubS3:
+    def __init__(self, objects: dict[tuple[str, str], bytes]):
+        self.objects = objects
+        self.calls: list[tuple[str, str]] = []
+
+    def get_object(self, Bucket: str, Key: str):  # noqa: N803 - boto3's spelling
+        import io
+
+        self.calls.append((Bucket, Key))
+        if (Bucket, Key) not in self.objects:
+            error = Exception("not found")
+            error.response = {"Error": {"Code": "NoSuchKey"}}
+            raise error
+        return {"Body": io.BytesIO(self.objects[(Bucket, Key)])}
+
+
+def test_fetch_state_reads_one_object(tmp_path):
+    from buldoz_engine.tfimport import fetch_state, state_source
+
+    mp = amap()
+    mp["state"] = {"backend": "s3", "bucket": "example-state", "key": "app"}
+    client = StubS3({("example-state", "app"): json.dumps(state()).encode()})
+    st = fetch_state(state_source(None, mp, tmp_path), client=client)
+    assert st.serial == 12 and client.calls == [("example-state", "app")]
+    with pytest.raises(TfImportError) as e:
+        fetch_state(state_source(None, mp, tmp_path, workspace="nope"), client=client)
+    assert e.value.code == "import.state_unreadable" and "NoSuchKey" in str(e.value)
+    with pytest.raises(TfImportError) as e:
+        fetch_state(state_source("missing.tfstate", mp, tmp_path, cwd=tmp_path))
+    assert e.value.code == "import.state_unreadable"
+
+
+@pytest.mark.skipif(not __import__("os").environ.get("BULDOZ_TEST_S3_ENDPOINT"), reason="BULDOZ_TEST_S3_ENDPOINT unset")
+def test_fetch_state_from_an_s3_server(tmp_path, monkeypatch):
+    """Through boto3 and the ambient credentials, against the suite's S3 server."""
+    import os
+    import uuid
+
+    import boto3
+
+    from buldoz_engine.tfimport import fetch_state, state_source
+
+    endpoint = os.environ["BULDOZ_TEST_S3_ENDPOINT"]
+    bucket = os.environ.get("BULDOZ_TEST_S3_BUCKET", "buldoz-test")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", os.environ.get("BULDOZ_TEST_S3_ACCESS_KEY", "buldoz"))
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", os.environ.get("BULDOZ_TEST_S3_SECRET_KEY", "buldoz-secret"))
+    client = boto3.client("s3", endpoint_url=endpoint, region_name="us-east-1")
+    try:
+        client.create_bucket(Bucket=bucket)
+    except Exception:  # noqa: BLE001 - it exists
+        pass
+    prefix = f"tfimport-{uuid.uuid4().hex[:8]}"
+    client.put_object(Bucket=bucket, Key=f"{prefix}/blue/app", Body=json.dumps(state()).encode())
+    mp = amap()
+    mp["state"] = {"backend": "s3", "bucket": bucket, "key": "app", "endpoint": endpoint, "region": "us-east-1",
+                   "workspace_key_prefix": prefix}
+    st = fetch_state(state_source(None, mp, tmp_path, workspace="blue"))
+    assert st.lineage == "00000000-aaaa"

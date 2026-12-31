@@ -505,6 +505,12 @@ def cmd_init(args: argparse.Namespace, out: Output) -> int:
     return EXIT_OK
 
 
+def cmd_import_terraform(args: argparse.Namespace, out: Output) -> int:
+    from .tfimport_cli import cmd_import_terraform as command
+
+    return command(args, out)
+
+
 def cmd_synth(args: argparse.Namespace, out: Output) -> int:
     project = _project(args)
     store = _with_store(project)
@@ -1915,6 +1921,24 @@ def build_parser(prog: str = "bdz") -> argparse.ArgumentParser:
     p = add("output", cmd_output, "evaluate the stack's exports now")
     p.add_argument("name", nargs="?")
     p.add_argument("--reveal", action="store_true")
+
+    importing = commands.add_parser("import", help="adopt what another tool manages (tf-import)")
+    _global_options(importing, sub=True)
+    ic = importing.add_subparsers(dest="import_command", metavar="SOURCE")
+    ic.required = True
+    p = add("terraform", cmd_import_terraform, "a Terraform state + tf-address-map.json → the stack's adoption "
+                                               "file and account keys (read only; then bdz plan --strict)", ic)
+    p.add_argument("--state", metavar="PATH|s3://BUCKET/KEY",
+                   help="the state (default: the backend tf-address-map.json records; any other backend: "
+                        "terraform state pull > state.json)")
+    p.add_argument("--workspace", metavar="NAME", help="a Terraform workspace of the recorded backend")
+    p.add_argument("--map", metavar="FILE", help="default tf-address-map.json next to buldoz.toml")
+    p.add_argument("--registries", action="append", metavar="NS=PATH",
+                   help="another bundle whose tfmap gives accounts (repeatable)")
+    p.add_argument("--dry-run", action="store_true", help="write nothing: the report and the file it would write")
+    p.add_argument("--report", metavar="FILE", help="also write the JSON report there")
+    p.add_argument("--fail-on-secrets", action="store_true",
+                   help="exit 3 when the state held secrets in plaintext")
 
     permissions = commands.add_parser("permissions", help="least-privilege permission requirements (18)")
     _global_options(permissions, sub=True)

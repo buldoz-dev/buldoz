@@ -10,8 +10,11 @@ is empty. That is tf-convert's zero-diff migration, checked by its round-trip
 test (§ Testing 4).
 
 Branch `plan/tf-import`. Status: **design, decided** (Antoine, 12-31:
-every ◆ as recommended, § [Decisions](#decisions-antoine-12-31)). The ◆-free core (§ [Build order](#build-order) I1) is built
-(#72, `buldoz_engine.tfimport`).
+every ◆ as recommended, § [Decisions](#decisions-antoine-12-31)). Built
+through I4 (§ [Build order](#build-order)): the core (#72,
+`buldoz_engine.tfimport`), the contracts (#73), the command and the
+adoption file read by plan (`buldoz_engine.tfimport_cli`, `adopt_file`),
+and the converter's map `state` and `accounts` (buldoz-convert).
 
 Context: [tf-convert.md](tf-convert.md) (§ Addresses and the address map,
 § Providers, backends and credentials, § The tfmap artifact `import`,
@@ -90,7 +93,8 @@ Non-goals:
 
 ```
 bdz import terraform [--state PATH|s3://bucket/key?region=…] [--workspace NAME]
-                     [--map FILE] [--dry-run] [--report FILE] [--json]
+                     [--map FILE] [--registries NS=PATH]... [--dry-run]
+                     [--report FILE] [--fail-on-secrets] [--json]
                      [-e ENV] [-s STACK] [-C DIR]
 ```
 
@@ -108,6 +112,11 @@ bdz import terraform [--state PATH|s3://bucket/key?region=…] [--workspace NAME
 - `--workspace` (default `default`): S3 key
   `<workspace_key_prefix, default "env:">/<NAME>/<key>`; local
   `terraform.tfstate.d/<NAME>/terraform.tfstate`.
+- `--registries NS=PATH` gives a bundle whose tfmap the project does not
+  pin (a converted plain program pins only `tf<name>`: the native bundle's
+  tfmap, for `account_from` and the caller-identity facts, is otherwise
+  taken from the installed `buldoz_<ns>` package when there is one).
+- `--fail-on-secrets` exits 3 when the state holds plaintext secrets (◆7).
 - `--dry-run` writes nothing: the report, and the adoption file it would
   write (`--json`: in the `import.report` event).
 - Exit status: 0 written (or could be, with `--dry-run`); 1 error (state
@@ -428,9 +437,9 @@ with the decision first.
 |---|---|---|---|
 | I0 ✅ | This plan (decided 12-31) | buldoz | — |
 | I1 ✅ | **Core, ◆-free** (done 12-31: #72; 40 synthetic tests in `packages/buldoz-engine/tests/test_tfimport.py`, a stub bundle for the tfmap rules the fake's identity map lacks; the result also carries `backends_by_provider`, ◆6's input): read a local state (format 4); match instances through the map (explicit, patterns, slugs, moved, skip, folded); plain-path identities from the pinned bundle; native identities through the tfmap `import` rule when the entry has one; tainted, deposed and sensitive paths reported; a pure library (`buldoz_engine.tfimport`) returning adoptions and the report, no CLI, no file written | buldoz | — |
-| I2 | **Adoption file + engine merge** (01, 13 deltas, `adopt-file.schema.json`, `plan.adopt_file_mismatch`, spent notice) and **`bdz import terraform`** (local `--state`, `--dry-run`, report, exit codes) | buldoz | ◆1, ◆2, ◆3, ◆9, ◆10 |
-| I3 | **Account keys**: map `accounts` (converter writes it), state facts, `buldoz.toml` edit | buldoz, buldoz-convert | ◆6 (and the tfmap `account_from` in C5) |
-| I4 | **S3 state**: the map's `state` (converter writes it), `--workspace`, credentials | buldoz, buldoz-convert | ◆4, ◆5 |
+| I2 ✅ | **Adoption file + engine merge** (01, 13 deltas, `adopt-file.schema.json`, `plan.adopt_file_mismatch`, spent notice) and **`bdz import terraform`** (local `--state`, `--dry-run`, report, exit codes) | buldoz | ◆1, ◆2, ◆3, ◆9, ◆10 |
+| I3 ✅ | **Account keys**: map `accounts` (converter writes it), state facts, `buldoz.toml` edit | buldoz, buldoz-convert | ◆6 (and the tfmap `account_from` in C5) |
+| I4 ✅ | **S3 state**: the map's `state` (converter writes it), `--workspace`, credentials | buldoz, buldoz-convert | ◆4, ◆5 |
 | I5 | **Secrets offer** beyond the report | buldoz | ◆7, utilities U3 |
 | I6 | **Split nodes by properties** | buldoz, buldoz-aws | ◆8, C4 |
 | — | Round trip on Floci | buldoz-aws (C10) | I2–I4, C4/C5 |

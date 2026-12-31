@@ -49,6 +49,7 @@ Not here yet: cross-stack moves (15).
 
 from __future__ import annotations
 
+import copy
 import datetime as _dt
 import json
 import os
@@ -63,6 +64,7 @@ from buldoz_core.registry import Bundle
 from buldoz_store.api import Conflict, ReadOnlyStore, Store, covers
 
 from . import perf
+from .adopt_file import apply_adoption_file, load_adoption_file
 from .backend import (
     BackendClient,
     IdentityMismatch,
@@ -488,6 +490,12 @@ def _run(
         if on_synth is not None:  # the CLI shows what the program logged and printed (◆ DX audit E10)
             on_synth(synth)
         ir = synth.ir
+        adopt_path = settings.get("adopt_file")
+        if adopt_path and not destroy and Path(adopt_path).is_file():
+            # 01 § Adopt (tf-import): the project's adoption file adds adopts to the IR
+            ir = copy.deepcopy(ir)
+            settings["_adopt_warnings"] = apply_adoption_file(
+                ir, load_adoption_file(adopt_path), path=_shown_path(adopt_path), stack=stack, rows=row_data)
         if destroy:  # 13 § --destroy: as if the program declared nothing (protect still applies)
             ir = {k: v for k, v in ir.items() if k not in ("stack_reads", "known_reads")}
             ir["resources"] = []
@@ -649,6 +657,7 @@ def _run(
                                      + "; ".join(f"{f['kind']}: {f['message']}" for f in findings))
         artifact["summary"]["warnings"].extend(reader.warnings)  # moved rows followed (16)
         artifact["summary"]["warnings"].extend(settings.pop("_plan_warnings", []))  # state upgrades (19)
+        artifact["summary"]["warnings"].extend(settings.pop("_adopt_warnings", []))  # a spent adoption file
         for item in report["partial"]:
             artifact["summary"]["warnings"].append({
                 "message": f"incomplete observation of {item['type']} on {item['backend']} ({item['selector']}"
@@ -933,6 +942,14 @@ def _alias_sources(store: Store, ir: Mapping[str, Any], stack: str,
     stacks = sorted({a["stack"] for n in ir.get("resources", []) for a in n.get("aliases", [])
                      if a.get("stack") and a["stack"] != stack and a["stack"] in known_stacks})
     return {s: [r.to_wire() for r in store.list_resources(s, include_gone=True)] for s in stacks}
+
+
+def _shown_path(path: str | Path) -> str:
+    """``path`` relative to the working directory when under it (messages)."""
+    try:
+        return str(Path(path).resolve().relative_to(Path.cwd().resolve()))
+    except ValueError:
+        return str(path)
 
 
 def run(program: str | Path, **kwargs: Any) -> RunResult:

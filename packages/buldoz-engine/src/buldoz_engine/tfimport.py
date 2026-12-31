@@ -1,8 +1,8 @@
 """Terraform state → adoptions: the core of ``bdz import terraform``
-(docs/plan/tf-import.md, build step I1).
+(docs/plan/tf-import.md, build steps I1, I3, I4; the command is tfimport_cli).
 
-Pure: nothing here reads the network, the store or the cloud, writes a
-file or edits ``buldoz.toml``. It reads a Terraform state (format 4, as a
+Nothing here reads the store or the cloud, writes a file or edits
+``buldoz.toml`` (``fetch_state`` alone reads the network: the state). It reads a Terraform state (format 4, as a
 local file or ``terraform state pull`` writes it) and the converter's
 address map (tf-address-map.schema.json), and computes, for every managed
 instance of the state, which Buldoz nodes adopt it and by which primary
@@ -23,11 +23,16 @@ identifier read from a sensitive path, tainted or deposed objects, split
 nodes) is reported, never guessed. Values marked sensitive in the state are
 listed by path, never with their value (utilities D13).
 
-How the adoptions are recorded, the CLI, accounts and S3 reads wait for
-the plan's ◆ points; this module returns ``ImportResult`` only.
+Also here: the account keys the map's ``accounts`` names, answered from
+the state (``accounts``), and where the state is and how it is read
+(``state_source``, ``fetch_state``: a file, or one S3 ``GetObject`` with
+ambient credentials). The CLI and the files it writes:
+``tfimport_cli`` (``bdz import terraform``); the engine side of the
+adoption file: ``adopt_file``.
 
 Errors: ``TfImportError`` (``code``: ``import.state_invalid``,
-``import.state_version``, ``import.state_encrypted``, ``import.map_invalid``).
+``import.state_version``, ``import.state_encrypted``, ``import.state_unreadable``,
+``import.map_invalid``, ``import.usage``).
 """
 
 from __future__ import annotations
@@ -40,8 +45,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-__all__ = ["Adoption", "Finding", "ImportResult", "Instance", "TfAddress", "TfImportError", "TfState",
-           "import_state", "parse_state", "parse_tf_address", "read_state", "slug_keys"]
+__all__ = ["AccountAnswer", "Adoption", "Finding", "ImportResult", "Instance", "StateSource", "TfAddress",
+           "TfImportError", "TfState", "accounts", "fetch_state", "import_state", "parse_account", "parse_state",
+           "parse_tf_address", "provider_source", "read_state", "slug_keys", "state_source"]
 
 
 class TfImportError(ValueError):
@@ -828,3 +834,192 @@ def import_state(state: TfState, address_map: Mapping[str, Any], bundles: Mappin
     result.skipped.sort(key=lambda s: s["tf"])
     result.folded.sort(key=lambda f: f["tf"])
     return result
+
+
+# --------------------------------------------------------------------------- accounts (tf-import ◆6)
+
+_PROVIDER_SOURCE = re.compile(r'provider\["([^"]+)"\]')
+
+
+def provider_source(provider: str) -> str | None:
+    """``provider["registry.terraform.io/hashicorp/aws"].ops`` → ``hashicorp/aws``."""
+    m = _PROVIDER_SOURCE.search(provider)
+    if m is None:
+        return None
+    parts = m.group(1).split("/")
+    return "/".join(parts[-2:]) if len(parts) >= 2 else None
+
+
+def parse_account(rule: Mapping[str, Any], value: Any) -> str | None:
+    """The account an ``account_from`` format reads in ``value`` (each
+    reference any text, possibly empty; the last one greedy), or None."""
+    if not isinstance(value, str):
+        return None
+    parts = _template_parts(rule["format"])
+    pattern, names = "", []
+    last = max((i for i, p in enumerate(parts) if isinstance(p, tuple)), default=-1)
+    for i, p in enumerate(parts):
+        if isinstance(p, tuple):
+            names.append(p[0])
+            pattern += "(.*)" if i == last else "(.*?)"
+        else:
+            pattern += re.escape(p)
+    m = re.fullmatch(pattern, value, re.DOTALL)
+    if m is None or "account" not in names:
+        return None
+    return m.group(names.index("account") + 1) or None
+
+
+@dataclass(frozen=True)
+class AccountAnswer:
+    """What the state says of one account config key."""
+
+    key: str
+    backends: tuple[str, ...]
+    account: str | None        # None: no source, or sources disagree
+    sources: tuple[str, ...]   # Terraform addresses read
+    problem: str | None = None
+
+
+def accounts(result: ImportResult, address_map: Mapping[str, Any],
+             tfmaps: Mapping[str, Any]) -> list[AccountAnswer]:
+    """Each key of the map's ``accounts`` (backend → config key) answered
+    from the state: the tfmap's backend-fact data sources (``account``)
+    read under the backend's Terraform provider(s), else the tfmap's
+    ``account_from`` rule over those providers' managed instances. All
+    answers must agree. ``tfmaps``: Terraform provider source
+    (``hashicorp/aws``) → ``TfMap``. Account values are never in messages."""
+    by_backend = {}
+    for provider, backends in result.backends_by_provider.items():
+        for backend in backends:
+            by_backend.setdefault(backend, set()).add(provider)
+    keys: dict[str, list[str]] = {}
+    for backend, key in sorted((address_map.get("accounts") or {}).items()):
+        keys.setdefault(key, []).append(backend)
+    out: list[AccountAnswer] = []
+    instances = result.state.instances
+    for key, backends in sorted(keys.items()):
+        providers = set().union(*(by_backend.get(b, set()) for b in backends))
+        found: dict[str, set[str]] = {}  # account → addresses
+        for inst in instances:
+            if inst.mode != "data" or inst.provider not in providers:
+                continue
+            tfmap = tfmaps.get(provider_source(inst.provider) or "")
+            entry = (tfmap.data_sources if tfmap is not None else {}).get(inst.type) or {}
+            for attr, fact in ((entry.get("target") or {}).get("backend") or {}).items():
+                value = inst.attributes.get(attr)
+                if fact == "account" and isinstance(value, str) and value:
+                    found.setdefault(value, set()).add(inst.tf)
+        if not found:
+            for inst in instances:
+                if inst.mode != "managed" or inst.provider not in providers or inst.deposed:
+                    continue
+                tfmap = tfmaps.get(provider_source(inst.provider) or "")
+                rule = getattr(tfmap, "account_from", None) if tfmap is not None else None
+                if rule:
+                    account = parse_account(rule, inst.attributes.get(rule["attr"]))
+                    if account:
+                        found.setdefault(account, set()).add(inst.tf)
+        sources = tuple(sorted(set().union(*found.values()))) if found else ()
+        if len(found) == 1:
+            out.append(AccountAnswer(key, tuple(backends), next(iter(found)), sources))
+        elif not found:
+            why = ("no resource of this import uses its backend(s)" if not providers else
+                   "the state holds no caller-identity data source of its provider and no resource whose "
+                   "attribute names an account (the tfmap's account_from)")
+            out.append(AccountAnswer(key, tuple(backends), None, (), f"{key} ({', '.join(backends)}): {why}: "
+                                     "set it by hand"))
+        else:
+            out.append(AccountAnswer(key, tuple(backends), None, sources,
+                                     f"{key} ({', '.join(backends)}): the state names {len(found)} different "
+                                     f"accounts ({', '.join(sources)}): set it by hand"))
+    return out
+
+
+# --------------------------------------------------------------------------- where the state is
+
+@dataclass(frozen=True)
+class StateSource:
+    """A state to read: ``path`` (local) or ``bucket``/``key`` (S3)."""
+
+    shown: str  # for messages and the adoption file: a path or an s3:// URL, never credentials
+    path: Path | None = None
+    bucket: str | None = None
+    key: str | None = None
+    region: str | None = None
+    endpoint: str | None = None
+
+
+def _s3_source(bucket: str, key: str, region: str | None, endpoint: str | None) -> StateSource:
+    from urllib.parse import urlencode
+
+    query = urlencode({k: v for k, v in (("region", region), ("endpoint", endpoint)) if v})
+    return StateSource(f"s3://{bucket}/{key}" + (f"?{query}" if query else ""), None, bucket, key, region, endpoint)
+
+
+def state_source(state: str | None, address_map: Mapping[str, Any], map_dir: Path, *,
+                 workspace: str | None = None, cwd: Path | None = None) -> StateSource:
+    """``--state`` (a path, or ``s3://bucket/key?region=…&endpoint=…``), else
+    the map's ``state`` (its local paths relative to ``source.root``, from
+    the map's directory), with ``--workspace`` (map's backend only)."""
+    from urllib.parse import parse_qs, urlparse
+
+    if state is not None:
+        if workspace not in (None, "default"):
+            raise TfImportError("import.state_invalid", "--workspace selects a workspace of the map's backend; "
+                                "--state names the state itself")
+        if state.startswith("s3://"):
+            u = urlparse(state)
+            q = parse_qs(u.query)
+            if not u.netloc or not u.path.strip("/"):
+                raise TfImportError("import.state_invalid", f"{state}: expected s3://<bucket>/<key>")
+            return _s3_source(u.netloc, u.path.lstrip("/"), (q.get("region") or [None])[0],
+                              (q.get("endpoint") or [None])[0])
+        path = (cwd or Path.cwd()) / state
+        return StateSource(state, path)
+    backend = address_map.get("state")
+    if backend is None:
+        raise TfImportError("import.state_invalid", "the address map records no Terraform backend (a conversion "
+                            "older than its state field): name the state with --state")
+    ws = workspace or "default"
+    if backend["backend"] == "s3":
+        key = backend["key"] if ws == "default" else \
+            f"{backend.get('workspace_key_prefix', 'env:')}/{ws}/{backend['key']}"
+        return _s3_source(backend["bucket"], key, backend.get("region"), backend.get("endpoint"))
+    root = (map_dir / address_map["source"]["root"]).resolve()
+    rel = backend.get("path", "terraform.tfstate") if ws == "default" else \
+        f"{backend.get('workspace_dir', 'terraform.tfstate.d')}/{ws}/terraform.tfstate"
+    path = root / rel
+    try:
+        shown = str(path.relative_to((cwd or Path.cwd()).resolve()))
+    except ValueError:
+        shown = str(path)
+    return StateSource(shown, path)
+
+
+def fetch_state(source: StateSource, *, client: Any = None) -> TfState:
+    """Read the state: a file, or one S3 ``GetObject`` with the ambient AWS
+    credentials (tf-import ◆5). Read only: no lock is taken or read."""
+    if source.path is not None:
+        if not source.path.is_file():
+            raise TfImportError("import.state_unreadable", f"{source.shown}: no such file")
+        return read_state(source.path)
+    if client is None:
+        import boto3
+        from botocore.config import Config
+
+        client = boto3.client("s3", region_name=source.region or "us-east-1", endpoint_url=source.endpoint,
+                              config=Config(s3={"addressing_style": "path"} if source.endpoint else {},
+                                            retries={"max_attempts": 4, "mode": "standard"}))
+    try:
+        body = client.get_object(Bucket=source.bucket, Key=source.key)["Body"].read()
+    except Exception as exc:  # noqa: BLE001 - botocore's errors: named, never with credentials
+        code = getattr(exc, "response", {}).get("Error", {}).get("Code") if hasattr(exc, "response") else None
+        raise TfImportError("import.state_unreadable",
+                            f"{source.shown}: {code or exc.__class__.__name__}"
+                            + ("" if code else f" ({exc})")) from None
+    try:
+        doc = json.loads(body)
+    except ValueError as exc:
+        raise TfImportError("import.state_invalid", f"{source.shown}: {exc}") from None
+    return parse_state(doc)
