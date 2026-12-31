@@ -26,6 +26,14 @@
         },
         "format": {
           "$ref": "#/$defs/template"
+        },
+        "exclude": {
+          "description": "Terraform resource types whose attr does not name the account their object lives in (an argument naming another object, an ARN under the owner of another account's parent): their instances are no answer. Proposal (C5, 12-31).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/tf_type"
+          },
+          "uniqueItems": true
         }
       }
     },

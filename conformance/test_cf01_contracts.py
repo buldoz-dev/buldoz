@@ -173,6 +173,8 @@ def test_tfmap_example_and_the_fake_bundles_tfmap_are_valid():
     (["data_sources", "aws_vpc", "target", "by"], {}),
     (["account_from"], {"attr": "arn"}),
     (["account_from", "attr"], "arn.inner"),
+    (["account_from", "exclude"], "aws_cloudwatch_event_target"),
+    (["account_from", "exclude"], ["aws_x", "aws_x"]),
 ])
 def test_tfmap_schema_refuses(path, value):
     assert errors("tfmap.schema.json", _patched(TFMAP_EXAMPLE, path, value)) != []
