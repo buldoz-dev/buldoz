@@ -273,7 +273,8 @@ implementation settled:
   error, step 5 of tf-aws), `plan.protected`, `plan.retained_child` (◆ F6, § Planner rules), `plan.cbd_natural_key`, `plan.replace_order`,
   `plan.known_read_changed`, `plan.move_conflict`, `plan.moved_away`,
   `plan.adopt_missing`, `plan.not_observable` (PP2: adopting a type that
-  cannot be read), `plan.strict_findings` (the artifact is attached for
+  cannot be read), `plan.adopt_file_mismatch` (**(decided 12-31, tf-import)**
+  an adoption file entry the IR contradicts: [01 § Adopt](01-ir.md#adopt)), `plan.strict_findings` (the artifact is attached for
   display, never written).
 
 ## Unknowns

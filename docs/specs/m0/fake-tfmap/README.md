@@ -20,6 +20,8 @@ the identity on names:
   - `import`: the plain path's import id, the primary identifier
     (`"$Id"`), or for a composite one (`fake_member`) a JSON object of its
     properties.
+- `_provider.yaml` — the provider-level `account_from` rule (tf-import ◆6):
+  every fake object's `Arn` is `arn:<partition>:fake:<region>:<account>:…`.
 - `data/fake_caller_identity.yaml` — curated: the twin's identity data source,
   `account` and `partition` are backend facts; `principal` has none
   (unmapped).

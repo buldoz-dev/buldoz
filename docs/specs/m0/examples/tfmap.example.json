@@ -1,6 +1,7 @@
 {
   "tfmap_version": 1,
   "provider": "hashicorp/aws",
+  "account_from": { "attr": "arn", "format": "arn:$partition:$service:$region:$account:$resource" },
   "types": {
     "aws_sqs_queue": {
       "target": { "type": "aws:AWS::SQS::Queue" },

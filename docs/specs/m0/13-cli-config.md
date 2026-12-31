@@ -28,6 +28,7 @@ runtime = "python"                # python or deno (TypeScript/JavaScript, 12 §
 entry = "main.py"                 # default main.py (python), main.ts (deno); suffix must fit the runtime
 stack = "demo-{stage}"            # formatted with config values; must be a valid stack name (01)
 previous_stacks = []              # stack rename: e.g. ["demo-old-{stage}"], see 14
+adopt = "tf-import/{stack}.json"  # (decided 12-31) the stack's adoption file, when it exists (01 § Adopt); written by bdz import terraform
 python = ">=3.12"
 
 [config]                          # Config().get/require("…"); Config("aws").require("region")
@@ -364,10 +365,14 @@ errors (`LockMiss`, `InvalidIR`, `NoEmit`, `Timeout`, …) keep their code.
 | `bdz permissions check [--plan f \| --ir f] [--phase p[,p…]] [--principal b=id…] [--format text\|json] [--fail-on-unknown]` | **(proposal, M7.3)** The requirements (default phases observe, secrets, apply) against the principals that will run them, through each provider's check with the `check_with` credentials. Exit 0 nothing denied, 3 a denial (or an unknown with `--fail-on-unknown`), 1 error. | 18 |
 | `bdz reconcile …` | **(proposal, M6)** One reconcile iteration (`--once`), status, enrollment: [17 § CLI additions](17-reconciler.md#cli-additions) (◆ what M6.1 built is listed there). | 17 |
 | `bdz convert <dir> …` | **(proposal, tf-convert)** Served by the optional `buldoz-convert` package through the `buldoz.commands` entry point group (`convert = buldoz_convert.cli:command`, called with the arguments after `convert` and `prog`; it prints its own output and `exit` event); every argument after `convert` is the package's (a `--json` before it is passed on). Without the package: the error names it, exit 1. `--help` lists the command without looking the entry point up. Options and exit codes: [tf-convert § CLI](../../plan/tf-convert.md#cli). | |
+| `bdz import terraform [--state PATH\|s3://…] [--workspace NAME] [--map FILE] [--registries ns=path…] [--dry-run] [--report FILE] [--fail-on-secrets]` | **(decided 12-31, [tf-import](../../plan/tf-import.md))** Reads a Terraform state (format 4: a local file, the S3 object of the address map's `state`, or `--state`) and the converter's `tf-address-map.json`, read only (one S3 `GetObject` with ambient credentials; never the Terraform lock, the store or another cloud call). Writes the stack's adoption file (`[project] adopt`, added when absent) and fills the empty account keys the map's `accounts` names; `--dry-run` writes nothing. Exit 0 written, 1 error (unreadable or encrypted state, invalid map, tainted or deposed instances, an account key set to another account), 3 written with something that needs a human (or a secret, with `--fail-on-secrets`). The next step is `bdz plan --strict`. | 01, tf-import |
 
 Adoption and moves have no command: they are declared in the program
-(`adopt=`, `aliases=`, `moved_out`), so they are reviewed in a plan like any
-other change ([14](14-stack-moves.md#no-bdz-state-move-command)).
+(`adopt=`, `aliases=`, `moved_out`) or **(decided 12-31)** in the project's
+adoption file (`[project] adopt`, [01 § Adopt](01-ir.md#adopt)), so they
+are reviewed in a plan like any other change
+([14](14-stack-moves.md#no-bdz-state-move-command)). `bdz import
+terraform` only writes that file; the plan adopts.
 
 `bdz apply` also takes `--lock-timeout <duration>` (default `PT5M`): how long
 to keep retrying lease acquisition before exit 5 ([14](14-stack-moves.md#locking)).

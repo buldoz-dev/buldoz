@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://buldoz.dev/schemas/adopt-file/1.json",
+  "title": "Buldoz adoption file 1 (tf-import/<stack>.json)",
+  "description": "Written by bdz import terraform (docs/plan/tf-import.md), one per stack, found through buldoz.toml [project] adopt (13); committed with the program. After synth, the engine adds adopt: {identifier} (01 § Adopt) to each IR node it names whose address has no live row, so the adoptions are planned, shown and applied as any adopt. An address the IR lacks, a type or backend other than the node's, an identifier other than an adopt the program declares, or another stack: plan.adopt_file_mismatch. When every address has a live row the file is spent: the plan says it can be deleted. Identifiers only: never another attribute value, never a value the source marks sensitive.",
+  "type": "object",
+  "required": ["adopt_file_version", "stack", "source", "adopt"],
+  "additionalProperties": false,
+  "properties": {
+    "adopt_file_version": {
+      "const": 1
+    },
+    "stack": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+    },
+    "source": {
+      "description": "Where the identifiers came from, for review and re-runs.",
+      "type": "object",
+      "required": ["kind"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "const": "terraform"
+        },
+        "state": {
+          "description": "The state read: a path relative to the project, or an s3:// URL.",
+          "type": "string",
+          "minLength": 1
+        },
+        "lineage": {
+          "type": ["string", "null"]
+        },
+        "serial": {
+          "type": ["integer", "null"]
+        },
+        "terraform_version": {
+          "type": ["string", "null"]
+        },
+        "address_map": {
+          "description": "sha256 of the tf-address-map.json bytes read.",
+          "type": "string",
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      }
+    },
+    "adopt": {
+      "description": "Address (01) → the node it adopts.",
+      "type": "object",
+      "propertyNames": {
+        "maxLength": 256,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?(/[A-Za-z0-9][A-Za-z0-9_.-]*(:[A-Za-z0-9_.@+=-]+)?)*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type", "backend", "identifier"],
+        "additionalProperties": false,
+        "properties": {
+          "type": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9]{0,15}:[A-Za-z0-9:/._-]+(@[A-Za-z0-9._-]+)?$"
+          },
+          "backend": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+          },
+          "identifier": {
+            "description": "The type's primary identifier (registry), as literals.",
+            "type": "object",
+            "minProperties": 1
+          },
+          "tf": {
+            "description": "The Terraform address the object had.",
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

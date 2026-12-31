@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://buldoz.dev/schemas/tf-address-map/1.json",
   "title": "Buldoz Terraform address map 1 (tf-address-map.json)",
-  "description": "Written by bdz convert next to the program it writes, read by bdz import terraform: the whole contract between them (docs/plan/tf-convert.md § Addresses and the address map). For every Terraform address (or instance pattern) of the converted configuration: the Buldoz node(s) it became, the parent property it was folded into, the address it moved to, or why the importer leaves it alone. The importer finds each state instance's entry, computes each node's identifier from the instance's attributes by the tfmap's import rules (tfmap.schema.json), adopts it under the node's address, checks a folded item is in the parent object it adopted, and reports every state instance no entry covers. JSON with sorted keys, entries sorted by tf; the same input gives byte-identical maps. Patterns: `<name>` in a Terraform index (`[<i>]`, `[<k>]`) stands for the instance key in the state; each placeholder of `tf` appears in every node address (as a key, or part of one) and nowhere else; `<i…>` placeholders are count indexes (decimal), `<k…>` for_each keys, written into the address verbatim or, with key: slug, slugged (01's key charset [A-Za-z0-9_.@+=-]; other characters become -, plus -<8 hex of sha256 of the key> when slugs collide). An explicit entry wins over a pattern matching the same instance. Semantic rules a schema cannot check, enforced by the converter when writing and the importer when reading: (1) tf is unique among entries; (2) placeholders match between tf and the node addresses, as above; (3) moved_to names an address that has an entry of its own, of the same kind (resource or module), and moves form no cycle; (4) every node type is a type of the bundle pinned for its namespace, and every backend a backend of the program.",
+  "description": "Written by bdz convert next to the program it writes, read by bdz import terraform (docs/plan/tf-import.md): the whole contract between them (docs/plan/tf-convert.md § Addresses and the address map). For every Terraform address (or instance pattern) of the converted configuration: the Buldoz node(s) it became, the parent property it was folded into, the address it moved to, or why the importer leaves it alone. The importer finds each state instance's entry, computes each node's identifier from the instance's attributes by the tfmap's import rules (tfmap.schema.json), adopts it under the node's address, checks a folded item is in the parent object it adopted, and reports every state instance no entry covers. JSON with sorted keys, entries sorted by tf; the same input gives byte-identical maps. Patterns: `<name>` in a Terraform index (`[<i>]`, `[<k>]`) stands for the instance key in the state; each placeholder of `tf` appears in every node address (as a key, or part of one) and nowhere else; `<i…>` placeholders are count indexes (decimal), `<k…>` for_each keys, written into the address verbatim or, with key: slug, slugged (01's key charset [A-Za-z0-9_.@+=-]; other characters become -, plus -<8 hex of sha256 of the key> when slugs collide). An explicit entry wins over a pattern matching the same instance. Semantic rules a schema cannot check, enforced by the converter when writing and the importer when reading: (1) tf is unique among entries; (2) placeholders match between tf and the node addresses, as above; (3) moved_to names an address that has an entry of its own, of the same kind (resource or module), and moves form no cycle; (4) every node type is a type of the bundle pinned for its namespace, and every backend a backend of the program.",
   "type": "object",
   "required": ["address_map_version", "source", "stack", "entries"],
   "additionalProperties": false,
@@ -30,6 +30,74 @@
       "type": "string",
       "maxLength": 128,
       "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"
+    },
+    "state": {
+      "description": "Where the converted configuration's Terraform state is: its terraform { backend } block (literal values only, never credentials), or the default local backend when it has none. bdz import terraform reads the state there unless --state names another; any other backend is read through `terraform state pull > state.json` and --state.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["backend", "bucket", "key"],
+          "additionalProperties": false,
+          "properties": {
+            "backend": {
+              "const": "s3"
+            },
+            "bucket": {
+              "type": "string",
+              "minLength": 1
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1
+            },
+            "region": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workspace_key_prefix": {
+              "description": "Default env: (a workspace's state is <prefix>/<workspace>/<key>).",
+              "type": "string",
+              "minLength": 1
+            },
+            "endpoint": {
+              "description": "A custom S3 endpoint (endpoints.s3, or the older endpoint argument).",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["backend"],
+          "additionalProperties": false,
+          "properties": {
+            "backend": {
+              "const": "local"
+            },
+            "path": {
+              "description": "Relative to source.root; default terraform.tfstate.",
+              "type": "string",
+              "minLength": 1
+            },
+            "workspace_dir": {
+              "description": "Relative to source.root; default terraform.tfstate.d (a workspace's state is <dir>/<workspace>/terraform.tfstate).",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      ]
+    },
+    "accounts": {
+      "description": "Backend instance → the config key holding its account, for each backend whose account Terraform does not state (the converter leaves the key empty in [config]; providers whose assume_role.role_arn has the same text share one key). bdz import terraform fills each empty key from the state: the tfmap's backend-fact data sources (account) read under that backend's Terraform provider, else the tfmap's account_from rule over its resources' own attribute; it never overwrites a key already set.",
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_.-]{0,63}$"
+      },
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_:.-]*$"
+      }
     },
     "tfmaps": {
       "description": "Namespace → hash of the bundle's tfmap.json the conversion used (manifest.files): the import rules the identifiers come from. tfmap.json is outside the root hash, so the lock's registry pin alone does not fix it; an importer reading another one warns.",
