@@ -1,8 +1,8 @@
 """Terraform state → adoptions: the core of ``bdz import terraform``
-(docs/plan/tf-import.md, build step I1).
+(docs/plan/tf-import.md, build steps I1, I3, I4; the command is tfimport_cli).
 
-Pure: nothing here reads the network, the store or the cloud, writes a
-file or edits ``buldoz.toml``. It reads a Terraform state (format 4, as a
+Nothing here reads the store or the cloud, writes a file or edits
+``buldoz.toml`` (``fetch_state`` alone reads the network: the state). It reads a Terraform state (format 4, as a
 local file or ``terraform state pull`` writes it) and the converter's
 address map (tf-address-map.schema.json), and computes, for every managed
 instance of the state, which Buldoz nodes adopt it and by which primary
@@ -31,7 +31,8 @@ ambient credentials). The CLI and the files it writes:
 adoption file: ``adopt_file``.
 
 Errors: ``TfImportError`` (``code``: ``import.state_invalid``,
-``import.state_version``, ``import.state_encrypted``, ``import.map_invalid``).
+``import.state_version``, ``import.state_encrypted``, ``import.state_unreadable``,
+``import.map_invalid``, ``import.usage``).
 """
 
 from __future__ import annotations
