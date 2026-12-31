@@ -214,7 +214,7 @@ Converter in its own repo `buldoz-convert`. Design, decisions (12-22)
 and its own build order (C0–C11):
 [tf-convert.md](tf-convert.md).
 
-### Terraform state migration (design, open)
+### Terraform state migration (design, decided 12-31)
 
 `bdz import terraform`: reads the Terraform state (local file or the S3
 backend, read only) and the converter's address map, and writes an

@@ -1,4 +1,4 @@
-# Terraform state migration: `bdz import terraform` (design, open)
+# Terraform state migration: `bdz import terraform` (design, decided)
 
 `bdz convert` writes a program and `tf-address-map.json`
 ([tf-convert.md](tf-convert.md)). `bdz import terraform` is the other half:
@@ -9,8 +9,8 @@ matches the program") and no strict finding. After `bdz apply`, a second plan
 is empty. That is tf-convert's zero-diff migration, checked by its round-trip
 test (§ Testing 4).
 
-Branch `plan/tf-import`. Status: **design, open**: the ◆ points are for
-Antoine. The ◆-free core (§ [Build order](#build-order) I1) is built
+Branch `plan/tf-import`. Status: **design, decided** (Antoine, 12-31:
+every ◆ as recommended, § [Decisions](#decisions-antoine-12-31)). The ◆-free core (§ [Build order](#build-order) I1) is built
 (#72, `buldoz_engine.tfimport`).
 
 Context: [tf-convert.md](tf-convert.md) (§ Addresses and the address map,
@@ -316,9 +316,13 @@ accounts that only the state gives (the role's account is the
 organizations account's `id`; the ambient provider's is in its resources'
 ARNs or a caller-identity data source): ◆6 is needed for that stack.
 
-## ◆ Open points (recommendations)
+## Decisions (Antoine, 12-31)
 
-- **◆1 How adoption is recorded.** (a) **Recommended**: the adoption file
+Every point was decided as recommended. The text of each is kept below,
+with the decision first.
+
+- **◆1 How adoption is recorded.** **Decided: an adoption file the engine adds to the IR as adopts; 13's wording becomes "declared in the program or in the project's adoption file".**
+  (a) **Recommended**: the adoption file
   above, added to the IR by the engine at plan (01 and 13 deltas: 13's "Adoption
   and moves have no command: they are declared in the program" becomes
   "…in the program or the project's adoption file", still reviewed in a
@@ -330,20 +334,23 @@ ARNs or a caller-identity data source): ◆6 is needed for that stack.
   `import_=Adopt(…)`: breaks on loops and components, and on several stacks
   sharing one program. (d) Writing store rows directly: skips the adopt's
   read, diff and markers (rebuild could not find the objects): rejected.
-- **◆2 The adoption file's place and life.** Recommended:
+- **◆2 The adoption file's place and life.** **Decided: `tf-import/<stack>.json`, found through `[project] adopt`; a mismatch is `plan.adopt_file_mismatch`; a spent file is a plan notice.**
+  Recommended:
   `tf-import/<stack>.json` next to `buldoz.toml`, found through
   `[project] adopt = "tf-import/{stack}.json"` (templated like `stack`;
   the importer adds the line), committed. Entry mismatches are plan errors
   (`plan.adopt_file_mismatch`); a spent file is a plan notice, deleted by
   the user. Alternative: an implicit path with no `buldoz.toml` key.
-- **◆3 Where the importer lives.** Recommended: **the engine**
+- **◆3 Where the importer lives.** **Decided: the engine, `bdz import terraform`.**
+  Recommended: **the engine**
   (`bdz import terraform`, a core command with an `import` group for later
   sources): it needs the pinned bundles and their tfmaps, the store's S3
   client and credentials model, the project and `buldoz.toml` editing, and
   the engine consumes its file. No HCL is needed if ◆4 is taken.
   Alternative: buldoz-convert, served lazily like `bdz convert` (it has
   the HCL parser for `--backend-from`).
-- **◆4 Where the state is.** Recommended: the converter records the
+- **◆4 Where the state is.** **Decided: the address map's `state` field (the converter writes it), `--state` overrides; no `--backend-from`.**
+  Recommended: the converter records the
   `terraform { backend }` it parsed in the address map, as an optional
   `state` field (`{backend: "s3", bucket, key, region,
   workspace_key_prefix?, endpoint?}` or `{backend: "local", path}`; literal
@@ -352,7 +359,8 @@ ARNs or a caller-identity data source): ◆6 is needed for that stack.
   through `terraform state pull`. The asked `--backend-from DIR` would need
   the HCL parser in the engine: dropped, or served through buldoz-convert
   when installed.
-- **◆5 Credentials for reading S3 state.** Recommended: 10's model under a
+- **◆5 Credentials for reading S3 state.** **Decided: ambient now; `[credentials.tfstate.*]` (phase `state_read`) later.**
+  Recommended: 10's model under a
   pseudo backend `tfstate`, phase `state_read`
   (`[credentials.tfstate.default]`, default `ambient`), the converter
   writing it from the backend block's `profile` / `role_arn` /
@@ -360,7 +368,8 @@ ARNs or a caller-identity data source): ◆6 is needed for that stack.
   `assume_role` sources exist for non-provider reads, ambient only (the
   store's own S3 client is ambient today). Alternative: always ambient,
   plus `?profile=` in the URL.
-- **◆6 Account keys.** Recommended: an optional `accounts` field in the
+- **◆6 Account keys.** **Decided: the address map's `accounts` field; caller-identity facts in the state, then the tfmap's `account_from` rule; never overwrite a key already set.**
+  Recommended: an optional `accounts` field in the
   address map (`{backend: config key}`; keys are shared between providers
   with the same `role_arn` text, so the `<alias>_account` convention alone
   cannot be read back), written by the converter. Sources in order: the
@@ -370,23 +379,27 @@ ARNs or a caller-identity data source): ◆6 is needed for that stack.
   "arn:$partition:$service:$region:$account:$rest"}`, a tfmap addition for
   C5; the engine stays provider-free). All sources must agree; conflicts
   and unset keys are errors; never overwrite.
-- **◆7 The rotation offer (D13).** Recommended for now: the report's list
+- **◆7 The rotation offer (D13).** **Decided: secrets by path with rotation advice; `--fail-on-secrets`.**
+  Recommended for now: the report's list
   with per-item advice, and no interactive prompt (the importer is
   scriptable); `--fail-on-secrets` (exit 3) for teams that want to stop.
   Rotation by Buldoz (a `bdz:Password` adopted through a sink, then
   `lifecycle.rotate`) comes with utilities U3/U5.
-- **◆8 Split nodes whose identifier is not in the state** (inline
+- **◆8 Split nodes whose identifier is not in the state.** **Decided: needs a human.**
+  (inline
   `aws_security_group` `ingress` blocks become `SecurityGroupIngress`
   nodes; the rule ids are not in Terraform's state). Recommended: needs a
   human in the first version; later the adopt finds the object by its
   properties through the provider's `identify` (05), an 01 delta
   (`adopt.match` instead of `identifier`). Coordinate with C4, which fixes
   how split nodes appear in the map.
-- **◆9 Tainted and deposed instances.** Recommended: refuse the import
+- **◆9 Tainted and deposed instances.** **Decided: refused, exit 1.**
+  Recommended: refuse the import
   (exit 1) naming them: `terraform apply` first (or `terraform untaint`
   when the object is fine). Alternative: adopt a tainted object and plan its
   replacement (an adopt + taint the engine does not have).
-- **◆10 Exit status when something needs a human.** Recommended: 3 by
+- **◆10 Exit status when something needs a human.** **Decided: exit 3, the file still written.**
+  Recommended: 3 by
   default, the file still written (an object left out will be unmanaged
   once Terraform is retired), unlike `bdz convert`'s 0 +
   `--fail-on-todo`. Alternative: 0 + `--fail-on-todo`, as convert.
@@ -413,7 +426,7 @@ ARNs or a caller-identity data source): ◆6 is needed for that stack.
 
 | # | Step | Repo | Needs |
 |---|---|---|---|
-| I0 | This plan | buldoz | ◆ decided |
+| I0 ✅ | This plan (decided 12-31) | buldoz | — |
 | I1 ✅ | **Core, ◆-free** (done 12-31: #72; 40 synthetic tests in `packages/buldoz-engine/tests/test_tfimport.py`, a stub bundle for the tfmap rules the fake's identity map lacks; the result also carries `backends_by_provider`, ◆6's input): read a local state (format 4); match instances through the map (explicit, patterns, slugs, moved, skip, folded); plain-path identities from the pinned bundle; native identities through the tfmap `import` rule when the entry has one; tainted, deposed and sensitive paths reported; a pure library (`buldoz_engine.tfimport`) returning adoptions and the report, no CLI, no file written | buldoz | — |
 | I2 | **Adoption file + engine merge** (01, 13 deltas, `adopt-file.schema.json`, `plan.adopt_file_mismatch`, spent notice) and **`bdz import terraform`** (local `--state`, `--dry-run`, report, exit codes) | buldoz | ◆1, ◆2, ◆3, ◆9, ◆10 |
 | I3 | **Account keys**: map `accounts` (converter writes it), state facts, `buldoz.toml` edit | buldoz, buldoz-convert | ◆6 (and the tfmap `account_from` in C5) |

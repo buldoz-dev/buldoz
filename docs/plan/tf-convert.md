@@ -1031,7 +1031,7 @@ round-trip stack on cheap types once import exists.
 
 | Needed by conversion | State | Without it |
 |---|---|---|
-| `bdz import terraform` (own design, D13) | designed, ◆ open: [tf-import.md](tf-import.md) | the program is written; adoption is by hand (`import_=` per resource), as in the first port |
+| `bdz import terraform` (own design, D13) | designed, decided 12-31: [tf-import.md](tf-import.md) | the program is written; adoption is by hand (`import_=` per resource), as in the first port |
 | `assume_role` / `profile` credential sources (#40) | not built | a wrapper script hands sessions through `source = "file"` (#40's workaround) |
 | adopt diff in the plan, `adopt_differs` (#40, 01 ◆) | proposal | zero diff is checked by script against the state |
 | lookups served by providers (06 `lookup`: native AWS lookups, plain `ReadDataSource`) | not built (`ProviderResolver` serves `inventory` only) | data sources other than inventory reads become `TODO`s |
