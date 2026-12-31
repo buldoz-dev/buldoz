@@ -10,8 +10,8 @@ is empty. That is tf-convert's zero-diff migration, checked by its round-trip
 test (§ Testing 4).
 
 Branch `plan/tf-import`. Status: **design, open**: the ◆ points are for
-Antoine. The ◆-free core (§ [Build order](#build-order) I1) can be built
-before they are decided.
+Antoine. The ◆-free core (§ [Build order](#build-order) I1) is built
+(#72, `buldoz_engine.tfimport`).
 
 Context: [tf-convert.md](tf-convert.md) (§ Addresses and the address map,
 § Providers, backends and credentials, § The tfmap artifact `import`,
@@ -414,7 +414,7 @@ ARNs or a caller-identity data source): ◆6 is needed for that stack.
 | # | Step | Repo | Needs |
 |---|---|---|---|
 | I0 | This plan | buldoz | ◆ decided |
-| I1 | **Core, ◆-free**: read a local state (format 4); match instances through the map (explicit, patterns, slugs, moved, skip, folded); plain-path identities from the pinned bundle; native identities through the tfmap `import` rule when the entry has one; tainted, deposed and sensitive paths reported; a pure library (`buldoz_engine.tfimport`) returning adoptions and the report, no CLI, no file written | buldoz | — |
+| I1 ✅ | **Core, ◆-free** (done 12-31: #72; 40 synthetic tests in `packages/buldoz-engine/tests/test_tfimport.py`, a stub bundle for the tfmap rules the fake's identity map lacks; the result also carries `backends_by_provider`, ◆6's input): read a local state (format 4); match instances through the map (explicit, patterns, slugs, moved, skip, folded); plain-path identities from the pinned bundle; native identities through the tfmap `import` rule when the entry has one; tainted, deposed and sensitive paths reported; a pure library (`buldoz_engine.tfimport`) returning adoptions and the report, no CLI, no file written | buldoz | — |
 | I2 | **Adoption file + engine merge** (01, 13 deltas, `adopt-file.schema.json`, `plan.adopt_file_mismatch`, spent notice) and **`bdz import terraform`** (local `--state`, `--dry-run`, report, exit codes) | buldoz | ◆1, ◆2, ◆3, ◆9, ◆10 |
 | I3 | **Account keys**: map `accounts` (converter writes it), state facts, `buldoz.toml` edit | buldoz, buldoz-convert | ◆6 (and the tfmap `account_from` in C5) |
 | I4 | **S3 state**: the map's `state` (converter writes it), `--workspace`, credentials | buldoz, buldoz-convert | ◆4, ◆5 |
